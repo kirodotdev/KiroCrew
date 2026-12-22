@@ -179,11 +179,13 @@ can reorder strictness or redefine matching):
   spelling with `_fold_windows_namespace` (the keystone's `_fold_windows_alias`
   less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
   `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
-  A loopback admin share (`\\localhost\C$\x`) opens `C:\x` too, and a deny
-  meets it as that path: `_match_path` folds it before and again after
-  anchoring the item (before, because Win32 `abspath` re-roots `\??\UNC\...`
-  under the CWD's drive; after, so a relative item under a loopback-share CWD
-  counts). The pattern is matched as written. The anchored item is also
+  An admin share on this machine, named through a loopback host or through
+  one of this machine's own names or addresses (`\\localhost\C$\x`,
+  `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
+  `_match_path` folds it before and again after anchoring the item
+  (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
+  drive; after, so a relative item under a loopback-share CWD counts). The
+  pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
   `\\localhost\[CD]$\x\**`, `\\?\UNC\localhost\C$\x\**`) meets everything it
@@ -521,7 +523,12 @@ every wheel apply checks the pin again under the update lock before downloading
   ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
-  the apply reported failed.
+  the apply reported failed. Both commands are waited for until they exit, not
+  until everything they started ends: their stdout and stderr each go to an
+  unlinked temporary file, not a pipe, so a command that exits 0 and leaves a
+  process running (`sleep 30 &`, an installer helper) gets its exit status as
+  the verdict, and
+  the process is left running with an output it can still write to.
   Applying needs both. They run unsandboxed as the gateway through a trusted
   `sh -c` with a system-only `PATH`, so name binaries absolutely. On Windows they
   never run (`_shell_exec_args` returns `None`), so a Windows host with a
@@ -2227,11 +2234,22 @@ enforcement chokepoint reads `current_context().governance`.
 Under *"secure by default, not by mandate"* there is **no compiled-in floor** —
 the entire posture is operator-editable. The only invariant is the
 **agent-vs-operator split**: the agent cannot edit the policy/profile files.
-This is enforced solely by adding them to `security._SENSITIVE_HOME_DIRS`
+This is enforced by adding them to `security._SENSITIVE_HOME_DIRS`
 (`~/.kiro/crew/security_policy.json`, `~/.kiro/crew/profiles`,
 `~/.kiro/crew/admission_policy.json`) — `is_sensitive_path` is the shared
-read+write gate across every surface. `assert_governance_paths_protected()` is a
-boot integrity check that fails closed if a refactor ever drops them.
+read+write gate across every surface. The file `KIROCREW_SECURITY_POLICY` or
+`KIROCREW_ADMISSION_POLICY` names, read as its loader reads it, is fenced with the
+home leaf it replaces (`security._POLICY_FILE_ENVS`): the read and write gates cover
+its resolved path, a missing file included, while every folder on the loader's own
+spelling exists and the value names no folder; while that spelling reaches an existing
+regular file (a missing name, a folder, or a `..` the kernel cannot walk, is left out
+until a later start finds a file there), an enforced
+harness's credential mask covers that path too, and the native sandbox seals it
+read-only as the loader spells it and resolved, as a file in the person's own folder:
+the entries on its path as written are guarded against rename, and an operator write
+exception that holds it stays writable around the seal.
+`assert_governance_paths_protected()` is a boot integrity check that fails closed
+if a refactor ever drops a home leaf or a variable from those tables.
 
 **`~/.kiro/agents/*.json` and `~/.kiro/settings/mcp.json` are on the WRITE-ONLY
 tier of the file-tool floor, and the shell route is open** — the split is
@@ -4703,7 +4721,9 @@ other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's ow
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
 Settings slider uses to snap up and show a lock line, and its `scope_after` (the
 stop the row shows once Set all rules moved every rule to each stop, the strictest
-of every rule with its pattern), which the Set all rules dialog counts by. It never turns a rule on and
+of every rule with its pattern), which the Set all rules dialog counts by, and its
+`scope_after_held` (whether a policy minimum sets that stop, read for every rule the
+pattern names), which names the rules the policy holds. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of

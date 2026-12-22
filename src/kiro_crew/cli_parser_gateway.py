@@ -455,7 +455,7 @@ Examples:
   kirocrew kas login --provider idc --start-url https://my-org.awsapps.com/start --region us-east-1
   kirocrew kas whoami --format json      # who the vault is signed in as; exit 1 when signed out
   kirocrew kas logout
-  kirocrew kas route                     # kas-bundle | kiro-cli: which program owns the sign-in here
+  kirocrew kas route                     # kas-bundle: Kiro Crew's own engine owns the sign-in here
 
 KAS always runs this engine.
 The engine signs in through Kiro Crew's own login (dashboard → Sign in, or `kas login`).

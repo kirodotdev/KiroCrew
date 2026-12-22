@@ -404,6 +404,38 @@ describe('SecurityPanel — deny rule scope', () => {
     )
   })
 
+  it('Set all rules names the policy for a custom rule whose pattern spells a built-in id', async () => {
+    const data = scoped()
+    // The built-in at YOLO with a Trust minimum, and an enabled custom rule whose
+    // pattern is its id: the server reads both rows through the built-in, so a pick
+    // of Normal shows both at Trust, held there by the policy.
+    const after = { off: 'off', normal: 'trust', approve_for_me: 'trust', trust: 'trust', yolo: 'yolo' } as const
+    const held = { off: false, normal: true, approve_for_me: true, trust: true, yolo: false }
+    data.builtins[2] = { ...data.builtins[2], enabled: true, scope: 'yolo', scope_min: 'trust', scope_after: after, scope_after_held: held }
+    data.user_added[0] = {
+      ...data.user_added[0], pattern: 'local-destructive-chmod-777', scope: 'yolo', scope_min: 'normal',
+      scope_after: after, scope_after_held: held,
+    }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    expect(within(dialog).getByTestId('deny-scope-set-all-held')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_held', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_trust'), count: '2',
+      }),
+    )
+    // The built-in at Trust moves to Normal, and the pair moves from YOLO to Trust.
+    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '3', total: '6', kept: '3',
+      }),
+    )
+  })
+
   it('Set all rules names the policy only for a stop a policy minimum set', async () => {
     const data = scoped()
     // No policy minimum anywhere: a row the server reads back at Trust after a pick

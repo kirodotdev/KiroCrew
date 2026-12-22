@@ -733,7 +733,11 @@ def test_memory_is_injected_on_the_first_message_only(seeded: Seeded) -> None:
 
     # Main's warm-session request boundary keeps the current user text last;
     # the reply-format reminder does not trigger another memory injection.
-    assert follow_up.startswith("[REPLY FORMAT RULES]\n")
+    # The default reply style rides first as its one-line reminder, then the rules.
+    assert follow_up.startswith(
+        "[RESPONSE PREFERENCES -- MANDATORY]\n## Reply style: Answer Only (still on)"
+    )
+    assert "[END RESPONSE PREFERENCES]\n\n[REPLY FORMAT RULES]\n" in follow_up
     assert "(If presenting choices," in follow_up
     assert follow_up.endswith(
         "[CURRENT USER REQUEST -- respond to this]\nand what about the rollback?"

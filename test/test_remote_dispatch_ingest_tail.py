@@ -25,6 +25,7 @@ import work_ledger_projection_helpers as helpers
 from test_remote_dispatch_hub_ingest import (
     PLANTED,
     StubCrew,
+    _deliverable_wakes,
     _read,
     _remote_item,
     _row,
@@ -87,6 +88,33 @@ def test_a_report_in_the_same_second_as_the_last_filed_one_is_still_filed(record
         await _read(peer)
         await _read(peer)
         assert _worker_statuses(recorded) == ["progress", "question", "progress"]
+
+    asyncio.run(go())
+
+
+def test_a_file_saved_again_in_the_same_second_is_a_new_row_and_wakes_again(recorded, peer):
+    at = "2026-10-29T10:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress", "one shot", at, deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": at}]
+        )
+        await _read(peer)
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=1 status=progress"
+        ]
+        # Overwritten at the same stamp: the peer copy numbers the row on.
+        peer.report(
+            "progress", "shot redone", at, deliverables=[{"seq": 2, "ref": "/tmp/a.png", "at": at}]
+        )
+        await _read(peer)
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"], r["at"]) for r in rows] == [(2, "/tmp/a.png", at)]
+        assert remote_ingest_peer.read_folded_peer(CONDUCTOR, item_id).deliverable_seq == 2
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=2 status=progress"
+        ]
 
     asyncio.run(go())
 

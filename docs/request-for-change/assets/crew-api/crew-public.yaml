@@ -308,7 +308,23 @@ paths:
         or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its
         two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not
         1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and
-        `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.'
+        `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.
+        Amendment, 2026-12-18, proposed: (1) The Response''s `output` is what the turn did, in order: one
+        `message` item per run of reply
+        text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised,
+        with the approval''s `apr_` id. A tool call or an approval ends the text before it, so the text after it is
+        a new `message` item. The same holds for the stream (ResponseStreamEvent). (2) What an app credential is
+        given of a call and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its
+        output. (3) The tool items are in the live answer only. The stored response is what earlier builds
+        store, the reply only: GET /v1/responses/{response_id}, its stream read back, the conversation''s items
+        and a later turn of the conversation give the reply''s text as one `message` item, with the status the
+        turn''s outcome gives, and none of the turn''s tool calls or approvals. The reply''s text is the same in
+        the live answer. A live answer that ended `incomplete` at a bound of its tool items, with
+        `tool_call_limit` or `turn_token_limit`, belongs to a turn that ran to its end: it reads back
+        `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
+        the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
+        and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
+        its result as one `message` item once the turn completed with one; the reply''s own text is no item.'
       requestBody:
         required: true
         content:
@@ -357,7 +373,9 @@ paths:
       - name: starting_after
         in: query
         required: false
-        description: Resume after the Nth stream event (sequence_number).
+        description: Resume after the Nth stream event (sequence_number). Never an empty stream; N at the last
+          event sends that event alone, and N past it (a cursor the live stream gave after a tool call) sends the
+          whole stream again from response.created, so the client rebuilds the reply from it.
         schema:
           type: integer
       responses:
@@ -846,8 +864,11 @@ paths:
         must sit strictly inside a folder the caller''s grant gives: an installed App''s grant gives the App''s
         own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data
         home and marks (a folder already at that name that holds files and no mark of this gateway''s is not
-        the App''s), and `GET /v1/crew/grant` reports in `workspace_roots`; no other caller has one yet (403
-        workspace_not_granted). (3) A path is absolute, written without `.` or `..`, an existing directory (400
+        the App''s), and `GET /v1/crew/grant` reports in `workspace_roots`. Work folder amendment, 2026-12-20,
+        proposed: a local grant gives the folders the owner gave it in the decision on its request
+        (`workspace_roots`), each while the same directory is at its path, and the machine owner has the
+        workspace root, the folder that holds the Bots'' projects; a caller with no folder is 403
+        workspace_not_granted. (3) A path is absolute, written without `.` or `..`, an existing directory (400
         mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant''s
         folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working
         directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an
@@ -2972,8 +2993,11 @@ paths:
         response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or
         the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends
         response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat''s
-        items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
-        turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
+        items hold the reply. A cron job''s scheduled run in its tab streams the same way; no chat.turn.started or
+        chat.turn.completed names its turn. A run of a job hidden from chat, a run whose session has KAS background
+        jobs on (the kas_background_jobs Feature Preview), and a run that starts while the tab runs a turn of its
+        own or waits to start one (the owner''s turn waiting for the job''s session included) open no stream: while
+        one runs the list may say running and the stream answers 404 turn_not_running. A client
         reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
         streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
         Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one
@@ -2985,7 +3009,12 @@ paths:
         stream; a refusal is on the call in the chat''s items once the turn ends. An mcp_approval_request is added
         and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the
         approval ended arrives as its call''s result. An approval that ended before a reader reached it, or whose
-        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.'
+        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.
+        Past 1024 tool calls and approvals in one run (each frame that refines a call counts as one more) the
+        later ones have no item, or no later refinement; the reply and the results of
+        the calls the stream holds still come, and a run whose turn completes ends response.incomplete with
+        incomplete_details.reason tool_call_limit. A cron job''s scheduled run carries neither kind of item: its
+        tab shows none of its tool calls, and a call only ends the open message item.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts

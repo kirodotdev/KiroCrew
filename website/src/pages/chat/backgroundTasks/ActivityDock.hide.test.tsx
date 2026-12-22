@@ -21,7 +21,7 @@ import { api } from '../../../api/client'
 import { __resetFocusMode, setFocusModeEnabled } from '../../../hooks/useFocusMode'
 import ActivityDock from './ActivityDock'
 import BackgroundTasksPanel from './BackgroundTasksPanel'
-import { BACKGROUND_TASKS_PREVIEW_KEY, applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
+import { applyBackgroundTaskMessage, clearWakeTurn } from './backgroundTasksData'
 import { dockHiddenKey } from './dockHidden'
 
 const SLOT = 'chat-1'
@@ -62,7 +62,6 @@ describe('ActivityDock hide', () => {
     vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
     vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
     localStorage.clear()
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -120,6 +119,22 @@ describe('ActivityDock hide', () => {
     expect(screen.queryByTestId('background-tasks-show-in-chat')).toBeNull()
     // The panel closes, so the composer shows the bar at once.
     expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('Show in chat also closes the host\'s own panel, which the store does not reach', async () => {
+    localStorage.setItem(dockHiddenKey(SLOT), JSON.stringify(['toolu_1']))
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const onClose = vi.fn()
+    const client = new QueryClient()
+    const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat: chatReducer(undefined, setActiveSlot(SLOT)) } })
+    render(<QueryClientProvider client={client}><Provider store={store}><BackgroundTasksPanel slot={SLOT} onClose={onClose} /></Provider></QueryClientProvider>)
+    await flush()
+    act(() => { store.dispatch(openActivityPanel()) })
+    fireEvent.click(screen.getByTestId('background-tasks-show-in-chat'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // The host's close alone: the chat page's own close toggles the store's flag,
+    // so closing it here as well would reopen the panel.
+    expect(store.getState().chat.activityOpen).toBe(true)
   })
 
   it('offers no Show in chat in Focus mode, where it could not bring the bar back, and offers it again after', async () => {

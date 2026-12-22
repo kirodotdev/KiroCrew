@@ -1,11 +1,11 @@
 """Whether this install used Kiro CLI before the upgrade, remembered once per data home.
 
-Two behaviours turn on the answer, each an entry in ``docs/decisions/``: a
-``KIRO_API_KEY`` the gateway starts with signs Kiro Crew's engine in while
-``agent.kas_api_key_sign_in`` is not set
-(``a-kiro-api-key-signs-in-an-install-that-used-kiro-cli``), and the MCP sign-ins
-the Kiro CLI harness kept are copied into Kiro Crew's vault once
-(``kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept``).
+One behaviour turns on the answer, an entry in ``docs/decisions/``: the MCP
+sign-ins the Kiro CLI harness kept are copied into Kiro Crew's vault once
+(``kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept``). A
+``KIRO_API_KEY`` does not ask: ``agent.kas_api_key_sign_in`` is on by default on
+every install (the ``docs/decisions/`` entry
+``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``).
 
 The live answer is :func:`kiro_crew.kiro_cli_removed_notice.was_kiro_cli_user`,
 read from the saved harness choice and the Bots' harness pins. Saving another
@@ -14,8 +14,8 @@ remembers a true answer when it starts (:func:`remember`) in an ``O_EXCL`` marke
 and :func:`install_used_kiro_cli` answers the marker or, without one, the live read.
 
 The marker is in ``<data_home>/kas/``, the leaf the sandbox hides from the agent
-(``sandbox_leaves``): an agent that could create it could turn the key on for
-itself. A linked ``kas`` directory is refused, as the Kiro sign-in store
+(``sandbox_leaves``): an agent that could create it could have Kiro Crew copy
+kiro-cli's MCP sign-ins into the vault. A linked ``kas`` directory is refused, as the Kiro sign-in store
 (``auth.store.TokenStore``) refuses it. Nothing here rewrites a user file.
 """
 

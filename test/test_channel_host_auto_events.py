@@ -378,10 +378,10 @@ async def test_a_held_page_resumes_at_the_held_event_without_polling_again(
 def test_a_saved_channel_servers_switch_reads_as_slack_v2() -> None:
     from kiro_crew.config.loader_builders import _feature_previews
 
-    assert _feature_previews({"channel_servers": True}, {}) == {"slack_v2": True}
-    assert _feature_previews({"channel_servers": True, "slack_v2": False}, {}) == {
-        "slack_v2": False
-    }
+    on = {"installed_app_crew_api": True}  # the default-on preview
+    assert _feature_previews({"channel_servers": True}, {}) == {**on, "slack_v2": True}
+    kept_off = {**on, "slack_v2": False}
+    assert _feature_previews({"channel_servers": True, "slack_v2": False}, {}) == kept_off
     # Still off until MCP events is on, with the saved value kept.
     cfg = _cfg(**_feature_previews({"channel_servers": True}, {}))
     assert edition_locks.preview_on("slack_v2", cfg) is False

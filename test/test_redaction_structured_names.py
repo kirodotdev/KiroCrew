@@ -171,6 +171,67 @@ def test_after_a_colon_only_an_unquoted_value_is_read_up_to_a_colon() -> None:
         assert redact(text)[0] == text
 
 
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> None:
+    value = "FAKEfake0000TESTtest1111"
+    # Read as after ``export``: only the value is masked, a blank-led one too.
+    for quote in ("'", '"'):
+        for written in (value, f" {value}"):
+            text = f"{drive}API_KEY={quote}{written}{quote}; ./deploy.ps1"
+            assert redact(text)[0] == f"{drive}API_KEY={quote}{TAG}{quote}; ./deploy.ps1"
+    args = json.dumps({"command": f'{drive}API_KEY="{value}"'})
+    assert redact(args)[0] == json.dumps({"command": f'{drive}API_KEY="{TAG}"'})
+    # A ``$`` that is not a whole reference is part of a written value.
+    for written in (
+        "'$3cr!tPa55w0rdFAKE'",
+        '"$-Zq9vLm2Rt7XwFAKE"',
+        '"$!Zq9vLm2Rt7XwFAKE"',
+        '"$PREFIX-Zq9vLm2Rt7XwFAKE"',
+    ):
+        quote = written[0]
+        text = f"{drive}DB_PASSWORD={written}"
+        assert redact(text)[0] == f"{drive}DB_PASSWORD={quote}{TAG}{quote}"
+    # An assignment inside a command string is read, a ``\"``-quoted one too.
+    nested = f"pwsh -Command \"{drive}API_KEY='{value}'; ./run.ps1\""
+    assert redact(nested)[0] == f"pwsh -Command \"{drive}API_KEY='{TAG}'; ./run.ps1\""
+    for written in (value, f" {value}"):
+        text = f'pwsh -Command "{drive}API_KEY=\\"{written}\\"; ./run.ps1"'
+        assert redact(text)[0] == f'pwsh -Command "{drive}API_KEY=\\"{TAG}\\"; ./run.ps1"'
+    # A whole reference is not a written value.
+    for text in (
+        f'{drive}API_KEY="$secret"',
+        f'{drive}API_KEY="${{token}}"',
+        f'{drive}API_KEY="$(Get-Secret)"',
+        f'{drive}API_KEY="$_"',
+        f'{drive}GH_TOKEN="$env:GITHUB_TOKEN"',
+        f'{drive}API_KEY="$global:apiKey"',
+        json.dumps({"command": f'{drive}GH_TOKEN="$env:GITHUB_TOKEN"'}),
+    ):
+        assert redact(text)[0] == text
+    # An empty string clears the variable.
+    for text in (
+        f"{drive}API_KEY=''; {drive}TOKEN=''",
+        f"{drive}API_KEY=''; Write-Output 'ready to go now'",
+        f"& {{{drive}GITHUB_TOKEN=''}}; gh auth status; Write-Host ''",
+        json.dumps({"command": f"{drive}GITHUB_TOKEN=''\n{drive}NPM_TOKEN=''"}),
+    ):
+        assert redact(text)[0] == text
+    # The drive's string closing right after the ``=`` or the value's opening quote: no value.
+    closing = f'lines.append("{drive}GITHUB_TOKEN=" + token + ";")'
+    opening = f'lines.append("{drive}GITHUB_TOKEN=\'" + token + "\'")'
+    for text in (
+        f'Write-Host "{drive}PASSWORD=" + $pw + " done"',
+        f"Write-Output '{drive}API_KEY='; Write-Output 'ready'",
+        closing,
+        json.dumps({"command": closing}),
+        f'cmd = "{drive}API_KEY=\'" + api_key + "\'"',
+        f"cmd = '{drive}API_KEY=\"' + key + '\"'",
+        opening,
+        json.dumps({"command": opening}),
+    ):
+        assert redact(text)[0] == text
+
+
 @pytest.mark.parametrize(
     ("inner", "masked"),
     [

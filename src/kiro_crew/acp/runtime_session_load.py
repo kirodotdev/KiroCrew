@@ -199,7 +199,9 @@ async def load_session(
     replayed frames are the evidence that history came back: KAS marks each
     ``_meta.kiro.replay: true``. A load with none is evicted (the stored record
     is kept) and raised, so the caller starts a fresh session and replays Kiro
-    Crew's own transcript.
+    Crew's own transcript. Every load counts those frames, asked or not, so the
+    reader counts each one as replay, never as a lost update
+    (``_note_dropped_frame``); the flag decides only whether a load with none fails.
 
     ``start_priority`` and ``focus_resume`` say whether a person is waiting on
     this re-open (``mcp_start_wait.person_waits``). When one is, and the host
@@ -737,7 +739,13 @@ async def load_session(
     _add_start_phase(phases, "session_load.compose", compose_t0)
     _merge_start_phases(phases, compose_steps)
     if parking is not None:
-        await self._park_in_start_agent(resume_sid, parking, budget)
+        # The park's own load replays the conversation too: counted as replay, and
+        # never toward this load's ``require_replay``, whose count starts again below.
+        self._load_replay_frames[resume_sid] = 0
+        try:
+            await self._park_in_start_agent(resume_sid, parking, budget)
+        finally:
+            self._load_replay_frames.pop(resume_sid, None)
     # Before the request, as on session/new, and after the park, whose release
     # unregisters this id and its record with it (kas_registry_loopback).
     kas_registry_loopback.register(
@@ -765,8 +773,9 @@ async def load_session(
     kas_registry_loopback._RULE_SEEN.pop(resume_sid, None)
     self._session_inits_in_flight += 1
     loaded_session_id = ""
-    if require_replay:
-        self._load_replay_frames[resume_sid] = 0
+    # Every load counts the turns the engine replays for it, so the reader tells that
+    # replay from a lost update; only ``require_replay`` refuses a load with none.
+    self._load_replay_frames[resume_sid] = 0
     rpc_t0 = time.monotonic()
     try:
         # session/load is gated by the SAME MCP (re-)initialization as
@@ -811,6 +820,10 @@ async def load_session(
     finally:
         _add_start_phase(phases, "session_load.rpc", rpc_t0)
         buffered_init = self._finish_session_init(loaded_session_id)
+        # The count ends with the load, however it ends, so the map holds only loads
+        # in flight. shortcut: a turn the engine still replays after a load that
+        # timed out or was cancelled counts as a lost update; keep the count to the
+        # load's late answer if that ever shows in the series.
         replayed_turn_frames = self._load_replay_frames.pop(resume_sid, 0)
         if not loaded_session_id:
             # Nothing was restored: the fresh session that replaces this load
@@ -1187,7 +1200,8 @@ async def _park_in_start_agent(
     held copy's agent declares no server.
 
     No session queue is registered for the id while this runs, so the turns the
-    engine replays are dropped by the reader, as they are during any load.
+    engine replays are dropped by the reader, as they are during any load, and
+    counted as replay (the caller keeps ``_load_replay_frames`` for the id).
     """
     from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 

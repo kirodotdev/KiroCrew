@@ -1279,7 +1279,11 @@ rounding (FAT keeps two-second mtimes) and a clock stepped back between the writ
 and the read. Only the listing reads it: `refresh_registries`
 calls the fetch directly, so an explicit refresh always retries. The marker sits
 at the cache-dir root beside the index cache it describes, one per configured
-registry identity, outside the `by-source/` sweep.
+registry identity, outside the `by-source/` sweep. Both file names cap the
+identity's readable slug at 80 characters ahead of its full SHA-256 digest
+(`_external_registry_cache_path`), so on Windows with long paths off the index
+and marker paths stay within 259 characters under the default data home for a
+user name of up to 51 characters.
 
 The marker also says why the fetch failed, because a registry that adds no rows
 leaves a listing that still answers 200 and a source that reads a count of 0.
@@ -2880,8 +2884,9 @@ merge, each write being a whole-file rewrite of one snapshot:
   write, where the pointer is still on disk and the default result would have said the
   app owned nothing. `failed` also covers a lock that could not be used at all
   (`LockFileError`: `gateway.lock` is not a regular file, or it or the home could not
-  be opened, created or measured), since no gateway owns the map then and stopping
-  one would not help. And the CLI prints both non-clear cases to stderr naming the
+  be opened, created or measured, or its file system cannot take a lock at all, such
+  as a Windows `\\wsl.localhost` share, which reports `failed` rather than `declined`),
+  since no gateway owns the map then and stopping one would not help. And the CLI prints both non-clear cases to stderr naming the
   consequence and the recovery, because the operator who can act on it is standing at
   the command that otherwise printed a success tick; they get different text because
   they need different actions — stop the gateway, versus fix the storage or lock-file
@@ -8033,7 +8038,19 @@ its own. `POST /api/chat/slots` and the auto-create on `POST /api/chat` accept
   `apps/hidden_sessions.may_hide_sessions` holds: installed, enabled, trusted to
   execute (`third_party_ceiling_closed`) and declaring, and never for a mode core gives
   a meaning (`member`, a retired mode). Any other mode is `400 invalid_mode`, so an app
-  hides only chats it creates; an existing chat keeps its mode. The auto-create on
+  hides only chats it creates. An existing chat keeps its mode, except that
+  `PATCH /api/chat/slots/{slot}/mode` (`chat_folders._switch_slot_mode`) also takes the
+  calling app's own id (`request["app"]`, the app the route's ownership checks read; the
+  page's `embed_app` is not read here) while `may_hide_sessions` holds, after the route's
+  own checks (the app owns the slot and its transcript, the slot is idle with no subagent
+  work pending, not a member thread, not crew-bound) and only when the slot's mode is plain or already that id (`409 mode_locked`
+  otherwise, read under the metadata lock), and any other mode answers `400 invalid_mode`, the
+  code the create route gives; `ctx.chat_slots.set_hidden(state, slot, hidden)`
+  (level 103, `adoption_pin._CONTEXT_SEAM_METHODS`) runs the same switch for the app's own
+  live slot, `True` for its id and `False` for plain, answering `False` while the slot is
+  busy (`409 session_running`) and raising `ChatSlotRefused` on any other refusal. The
+  switch's SEL rows (`chat.slot_mode`) carry the app's name (`metadata["app"]`). A plain
+  mode is still taken as before, from the person or an app. The auto-create on
   `POST /api/chat` asks the same `_app_hides_own_mode` of the same request, and only
   when that send creates the slot (a chat that lived in memory, recreated by the
   app's next send after a restart): the mode is kept exactly when the create route
@@ -8053,7 +8070,7 @@ its own. `POST /api/chat/slots` and the auto-create on `POST /api/chat` accept
   that reason adoption's E9 leaves it to the pinned tree, the one on/off permission it
   does not hold to the copy (`builtin_adoption_checks._LEFT_TO_ANOTHER_READING`, § 33).
   Writers: `apps/hidden_sessions.py`, `apps/chat_slot_sdk.py`, `dashboard/chat_api/slot_create.py`,
-  `dashboard/chat_api/chat_send.py`,
+  `dashboard/chat_api/chat_send.py`, `dashboard/chat_folders.py`,
   `dashboard/handlers/sessions_parts/history_reads.py`. Tests:
   `test/test_app_hidden_sessions.py`,
   `website/src/hooks/websocket/hiddenSessionApprovalNotify.test.ts`.
@@ -11923,6 +11940,13 @@ gutter outside it and the panel no bigger than that work area
 the built-in companion's `crew-companion/panelPlacement.js` re-exports it). Such a panel is on every
 workspace, a panel already open is moved there and brought forward, and the panel hears
 `onPlaced({side})`. A transparent panel has no native shadow.
+On macOS an overlay and a panel are non-activating panels (`type: "panel"`), and that
+alone keeps one over another app's full-screen Space. So the call that puts an overlay or
+an anchored panel on every workspace (`setVisibleOnAllWorkspaces` with
+`visibleOnFullScreen`) passes `skipTransformProcessType`. Without it Electron makes the
+app an accessory: its Dock tile goes, and an app that was active hands activation to the
+next one, so a panel a person just opened would lose the keys. The process type never
+changes, so the host never puts the app back in the Dock.
 
 **Per machine: shortcut bindings.** What the host keeps per app on this computer is
 `website/electron/app-window-prefs.js`, in the shell's own 0600 `app-window-prefs.json`
@@ -12084,7 +12108,13 @@ one spanning every display, panels, a background page, global shortcuts) in its 
 before saying yes.
 
 **What still runs in the shell.** Mochi and Crew Companion keep their main-process
-windows until each moves onto this seam (§9). Every shell behaviour Crew Companion's
+windows until each moves onto this seam (§9). Mochi's pet goes on every Space as the
+host's overlay does: a non-activating panel on macOS, the process type unchanged. Its
+chat panel and crop window keep the process type the same way (mochi.md).
+Crew Companion's built-in avatar and panel are plain windows, and a plain window of a
+regular app does not show over another app's full-screen Space, so on macOS they keep
+Electron's change to an accessory when they go on every Space and put the Dock tile
+back after it. Every shell behaviour Crew Companion's
 `website/electron/crew-companion/` gives its avatar (one avatar across displays with
 drag hand-off, the hidden notification owner it relays through, the panel beside the
 avatar, the gallery, opening a session, opening an https link, turning itself off) has
@@ -12692,7 +12722,9 @@ read a declaration, so the directory stays readable. Listing the declarations sc
 threads within the anchor rebuild's budget, on the event loop and on the permission and
 tool-gate workers alike. A listing that misses the budget refuses the write as a stall
 does, and stays the only one in flight: later checks refuse at once while it runs rather
-than wait on it again or start another. The event loop reuses a listing for one second; any other thread takes a new
+than wait on it again or start another, until the next check 32 seconds after its start
+abandons it and lists afresh, unless the listing abandoned before it still runs (the
+rule is in `security.md`). The event loop reuses a listing for one second; any other thread takes a new
 one unless one is in flight. The reuse only delays a declaration just added; a running
 agent's sandbox reads them at its spawn anyway.
 
@@ -18703,7 +18735,14 @@ delegated credential.
 
 **The feature preview.** All of it sits behind one feature preview,
 `installed_app_crew_api` (Settings > Developer > Feature previews > **Let installed Apps
-chat with your Bots**), off by default and read on each call
+chat with your Bots**), on by default (`config.sections_dashboard.FEATURE_PREVIEW_DEFAULT_ON`:
+absent reads as on, the owner's saved `false` turns it off, and an LTS build reads it as off;
+so does a config layer that exists in any form, a dangling link included, but cannot be read
+cleanly, which the loader records off the event loop (`_base_unreadable` /
+`_overlay_unreadable`, and `_config_layer_unread` for a name that reads as absent such
+as a dangling link: only a layer `lstat` does not find is absent) and
+`edition_locks._previews_unread` reads; every other setting is unaffected by the last)
+and read on each call
 (`edition_locks.preview_on(crew_api_grant.PREVIEW_NAME)`). While it is
 off nothing is made, resumed or widened (`after_enable` does nothing), a pause and a revoke still happen, the token exchange reads no body and answers the App
 Kit token exactly as before, whatever the body says (no new read or wait before it mints),
@@ -18765,7 +18804,12 @@ judged that way. A turn of any other app grant meets the gate as before. Listing
 `use_subagent` lets a turn start a helper agent; each call that helper makes runs
 unasked only when its own tool is listed too. Every other
 call reaches the owner's approval card, which no app credential can answer. A pause or an
-App turned off stops a running turn's next call.
+App turned off stops a running turn's next call. After the install, the App's page shows
+the approved tools in the trust prompt's words on an "Approved to run without asking you" card
+(`website/src/pages/AppDetailUnattendedTools.tsx`, from the App row's
+`crewApiGrant.approved`): the list of those tools, then one line, "They run without asking
+only while this App and its Crew API access are on." The card does not claim the tools
+run now: the rung above decides that on every call.
 
 **When the grant exists.** Only the owner's enable makes it (`enable_app`, both the
 first enable and the "already enabled" one): `crew_api_grant.after_enable` gives the App
@@ -18856,8 +18900,7 @@ secret is checked first, as for every exchange. Before reading the body, the exc
 captures the install identity from that validated secret. Before signing, `access_token`
 requires the grant's recorded install to match both that identity and the current install,
 so a reinstall during the body read cannot give the caller the replacement install's token.
-A body that is not a JSON object or names
-another audience is 400 with no token; no live grant is 403 `crew_api_grant_missing`, a
+Every other body gets the App Kit token as before; no live grant is 403 `crew_api_grant_missing`, a
 paused one 403 `grant_paused`. In-process hooks call `ctx.crew_api_token()`, gated by the
 same marker. Each issue and refusal is an `app_token_exchange` row with
 `audience=crew-api`; no row and no log line carries the secret or a token.

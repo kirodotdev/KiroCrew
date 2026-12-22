@@ -320,8 +320,8 @@ kirocrew gateway
 ```
 
 `kirocrew kas install` downloads the KAS engine this release pins into the data
-home, so the built-in engine route (`agent.kas_bundle`, off by default) can be
-turned on with no further download. A source build does not run it for you; the
+home, so the first KAS chat starts with no further download. KAS always runs
+this engine; `agent.kas_bundle` is ignored. A source build does not run it for you; the
 desktop installer already carries the engine inside the app. `install.ps1` is
 the cloud path's thin client and runs no gateway on this machine: the instance
 it launches installs with `install.sh`, which downloads the engine by default.
@@ -653,9 +653,9 @@ they are.
    then set up your profile there with `aws configure sso` or `aws configure`.
    Ubuntu has its own `~/.aws` and does not read the Windows one.
 4. Install Kiro Crew inside Ubuntu with the
-   [one-line installer](install.md#a-one-line-install-fastest), install Kiro CLI
-   as [First run](install.md#first-run) describes, then run `kirocrew setup` and
-   `kirocrew gateway`.
+   [one-line installer](install.md#a-one-line-install-fastest), then run
+   `kirocrew setup` and `kirocrew gateway`, and sign in to Kiro as
+   [First run](install.md#first-run) describes.
 5. Open the dashboard URL the gateway prints in your Windows browser. WSL 2
    forwards `localhost` to Windows by default. Then open **Settings → Remote Crew
    → Add Crew → Set up a new Crew**.

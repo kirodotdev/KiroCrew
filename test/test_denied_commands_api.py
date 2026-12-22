@@ -156,12 +156,14 @@ def test_snapshot_shape_and_defaults(home: Path):
         # ``denied_rules`` seam; see test_denied_rule_seam.py.
         "source",
         # The rule's scope stop, whether it has one and the policy's minimum for
-        # it, and the stop it shows after Set all rules to each stop; see
+        # it, and the stop it shows after Set all rules to each stop and whether
+        # a policy minimum sets it; see
         # test_deny_scope.py and test_deny_rule_min_stop.py.
         "scope",
         "scope_fixed",
         "scope_min",
         "scope_after",
+        "scope_after_held",
     }
     # Every built-in rule ships off; only the floor rows render on.
     assert b["enabled"] is False
@@ -485,6 +487,7 @@ async def test_user_add_with_note_persists_and_surfaces_in_snapshot(config_file:
         "scope_fixed",
         "scope_min",
         "scope_after",
+        "scope_after_held",
     }
     assert added["note"] == "use --dry-run instead"
     persisted = _read_hooks(config_file)["user_added"][0]
@@ -845,6 +848,7 @@ async def test_user_edit_replaces_pattern_and_note_in_place(config_file: Path, m
             "scope_min": "normal",
             # Off stays off for every pick but Off itself, which turns it off too.
             "scope_after": {stop: "off" for stop in deny_scope.STOPS},
+            "scope_after_held": {stop: False for stop in deny_scope.STOPS},
         }
     ]
     assert _read_hooks(config_file)["user_added"] == [expected]

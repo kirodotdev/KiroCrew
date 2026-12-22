@@ -119,6 +119,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     is_turn_interrupted,
     row_mid,
 )
+from kiro_crew.effort import EFFORT_LEVEL_SHAPE_RE as _SAFE_EFFORT_RE
 from kiro_crew.effort import EFFORT_LEVELS, EFFORT_VALUES
 from kiro_crew.execution_context import (  # noqa: F401
     EXECUTION_CONTEXT_KEY,
@@ -228,10 +229,8 @@ def get_reasoning_effort_ordered() -> list[str]:
     return list(_reasoning_effort_ordered)
 
 
-# Anchored with ``\Z`` (not ``$``) so a value with a trailing newline such as
-# "low\n" is rejected — ``$`` would match before the newline and let it through
-# to the persistence/subprocess boundary.
-_SAFE_EFFORT_RE = re.compile(r"[a-z][a-z0-9_-]{0,20}\Z")
+# A level read back from disk must have ``_SAFE_EFFORT_RE``'s shape: the one
+# ``kirocrew usage`` checks a stored row's level against (``effort.EFFORT_LEVEL_SHAPE_RE``).
 MAX_EFFORT_LEVELS_PER_CAPABILITY = 32
 MAX_RETAINED_REASONING_EFFORT_VALUES = 256
 # Crew panels are gateway-owned, precreated, and masked under both ordinary and
@@ -764,6 +763,7 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     _loop_slot_keys,
     _may_restore_as_row,
     _open_slot_restore_plan,
+    _open_slot_transcript_key,
     _over_restore_budget,
     _prefetch_open_slot_inputs,
     _recent_row_tail,
@@ -886,6 +886,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _sanitize_open_slot_key,
     _seed_session_tree,
     is_cron_link,
+    is_task_review_link,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

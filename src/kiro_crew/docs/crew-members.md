@@ -95,11 +95,11 @@ is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
 On a wide screen, opening a chat on the Bots page folds the roster into the
-switcher at the top of the thread. **Show the full roster** in that switcher
-brings the column back beside the chat for that browser tab. To keep it open in
-every tab and window of the browser, choose **Always keep it open** under it. It
-turns on Settings → Display → Sidebar →
-**Keep the roster open on the Bots page**, where you can turn it off again.
+switcher at the top of the thread. Point at the switcher (or Tab onto it) to
+see the Bot list; press ArrowDown to search it. Click the switcher, or choose
+**Show the full roster** in its list, to bring the column back beside the chat.
+This browser remembers it: the roster stays open after a reload and in new tabs
+until you close it with its own close button.
 
 ## The standing thread
 
@@ -458,13 +458,27 @@ bidi control the save took out, by its code point, and the answer to the Bot's
   the Check-ins card there links back here.
   When the monthly review finds the goal or its key results no longer fit the
   work, it puts a card in the chat proposing new ones; nothing changes until you
-  press it.
+  press it, unless you turned on `self_apply` for it (below).
 
 The goal is stored in the Bot's goal record,
 `member-records/member-goals/<slug>.json` in Kiro Crew's data folder, apart
 from its rules, with the same protection as its rules: nothing the Bot runs
 can read or change that folder, so it changes the goal or its key results only
-through a card you press. A Bot made from chat on a **Create Bot** card starts with the
+through a card you press. The one exception is yours to turn on: list `goal`
+(new text for a goal it already has; a goal it adds stays a card) or
+`key_results` (add, change or remove its milestones) in
+`agents.<name>.self_apply` in `config.json`. Then, in one of the Bot's own
+check-ins (the Heartbeat, or a daily, weekly or monthly check-in) that nobody
+steered into, you included, that change is applied at once, written to the
+security log first, and shown in its chat on a card, which offers Undo when
+Crew could read the saved change back and save the card. Every other turn still
+puts it on a card, and so does a goal or milestone change that would end or
+thin an Undo of a removal you still have open: that one waits on a card for
+you to press. The list is empty by default, any other entry is left out
+with a warning, the Bot cannot change it, and an organisation policy can turn
+it off (`capabilities.bot_self_apply`). That policy row is on by default, but
+off in the LTS baseline: there the list alone does nothing, and every change
+stays a card until a policy turns the row on. A Bot made from chat on a **Create Bot** card starts with the
 card's goal as its goal; its description stays empty until it or you write one.
 What the Bot is working on right now is its task list on the Crew board,
 not part of the goal.

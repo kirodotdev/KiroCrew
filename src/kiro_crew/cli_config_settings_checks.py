@@ -40,7 +40,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
     """:func:`settings_value_error` for a key given one name per part.
 
     An object's names are carried as parts, never split out of a dotted string, so
-    a name that holds a dot (a Bot called ``a.b``) stays one part.
+    a name that holds a dot (a Bot called ``a.b``) stays one part. Below the object
+    walk the number range is looked up by the joined key, which can spell another
+    setting when a part holds a dot, so a number under such a name is not range-checked.
     """
     key = ".".join(parts)
     if len(parts) == 3 and parts[0] == "agents" and parts[2] == "approval_mode":
@@ -119,6 +121,8 @@ def _value_error(parts: list[str], value: object) -> str | None:
                 f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
                 "model id. Pick Auto (decision model) in a chat's model picker instead."
             )
+        return None
+    if any("." in part for part in parts):
         return None
     # Deferred: they load the whole dashboard handlers package, which only a time zone or
     # a number pays for.

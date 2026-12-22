@@ -274,8 +274,22 @@ reported again under a newer `seq`, or rows past the 10-row cap. A
 report adds rows and never clears them; a path reported again moves to the front
 under a new `seq`. More than 10 entries, an empty one, or one that is neither an
 absolute path nor a URL is refused whole (`field_too_long` or `invalid_value`),
-with `field` naming it. A remote-dispatch report does not carry it to the hub's
-board yet.
+with `field` naming it. With `work_ledger.remote_dispatch` on, the hub's item takes
+a peer worker's new rows on the pull that files its report, numbered on from the
+rows the item already holds, and they wake the hub's conductor the same way. A new
+row is one numbered above the rows the hub already took from that worker, so a path
+a later filed report names again is a new row even at the same stamp (a report
+with the stamp, status and summary of the one filed shares its event id, so a row
+that is all it adds waits for the next report that files). A row the hub
+takes from a remote worker names that worker's crew (`worker_instance_id`). A path
+reported again replaces a row only when the same crew saved it, so a local report
+never replaces a remote worker's row. The list is sized
+as a local report is, with every field a local worker cannot shorten (its session
+key, the round, `pr`, `wake_at`, the stamps and the event text) at its widest, so a
+later local report with a short summary and nothing else new can carry it. Past one
+crew-log line the oldest rows fall off, as they do past the 10-row cap; when not
+even the newest row fits, the report is filed without its new rows and the hub
+logs a warning.
 
 **A report is the only thing that wakes a conductor.** `blocked`, `question`
 and `done` (and `reply`, while `work_ledger.remote_dispatch` is on) pull its
@@ -501,7 +515,7 @@ is the failure that avoids.
 
 A conductor names `kirocrew-worker` for a leaf item, and for a line whose
 independent parts all land in one pull request (the worker runs those parts
-side by side with `spawn_run`). Independent read-only parts are lines of their
+on sub-agents side by side). Independent read-only parts are lines of their
 own, one worker each. That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,

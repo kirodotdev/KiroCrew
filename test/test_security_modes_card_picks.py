@@ -1,11 +1,11 @@
 """A mode the owner picks on an approval card is that chat's own pick.
 
-An All chats press reaches only chats with no pick of their own
-(``mode_scope.all_chats_targets``) and yields to a pick that began after it read
+An All chats press reaches every chat the owner drives, own picks included
+(``mode_scope.all_chats_targets``), and yields to a pick that began after it read
 its targets. The picker starts its pick with ``mode_scope.begin_pick``; a Reads
 or Trust chosen on a tool card (``api_chat_slot_approve``) starts one the same
-way, so a later All chats Trust leaves a card-picked Reads at Reads, a press in
-flight yields to the card, and only the owner's press is the chat's own pick.
+way, so a press in flight yields to the card, a later press still reaches it,
+and only the owner's press is the chat's own pick.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ async def _press(state, action: str) -> int:
 @pytest.mark.parametrize(
     ("action", "outcome"), [("trust_reads", "approved_trust_reads"), ("trust", "approved")]
 )
-async def test_a_card_pick_is_left_alone_by_a_later_all_chats_press(
+async def test_a_later_all_chats_press_reaches_a_card_pick_too(
     tmp_path, action: str, outcome: str
 ) -> None:
     state, slot, fut = _chat_with_a_card(tmp_path)
@@ -75,8 +75,8 @@ async def test_a_card_pick_is_left_alone_by_a_later_all_chats_press(
     assert await _press(state, action) == 200
     assert fut.result() == outcome
     assert slot._mode_own_pick is True
-    # A later All chats Trust (or Normal) skips it: the card's Reads stays Reads.
-    assert slot not in mode_scope.all_chats_targets(state)
+    # A later All chats press reaches every chat the owner drives, own picks included.
+    assert slot in mode_scope.all_chats_targets(state)
 
 
 @pytest.mark.asyncio

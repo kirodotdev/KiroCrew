@@ -117,26 +117,26 @@ def test_a_wake_judge_pin_the_decision_gate_scrubs_is_refused(
 
 @pytest.mark.parametrize("local", [False, True])
 @pytest.mark.parametrize(
-    ("key", "value"),
+    ("key", "value", "got"),
     [
-        ("decisions", '{"nudge_wake": {"llm_model": 123}}'),
-        ("decisions.nudge_wake", '{"llm_model": true}'),
-        ("knowledge", '{"extraction_model": 7}'),
+        ("decisions", '{"nudge_wake": {"llm_model": 123}}', "int"),
+        ("decisions.nudge_wake", '{"llm_model": true}', "boolean"),
+        ("knowledge", '{"extraction_model": 7}', "int"),
     ],
 )
 def test_a_model_pin_that_is_not_text_is_refused_inside_an_object(
-    tmp_path: Path, capsys, key: str, value: str, local: bool
+    tmp_path: Path, capsys, key: str, value: str, got: str, local: bool
 ) -> None:
-    """Settings takes only a string at either pin, and inside an object the dotted key's
-    type check does not reach it."""
+    """Settings takes only a string at either pin, and a leaf inside an object is held to
+    its declared type as the dotted key is."""
     config_dir = _config(tmp_path)
+    pin = "knowledge.extraction_model" if key == "knowledge" else "decisions.nudge_wake.llm_model"
 
     with pytest.raises(SystemExit) as exc:
         _run(config_dir, key, value, local=local)
 
     assert exc.value.code == 1
-    err = capsys.readouterr().err
-    assert f"{key}: expected string at " in err
+    assert capsys.readouterr().err == f"❌ {pin}: expected string, got {got}\n"
     saved = _saved(config_dir)
     assert saved["knowledge"]["extraction_model"] == "auto"
     assert "decisions" not in saved

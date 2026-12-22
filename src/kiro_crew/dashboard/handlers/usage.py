@@ -38,7 +38,7 @@ from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
 from kiro_crew.dashboard.handlers.usage_sessions import _CACHE_TTL, _usage_sessions_snapshot
-from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - usage_series reads these per row
+from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - sibling handlers read these
     _coerce_int,
     _parse_row_day,
     _parse_row_ts,
@@ -946,33 +946,28 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BACKGROUND_CHANNELS,
         _LEGACY_TELEMETRY_SURFACES,
         _MIN_ROLLING_DAYS,
-        _NON_SESSION_CHANNELS,
         _RECORD_KEEPING_HARNESSES,
         _SESSIONS_DIR,
         _SESSIONS_HISTORY_DAYS,
         _SHARD_COUNTED_HARNESSES,
         _SHARD_COUNTED_PROVIDERS,
-        _THREAD_PREFIX,
         _TOKEN_USAGE_DIR,
-        BOT_CHANNEL,
         MAX_WINDOW_DAYS,
         NAVIGABLE_CATEGORY,
         SPEND_WINDOW_DAYS,
         TimeWindow,
         _canonical_telemetry_surface,
         _parse_bound,
-        _parse_row_dt,
         _sessions_dir,
         _shard_counted_harnesses,
         _token_usage_dir,
-        is_session_slot,
         resolve_window,
         session_category,
-        usage_channel_of,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import model_registry, platform_compat  # noqa: F401
+    from kiro_crew import usage_rows as _usage_rows  # noqa: F401
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN  # noqa: F401
     from kiro_crew.agent_sdk.capabilities import capabilities_for  # noqa: F401
     from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE  # noqa: F401
@@ -982,3 +977,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.hooks import validate_file_path  # noqa: F401
     from kiro_crew.jsonl_util import bounded_records  # noqa: F401
     from kiro_crew.messaging.link import telemetry_channel_of  # noqa: F401
+    from kiro_crew.usage_rows import (  # noqa: F401
+        _NON_SESSION_CHANNELS,
+        _THREAD_PREFIX,
+        BOT_CHANNEL,
+        _parse_row_dt,
+        is_session_slot,
+        usage_channel_of,
+    )

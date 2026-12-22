@@ -331,7 +331,8 @@ describe('SessionFlyout geometry', () => {
   })
 
   it('mirrors the expanded header’s row box so the header does not move on expand', () => {
-    // ChatSidebar's header is `px-2 mt-0.5 h-10` with an h-7 action button —
+    // ChatSidebar's header is `pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10`
+    // (8px off a side rail) with an h-7 action button —
     // that is what puts its New button at y 9..37, the toggle button's exact
     // rect. Matching it is what makes the morph a single-edge growth.
     const { container, getByText } = mount()

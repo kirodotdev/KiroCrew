@@ -32,7 +32,7 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 
 | Part | Where |
 |---|---|
-| Driver install, environment fence, browser discovery, relay, supervisor, daemon launcher, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_stderr.py`, `daemon_launch.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
+| Driver install, environment fence, browser discovery, relay, supervisor, daemon launcher, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_io_pipes.py`, `chromium_stderr.py`, `daemon_launch.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
 | Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py`; the binary frame codec and common header every live view shares in the top-level `live_frames.py` |
 | The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `snapshot_walker.js` in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
@@ -366,14 +366,17 @@ never to be reused, so the next stop reaches the children it never got to
 without retrying the tab close; that best-effort close is bounded at 3 s, so a
 stalled CDP connection cannot spend the stop's bound before the children stop).
 On Windows `terminate_and_reap` has no graceful step, so before the forced stop of
-Kiro's Chromium (`_stop_handle`, `_abandon_start`, and the port launcher's
-`_stop_unowned`) the supervisor sends CDP `Browser.close` over a connection of its
-own (`relay.request_browser_close`, to the URL in `DevToolsActivePort`) and waits up
-to `_STOP_GRACE_SECS` for the process to exit, so Chromium writes its profile
-(`exit_type` `Normal`) and keeps recent cookies. A browser that ignores the request,
-or has no live port, gets the forced tree kill after that wait. macOS and Linux send
-no close request. A gateway that exits without this teardown leaves Kiro's Chromium
-running on Windows, and Chromium hands a second browser on the same profile to
+Kiro's Chromium (`_stop_handle`, `_abandon_start`, and the launchers'
+`_stop_unowned`) the supervisor asks it to close and waits up to `_STOP_GRACE_SECS`
+for the process to exit, so Chromium writes its profile (`exit_type` `Normal`) and
+keeps recent cookies. A browser on the debugging pipe is asked when the relay closes
+the pipe: Chromium closes on that exactly as on CDP `Browser.close`. One on the
+fallback port is sent `Browser.close` over a connection of its own
+(`relay.request_browser_close`, to the URL in `DevToolsActivePort`). A browser that
+does not exit in that wait gets the forced tree kill. macOS and Linux send no close
+request. A gateway that exits without this teardown leaves a fallback-port Kiro's
+Chromium running on Windows (a browser on the pipe closes once the gateway's ends of
+the pipe are gone), and Chromium hands a second browser on the same profile to
 the first one. So before a Windows launch (`earlier_chromium.prepare_profile`) the
 supervisor looks for a browser an earlier run left, and addresses it only when
 the profile's `lockfile` exists, `DevToolsActivePort` names a live port, and the
@@ -410,7 +413,7 @@ child only, never its descendants, and carries no command line or path.
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --disable-gpu --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --disable-gpu --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (on Windows plus `--remote-debugging-io-pipes=<in>,<out>`; `--remote-debugging-port=0` only where that launch fails) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
@@ -438,9 +441,14 @@ needs no binutils. No libcups found, or none readable, is no evidence and keeps
 the full build; macOS and Windows always get the full build. A version bump
 re-reads `libcups.REQUIRED_SYMBOLS` from the new build's
 `nm -D --undefined-only`.
-On macOS and Linux Kiro's Chromium speaks CDP over `--remote-debugging-pipe`
-(fds 3 and 4, moved into place by `/bin/sh` before `exec`), so it opens no port
-at all; Python cannot hand a Windows child fds 3 and 4, so there it keeps an
+Kiro's Chromium speaks CDP over `--remote-debugging-pipe`, so it opens no port at
+all. On macOS and Linux the pipes are fds 3 and 4, moved into place by `/bin/sh`
+before `exec`. Python cannot hand a Windows child fds 3 and 4, so there
+`--remote-debugging-io-pipes=<in>,<out>` names two pipe handles the browser
+inherits; besides its standard handles they are the only handles the spawn passes
+on (`_launch_chromium_io_pipes`, `chromium_io_pipes.py`). The launch is proven by
+a `Browser.getVersion` reply on the pipe; a Windows browser that does not answer
+is stopped, a warning is logged, and the browser is started again with an
 ephemeral port, reachable by any local process (security table).
 A headless launch also passes `--user-agent=<the windowed string>`
 (`browser_harness/user_agent.py`): headless Chromium's user agent reads
@@ -948,9 +956,9 @@ sandbox policy.
 
 **Accepted residuals.** (i) The agent can browse as the signed-in user on those
 sites, and a page's own script reads non-`httpOnly` cookies as it always would;
-what is withheld is the value as data. (ii) On Windows Kiro's Chromium keeps its
-debugging port (see Security), so a local process that finds it can read the
-cookies the same way it could already drive the browser. (iii) One browser serves
+what is withheld is the value as data. (ii) Where Kiro's Chromium falls back to a
+debugging port on Windows (see Security), a local process that finds it can read
+the cookies the same way it could already drive the browser. (iii) One browser serves
 every chat on the gateway, so the provider's cookies reach every agent browsing
 here, members and restricted sessions included; the opt-in and its domain
 allowlist bound that exposure. Turning the switch off stops further use from the
@@ -973,8 +981,8 @@ it to be single-use.
   process, so it is in no exec environment and another process of the same user
   cannot read it from `/proc`; on macOS and Windows it is in the daemon's
   environment. The helper worker never gets it. The
-  upstream is a websocket (the user's Chrome; Kiro's Chromium on Windows) or the
-  debugging pipe (Kiro's Chromium elsewhere).
+  upstream is a websocket (the user's Chrome; Kiro's Chromium on the Windows
+  fallback port) or the debugging pipe (Kiro's Chromium).
 - **Disjoint ids.** Every daemon request is renumbered and mapped back on reply,
   so several clients never collide; the relay's own requests use ids from
   1,000,000,000 up.
@@ -2684,7 +2692,7 @@ modifies it, and the row is silent when the directory is absent.
 | Agent-written HTML reaches a page | `paste` hands it to the page's own paste handler as clipboard data; Kiro Crew never parses or inserts it. **Accepted residual:** a page whose paste handler puts pasted markup into its DOM unsanitised runs it, exactly as it would for markup a person pastes |
 | Frames show logged-in pages | owner websockets only; never written to disk except as a requested `screenshot` |
 | Another local process uses the relay | loopback, ephemeral port, AND a per-start secret on every path (404 without it); the URL with the secret is given only to the daemon (on Linux on its stdin, the daemon non-dumpable before it reads it; on macOS and Windows in its environment), never to the helper worker. The sandbox does not fence loopback, so the secret, not the port, is the control |
-| Another local process reaches the browser's own debugging endpoint | Kiro's Chromium on macOS/Linux has none: it speaks CDP over `--remote-debugging-pipe`. **Accepted residual, Windows:** Kiro's Chromium keeps `--remote-debugging-port=0` (Python cannot hand a Windows child fds 3 and 4), so any local process can drive it. **Accepted residual, the user's own Chrome/Edge:** its debugging port is the user's, enabled by them (on Linux a port held by a program the agent's sandbox started is never attached); Chrome 144+ raises a fresh "Allow remote debugging?" sheet for every new connection, so a second client needs a second click the person would see |
+| Another local process reaches the browser's own debugging endpoint | Kiro's Chromium has none: it speaks CDP over `--remote-debugging-pipe` (on Windows over two inherited pipe handles, `--remote-debugging-io-pipes`). **Accepted residual, Windows fallback:** where that pipe launch fails, Kiro's Chromium is started with `--remote-debugging-port=0` so the browser tool keeps working, and a warning is logged; while that browser runs, any local process can drive it. **Accepted residual, the user's own Chrome/Edge:** its debugging port is the user's, enabled by them (on Linux a port held by a program the agent's sandbox started is never attached); Chrome 144+ raises a fresh "Allow remote debugging?" sheet for every new connection, so a second client needs a second click the person would see |
 | The daemon's socket leaves the hidden leaf | a data home too deep for the AF_UNIX path limit is refused, never relocated to system temp |
 | Another chat drives the tab a person has taken over | every op binds to the calling session's own tab in its own window, with its own daemon owner (the daemon refuses one owner's helpers on another's tab, `tab-taken`), under that window's lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
 | One chat drives or reads another chat's window, a cron job's included | a chat's ops see only its own tabs (`agent_targets`); `tabs switch`/`close`, `js target_id` and a `cdp` `targetId` refuse any other tab (`not_agent_tab`); each window's worker is its own daemon owner, so the daemon refuses a switch, attach or close on another owner's tab too; the one widening is read-only: a parent's `tabs list` names its running sub-agents' tabs under `reporting` |

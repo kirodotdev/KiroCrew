@@ -509,6 +509,9 @@ def _build_ssh_argv(
     has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
+    The remote command goes last as ``sh -c '<command>'`` (:func:`_under_sh`):
+    sshd runs it through the remote user's login shell, and every command built
+    here is POSIX ``sh``, which a fish login shell refuses.
     """
     return [
         "ssh",
@@ -525,8 +528,19 @@ def _build_ssh_argv(
         "-o",
         "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
-        remote_command,
+        _under_sh(remote_command),
     ]
+
+
+def _under_sh(command: str) -> str:
+    """``sh -c <command>``, quoted so a POSIX shell and fish read the same word.
+
+    The text goes in single quotes. Its ``'`` and ``\\`` go in double quotes
+    instead, because fish reads ``\\'`` and ``\\\\`` as escapes even inside
+    single quotes, where ``sh`` reads every character literally.
+    """
+    quoted = command.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'")
+    return f"sh -c '{quoted}'"
 
 
 #: The :func:`resolve_ssh_bin` answers this process has logged.
