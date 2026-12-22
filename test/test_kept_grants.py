@@ -12,6 +12,7 @@ and the recorders reset, and a new ``SafetyOverride`` singleton.
 
 from __future__ import annotations
 
+import errno
 import json
 import signal
 import stat
@@ -25,9 +26,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import atomic_write, kept_grants, kept_yolo
+from kiro_crew import atomic_write, kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
-from kiro_crew import safety_override_grant as so_grant
 from kiro_crew.dashboard import token_secret
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
@@ -174,14 +174,117 @@ class TestTheUserStopMark:
         import threading
 
         lock = threading.Lock()
-        assert not kept_grants.write_record(
-            "x.json", "chats", {"a": 1}, commit=(lock, lambda: False)
+        published: list[int] = []
+        assert (
+            kept_grants.commit_then_publish(
+                "x.json", "chats", lambda: {"a": 1}, lock=lock, still=lambda: False
+            )
+            is kept_grants.STALE
         )
         directory = home / kept_grants.KEPT_GRANTS_LEAF
         assert sorted(p.name for p in directory.iterdir()) == []
-        assert kept_grants.write_record("x.json", "chats", {"a": 2}, commit=(lock, lambda: True))
+        assert kept_grants.commit_then_publish(
+            "x.json",
+            "chats",
+            lambda: {"a": 2},
+            lock=lock,
+            still=lambda: True,
+            publish=lambda: published.append(1),
+        )
+        assert published == [1]
         assert kept_grants.read_record("x.json", "chats") == {"a": 2}
         assert sorted(p.name for p in directory.iterdir()) == ["x.json"]
+
+    def test_the_change_is_published_only_once_the_record_is_durable(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        order: list[str] = []
+        real_sync = kept_grants._sync_dir
+
+        def _sync(directory, **kwargs):
+            real_sync(directory, **kwargs)
+            order.append(f"sync:{kwargs.get('best_effort')}")
+
+        monkeypatch.setattr(kept_grants, "_sync_dir", _sync)
+        assert kept_grants.commit_then_publish(
+            "x.json",
+            "chats",
+            lambda: {"a": 1},
+            lock=threading.Lock(),
+            still=lambda: True,
+            publish=lambda: order.append("publish"),
+        )
+        assert order == ["sync:False", "publish"]
+
+    @pytest.mark.parametrize("cause", ["no_key", "write", "sync"])
+    def test_a_change_that_cannot_be_kept_publishes_nothing(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+    ) -> None:
+        import threading
+
+        def _refused(*_a, **_k):
+            raise OSError("refused")
+
+        if cause == "no_key":
+            monkeypatch.setattr(kept_grants, "_mac_key", lambda: None)
+        elif cause == "write":
+            monkeypatch.setattr(kept_grants, "_synced_tmp", _refused)
+        else:
+            monkeypatch.setattr(kept_grants, "_sync_dir", _refused)
+        published: list[int] = []
+        assert (
+            kept_grants.commit_then_publish(
+                "x.json",
+                "chats",
+                lambda: {"a": 1},
+                lock=threading.Lock(),
+                still=lambda: True,
+                publish=lambda: published.append(1),
+            )
+            is False
+        )
+        assert published == []
+        # Nothing is left for a boot to restore either.
+        assert not (home / kept_grants.KEPT_GRANTS_LEAF / "x.json").exists()
+
+    def test_a_failed_sync_keeps_the_record_a_later_write_put_in_place(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = threading.Lock()
+        current = [1]
+        real_sync = kept_grants._sync_dir
+
+        def _newer_write_then_refuse(directory, **kwargs) -> None:
+            # A newer change renames its own record and syncs it, then this sync fails.
+            monkeypatch.setattr(kept_grants, "_sync_dir", real_sync)
+            current[0] = 2
+            assert kept_grants.commit_then_publish(
+                "x.json", "chats", lambda: {"a": 2}, lock=lock, still=lambda: current[0] == 2
+            )
+            raise OSError("refused")
+
+        monkeypatch.setattr(kept_grants, "_sync_dir", _newer_write_then_refuse)
+        assert (
+            kept_grants.commit_then_publish(
+                "x.json", "chats", lambda: {"a": 1}, lock=lock, still=lambda: current[0] == 1
+            )
+            is False
+        )
+        assert kept_grants.read_record("x.json", "chats") == {"a": 2}
+
+    def test_a_best_effort_sync_logs_a_folder_lookup_the_disk_refuses(self) -> None:
+        def _eio() -> bool:
+            raise OSError(errno.EIO, "I/O error")
+
+        unreadable = SimpleNamespace(is_dir=_eio)
+        try:
+            kept_grants._sync_dir(unreadable, best_effort=True)
+        except OSError as e:
+            pytest.fail(f"a best-effort sync raised: {e}")
+        with pytest.raises(OSError):
+            kept_grants._sync_dir(unreadable, best_effort=False)
 
     def test_a_repeat_stop_that_stops_nothing_keeps_the_first_stops_mark(self, home: Path) -> None:
         kept_grants.run_user_stop(lambda: None, via="cli")
@@ -327,7 +430,7 @@ class TestYoloIsKept:
         wall, mono = deadline - 1234.0, 5000.0
         clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         kept = _boot_and_arm()
         assert kept is not None and kept.source == "dashboard"
         override = so.safety_override()
@@ -350,7 +453,7 @@ class TestYoloIsKept:
         _new_process()
         clock = SimpleNamespace(time=lambda: deadline - 1234.0, monotonic=lambda: 5000.0)
         monkeypatch.setattr(kept_yolo, "time", clock)
-        monkeypatch.setattr(so_grant, "time", clock)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         state = MagicMock()
         await _notify_restart_dropped_grant(state)
         [note] = state.notify.call_args_list
@@ -431,7 +534,7 @@ class TestYoloIsKept:
         # then see the same instant.
         clock = ManualClock(start=time.time(), monotonic_start=_SHORT_UPTIME)
         clock.install(monkeypatch, kept_yolo)
-        clock.install(monkeypatch, so_grant)
+        monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
         body = _yolo_body(home)
         body["activated_at"] = clock.time() - 50 * 60
         kept_grants.write_record(kept_grants.YOLO_RECORD, "yolo", body)

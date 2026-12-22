@@ -408,7 +408,7 @@ class TestLogsStream:
         await updates.api_logs(_request(query={"lines": "5"}))
 
         assert writes == []
-        # The queue handler is only installed AFTER the replay, so an abort here
+        # The queue handler is installed before the replay, so an abort here
         # must not leave one attached to the logger.
         assert not any(
             isinstance(h, updates._QueueLogHandler) for h in logging.getLogger("kiro_crew").handlers

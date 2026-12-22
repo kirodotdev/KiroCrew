@@ -388,6 +388,8 @@ def _supervisor_with_fakes(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", launch)
 
     async def user_ws(_choice: Any) -> str:

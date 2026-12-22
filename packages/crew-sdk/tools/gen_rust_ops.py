@@ -143,10 +143,17 @@ def emit(doc: dict, types: set[str]) -> str:
             answers_sse = any(
                 SSE in (_deref(doc, r).get("content") or {}) for r in op["responses"].values()
             )
-            for raw in op.get("parameters", []):
-                param = _deref(doc, raw)
-                if answers_sse and param["in"] == "query" and param["name"] == "stream":
-                    continue  # JSON only here: the stream helpers in stream.rs ask for a stream
+            params = [_deref(doc, raw) for raw in op.get("parameters", [])]
+            # JSON only here: the stream helpers in stream.rs ask for a stream, and only
+            # a stream reads its cursor.
+            stream_only = (
+                {"stream", "starting_after"}
+                if answers_sse and any(p["in"] == "query" and p["name"] == "stream" for p in params)
+                else set()
+            )
+            for param in params:
+                if param["in"] == "query" and param["name"] in stream_only:
+                    continue
                 if (
                     answers_sse
                     and param["in"] == "header"
@@ -402,6 +409,16 @@ def redact_debug(types_text: str) -> str:
             "}",
             "",
         ]
+    # A struct the pattern above missed (another attribute before `pub struct`, Debug
+    # last in the derive) must fail the generation, not keep its derived Debug.
+    for match in re.finditer(r"^pub struct (\w+) \{(.*?)^\}", out, re.S | re.M):
+        name, body = match.groups()
+        start = max(out.rfind("\n}", 0, match.start()), out.rfind(";\n", 0, match.start()))
+        attrs = out[start + 2 if start >= 0 else 0 : match.start()]  # after the item before
+        if SECRET_FIELDS & set(re.findall(r"^    pub (\w+):", body, re.M)) and re.search(
+            r"#\[derive\([^)]*\bDebug\b", attrs
+        ):
+            raise SystemExit(f"{name}: still derives Debug, which would print its credential")
     if not impls:
         return out
     return (

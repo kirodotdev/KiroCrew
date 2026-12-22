@@ -9,15 +9,17 @@ which:
 
 * collects every live session runtime from the session manager's map, with no skip
   of persistent or channel sessions (this pass never recycles a session);
-* walks each runtime's descendants and detached leftovers OFF the loop, never
-  entering a protected pid (every runtime, warm-pool spare, companion runtime,
-  in-flight launch, the gateway itself) or an MCP root, and walking through a
-  managed agent harness without ever counting it in a tree;
+* walks each runtime's descendants and detached leftovers OFF the loop (those in
+  its session and, on Linux, those in its own cgroup scope), never entering a
+  protected pid (every runtime, warm-pool spare, companion runtime, in-flight
+  launch, the gateway itself) or an MCP root, and walking through a managed agent
+  harness without ever counting it in a tree;
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
   rooted at a shell the agent process itself started (tier 2), else the largest tree
   rooted at another tool process it started (tier 3: a marked command, or an ``rg``
   the engine runs), never one under :data:`TREE_FLOOR_MB`, preferring a
-  session not stopped in the last :data:`COOLDOWN_SECS`;
+  session not stopped in the last :data:`COOLDOWN_SECS`; the trees of a runtime
+  whose scope is over its own ``memory.high`` are chosen from first;
 * on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
   (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
@@ -33,9 +35,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kiro_crew import _process_group_supervisor, platform_compat
@@ -119,6 +123,8 @@ class ProcessView:
     #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
     #: On a runtime several sessions share it names which of them started the tree.
     session_id: Callable[[int], str | None] = lambda _pid: None
+    #: Whether runtime *pid*'s own cgroup scope uses more than its ``memory.high``.
+    over_high: Callable[[int], bool] = lambda _pid: False
 
 
 @dataclass(frozen=True)
@@ -150,6 +156,8 @@ class Candidate:
     members: tuple[Member, ...] = ()
     #: The root's ``KIRO_SESSION_ID``, or None.
     acp_session: str | None = None
+    #: The runtime's scope was over its own ``memory.high`` when the tree was read.
+    over_high: bool = False
 
 
 @dataclass(frozen=True)
@@ -242,6 +250,124 @@ def _darwin_cmdline(pid: int) -> bytes:
     return b"\x00".join(arg.encode("utf-8", errors="replace") for arg in argv or ())
 
 
+#: Where the cgroup v2 hierarchy is mounted.
+_CGROUP_ROOT = "/sys/fs/cgroup"
+
+
+def _proc_cgroup(pid: int) -> str:
+    """The text of ``/proc/<pid>/cgroup``, empty when it cannot be read."""
+    # Its own read: ``acp.scope_admission.read_proc_cgroup`` is in the ACP layer,
+    # which the agent-SDK import boundary keeps application code out of.
+    try:
+        with open(f"/proc/{pid}/cgroup", "rb") as handle:
+            return handle.read(8192).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _cgroup_parts(pid: int) -> list[str] | None:
+    """The components of *pid*'s cgroup v2 path, or None when it cannot be read."""
+    for line in _proc_cgroup(pid).splitlines():
+        if line.startswith("0::/"):
+            # A cgroup path is POSIX on every host that has one.
+            return list(PurePosixPath(line[len("0::") :]).parts[1:])
+    return None
+
+
+def _scope_dir(pid: int) -> str | None:
+    """The cgroup directory of the scope Crew started agent process *pid* in, or None.
+
+    Read from the pid's cgroup v2 line: the path component that is a scope unit
+    ``sandbox_slice.scope_unit_name`` mints, for a runtime or a client. A process
+    spawned with no scope (no cgroup delegation) has none, and neither has one whose
+    scope this process is in too: that scope is not the runtime's own. A gateway
+    started from an agent's shell sits in that agent's scope, and a runtime it spawns
+    with no scope of its own inherits it.
+    """
+    # Deferred, as ``_leftover_pids`` defers its import: only a pass reads these,
+    # and this module's own import (``session_memory_guard_hold``) stays as it was.
+    from kiro_crew.sandbox_slice import _CLIENT_SCOPE_UNIT_PREFIX, _SCOPE_UNIT_PREFIX
+
+    parts = _cgroup_parts(pid) or []
+    for depth, part in enumerate(parts, 1):
+        if part.startswith((_SCOPE_UNIT_PREFIX, _CLIENT_SCOPE_UNIT_PREFIX)) and part.endswith(
+            ".scope"
+        ):
+            own = _cgroup_parts(os.getpid())
+            if own is None or own[:depth] == parts[:depth]:
+                return None
+            return os.path.join(_CGROUP_ROOT, *parts[:depth])
+    return None
+
+
+def _scope_member_pids(scope: str) -> set[int]:
+    """Every pid in the cgroup *scope* and in the cgroups below it; empty when unreadable."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.session_scope_reap import _read_cgroup_procs
+
+    pids: set[int] = set()
+    for path, _dirs, _files in os.walk(scope):
+        pids.update(_read_cgroup_procs(Path(path)))
+    return pids
+
+
+def _scope_leftovers(root: int, child_map: dict[int, list[int]]) -> list[tuple[int, str]]:
+    """``(pid, start_id)`` of each process in *root*'s own scope that its tree does not reach.
+
+    A job a shell command left running stays in the scope after the shell exits, but
+    not always in *root*'s session: kiro-cli runs each command as a session of its
+    own. Read as ``find_session_leftovers`` reads the session: the scope is listed
+    against the tree in *child_map* (the pass's own reading), each start identity is
+    read, then the scope and the tree are read again, keeping only processes in both
+    listings and outside the second tree, and only while *root* is still the process
+    it was.
+    """
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.session_pid_rss import _live_tree
+
+    scope = _scope_dir(root)
+    root_start = platform_compat.get_process_start_id(root)
+    if scope is None or root_start is None:
+        return []
+    tree = _live_tree(root, child_map)
+    if tree is None:
+        return []
+    outside = sorted(_scope_member_pids(scope) - tree - {root})
+    if not outside:
+        return []
+    starts = {pid: platform_compat.get_process_start_id(pid) for pid in outside}
+    again = _scope_member_pids(scope)
+    tree_after = _live_tree(root)
+    if tree_after is None or platform_compat.get_process_start_id(root) != root_start:
+        return []
+    return [
+        (pid, start)
+        for pid, start in starts.items()
+        if start and pid in again and pid not in tree_after
+    ]
+
+
+def _linux_leftovers(root: int, child_map: dict[int, list[int]]) -> list[tuple[int, str]]:
+    """*root*'s session leftovers, then the ones only its scope lists."""
+    found = dict(_leftover_pids(root))
+    for pid, start in _scope_leftovers(root, child_map):
+        found.setdefault(pid, start)
+    return list(found.items())
+
+
+def _linux_over_high(pid: int) -> bool:
+    """Whether the scope of agent process *pid* uses more memory than its ``memory.high``."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.sandbox_slice import read_cgroup_int
+
+    scope = _scope_dir(pid)
+    if scope is None:
+        return False
+    high = read_cgroup_int(Path(scope) / "memory.high")
+    current = read_cgroup_int(Path(scope) / "memory.current")
+    return high is not None and current is not None and current > high
+
+
 def host_view() -> ProcessView | None:
     """This host's reads, or None where no process tree with argv can be read (Windows)."""
     if platform_compat.IS_LINUX:
@@ -251,11 +377,12 @@ def host_view() -> ProcessView | None:
             cmdline=_pid_cmdline,
             rss_mb=_rss_mb,
             start_id=platform_compat.get_process_start_id,
-            leftovers=_leftover_pids,
+            leftovers=lambda root: _linux_leftovers(root, child_map),
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
             session_id=_linux_session_id,
+            over_high=_linux_over_high,
         )
     if platform_compat.IS_MACOS:
         # Nothing is signalled here (``can_stop_trees``), so no parent re-read.
@@ -299,15 +426,71 @@ def can_stop_trees() -> bool:
     return platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
 
 
+#: The Node test runners tier 1 knows, by the name of their bin.
+NODE_TEST_RUNNERS = (b"jest", b"vitest")
+
+#: Node options whose value can be the next argument (``--require x``, not only
+#: ``--require=x``), so that argument is not the entry script.
+# shortcut: the options a test-runner launch uses; add one if a runner is missed.
+_NODE_VALUE_OPTIONS = frozenset(
+    {
+        b"-r",
+        b"--require",
+        b"--import",
+        b"--loader",
+        b"--experimental-loader",
+        b"-C",
+        b"--conditions",
+        b"--env-file",
+        b"--input-type",
+        b"--title",
+    }
+)
+
+
+def _node_entry_script(args: list[bytes]) -> bytes:
+    """The first argument of a ``node`` argv that is neither an option nor an option's value."""
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token.startswith(b"-"):
+            skip = token in _NODE_VALUE_OPTIONS
+        else:
+            return token
+    return b""
+
+
+def node_test_runner(cmdline: bytes) -> str | None:
+    """``jest`` or ``vitest`` when *cmdline* runs that runner, else None.
+
+    The bin is argv0, or the first argument of a ``node`` argv0 that is not an
+    option: a ``node_modules/.bin`` shim runs through its ``#!/usr/bin/env node``
+    shebang, so argv0 names the interpreter. The bin may keep its ``.js`` or ``.mjs``
+    suffix (``jest/bin/jest.js``, ``vitest/vitest.mjs``).
+    """
+    tokens = _argv_tokens(cmdline)
+    if not tokens:
+        return None
+    script = tokens[0]
+    if _basename_of(script) == b"node":
+        script = _node_entry_script(tokens[1:])
+    name = _basename_of(script)
+    for runner in NODE_TEST_RUNNERS:
+        if name in (runner, runner + b".js", runner + b".mjs"):
+            return runner.decode()
+    return None
+
+
 def is_test_runner(cmdline: bytes) -> bool:
-    """The orphan sweep's three test-runner shapes, plus pytest's console script.
+    """The orphan sweep's three test-runner shapes, pytest's console script, jest and vitest.
 
     A ``pytest`` entry script exec'd through its shebang reads ``python /venv/bin/pytest
     ...`` in ``/proc/<pid>/cmdline``: argv0 names the interpreter and argv1 the script,
     so the sweep's argv0 test misses the most usual way pytest starts. Kept here, not in
     the sweep's classifier, because that one gates kills of detached orphans.
     """
-    if _work_sweep_cmdline_is_test_runner(cmdline):
+    if _work_sweep_cmdline_is_test_runner(cmdline) or node_test_runner(cmdline):
         return True
     tokens = _argv_tokens(cmdline)
     return (
@@ -355,8 +538,8 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
                 line
             ) in _MANAGED_AGENT_RUNTIME_BASENAMES or _cmdline_names_a_harness(line)
 
-        # The runtime's live tree, then its detached leftovers (same session id,
-        # reparented to init). A wall is neither kept nor entered. A harness is
+        # The runtime's live tree, then its detached leftovers (same session id, or on
+        # Linux in its own scope, outside its tree). A wall is neither kept nor entered. A harness is
         # walked through (the agent's tools hang below it) but is never in a target.
         kids: dict[int, list[int]] = {}
         left_start = dict(view.leftovers(runtime))
@@ -448,13 +631,14 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
             )
 
         roots += [(TIER_ENGINE_CHILD, pid) for pid in kids if is_engine_child(pid)]
+        over_high = bool(roots) and view.over_high(runtime)
         for tier, root in roots:
             candidate = _measure(
                 key, runtime, tier, root, kids, parent, left_start, seen_as, cmd, view
             )
             # A tree holding a harness is another agent's, never a tool to stop.
             if candidate is not None and not any(is_harness(p) for p, _ in candidate.targets):
-                out.append(candidate)
+                out.append(replace(candidate, over_high=over_high))
     return out
 
 
@@ -506,7 +690,7 @@ def _measure(
     assert root_start is not None
     targets = tuple((pid, starts[pid] or "") for pid in reversed(order))
     if tier == TIER_TEST:
-        label = "pytest"
+        label = node_test_runner(cmd(root)) or "pytest"
     else:
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
@@ -539,10 +723,20 @@ def _comm_names(cmdline: bytes) -> tuple[str, ...]:
 def pick(candidates: list[Candidate], stopped_at: dict[str, float], now: float) -> Candidate | None:
     """The one tree to stop: tier 1, then 2, then 3, largest first, at or over the floor.
 
-    A session stopped within :data:`COOLDOWN_SECS` is skipped while another session
-    has an eligible tree in the same tier, and picked when it is the only one: the
-    host must not die to honour a cool-down.
+    The trees of runtimes whose scope is over its own ``memory.high`` are chosen from
+    first, by the same rules among themselves: that scope holds more than Crew set it
+    to, so it is where the memory went. A session stopped within :data:`COOLDOWN_SECS`
+    is skipped while another session in the same set has an eligible tree in the same
+    tier, and picked when it is the only one: the host must not die to honour a
+    cool-down, and a tree in a scope under its own ceiling waits while one over it runs.
     """
+    over = [c for c in candidates if c.over_high]
+    return _pick_in(over, stopped_at, now) or _pick_in(candidates, stopped_at, now)
+
+
+def _pick_in(
+    candidates: list[Candidate], stopped_at: dict[str, float], now: float
+) -> Candidate | None:
     for tier in (TIER_TEST, TIER_TOOL, TIER_ENGINE_CHILD):
         eligible = [c for c in candidates if c.tier == tier and c.rss_mb >= TREE_FLOOR_MB]
         if not eligible:

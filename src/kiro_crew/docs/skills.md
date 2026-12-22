@@ -176,7 +176,7 @@ The default folders for each of these, in user and project scope. Project scope 
 | `AGENTS.md` | none | `<project>/AGENTS.md` | Yes, the same file |
 | Agents | `~/.kiro/agents/` | `<project>/.kiro/agents/` | Yes, the same folders kiro-cli looks up `--agent` in ([Custom agents](agents.md#custom-agents)) |
 
-MCP servers and your kiro-cli login carry over as [What carries over](coming-from-kiro-cli.md#what-carries-over) describes. This table covers what Kiro Crew and kiro-cli read, not Kiro IDE.
+MCP servers carry over as [What carries over](coming-from-kiro-cli.md#what-carries-over) describes. This table covers what Kiro Crew and kiro-cli read, not Kiro IDE.
 
 ## Importing Skills from a GitHub Repository
 

@@ -320,7 +320,7 @@ async def test_a_stateless_fire_refused_at_admission_writes_no_transcript():
 
     from cron_gateway_integration_helpers import _make_gw_for_llm
 
-    async def refuse(_job, dispatch):
+    async def refuse(_job, dispatch, **_kw):
         # A refused fire never starts its dispatch; close the run coroutine the
         # holding wrapper carries as well as the wrapper itself.
         dispatch.cr_frame.f_locals["dispatch"].close()

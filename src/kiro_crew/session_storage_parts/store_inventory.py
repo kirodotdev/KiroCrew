@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from kiro_crew import hooks, platform_compat
 from kiro_crew.agent_sdk.claude_transcripts import claude_session_paths
@@ -93,8 +94,15 @@ from kiro_crew.session_storage_parts.store_layout import (
 _SCAN_CACHE_TTL = 30.0
 
 _scan_cache_lock = threading.Lock()
-# (expires_at, cache key, units)
-_scan_cache: tuple[float, tuple[object, ...], list[_RawUnit]] | None = None
+
+
+class _ScanCacheEntry(NamedTuple):
+    expires_at: float
+    key: tuple[object, ...]
+    units: list[_RawUnit]
+
+
+_scan_cache: _ScanCacheEntry | None = None
 #: Bumped by every :func:`invalidate_scan_cache`, in place (one item, never rebound). A
 #: read pass enumerates with no mutation lock held, so a move can finish and invalidate
 #: while that pass is still running; the pass then describes the stores from before the
@@ -154,7 +162,9 @@ def _store_scan(sid_for_stem: Mapping[str, str], units: list[_RawUnit], started:
             # A mutation invalidated the cache while this pass ran, so the pass may
             # predate it. Return it to this caller, but do not serve it to the next.
             return
-        _scan_cache = (time.monotonic() + _SCAN_CACHE_TTL, _scan_key(sid_for_stem), units)
+        _scan_cache = _ScanCacheEntry(
+            time.monotonic() + _SCAN_CACHE_TTL, _scan_key(sid_for_stem), units
+        )
 
 
 def invalidate_scan_cache() -> None:

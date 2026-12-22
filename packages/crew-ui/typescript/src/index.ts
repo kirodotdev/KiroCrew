@@ -16,3 +16,27 @@ export { useBots, useConversationItems, useGrant, type GrantState } from './read
 export { applyEvent, applyResponse, IDLE_TURN, itemView, type Turn, type TurnItem, type TurnStatus } from './turn.js';
 export type { Loaded } from './useLoad.js';
 export { useResponseStream, type ResponseStream } from './useResponseStream.js';
+
+// Components. Their styles are in '@aws/kiro-crew-ui/styles.css', which the app imports once.
+export {
+  APPROVAL_NOTICE_LABELS,
+  ApprovalNotice,
+  type ApprovalNoticeLabels,
+  type ApprovalNoticeProps,
+} from './ApprovalNotice.js';
+export { BOT_PICKER_LABELS, BotPicker, type BotPickerLabels, type BotPickerProps } from './BotPicker.js';
+export { CHAT_VIEW_LABELS, ChatView, type ChatViewLabels, type ChatViewProps } from './ChatView.js';
+export {
+  CONNECT_BUTTON_LABELS,
+  ConnectButton,
+  type ConnectAnswer,
+  type ConnectButtonLabels,
+  type ConnectButtonProps,
+  type ConnectRequest,
+} from './ConnectButton.js';
+export {
+  CONNECTION_STATUS_LABELS,
+  ConnectionStatus,
+  type ConnectionStatusLabels,
+  type ConnectionStatusProps,
+} from './ConnectionStatus.js';

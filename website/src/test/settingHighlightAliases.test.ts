@@ -39,6 +39,16 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('developer.decisions-jev')).toBe('developer.decisions')
   })
 
+  it('maps the background jobs preview ids to the Auto background switch', () => {
+    for (const id of ['developer.kas-background-jobs', 'developer.kiro-agent-background-jobs', 'developer.move-long-commands-to-the-background-automatically']) {
+      expect(resolveLegacyHighlightId(id)).toBe('chat.move-long-commands-to-the-background-automatically')
+    }
+  })
+
+  it('maps the KAS sub-agents preview id to its Kiro Agent form', () => {
+    expect(resolveLegacyHighlightId('developer.kas-sub-agents')).toBe('developer.kiro-agent-sub-agents')
+  })
+
   it('passes current ids through unchanged', () => {
     expect(resolveLegacyHighlightId('chat.quick-send')).toBe('chat.quick-send')
     expect(resolveLegacyHighlightId('display.zoom-level')).toBe('display.zoom-level')

@@ -605,6 +605,11 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
         {"env": "XDG_CACHE_HOME", "home": [".cache"], "leaf": "opencode"},
         {"env": "XDG_CONFIG_HOME", "home": [".config"], "leaf": "opencode"},
     ),
+    # Node's os.homedir() on Windows reads USERPROFILE; the CLI keeps its
+    # internal state and cache under ~/.strands/cli and its user config at
+    # ~/.strands/cli.toml. Kiro Crew's KIROCREW_STRANDS_STATE_DIR sits under the
+    # same root. A Low-integrity Strands CLI has to write there to start.
+    ACP_BACKEND_STRANDS: ({"env": "USERPROFILE", "home": None, "leaf": ".strands"},),
 }
 
 
@@ -617,7 +622,13 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
 #: Medium, and they load the browser's program files from this folder, so
 #: labelling it would stop the owner's browser, not only the harness. Nothing here
 #: becomes writable: a Low-integrity harness cannot write an unlabelled folder.
-WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness",)
+#:
+#: ``pi-gate`` (:data:`PI_GATE_ARTIFACT_LEAF`) for the same reason: it holds the
+#: sealed gate programs, never a secret, and the Strands child loads its gate and
+#: ``.venv`` from ``pi-gate/strands`` at Low integrity. The other masked harnesses
+#: hide the leaf, and a label stays after their session, so labelling it there
+#: would stop every later Strands session on the host.
+WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness", "pi-gate")
 
 
 def windows_mask_hidden(hidden: tuple) -> tuple:

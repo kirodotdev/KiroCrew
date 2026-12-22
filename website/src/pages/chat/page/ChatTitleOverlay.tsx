@@ -166,7 +166,7 @@ export default function ChatTitleOverlay({
             row on every width (on a phone it sits under the shell bar), so whose
             worker this is and the way back are always on screen. */}
         {breadcrumbRoot && currentSlot && (
-          <div className={`relative pr-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
+          <div className={`relative pr-rail-offset-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-rail-offset-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
             <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
             {/* A phone has Search in the shell bar's ⋯ menu (MobileTopBar). */}
@@ -190,7 +190,7 @@ export default function ChatTitleOverlay({
           </div>
         )}
         {!titleInTopbar && !breadcrumbRoot && (
-        <div style={headerColorStyle} className={`@container/chathead relative pr-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-4' : 'pl-3') : 'pl-5'}`}>
+        <div style={headerColorStyle} className={`@container/chathead relative ${isMobile ? 'pr-rail-offset-1.5' : 'pr-1.5'} pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-rail-offset-4' : 'pl-rail-offset-3') : 'pl-5'}`}>
           {/* Divider between toggle and title — ALWAYS mounted and
               absolute (zero width, no flex-gap participation) so it can
               never change the row's layout; it rides the row (title

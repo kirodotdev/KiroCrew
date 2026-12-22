@@ -63,6 +63,9 @@ from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # A 40-character AWS-shaped secret value, which the redactor masks.
 _AWS_SECRET = aws_secret(seed=54)
 # A GitHub token with a valid checksum, which the redactor masks.

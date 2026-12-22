@@ -431,6 +431,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_claude_compaction_event": ("function", False, "0d6b4eecc1f2", "client_claude_turn"),
     "_claude_local_settings_path": ("function", False, "b08d8e6a45bd", "client_seed_ownership"),
     "_claude_project_hold_by_hold": ("annotation", False, "", ""),
+    "_claude_restarts_on_stdin_refusal": ("data", False, "", ""),
     "_claude_session_excludes_local": (
         "function",
         False,
@@ -443,6 +444,8 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_claude_set_mode": ("function", True, "7dc70e359c70", "client_claude_starting_mode"),
     "_claude_settings_is_still_ours": ("function", False, "a6632a57e602", "client_seed_ownership"),
     "_claude_shipped_hold": ("annotation", False, "", ""),
+    "_claude_seed_denies_left_out": ("annotation", False, "", ""),
+    "_claude_seed_denies_left_out_pending": ("annotation", False, "", ""),
     "_claude_shipped_restrictions": ("annotation", False, "", ""),
     "_claude_stop_session": ("function", True, "d2a52214c6f8", "client_claude_starting_mode"),
     "_copy_aside_back_without_clobber": (
@@ -483,6 +486,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "16d9fe32838b",
         "client_claude_mode_seams",
     ),
+    "_initialize_session": ("function", True, "8c7633ea6908", "client_claude_mode_seams"),
     "_leave_claude_approving_mode_for_model_switch": (
         "function",
         True,
@@ -502,6 +506,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_pin_starting_mode": ("function", True, "4d0ed6879afd", "client_claude_session"),
     "_pins_starting_mode": ("data", False, "", ""),
     "_prepare_claude_held_asks": ("function", True, "b60c5fea256e", "client_claude_session"),
+    "_prepare_claude_own_prompt": ("function", True, "def2b8ec69e2", "client_claude_session"),
     "_prepare_claude_side_read_denies": ("function", True, "b60c5fea256e", "client_claude_session"),
     "_push_model_config_option": (
         "function",
@@ -569,6 +574,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_claude_starting_mode",
     ),
+    "_wait_for_response": ("function", True, "9d13604697d8", "client_claude_mode_seams"),
     "_withdraw_shared_reader_lease": ("function", False, "af8a01ae1d8e", "client_seed_ownership"),
     "_worker_settings_lag": ("function", False, "61b6ef5a7c97", "client_seed_ownership"),
     "_write_claude_local_settings": ("function", False, "b60c5fea256e", "client_claude_seed"),

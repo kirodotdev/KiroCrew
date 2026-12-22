@@ -101,12 +101,28 @@ describe('applyEvent', () => {
 });
 
 describe('itemView', () => {
+  it('marks assistant input text without marking output or mixed content', () => {
+    const input = { ...message('m', 'example'), content: [{ type: 'input_text', text: 'example' }] };
+    expect(itemView(input as never)).toEqual({ kind: 'message', id: 'm', role: 'assistant', text: 'example', input: true });
+    expect(itemView(message('m', 'reply') as never)).not.toHaveProperty('input');
+    expect(itemView({ ...input, content: [...input.content, { type: 'output_text', text: 'reply' }] } as never)).not.toHaveProperty('input');
+    expect(itemView({ ...input, content: [] } as never)).not.toHaveProperty('input');
+  });
+
+  it('marks an incomplete message without marking a completed one', () => {
+    expect(itemView(message('m', 'partial', 'incomplete') as never)).toEqual({
+      kind: 'message', id: 'm', role: 'assistant', text: 'partial', incomplete: true,
+    });
+    expect(itemView(message('m', 'finished') as never)).not.toHaveProperty('incomplete');
+  });
+
   it('shows history items and leaves reasoning out', () => {
     expect(itemView({ type: 'message', id: 'm', role: 'user', status: 'completed', content: [{ type: 'input_text', text: 'hi' }] } as never)).toEqual({
       kind: 'message',
       id: 'm',
       role: 'user',
       text: 'hi',
+      input: true,
     });
     expect(itemView({ type: 'mcp_call', id: 'c', name: 'x', server_label: 's', error: 'no' } as never)).toMatchObject({ state: 'failed' });
     expect(itemView({ type: 'mcp_call', id: 'c', name: 'x', server_label: 's', error: null } as never)).toMatchObject({ state: 'done' });

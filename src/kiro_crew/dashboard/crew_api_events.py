@@ -100,7 +100,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
 )
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _Invalid, _whole_number
-from kiro_crew.dashboard.crew_api_response_records import is_conversation_id
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, is_conversation_id
 from kiro_crew.dashboard.crew_api_scopes import APP_REFUSED, CREDENTIAL_KEY, Refusal
 from kiro_crew.sel import sel
 
@@ -163,10 +163,12 @@ def _read(
     caller: Caller,
 ) -> dict[str, Any] | None:
     """The page of *caller*'s conversation, or ``None`` when it names none of theirs.
-    Blocks."""
-    if store.load(conversation_id, caller) is None:
-        return None
-    return store.events.events_after(conversation_id, since, limit)
+    The record and the stream are read under one lock, so a delete comes before both
+    or after both. Blocks."""
+    with RETENTION_LOCK:
+        if store.load(conversation_id, caller) is None:
+            return None
+        return store.events.events_after(conversation_id, since, limit)
 
 
 def _conversation_stream(store: ConversationStore, conversation_id: str, caller: Caller) -> _Stream:

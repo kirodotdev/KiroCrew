@@ -390,8 +390,10 @@ class Budget(Protocol):
     def remaining(self) -> float
 ```
 
-`total` is a **HARD ceiling, not advisory**. The concrete `context.Budget` adds
-`would_exceed(cost=0)` and `charge(cost)`:
+`Budget` itself is a hard ceiling on what is charged to it, but nothing charges it
+today, so a `budget_total` above 0 does not stop a run: a run that passes it is
+warned once and keeps going (see the open question below). The concrete
+`context.Budget` adds `would_exceed(cost=0)` and `charge(cost)`:
 
 - `remaining()` is `math.inf` when `total is None`, else `max(0, total - spent)`.
   A script that returns or records that value gets `null` in the run record
@@ -413,8 +415,9 @@ same terminal path; `parallel` and `pipeline` pass it on rather than resolving i
 `None`.
 
 > Open question: nothing in the shipped engine calls `Budget.charge()`. The
-> ceiling is enforced (`would_exceed` before each call), but `spent()` stays 0 and
-> `remaining()` stays at `total`, so a script's `ctx.budget.remaining()`-based
+> runner checks `would_exceed` before each call, but `spent()` stays 0 and
+> `remaining()` stays at `total`, so that check trips only for a total of 0 or
+> less, a script's `ctx.budget.remaining()`-based
 > early-stop never trips and no `budget_update` event is ever emitted. Wiring
 > per-call token cost into `charge()` is the missing half.
 >
@@ -822,7 +825,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
-| Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
+| Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
@@ -1682,7 +1685,9 @@ stops in the same place. A reply counts as cut off when its turn ended with ACP
 stop reason `max_tokens`, even when the script validates, or when it fails to
 parse because it ends mid-construct: a bracket or triple-quoted string still
 open at end of input, or a syntax error on its last line
-(`_ends_mid_construct`). When every attempt fails,
+(`_ends_mid_construct`). A bracket counts only when closing the open brackets at
+the end finishes the script or its last line; a closer missing on an earlier line
+of a complete script is a mistake to fix. When every attempt fails,
 the result's `errors` keeps each attempt's errors, prefixed `attempt N/3:`, so
 the failed run shows what every attempt hit rather than only the last. Because
 that list is stored and served verbatim as the run's error, each attempt
@@ -1691,7 +1696,10 @@ retains at most `_AUTHOR_ERRORS_PER_ATTEMPT` errors, each cut to
 rest; the retry prompt still receives every error in full.
 `_strip_fence` peels only the opening fence line and a trailing fence,
 never splitting on every ``` , because a literal triple backtick inside the
-script body would otherwise truncate it mid-statement.
+script body would otherwise truncate it mid-statement. When what that leaves
+does not parse, a reply with a sentence before its opening fence or after its
+closing fence reads as its first fenced block, ending at the first later line
+holding only `` ``` `` that leaves a script that parses.
 
 Before generation, authoring searches the saved global definition library and
 supplies up to three relevant local examples. The model may adapt one and declare
@@ -2040,7 +2048,12 @@ A rerun keeps the fallback `title` and `folder` its run was launched with, so a
 rerun whose chat slot is gone lands in the same titled, filed slot as the run it
 repeats.
 
-When the originating chat slot is gone at delivery (the common case for a
+The originating chat slot is the open tab showing the run's session: the key's
+fold (`dashboard_slot_key`), or the published tab name when that is an open Task
+Runner result chat (`task-review-<token>`). A `workflow-<run>` result tab is not
+an originating chat and never receives a second run's result; the lookup keeps
+the fold for its key, so a second run mints its own `workflow-<run_id>` tab. When
+the originating chat slot is gone at delivery (the common case for a
 webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 `inject_workflow_result` falls back to a dedicated `workflow-<run_id>` slot
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes

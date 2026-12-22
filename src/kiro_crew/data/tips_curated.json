@@ -1,5 +1,5 @@
 {
-  "_comment": "Hand-authored, action-first feature tips for approved Kiro Crew behaviors, including capabilities also covered by the documentation catalog. Each tip's body ends with the exact thing to do. An optional 'action' object ({kind:'route', label, route}) renders a one-click button that navigates to the exact settings page/control; tips whose feature has no navigable destination (a keyboard shortcut or a mid-turn composer control) omit 'action' and render body only. A curated tip that wants a 'learn more' doc link MUST use 'doc_link' (rendering-only), never 'doc': 'doc' is the tip's dismissal identity, and a curated tip claiming a catalog-owned doc there would suppress the catalog's own tip for that doc on dismissal. Loaded by kiro_crew.tips._load_curated_tips; the string fields are validated like generated tips, and 'action' is validated separately by _sanitize_tip_action (kind must be 'route'; route must be an internal path).",
+  "_comment": "Hand-authored, action-first feature tips for approved Kiro Crew behaviors, including capabilities also covered by the documentation catalog. Each tip's body ends with the exact thing to do. An optional 'action' object ({kind:'route', label, route}) renders a one-click button that navigates to the exact settings page/control; tips whose feature has no navigable destination (a keyboard shortcut or a mid-turn composer control) omit 'action' and render body only. A curated tip that wants a 'learn more' doc link MUST use 'doc_link' (rendering-only), never 'doc': 'doc' is the tip's dismissal identity, and a curated tip claiming a catalog-owned doc there would suppress the catalog's own tip for that doc on dismissal. Loaded by kiro_crew.tips._load_curated_tips; the string fields are validated like generated tips, and 'action' is validated separately by _sanitize_tip_action (kind must be 'route'; route must be an internal path). test/test_tips_freshness.py fails a PR when a tip names a UI label, Settings path, command, config key, route or shortcut that no longer exists.",
   "tips": [
     {
       "id": "split-view",
@@ -38,13 +38,14 @@
       "body": "While the agent is working, open the send button's **▾** menu: **Steer** injects your message into the live turn right away; **Queue** runs it after the current turn finishes.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Composer settings", "route": "/settings/chat/composer" }
     },
     {
       "id": "interface-cli-mode",
       "feature": "Interface Layout",
       "title": "Switch to CLI-style output",
-      "body": "Prefer terminal-style, line-by-line output over chat bubbles? Set **Settings › Display › Interface → CLI**. Applies to this browser.",
+      "body": "Prefer terminal-style, line-by-line output over chat bubbles? Set **Settings › Chat › Transcript › Interface → CLI**. Applies to this browser.",
       "why": "",
       "doc": "",
       "cta_prompt": "",
@@ -78,7 +79,8 @@
       "why": "",
       "doc": "",
       "doc_link": "subagents.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Set how many run at once", "route": "/settings/agent?highlight=key:agent.max_subagents" }
     },
     {
       "id": "local-telemetry",
@@ -87,7 +89,8 @@
       "body": "Kiro Crew records OpenTelemetry metrics under `~/.kiro/crew/metrics` by default, viewable in the Telemetry panel. Turn it off in Settings > Privacy or with `kirocrew telemetry disable`.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Telemetry panel", "route": "/settings/developer/telemetry" }
     },
     {
       "id": "zero-token-cron",
@@ -143,7 +146,7 @@
       "id": "language-picker",
       "feature": "Dashboard Language",
       "title": "Use the dashboard in your language",
-      "body": "Switch the whole dashboard to another language in **Settings › Display › Language**, or leave it on **Auto** to follow your browser and OS.",
+      "body": "Switch the whole dashboard to another language in **Settings › General › Language**, or leave it on **Auto** to follow your browser and OS.",
       "why": "",
       "doc": "",
       "cta_prompt": "",
@@ -204,7 +207,7 @@
       "id": "secrets-vault",
       "feature": "Secrets Vault",
       "title": "Store credentials in the encrypted vault",
-      "body": "For a command-based stdio MCP server, save the credential under **Settings > Secrets**, route the server through **MCP Management**, approve its launch, and restart Crew to use **secret://KEY** in its environment. HTTP/SSE servers cannot use this routing path.",
+      "body": "For a command-based stdio MCP server, save the credential under **Settings > Secrets**, route the server through **MCP Servers**, approve its launch, and restart Crew to use **secret://KEY** in its environment. HTTP/SSE servers cannot use this routing path.",
       "why": "",
       "doc": "",
       "cta_prompt": "",
@@ -229,7 +232,8 @@
       "why": "",
       "doc": "",
       "doc_link": "monitor-loops.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Session settings", "route": "/settings/chat/sessions" }
     },
     {
       "id": "reusable-workflow",
@@ -250,7 +254,8 @@
       "why": "",
       "doc": "",
       "doc_link": "memory-and-learning.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Memory settings", "route": "/settings/memory" }
     },
     {
       "id": "reusable-skill",
@@ -260,7 +265,8 @@
       "why": "",
       "doc": "",
       "doc_link": "skills.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Skills", "route": "/capabilities?tab=skills" }
     },
     {
       "id": "add-mcp-server",
@@ -322,7 +328,8 @@
       "body": "Need controls, forms, or a dashboard? Ask Crew: **Build this as an interactive widget.**",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Artifacts", "route": "/artifacts" }
     },
     {
       "id": "always-on-service",
@@ -338,11 +345,12 @@
       "id": "interfaces",
       "feature": "Interfaces",
       "title": "Continue from another interface",
-      "body": "Want Crew in a terminal or Slack? Click **Learn more** for setup.",
+      "body": "Want Crew in Slack or another chat app?",
       "why": "",
       "doc": "",
       "doc_link": "getting-started.md",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Messaging Channels", "route": "/settings/channels" }
     },
     {
       "id": "approval-modes",
@@ -351,7 +359,8 @@
       "body": "When the approval-mode picker is available, open it in the message box and choose an offered mode. **Normal**, **Reads**, and **Trust** set this chat's posture and can end an active app-wide override. **YOLO**, when offered, applies to every chat.",
       "why": "",
       "doc": "",
-      "cta_prompt": ""
+      "cta_prompt": "",
+      "action": { "kind": "route", "label": "Open Approval settings", "route": "/settings/security/approval?highlight=key:agent.yolo_duration" }
     },
     {
       "id": "shortcuts-help",

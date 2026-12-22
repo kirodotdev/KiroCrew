@@ -220,15 +220,21 @@ def attach_kas_custom_agents(
     """
     if not agents:
         return
+    from kiro_crew.acp.kas_gate_only_asks import batch_limited_capabilities, with_gate_only_asks
     from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
     from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
 
     crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
+    # A limit only the gate applies needs its call to come back as a request. Any
+    # entry's limits may judge any entry's call (a mode switch, a native sub-agent),
+    # so every entry asks for all of them (``kas_gate_only_asks``).
+    batch_limited = batch_limited_capabilities(agents)
 
     def wire_entry(entry: Any) -> Any:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return entry
+        entry = with_gate_only_asks(entry, batch_limited)
         out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
         out["id"] = kas_wire_agent_id(entry["id"])
         if "tools" in out:
@@ -568,16 +574,38 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
         # OverflowError: a JSON integer beyond float range — malformed telemetry
         # must degrade to "absent", never raise inside the turn dispatch path.
         pct_val = None
+    return pct_val, sum_credit_values(params.get("meteringUsage"))
+
+
+def sum_credit_values(metering: object) -> float:
+    """The credit total of one ``meteringUsage`` list, kept finite.
+
+    Each entry is read by :func:`parse_credit_value`; an entry that would push
+    the total past float range (two ``1e308`` entries) is left out.
+    """
     credits = 0.0
-    metering = params.get("meteringUsage")
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    pass
-    return pct_val, credits
+                credits = add_credits(credits, parse_credit_value(entry.get("value")))
+    return credits
+
+
+def add_credits(total: float, more: float) -> float:
+    """``total + more``, or *total* unchanged when the sum would pass float range."""
+    added = total + more
+    return added if math.isfinite(added) else total
+
+
+def parse_credit_value(value: object) -> float:
+    """One ``meteringUsage`` credit entry's value, or 0.0 when it is not a finite non-negative number."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        credit = float(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return credit if math.isfinite(credit) and credit >= 0 else 0.0
 
 
 def classify_notification(msg: JsonRpcMessage) -> str:
@@ -822,7 +850,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
         _SPAWN_SUB_AGENTS_NAMES,
+        IMAGE_DATA_OMITTED,
         _build_tool_result_event,
+        _envelope_without_image_data,
         _image_only_envelope,
         _mcp_content_text,
         _mcp_result_text,
@@ -830,6 +860,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rendered_key_names,
         _rendered_shape_type,
         _todo_payload,
+        _without_image_data,
         log_unrenderable_content,
         note_spawn_call_receipt,
         parse_todo_snapshot,

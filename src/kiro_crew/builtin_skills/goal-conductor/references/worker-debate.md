@@ -6,7 +6,7 @@ referee. You still do no goal work: you route, rule and stop.
 
 Use it when one worker's answer would go unchallenged and a wrong answer is
 expensive. For a question with a fixed answer set ("cause A or B", "which
-library"), first dispatch three independent workers that each answer with
+library"), first dispatch independent workers that each answer with
 evidence. Debate only the points where they disagree. A unanimous answer still
 has to pass the item's own acceptance; an answer without evidence is `unknown`
 and goes to the user.
@@ -147,7 +147,7 @@ valid fix.
 
 Every proposal carries a **mechanism table**: one row per mechanism, with the
 need ids it serves and whether an existing part already does it. A mechanism
-that serves no need is not proposed. For a question with more than about five
+that serves no need is not proposed. For a question with many
 mechanisms, round 1 is this table alone (an outline); details come in round 2,
 only for the rows the critics did not reject.
 
@@ -349,8 +349,8 @@ unless both conditions hold. A debate costs about 45 minutes and several work
 items. To offer it, put "debate first" in your Round 0 plan as one Assumption
 line: the question, the participants and their roles, the rounds, a time
 estimate and the work items it uses. Do not offer it for a small change with
-a clear fix, CI or rebase work, wording, an emergency, a design the owner
-already decided, or when fewer than half the goal's work items are left.
+a clear fix, CI or rebase work, wording, an emergency, or a design the owner
+already decided.
 "Skip the debate", "just do it" or any gate-skipping message drops it. A
 standing preference the owner stated ("always debate first", "stop suggesting
 debates") wins over these rules.

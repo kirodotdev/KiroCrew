@@ -180,8 +180,9 @@ class GatewayLifecycleProvider(Protocol):
     def overnight_busy(self) -> str:
         """A reason the gateway is not idle that its own census cannot see, or "".
 
-        For work outside the gateway (a terminal chat, say); while it is non-empty
-        the overnight update keeps its short grace going, then restarts anyway.
+        For work outside the gateway (a terminal chat, say). The overnight update
+        asks it only when nothing the gateway tracks itself is busy; it restarts
+        anyway, and names a non-empty answer in its "work still running" log line.
         An error reads as "". It is called on the event loop, so it must not block.
         """
         ...

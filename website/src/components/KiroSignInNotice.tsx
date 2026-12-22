@@ -16,6 +16,7 @@ import { settingsPath } from './settingsPath'
 import { KIRO_ACCOUNT_SETTINGS_TAB } from '../pages/developer/kiroSignInLink'
 import { useKiroSignInOfferedQuery } from '../pages/developer/useKiroSignInOffered'
 import { signInLapsed } from '../pages/developer/kiroSignInState'
+import { useObservedEngineStatus } from '../pages/developer/KiroSignInSources'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { SignInOwnerOnly } from './KasLoginGate'
@@ -139,6 +140,7 @@ export default function KiroSignInNotice() {
     () => statusQuery.refetch({ cancelRefetch: false }),
   )
   const { notOwner } = useViewerIsNotOwner()
+  const engine = useObservedEngineStatus()
 
   if (pathname === settingsPath({ tab: KIRO_ACCOUNT_SETTINGS_TAB })) return null
 
@@ -240,12 +242,15 @@ export default function KiroSignInNotice() {
   // Who runs as the sign-in decides the copy and the hand-off below, so wait
   // for the config rather than show one shape and swap it.
   if (cfgQuery.data === undefined) return null
+  // The account still needs renewal while chats keep using the key.
+  const keyInUse = engine?.api_key_in_use === true
   // A refusal that has since expired is its own cause: "the agents have
   // stopped" is new information after a dismissed "they will stop".
   const cause = status.refresh_rejected
     ? (status.expired ? 'refresh_rejected_expired' : 'refresh_rejected')
     : 'expired'
-  if (dismissedCause === cause) return null
+  const dismissalKey = `${cause}:${keyInUse}`
+  if (dismissedCause === dismissalKey) return null
 
   // Both lapsed states render the same way, at the same weight: in each the
   // agents' credential requests are now refused (or will be), and only signing
@@ -271,6 +276,8 @@ export default function KiroSignInNotice() {
   // A teammate cannot sign in again, so they are pointed at the owner instead.
   const detail = notOwner
     ? i18nT('components.kasLogin.crew_ask_owner')
+    : keyInUse
+    ? i18nT('pages.developer.kiroApiKey.sign_in_expired_body')
     : cause === 'refresh_rejected'
     ? i18nT(REFUSED_DETAIL[audience])
     : i18nT(audience === 'account'
@@ -283,12 +290,12 @@ export default function KiroSignInNotice() {
     messagePlacement: 'below',
     actionPlacement: 'below',
     footer: <div className="mt-1.5">{openSignIn}</div>,
-    onDismiss: () => setDismissedCause(cause),
+    onDismiss: () => setDismissedCause(dismissalKey),
     testId: cause === 'expired' ? 'kiro-sign-in-notice' : 'kiro-sign-in-refused',
   } as const
   // A refusal whose access token still works leaves the agents running until
   // it expires, so one can still look into it.
-  if (cause === 'refresh_rejected' || !mainOnKas) return <ErrorNotice {...lapsed} askAgent />
+  if (cause === 'refresh_rejected' || !mainOnKas || keyInUse) return <ErrorNotice {...lapsed} askAgent />
   return (
     <ErrorNotice
       {...lapsed}

@@ -278,6 +278,10 @@ def _render_cron_list_json(
     # Read once, read-only: the dashboard owns cron_folders.json.
     folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
 
+    from kiro_crew.preflight import has_host_sign_in
+
+    # Named only where the edition has a host sign-in; the public edition never shows it.
+    host_sign_in = has_host_sign_in()
     records: list[dict[str, Any]] = []
     used = 0
     dropped = False
@@ -309,6 +313,8 @@ def _render_cron_list_json(
             "history": history,
             "folder": _json_folder(getattr(job, "folder_id", "") or "", folder_names),
         }
+        if host_sign_in:
+            record["wait_for_host_sign_in"] = job.wait_for_host_sign_in is not False
         # Measure what this record actually costs SERIALIZED, then decide. The
         # alternative -- assemble everything and check at the end -- has no way
         # to shed a row without re-serializing, and guessing a per-record size
@@ -386,6 +392,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
         entry = f"• {san_name} ({status}) [{kind}]\n  ID: {j.id} | {san_sched}{next_line}\n  → {san_msg}"
         if withheld_note(j):
             entry += f"\n  Warning: {withheld_note(j)}"
+        if j.wait_for_host_sign_in is False:
+            entry += "\n  wait_for_host_sign_in: false"
         if j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
@@ -503,6 +511,9 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
                 else san_res[:_RESULT_PREVIEW_LEN] + "…"
             )
             extras.append(f"result={res_short}")
+        if j.wait_for_host_sign_in is False:
+            # Shown only when set: every job waits unless an agent or person chose otherwise.
+            extras.append("wait_for_host_sign_in=false")
         extras_line = f"\n  {' | '.join(extras)}" if extras else ""
         msg_line = f"\n  → {san_msg_preview}" if san_msg_preview else ""
         started = running.get(j.id)

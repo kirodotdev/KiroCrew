@@ -47,6 +47,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.registry import is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelState
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
@@ -187,7 +188,7 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
             return "", "empty path segment"
         if not seg.strip("."):
             return "", "path traversal"
-        if not _PROXY_SEGMENT_RE.match(seg):
+        if not _PROXY_SEGMENT_RE.fullmatch(seg):
             return "", "illegal character in path segment"
     for prefix in _PROXY_ALLOWED_PREFIXES:
         # A malformed row must fail CLOSED: an empty row would prefix-match
@@ -392,6 +393,18 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         # A read that answered without a usable version still names why it is unknown.
         unavailable.setdefault("version", "capability_malformed_reply")
     agents_payload = raw.get("agents")
+    settings = agents_payload if isinstance(agents_payload, dict) else {}
+    # The crew's model settings, whole or not at all: a cut id would read as a real one.
+    model_settings: dict[str, str | None] = {}
+    for key in ("default_model", "fallback_model"):
+        value = settings.get(key)
+        text = _cap_str(value, ADVERTISED_MODEL_ID_MAX_CHARS + 1)
+        if len(text) > ADVERTISED_MODEL_ID_MAX_CHARS:
+            unavailable[key] = "capability_value_too_long"
+            value = None
+        elif key in settings and not isinstance(value, str):
+            unavailable[key] = "capability_malformed_reply"
+        model_settings[key] = text if isinstance(value, str) else None
     workspaces_payload = raw.get("workspaces")
     workspaces = _cap_rows(
         _cap_list(workspaces_payload, "workspaces"), {"name": 128, "path": _CAP_MAX_STR}
@@ -419,7 +432,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
         "ahead": _remote_is_behind(peer_version, kiro_crew.__version__),
         "agents": _cap_rows(
             _cap_list(agents_payload, "agents"),
-            {"name": 128, "description": _CAP_MAX_STR, "scope": 32, "model": 128},
+            {
+                "name": 128,
+                "description": _CAP_MAX_STR,
+                "scope": 32,
+                "model": ADVERTISED_MODEL_ID_MAX_CHARS,
+            },
         ),
         # What answers when the bound session has picked nothing. A local
         # session falls back to THIS machine's default agent, which for a
@@ -431,10 +449,12 @@ async def read_peer_capabilities(mgr: Any, instance_id: str) -> dict[str, Any]:
             if isinstance(agents_payload, dict)
             else ""
         ),
+        # ``None`` from a crew too old to send them, or for one too long to show.
+        **model_settings,
         "models": _cap_rows(
             _cap_list(raw.get("models"), "models"),
             {
-                "model_name": 128,
+                "model_name": ADVERTISED_MODEL_ID_MAX_CHARS,
                 "display_name": 128,
                 "description": _CAP_MAX_STR,
                 "context_window": 0,

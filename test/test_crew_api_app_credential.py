@@ -56,8 +56,8 @@ OWNER_ROUTES = [
     ("GET", "/v1/crew/owner/approvals/apr_0123456789abcdef"),
     ("POST", "/v1/crew/owner/approvals/apr_0123456789abcdef/decision"),
 ]
-#: A Crew API path the gateway registers no route for.
-UNSERVED = "/v1/crew/schedules"
+#: A Crew API path the gateway registers no route for: every path the spec names is served.
+UNSERVED = "/v1/crew/unserved"
 #: Every Crew API path an app credential is refused on by tier: the Owner routes and
 #: a path no route answers.
 CREW_API_ROUTES = [

@@ -14,6 +14,7 @@ from kiro_crew.constants import MAX_SHORT_STRING
 # Per-job auto-pause cap: ``cron_service.model`` owns it. Import-safe: the model
 # module pulls in only ``cron_service.schedule`` and ``platform_compat``, neither
 # of which imports validation at module load, so no cycle back into validation.
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import _AUTO_PAUSE_MAX, ON_TAB_CLOSE_VALUES
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.validation_parts.input_bounds import (
@@ -58,7 +59,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("silent", bool),
         FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
         FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
-        FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),
+        FieldSpec("approval_mode", str, max_len=16, pattern=job_modes.SCHEMA_PATTERN),
         FieldSpec(
             "skip_dates",
             list,
@@ -77,6 +78,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("notify_only", bool),
         FieldSpec("on_tab_close", str, allowed=frozenset(ON_TAB_CLOSE_VALUES)),
         FieldSpec("strict_schedule", bool),
+        FieldSpec("wait_for_host_sign_in", bool),
         # SECURITY NOTE: the patterns below are input-SHAPE checks, NOT security
         # sanitizers. The "command" regex only rejects control bytes and the
         # "script" regex only enforces a path:func shape — neither makes the
@@ -194,9 +196,10 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
             ),
             FieldSpec("channel", str, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
             FieldSpec("thread_ts", str, max_len=30, pattern=re.compile(r"^\d+\.\d+$")),
-            FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),
+            FieldSpec("approval_mode", str, max_len=16, pattern=job_modes.SCHEMA_PATTERN),
             FieldSpec("silent", bool),
             FieldSpec("strict_schedule", bool),
+            FieldSpec("wait_for_host_sign_in", bool),
             FieldSpec(
                 "skip_dates",
                 list,

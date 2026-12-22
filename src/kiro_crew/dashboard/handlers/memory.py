@@ -24,6 +24,7 @@ from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_utils import run_config_write
 from kiro_crew.dashboard.handlers.memory_graph import _build_memory_graph
 from kiro_crew.dashboard.handlers.memory_services import _get_vector_store_async, _sel
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.memory_request_bounds import (
     bounded_promote_min_count,
     bounded_promote_min_sim,
@@ -145,6 +146,42 @@ def _memory_document_changed_response() -> web.Response:
             "code": "memory_document_changed",
         },
         status=409,
+    )
+
+
+async def _memory_content_not_encodable_response(
+    request: web.Request, operation: str
+) -> web.Response:
+    """The coded 400 for text with no UTF-8 form (a lone surrogate).
+
+    Submits one best-effort audit event for the rejected write first, off the event
+    loop only when it could block (the gate ``decisions._audit`` uses): a failed
+    boot-time warm makes the next ``sel()`` retry the log's initialisation on the
+    caller's thread.
+    """
+    from kiro_crew.sel import sel_is_warm
+
+    caller = _read_session_key(request)
+
+    def _write() -> None:
+        _sel().log_api_access(
+            caller=caller,
+            operation=operation,
+            outcome="rejected",
+            source="dashboard",
+            resources="content_not_encodable",
+        )
+
+    try:
+        if sel_is_warm():
+            _write()
+        else:
+            await asyncio.to_thread(_write)
+    except Exception:
+        logger.warning("SEL logging failed for %s", operation, exc_info=True)
+    return web.json_response(
+        {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+        status=400,
     )
 
 
@@ -365,6 +402,8 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
         # Offloaded to a worker thread: write_preferences does synchronous
         # atomic file I/O plus an FTS index update, and this handler runs on
         # the gateway event loop — inline, a slow filesystem stalls every
@@ -460,6 +499,8 @@ async def api_memory_projects(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
         # Offloaded for the same reason as api_memory_preferences above.
         private = getattr(mem, "_memory_version", 1) == 2
         write_lock = _profile_write_lock if private else _projects_write_lock
@@ -561,6 +602,8 @@ async def api_memory_history(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "content must be a string", "code": "invalid_memory_content"}, status=400
             )
+        if _utf8_or_none(content) is None:
+            return await _memory_content_not_encodable_response(request, operation)
 
         # Write to today's history file. Offloaded like the two handlers
         # above (synchronous file I/O on the event loop stalls every other
@@ -600,7 +643,7 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+    from kiro_crew import pinned_memory
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
@@ -719,7 +762,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
-            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 
@@ -1188,10 +1232,11 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     """GET /api/memory/stats — statistics for the store named by ``?store=``, else the
     GLOBAL store.
 
-    Only the counts are per store. The three fields appended below stay
-    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag and the
-    legacy-markdown probe describe one machine's configuration rather than one
-    store's rows, so a ``?store=`` does not change them.
+    Only the counts are per store. The four fields appended below stay
+    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag, the
+    legacy-markdown probe and the global memory folder's files that are not valid
+    UTF-8 describe one machine's configuration rather than one store's rows, so a
+    ``?store=`` does not change them.
     """
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "stats.read")
@@ -1212,6 +1257,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
     stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    # Every markdown reader skips such a file with only a log line; the Memory
+    # page names them from this. Offloaded like the probe above: it reads each file.
+    from kiro_crew.memory_undecodable import undecodable_memory_files
+
+    undecodable = await asyncio.to_thread(undecodable_memory_files)
+    stats["undecodable_files"] = undecodable.names
+    stats["undecodable_files_more"] = undecodable.more
     return web.json_response(stats)
 
 
@@ -1712,6 +1764,7 @@ async def api_memory_graph(request: web.Request) -> web.Response:
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.memory_embeddings import (  # noqa: F401
         _MODEL_LOAD_TIMEOUT_SECS,
+        _PIP_OWN_LINE_STARTS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
         _STORE_OPEN_TIMEOUT_SECS,
@@ -1722,6 +1775,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _faiss_install_lock,
         _ollama_provider_refusal,
         _open_unopened_stores,
+        _pip_reason_line,
+        _pip_verdict,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,

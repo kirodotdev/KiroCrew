@@ -287,6 +287,8 @@ export function useAboutPanelGatewayUpdate(queryClient: QueryClient, background:
       // `gwFound=false` / `gwChecked=false` and blanked the target — silently
       // discarding the very verdict the switch was made to get.
       if (typeof d?.channel === 'string') setGwChannel(d.channel)
+      // The previous lane's notes would otherwise survive and make Update skip its fresh check.
+      setGwChanges(d?.changes || '')
       setGwFound(d?.update_available === true)
       setGwChecked(d?.check_status === 'succeeded')
       recordLocal(typeof d?.error_code === 'string', d)
@@ -494,7 +496,7 @@ export function AboutPanelGatewayUpdates({
                   version before running a check of their own. */}
               <ArrowUp size={13} className="lucide-inline text-accent" /> {shownTarget
                 ? i18nT('pages.settings.aboutPanel.named_update_available', { name: botName || 'Kiro Crew', version: shownTarget })
-                : <>{i18nT('pages.settings.aboutPanel.a_new_version')} {i18nT('pages.settings.aboutPanel.is_available')}</>}
+                : i18nT('pages.settings.aboutPanel.a_new_version_is_available')}
             </p>
           )}
           {showManualUpdate ? (

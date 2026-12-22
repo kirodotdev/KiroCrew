@@ -15,6 +15,11 @@ durable queue lost 0.
 Sender check: a bot sees only events whose sender is on that bot's allow list.
 The list is deny by default: a bot with no list sees nothing. ``"*"`` on the
 list lets every person through (the bot's own posts are still dropped).
+
+Held: over the Kiro relay the queue shows no bot an event until the gateway's
+workspace gate has passed (:meth:`Inbox.admit`), so a message this server reads
+back from its own files after a restart starts no turn for a workspace the gate
+now refuses. A held event stays in the queue and in the state file.
 """
 
 from __future__ import annotations
@@ -49,6 +54,11 @@ def _clip(value: Any, limit: int) -> str:
     return str(value if value is not None else "")[:limit]
 
 
+def _frozen(event: dict[str, Any]) -> str:
+    """*event*'s whole record as one text, to tell a later change to it."""
+    return json.dumps(event, sort_keys=True)
+
+
 def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
     """Whether a bot whose allow list is *allowed* hears this sender.
 
@@ -70,8 +80,12 @@ class Inbox:
         own_user_ids: frozenset[str] = frozenset(),
         log: Callable[..., None] = lambda event, /, **kw: None,
         on_event: Callable[[dict[str, Any]], None] = lambda event: None,
+        held: bool = False,
     ):
         self.channel, self.account, self.fetch = channel, account, fetch
+        #: While True no bot is shown an event, restored or new (``visible``,
+        #: ``stops``). The relay feed lifts and sets it (``admit``).
+        self.held = held
         self.allow = {bot: frozenset(users) for bot, users in allow.items()}
         self.state_file = state_file
         self.own = own_user_ids
@@ -84,14 +98,31 @@ class Inbox:
         self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         self.events: list[dict[str, Any]] = list(st.get("pending") or [])
         self.fetched = int(st.get("fetched", 0))
+        #: The queued events this process built from a message the feed says it
+        #: received itself: each event object, with its text as it was built. Kept
+        #: here only and never saved, so an event read back from the state file,
+        #: whatever it holds, is not one; nor is one whose record changed since.
+        self._live: list[tuple[dict[str, Any], str]] = []
         # A restored message grants what a fresh one does (reply, react, download).
         for event in self.events:
             self.on_event(event)
+
+    def admit(self, ok: bool) -> None:
+        """The gateway's workspace verdict, as the relay feed last read it: show the
+        queue while *ok*, hold it otherwise. Held events are parked, never dropped."""
+        if self.held == (not ok):
+            return
+        self.held = not ok
+        self.log("inbox_held" if self.held else "inbox_released", pending=len(self.events))
+        if ok:
+            self.changed.set()
+            self.changed = anyio.Event()
 
     async def run(self) -> None:
         self.log("inbox_start", fetched=self.fetched, pending=len(self.events))
         while True:
             ups = await self.fetch(self.fetched + 1)
+            before = (self.fetched, list(self.events), list(self._live))
             added = False
             for u in ups:
                 uid = int(u["update_id"])
@@ -108,6 +139,8 @@ class Inbox:
                     self.log("dropped_sender", eventId=event["eventId"])
                     continue
                 self.events.append(event)
+                if u.get("live") is True:
+                    self._live.append((event, _frozen(event)))
                 self.on_event(event)
                 added = True
             if len(self.events) > MAX_PENDING:
@@ -118,7 +151,15 @@ class Inbox:
             if ups:
                 # Written before anyone can see the events: the feed may already
                 # have forgotten them (Telegram-style confirm-on-fetch).
-                self._save()
+                try:
+                    self._save()
+                except OSError as exc:
+                    # Not committed: undo the page and ask for it again, so no event
+                    # is shown, and the feed keeps its rows past the old cursor.
+                    self.fetched, self.events, self._live = before
+                    self.log("inbox_save_failed", error=type(exc).__name__)
+                    await anyio.sleep(1.0)
+                    continue
             if added:
                 self.changed.set()
                 self.changed = anyio.Event()
@@ -178,6 +219,9 @@ class Inbox:
         self._save()
 
     def _save(self) -> None:
+        # Every change to the queue ends here: an event that left it gives up its mark.
+        queued = {id(e) for e in self.events}
+        self._live = [kept for kept in self._live if id(kept[0]) in queued]
         if not self.state_file:
             return
         st = {"fetched": self.fetched, "acked": self.acked, "pending": self.events}
@@ -185,13 +229,22 @@ class Inbox:
         # at a fixed temp name is replaced, never written through.
         from kiro_crew.atomic_write import atomic_write
 
-        atomic_write(self.state_file, json.dumps(st))
+        # Synced: the feed's journal drops rows past ``fetched`` on its next read, and
+        # over the relay the gateway has dropped its copy too, so this is the last one.
+        atomic_write(self.state_file, json.dumps(st), fsync=True)
+
+    def is_live(self, event: dict[str, Any]) -> bool:
+        """Whether *event* is the very object this process built from a live
+        message, its record unchanged since."""
+        return any(kept is event and _frozen(event) == text for kept, text in self._live)
 
     def visible(self, bot: str, after: int) -> tuple[list[dict[str, Any]], int]:
         """Events after *after* this bot may see, and the cursor of the last one looked at."""
         allowed = self.allow.get(bot, frozenset())
         out: list[dict[str, Any]] = []
         last = after
+        if self.held:
+            return out, last  # nothing looked at: the cursor stays before every event
         for e in self.events:
             c = int(e["cursor"])
             if c <= after:
@@ -210,6 +263,8 @@ class Inbox:
         caller's own cursor). A Stop answers the turn that is running, so it may not
         wait behind a message that waits for that turn to end."""
         allowed = self.allow.get(bot, frozenset())
+        if self.held:
+            return []
         out = [
             e
             for e in self.events
@@ -231,4 +286,13 @@ class Inbox:
                 await self.changed.wait()
             cursor = max(cursor, last)
         more = len(evs) == PAGE and self.visible(bot, last)[0] != []
-        return {"events": evs, "cursor": str(max(last, cursor)), "hasMore": more, "nextPollMs": 0}
+        return {
+            "events": evs,
+            # Beside the events, in their order, from this process's own memory: no
+            # event's data can claim it. The host gives the owner's grants to a live
+            # message only.
+            "live": [self.is_live(e) for e in evs],
+            "cursor": str(max(last, cursor)),
+            "hasMore": more,
+            "nextPollMs": 0,
+        }

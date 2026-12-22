@@ -63,6 +63,11 @@ class McpSearchResult:
     deprecated: bool = False
     """Whether the entry is marked deprecated upstream."""
 
+    launches: tuple[str, ...] = ()
+    """What the entry runs or connects to: each package identifier (an image
+    without its tag or digest) and package URL that is not a local address, and
+    each remote URL. Empty when the provider names none."""
+
 
 @dataclass(frozen=True)
 class McpInstallPlan:

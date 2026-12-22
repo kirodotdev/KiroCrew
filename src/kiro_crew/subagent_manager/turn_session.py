@@ -26,10 +26,10 @@ are plain functions the turn body calls.
 
 The manager fields this module reads (it writes none): ``_agents``, ``_await_late_start``,
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
-``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
-``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
-``_write_state_off_loop``, ``hook_store``.
+``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
+``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
+``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -111,17 +111,35 @@ def _approval_lineage(
     return None if inherited is None else (*inherited, own)
 
 
+def yolo_session_of(lineage: tuple[tuple[str, int], ...] | None, fallback: str) -> str:
+    """The session whose own YOLO keeps a stored ``"auto"`` resting on *lineage* alive
+    while the policy denies ``trust``: the lineage's root, the chat the chain of runs
+    hangs off. A chat's YOLO reaches every run under it, so a sub-agent of a sub-agent
+    answers to that chat, not to its immediate parent (which holds no grant). ``""``
+    when the root is itself a sub-agent: no chat to read, so no per-chat YOLO keeps it.
+    *fallback* with no lineage (a grant of the spawn's or the operator's own)."""
+    if not lineage:
+        return fallback
+    root = lineage[0][0]
+    return "" if root.startswith("subagent:") else root
+
+
 def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
     """For ``ParentPolicyAuto``: true while a key of *lineage* has a revocation outstanding
-    that it did not have when the run started. An ``"auto"`` write clears it; an eviction
-    is none."""
+    that it did not have when the run started, or refuses its stored ``"auto"`` now
+    (``chat_yolo.refuses_auto``): a continued run rests on every chat of its lineage, not
+    only the root. An ``"auto"`` write clears a revocation; an eviction is none."""
     if not lineage:
         return None
+    from kiro_crew.dashboard import chat_yolo
 
     def _revoked() -> bool:
-        return any(sessions.approval_revocation(key) not in (0, seen) for key, seen in lineage)
+        return any(
+            sessions.approval_revocation(key) not in (0, seen) or chat_yolo.refuses_auto(key)
+            for key, seen in lineage
+        )
 
     return _revoked
 
@@ -130,11 +148,35 @@ def approval_policy_of(manager: Any, key: str) -> str:
     """The approval policy *key* passes to its spawns and their tool calls: the stored
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
-    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on."""
-    policy = manager._sessions.get_approval_policy(key)
-    if policy or not key.startswith("subagent:"):
-        return policy
+    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
+    A sub-agent's stored ``"auto"`` is refused while any chat of its lineage refuses
+    its own, and kept by the root's per-chat YOLO (:func:`yolo_session_of`)."""
+    if not key.startswith("subagent:"):
+        return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
+    lineage = getattr(run, "_approval_lineage", None)
+    yolo_session = yolo_session_of(lineage, "")
+    from kiro_crew.dashboard import chat_yolo
+
+    # Each chat's refusal vetoes the shared-runtime fallback below too, which reads
+    # no stored policy and so never reaches the getter's own veto.
+    if any(chat_yolo.refuses_auto(chat) for chat, _ in lineage or ()):
+        return ""
+    # The keyword only when there is a root chat to name: a store without it
+    # answers the plain read.
+    policy = (
+        manager._sessions.get_approval_policy(key, yolo_session=yolo_session)
+        if yolo_session
+        else manager._sessions.get_approval_policy(key)
+    )
+    if policy == "auto" and yolo_session:
+        # A stored "auto" inherited from a root chat must not outlive that chat's
+        # re-derive: the root's write away from "auto" stamps a revocation.
+        stamped = parent_trust_revoked(manager._sessions, getattr(run, "_approval_lineage", None))
+        if stamped is not None and stamped():
+            return ""
+    if policy:
+        return policy
     if run is None or run.done or run._session_sharing is not True:
         return ""
     lineage = run._approval_lineage
@@ -142,6 +184,20 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+
+    Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
+    rests on the chat's own YOLO alone for a spawn a turn that does not follow the
+    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    """
+    if not parent_key or approval_policy_of(manager, parent_key) != "auto":
+        return False
+    from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
+
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -214,6 +270,13 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             parent_policy = ""
         else:
             lineage = (*(founder_lineage or ()), *lineage)
+    # The parent's or founder's stored "auto" (the room's Trust) and YOLO are the
+    # owner's grants: a run a non-owner's channel turn reached keeps neither
+    # (``messaging.owner_grants``).
+    withheld = getattr(info, "_owner_grants_withheld", False) is True
+    if withheld and parent_policy == "auto":
+        parent_policy, lineage = "", None
+    rests_on_owner = parent_policy == "auto"
     # Explicit approval_mode from spawn caller (e.g. Mochi bg agent)
     # A spawn's own or the config's ``auto`` is a session Trust: a policy that denies
     # ``trust`` refuses both, and the child asks instead.
@@ -229,8 +292,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             source="subagent",
             resources=f"subagent_id={info.id}",
         )
-    if not parent_policy and self._manager._is_yolo and self._manager._is_yolo():
-        parent_policy = "auto"
+    if not parent_policy and not withheld and self._manager._is_yolo and self._manager._is_yolo():
+        parent_policy, rests_on_owner = "auto", True
         _sa.sel().log_api_access(
             caller=info.parent_session_key,
             operation="subagent.yolo_policy_fallback",
@@ -280,9 +343,12 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             resources=f"subagent_id={info.id}",
         )
     # The spawn's own mode or the operator's setting would grant it without the parent.
+    # A channel's spawn keeps its own "auto" only on the room's Trust; the operator's
+    # ``auto_approve_subagent_tools`` is not the owner's grant.
     if info.approval_mode == "auto" or tools_auto:
-        lineage = ()
+        lineage, rests_on_owner = (), not tools_auto
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
+    info._auto_rests_on_owner_grant = rests_on_owner and parent_policy == "auto"
     return parent_policy, ask_key
 
 
@@ -550,6 +616,8 @@ async def _start_session(
 
         host = guards.planned_host_backend(self, info)
         await guards.check_start(self, info, session_key, agent, host)
+        # The parent's process this start is planned on; re-checked once the session is back.
+        planned_own = self._manager._get_parent_runtime(info.parent_session_key)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -625,6 +693,16 @@ async def _start_session(
             _resumed = False
             is_cc = False
         if use_session_sharing:
+            # The parent can be marked to restart on the current sign-in while this start
+            # waits, and its next turn then replaces it: a session opened on the planned
+            # process is ended and opened again while the parent is marked or moved off it.
+            retiring = getattr(self._manager._sessions, "is_retiring", None)
+            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                if (
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    await client.shutdown()
+                    client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a
             # PreToolUse hook added meanwhile is not in it, and nothing else
             # re-checks a session this run owns outright. Replaced if stale.
@@ -997,6 +1075,11 @@ async def persist_spawn_records(
             "keep": info.keep,
             "conversation_key": session_key if info.keep else "",
         }
+        # Whether a non-owner's channel turn reached the run (``owner_grants``), in the
+        # write that records its session: a restart resumes only a record naming a
+        # session, so a marked run's record never names one without its mark.
+        if getattr(info, "_owner_grants_withheld", False) is True:
+            state_update["owner_grants_withheld"] = True
         cleanup_cwd = str(getattr(info, "_session_cwd", ""))
         if cleanup_cwd:
             state_update["cwd"] = cleanup_cwd
@@ -1006,8 +1089,8 @@ async def persist_spawn_records(
         # per-agent lock here is what orders it against any other pool
         # writer.
         #
-        # This write is the SINGLE owner of `cwd` and `session_id` on the
-        # spawn path (continuation reads `cwd` back through
+        # This write is the SINGLE owner of `cwd`, `session_id` and
+        # `owner_grants_withheld` on the spawn path (continuation reads `cwd` back through
         # recorded_cwd), so it gets the same ONE bounded retry as the
         # model-provenance write above: an exception or a reported skip
         # (False -- update_state could not read the state) gets a second

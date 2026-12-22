@@ -199,11 +199,19 @@ async def _gateway(
 
     install_usage_fake()
 
-    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
+    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback). Off the
+    # event loop: a timed-out probe also waits for the tree it started to stop.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
 
-    if not _node_ok():
-        _ensure_node()
+    node_probe_stop = threading.Event()
+    try:
+        if not await asyncio.to_thread(_node_ok, stop=node_probe_stop):
+            await asyncio.to_thread(_ensure_node, stop=node_probe_stop)
+    finally:
+        # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe.
+        node_probe_stop.set()
 
     # Resolve the dashboard's React build. Skipped in slack-only mode since no
     # dashboard will be served. When the prebuilt dist/ is missing the gateway
@@ -232,7 +240,10 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
-    if not config_path().exists():
+    # A link whose target is gone reads as absent, but it is the owner's file: a
+    # default saved through it would replace the owner's settings.
+    cfg_file = config_path()
+    if not await asyncio.to_thread(lambda: cfg_file.exists() or cfg_file.is_symlink()):
         cfg = KiroCrewConfig()
         # Boot has installed the context, so an edition's default STT provider is
         # known here; seeding the field default would persist ``local`` as a choice.
@@ -281,12 +292,6 @@ async def _run_task(args: argparse.Namespace) -> None:
         print(f"❌ Spec file not found: {spec_path}", file=sys.stderr)
         sys.exit(1)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
     from kiro_crew.metrics import notice as usage_notice
 
@@ -456,277 +461,10 @@ async def _run_task(args: argparse.Namespace) -> None:
         await sessions.close_all()
 
 
-def _service_cmd(args: argparse.Namespace) -> int:
-    """Dispatch ``kirocrew service {install,uninstall,status}``.
-
-    Wraps :mod:`kiro_crew.service.controller` so that platform detection
-    and the underlying systemctl/launchctl calls live there. The CLI
-    layer only handles argument parsing, audit logging, and exit codes.
-    """
-    action = getattr(args, "service_action", None)
-    if action == "install":
-        # True / False for --headless / --no-headless, None for neither (keep).
-        headless = getattr(args, "headless", None)
-        rc = service_controller.install_service(headless=headless)
-        sel().log_api_access(
-            caller="cli",
-            operation="service_install",
-            outcome="allowed" if rc == 0 else "error",
-            source="cli",
-            resources=f"rc={rc} headless={'keep' if headless is None else int(headless)}",
-        )
-        return rc
-    if action == "uninstall":
-        rc = service_controller.uninstall_service()
-        sel().log_api_access(
-            caller="cli",
-            operation="service_uninstall",
-            outcome="allowed" if rc == 0 else "error",
-            source="cli",
-            resources=f"rc={rc}",
-        )
-        return rc
-    if action == "status":
-        rc = service_controller.service_status()
-        sel().log_api_access(
-            caller="cli",
-            operation="service_status",
-            outcome="allowed" if rc == 0 else "error",
-            source="cli",
-            resources=f"rc={rc}",
-        )
-        return rc
-    print("Usage: kirocrew service {install|uninstall|status}", file=sys.stderr)
-    return 2
-
-
-def _sandbox_cmd(args: argparse.Namespace) -> int:
-    """Dispatch ``kirocrew sandbox {install-profile,remove-profile,status}``.
-
-    Mirrors :func:`_service_cmd`: platform detection and the privileged calls
-    live in :mod:`kiro_crew.service.controller`, and this layer only parses
-    arguments, writes the audit record, and returns an exit code.
-
-    Installing an AppArmor profile is a privileged, security-relevant change to
-    the host, so it is audited exactly like a service install.
-    """
-    action = getattr(args, "sandbox_action", None)
-    path = getattr(args, "path", None)
-    if action == "install-profile":
-        rc = service_controller.install_launcher_profile(path)
-        sel().log_api_access(
-            caller="cli",
-            operation="sandbox_profile_install",
-            outcome="allowed" if rc == 0 else "error",
-            source="cli",
-            resources=f"rc={rc} path={path or '$APPIMAGE'}",
-        )
-        return rc
-    if action == "remove-profile":
-        rc = service_controller.remove_launcher_profile()
-        sel().log_api_access(
-            caller="cli",
-            operation="sandbox_profile_remove",
-            outcome="allowed" if rc == 0 else "error",
-            source="cli",
-            resources=f"rc={rc}",
-        )
-        return rc
-    if action == "status":
-        # Read-only, so no audit record — it changes nothing and is expected to
-        # be polled by the desktop app on every launch.
-        return service_controller.sandbox_profile_status(path)
-    print(
-        "Usage: kirocrew sandbox {install-profile|remove-profile|status}",
-        file=sys.stderr,
-    )
-    return 2
-
-
-def _logs_cmd(args: argparse.Namespace) -> None:
-    """Tail gateway logs from the most appropriate source.
-
-    Order of preference:
-      1. the USER journal (``journalctl --user``) when the per-user unit — the
-         SELinux remedy's gateway — is the one running, or the only one installed
-      2. systemd journal (if the system service is installed on Linux)
-      3. launchd stdout file (macOS)
-      4. ``~/.kiro/crew/gateway.log`` (foreground gateway)
-    """
-    follow = bool(getattr(args, "follow", False))
-    lines = int(getattr(args, "lines", 100))
-    plat = current_platform()
-    unit = f"{SERVICE_NAME}.service"
-
-    # Audit before any os.execvp branch — the exec replaces this process
-    # so a post-exec audit call would never run.
-    sel().log_api_access(
-        caller="cli",
-        operation="logs",
-        outcome="allowed",
-        source="cli",
-        resources=f"follow={follow} lines={lines} platform={plat.value}",
-    )
-
-    system_unit = plat == Platform.SYSTEMD and svc_linux.UNIT_PATH.exists()
-    user_unit = plat == Platform.SYSTEMD and svc_linux.user_unit_installed()
-    # A gateway running as the per-user unit (what the SELinux refusal hands the
-    # operator) logs to the account's OWN journal, which the system-scope arm
-    # below never opens — and that arm always execs or exits once the system unit
-    # file exists, so on a host where a stopped system unit was left beside the
-    # running user unit it would tail the dead unit's journal. The user journal
-    # therefore goes first whenever its unit is the running one (or the only
-    # one). `journalctl --user` reads it without privilege, so there is no sudo
-    # rung here: an empty probe means the user journal holds nothing readable
-    # (no persistent journal, or none for this unit yet), and the next source is
-    # the honest fallback rather than a password prompt. `--quiet` matters: a
-    # journal with no matching entries prints `-- No entries --` on STDOUT with
-    # exit 0 (systemd 252), which would pass the emptiness check and exec a tail
-    # of nothing; quiet suppresses that notice so an empty journal reads empty.
-    if user_unit and (not system_unit or svc_linux.user_unit_active()):
-        base = ["journalctl", "--user", "--no-pager", "-u", unit, "-n", str(lines)]
-        probe = subprocess.run(
-            ["journalctl", "--user", "--quiet", "-u", unit, "-n", "1", "--no-pager"],
-            capture_output=True,
-            check=False,
-            **UTF8_TEXT,
-        )
-        if probe.returncode == 0 and probe.stdout.strip():
-            if follow:
-                base.append("-f")
-            os.execvp("journalctl", base)
-
-    if system_unit:
-        # Try journalctl unprivileged first — it works if the user is in
-        # the `systemd-journal` or `adm` group. Only fall back to sudo
-        # journalctl if the unprivileged probe returns no rows. Without
-        # this fall-through, `kirocrew logs` would hang on hosts without
-        # passwordless sudo, which is a surprising failure mode for a
-        # read-only log-viewer.
-        base = ["journalctl", "--no-pager", "-u", unit, "-n", str(lines)]
-        probe = subprocess.run(
-            ["journalctl", "-u", unit, "-n", "1", "--no-pager"],
-            capture_output=True,
-            check=False,
-            **UTF8_TEXT,
-        )
-        if probe.returncode == 0 and probe.stdout.strip():
-            if follow:
-                base.append("-f")
-            os.execvp("journalctl", base)
-        # Refuse to invoke sudo without a TTY: in non-interactive
-        # contexts (cron, piped scripts, systemd ExecStartPre) the sudo
-        # password prompt would block forever with no way to cancel.
-        if not sys.stdin.isatty():
-            print(
-                "👻 Insufficient permissions to read the journal without sudo, "
-                "and stdin is not a TTY so sudo can't prompt.\n"
-                "   Add your user to the `systemd-journal` or `adm` group, or run:\n"
-                f"   sudo journalctl -u {unit} -f",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        # Fall back to sudo journalctl. `--no-pager` prevents the pager
-        # (`less`) from taking over after exec, which behaves badly in
-        # piped/non-interactive contexts.
-        sudo_cmd = ["sudo", *base]
-        if follow:
-            sudo_cmd.append("-f")
-        os.execvp("sudo", sudo_cmd)
-
-    # Both guards mirror checks the systemd arm above already makes on its own
-    # branch. current_platform() returns LAUNCHD for any macOS host whether or
-    # not the agent is installed, so without PLIST_PATH this arm captures `logs`
-    # even when the gateway runs in the foreground; and a 0-byte STDOUT_LOG from
-    # an install that never started the agent still satisfies exists().
-    #
-    # Either miss is silent and total: this arm os.execvp()s, so there is no
-    # fall-through to the config_dir() log below and `kirocrew logs` exits 0
-    # having printed nothing.
-    if (
-        plat == Platform.LAUNCHD
-        and svc_macos.PLIST_PATH.exists()
-        and svc_macos.STDOUT_LOG.exists()
-        and svc_macos.STDOUT_LOG.stat().st_size > 0
-    ):
-        cmd = ["tail", "-n", str(lines)]
-        if follow:
-            cmd.append("-f")
-        cmd.append(str(svc_macos.STDOUT_LOG))
-        os.execvp("tail", cmd)
-
-    fallback = config_dir() / "gateway.log"
-    if not fallback.exists():
-        print(
-            "👻 No gateway logs found. Either install the service "
-            "(`kirocrew service install`) or start the gateway "
-            "(`kirocrew gateway`).",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    if plat == Platform.UNSUPPORTED:
-        try:
-            _tail_log_file(fallback, lines, follow)
-        except OSError as exc:
-            print(
-                f"Unable to read gateway log: {exc}. "
-                "Check file access or retry `kirocrew logs` if the log is rotating.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        return
-    cmd = ["tail", "-n", str(lines)]
-    if follow:
-        cmd.append("-f")
-    cmd.append(str(fallback))
-    os.execvp("tail", cmd)
-
-
-def _tail_log_file(path: Path, lines: int, follow: bool) -> None:
-    """Follow the log by name, allowing the writer to rotate it during reads."""
-    identity: tuple[int, int] | None = None
-    offset = 0
-    first = True
-    decoder = io.IncrementalNewlineDecoder(
-        codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True
-    )
-    try:
-        while True:
-            try:
-                fd = platform_compat.open_file_for_shared_read(path)
-            except FileNotFoundError:
-                if not follow:
-                    raise
-            else:
-                with os.fdopen(fd, "rb") as log:
-                    info = os.fstat(log.fileno())
-                    current_identity = (info.st_dev, info.st_ino)
-                    if current_identity != identity or info.st_size < offset:
-                        offset = 0
-                        decoder.reset()
-                    if first:
-                        data = b"".join(deque(log, maxlen=abs(lines)))
-                        first = False
-                    else:
-                        log.seek(offset)
-                        data = log.read()
-                    offset = log.tell()
-                    identity = current_identity
-                # Close before output or sleep can block. Rotation after open
-                # is picked up by name on the next poll, without a retry loop.
-                sys.stdout.write(decoder.decode(data, final=not follow))
-                sys.stdout.flush()
-            if not follow:
-                return
-            time.sleep(0.2)
-    except KeyboardInterrupt:
-        return
-
-
 # ── The split-out owners ──
-# This module keeps the gateway, run, service, sandbox and logs
-# commands; the gateway peer proof, the token, logout and update-approve requests, ``status``,
-# ``stop``, ``restart`` and ``update`` live in the owners below. Every name an owner defines still resolves as
+# This module keeps the gateway and run commands; the gateway peer proof, the token, logout
+# and update-approve requests, ``status``, ``stop``, ``restart``, ``update``, and the service,
+# sandbox and logs commands live in the owners below. Every name an owner defines still resolves as
 # ``kiro_crew.cli_server.<name>``, and a write through this module (``monkeypatch.setattr``,
 # ``mock.patch``) reaches every owner holding the name (``kiro_crew._facade_mirror``). No owner
 # imports this module; a higher owner imports a lower one. The owners log as
@@ -739,6 +477,7 @@ _OWNERS = (
     "kiro_crew.cli_server_stop",
     "kiro_crew.cli_server_restart",
     "kiro_crew.cli_server_update",
+    "kiro_crew.cli_server_service",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -831,6 +570,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _spawn_detached_gateway,
         _wait_gateway_ready,
         _warn_restart_ready_override,
+    )
+    from kiro_crew.cli_server_service import (  # noqa: F401
+        _logs_cmd,
+        _sandbox_cmd,
+        _service_cmd,
+        _tail_log_file,
     )
     from kiro_crew.cli_server_status import (  # noqa: F401
         _format_count,

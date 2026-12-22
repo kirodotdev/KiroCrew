@@ -222,6 +222,21 @@ def test_an_undocumented_status_still_raises_with_the_status() -> None:
     assert (caught.value.status, caught.value.code, caught.value.body) == (418, None, None)
 
 
+def test_a_refusal_message_with_its_code_beside_it_is_no_oauth_error() -> None:
+    prune = {"error": "Bots are being tidied; retry shortly.", "code": "prune_in_progress"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(503, json=prune)))
+    error = caught.value
+    assert (error.status, error.code, error.type, error.message) == (503, "prune_in_progress", None, prune["error"])
+
+    # The local authorization routes repeat the OAuth error name as `code`.
+    oauth = {"error": "invalid_grant", "error_description": "used", "code": "invalid_grant"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(400, json=oauth)))
+    error = caught.value
+    assert (error.code, error.type, error.message) == ("invalid_grant", "oauth_error", "used")
+
+
 def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
     crew = _crew(lambda request: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(CrewResponseError):
@@ -722,3 +737,17 @@ def test_astream_chat_raises_a_404_before_any_event_without_retrying() -> None:
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
+    # A one-shot's time is set only when it is made: an update of at is refused.
+    assert models.UpdateScheduleRequest.model_validate({"schedule": {"cron": "0 9 * * *"}}).schedule
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate({"schedule": {"at": 1_900_000_000}})
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate(
+            {"schedule": {"every_secs": 60, "at": 1_900_000_000}}
+        )
+    assert models.CreateScheduleRequest.model_validate(
+        {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
+    ).schedule

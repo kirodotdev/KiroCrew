@@ -83,6 +83,7 @@ def record_tip_feedback_metric(
     tip_id: str = "",
     edition_tip_ids: frozenset[str] = frozenset(),
     pick: str = "other",
+    arm: str = "other",
 ) -> None:
     """Count one saved tip reaction and note a tip recommendation. Never raises.
 
@@ -91,9 +92,13 @@ def record_tip_feedback_metric(
     package, or one in *edition_tip_ids* (the edition pool's own
     ``metric_tip_ids``), by its id (most of them carry no ``doc``), any other
     tip by its doc.
-    An exploratory tip (the row beside "Thinking...") is named by its id too;
+    An exploratory tip (the row beside "Thinking...") is named by its id too, when
+    it ships in the public bank or is one the edition pool serves (*edition_tip_ids*
+    holds those ids);
     its ``source`` is ``exploratory``, which is what splits it from card tips.
-    ``pick`` is how the tip was chosen (see ``feature_usage.TIP_PICK_VALUES``).
+    ``pick`` is how the tip was chosen (see ``feature_usage.TIP_PICK_VALUES``);
+    ``arm`` is the install's tip-rotation arm (``feature_usage.TIP_ARM_VALUES``),
+    ``other`` for an exploratory tip.
     A tip that was shown or acknowledged counts as a recommendation of its
     doc's feature for ``milestone.reached{recommended_by}``.
     """
@@ -101,10 +106,12 @@ def record_tip_feedback_metric(
         from kiro_crew.metrics.feature_usage import record_tip_feedback, shipped_curated_tip_ids
         from kiro_crew.tips_exploratory import exploratory_tip_ids
 
-        exploratory = source == "exploratory" and tip_id in exploratory_tip_ids()
+        exploratory = source == "exploratory" and (
+            tip_id in exploratory_tip_ids() or tip_id in edition_tip_ids
+        )
         named = tip_id in shipped_curated_tip_ids() or tip_id in edition_tip_ids
         curated = (source == "curated" and named) or exploratory
-        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids, pick)
+        record_tip_feedback(action, source, tip_id if curated else doc, edition_tip_ids, pick, arm)
         if action in ("shown", "ack") and doc:
             from kiro_crew import milestones
 

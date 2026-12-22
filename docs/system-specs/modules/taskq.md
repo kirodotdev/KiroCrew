@@ -1230,8 +1230,12 @@ so the gateway's store, which reads the key at each open, reopens in it too. Wit
 `wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
 and warns when it is not the key's (an empty file takes the key's); a file in the
 key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
-after the gateway booted waits for its restart, a failed open in between included,
-except at doctor once the key is back at `auto`: doctor then detects, as on main.
+after the gateway booted waits for its restart, a failed open in between included.
+With the key back at `auto`, doctor detects, but its open never moves a file that has a
+mode into WAL, so it cannot flip the file under a gateway that holds it in DELETE (one
+that booted with `delete`, or one on another OS that reads the volume as a network one).
+It can still fail to open a file a gateway holds in WAL when it detects a network
+volume or cannot tell, since leaving WAL is refused while another connection holds the file.
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).
@@ -1277,7 +1281,7 @@ nothing. Sources:
 
 | Source | Rows | Notes |
 |---|---|---|
-| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped; a `max_turns` of `"unlimited"` (or `infinite`, `inf`, `no limit`, `none`, or a JSON `Infinity`) imports as `SUBAGENT_MAX_TURNS_CEILING`, the largest cap the runner allows, since `0` means "not set" and falls back to the configured default; any other value `int()` cannot read imports as `0` with a warning, so one bad folder never costs the others their rows |
+| `<home>/subagents/<id>/state.json` without `tombstone.json` | `kind=subagent`, `state=recovering`, `attempts=1`, `result_ref=<folder>`, class `unknown` | the same set `list_orphans()` scans; a folder whose state names another id, or is unreadable, is skipped; a `max_turns` of `"unlimited"` (or `infinite`, `inf`, `no limit`, `none`, or a JSON `Infinity`) imports as `LEGACY_NO_CAP_MAX_TURNS` (1000), the largest per-run limit the runner allowed when such records were written, since `0` means "not set" and falls back to the configured default; any other value `int()` cannot read imports as `0` with a warning, so one bad folder never costs the others their rows |
 | TaskRunner `runs.json` entries with `status=="paused"` | `id=taskrunner:<task_id>`, `kind=taskrunner_step`, `state=recovering`, `scope_ref={"auto_approve": false}` | `runs.json` lives in the runner's work dir, so its path is a parameter of `open_default_store`; the persisted `auto_approve` is never carried |
 
 Old files are never deleted or rewritten.

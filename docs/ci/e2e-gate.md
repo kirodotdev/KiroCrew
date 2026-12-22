@@ -86,11 +86,18 @@ order:
    `session/set_mode`, `session/set_model`, `session/prompt`) and switches
    behavior on bracket markers in the prompt (the full marker set, such as
    `[[TOOL]]` and `[[SLOW]]`, is documented in the `fake_acp_backend.py` module
-   docstring), which is what makes agent-driven specs deterministic offline. Spawned as the KAS relay (the
-   `acp --agent-engine v3` argv, which is how crew-member DMs run by default) it
-   also reports every managed MCP server the session declared as `connected`
-   through `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's
-   readiness barrier releases the first prompt instead of timing out.
+   docstring), which is what makes agent-driven specs deterministic offline.
+   KAS chats (the default harness, and how crew-member DMs run) never run
+   kiro-cli: they run Kiro Crew's own engine. `spawn_feature_gateway` therefore
+   also lays down a fake engine root beside the throwaway home
+   (`kiro_crew.testing.fake_kas_engine`) and points the gateway at it through
+   the desktop app's existing engine-root variable, `KIROCREW_BUNDLED_KAS_DIR`:
+   its install record names a launcher for the same fake backend. Spawned with
+   the engine's argv (`... --transport=stdio ...`), the fake also reports every
+   managed MCP server the session declared as `connected` through
+   `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's readiness
+   barrier releases the first prompt instead of timing out. A pod gets the same
+   root through `KIROCREW_POD_KAS_ENGINE_DIR`.
 3. Boots a real gateway with `spawn_feature_gateway(fixture="minimal",
    approval="reads")`, on an isolated temporary `KIROCREW_HOME` seeded
    atomically with gateway startup.
@@ -122,6 +129,7 @@ Config facts worth knowing before you touch a spec:
 | `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
+| `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
 | `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
@@ -874,6 +882,11 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- KAS never runs kiro-cli, so the smoke selects the Kiro CLI harness in the
+  harness-owned `config.json` and boots with `fake_kas_engine=False`, so no fake
+  engine root is planted. A kiro-cli that offers engine v3 moves that pick onto
+  KAS (`kiro_cli_pick_backend`), which then runs Kiro Crew's own engine and needs
+  Kiro Crew's own sign-in in the harness-owned home.
 - The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
   (where the vendor installer puts it) included: for any search of the real home,
   `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
@@ -1291,6 +1304,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
 - Re-running a completed run, in whole or failed-jobs-only, replays that run's
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
+
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
 
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and

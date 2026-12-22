@@ -474,6 +474,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The parent transcript's created_at when forked: a chat later created
     # on the parent's key after a permanent delete has another.
     self.forked_from_created_at = ""
+    self.fork_copy_end_mid = None  # Last copied row in the child's own transcript.
     # Where in the parent the fork was cut: the ``meta.mid`` and ``ts`` of the
     # parent's last row at or before the cut, and ``"head"`` or ``"tail"``. All
     # None on a slot that is not a fork, and on a fork made before they were

@@ -268,3 +268,76 @@ async def test_a_worker_that_left_the_tree_stays_open(tmp_path, monkeypatch):
     assert sorted(body.get("closed_workers", [])) == ["w1", "w1-sub"]
     assert body.get("failed_workers") == []
     assert set(state._slots) == {"w2", "other"}
+
+
+class _ReleasedTree:
+    """A session tree projection holding each slot with no parent, by its creation record."""
+
+    seeded_for_current_store = True
+    seed_retry_due = False
+
+    def __init__(self, creators: dict[str, str]) -> None:
+        from kiro_crew.crew_log.session_tree import TreeNode
+
+        self._nodes = {s: TreeNode(slot=s, parent_slot=None, cycle=False) for s in creators}
+        self._created = {s: (creator, 0) for s, creator in creators.items() if creator}
+
+    def nodes(self):
+        return self._nodes
+
+    def created(self):
+        return dict(self._created)
+
+
+def _released_conductor(tmp_path, monkeypatch, *, worker_under: str):
+    """Root ``cond`` opened conductor ``b`` and worker ``w``, released ``b`` and handed
+    it ``w``: ``b`` keeps its birth stamp, and the tree holds it with no parent."""
+    from kiro_crew.crew_log import session_tree_projection
+    from kiro_crew.dashboard.session_control_parts import crew_filing
+
+    state = _make_state(tmp_path)
+    state.sessions.remove = AsyncMock()
+    slots = {n: state.get_or_create_slot(n) for n in ("cond", "b", "w", "other")}
+    monkeypatch.setattr(crew_mode, "conductor_agents", lambda: {"conductor-x"})
+    for name in ("cond", "b"):
+        slots[name].agent = "conductor-x"
+    slots["b"]._created_by = "cond"
+    slots["w"]._created_by = "cond"
+    _hand(slots, "w", "b")
+    monkeypatch.setattr(crew_mode, "lineage_is_settled", lambda: True)
+    monkeypatch.setattr(crew_mode, "persisted_tree_slots", lambda: frozenset(slots))
+    monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {"w": worker_under})
+    tree = _ReleasedTree({"cond": "", "b": "cond", "other": ""})
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    edge = {"slot": worker_under, "key": worker_under}
+    monkeypatch.setattr(
+        crew_filing, "_frame_parents", lambda _state: {**dict.fromkeys(slots), "w": edge}
+    )
+    return state
+
+
+@pytest.mark.asyncio
+async def test_closing_a_released_conductor_closes_the_worker_handed_to_it(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_api import conductor_close
+
+    state = _released_conductor(tmp_path, monkeypatch, worker_under="b")
+    assert conductor_close._close_preview(state, "b", False) == ["w"]
+
+    status, body = await _close(state, "b")
+
+    assert status == 200
+    assert body.get("closed_workers") == ["w"]
+    assert set(state._slots) == {"cond", "other"}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_moved_away_from_a_released_conductor_stays_open(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_api import conductor_close
+
+    state = _released_conductor(tmp_path, monkeypatch, worker_under="other")
+    assert conductor_close._close_preview(state, "b", False) == []
+
+    status, _body = await _close(state, "b")
+
+    assert status == 200
+    assert set(state._slots) == {"cond", "w", "other"}

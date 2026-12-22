@@ -16,10 +16,11 @@ at ``session/new`` -- but the answer does not belong here: reading another
 harness's token is what the credential floor exists to forbid, and a probe that
 did it would be the one reader the floor cannot fence. The sign-in answer is
 declared per harness in :mod:`kiro_crew.agent_sdk.host_auth` and reaches the
-operator as a remedy string the doctor row and the backend panel render
-verbatim. So a caller that wants "can this harness actually run" reads a
-declaration beside this state, and nothing here grows a credential probe or a
-field claiming one ran.
+operator as a remedy string the doctor row and the backend panel render as
+sent (the panel translates one whose exact English its catalog holds). So a
+caller that wants "can this harness actually run" reads a declaration beside
+this state, and nothing here grows a credential probe or a field claiming one
+ran.
 
 **The resolving itself is the driver's, not this module's.** Everything that has
 to reach the harness -- the binary resolves, the read of the spawn's own
@@ -57,7 +58,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SELF_SERVED_ACP,
     POLICY_ID_BY_BACKEND,
     STRANDS_VERIFIED_VERSION,
-    host_unservable_reason,
     launch_for,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
@@ -103,8 +103,10 @@ COMPONENT_CLAUDE_CODE_CLI = "claude"
 #: The codex-acp adapter. ONE component, not two: the adapter bundles its own
 #: Codex, so a host with no ``codex`` is not a half-install. Crew hands the host's
 #: ``codex`` to the adapter as ``CODEX_PATH`` at spawn only when it is at least the
-#: bundled version (``acp/harness/codex.py``); the install probe does not look for it.
+#: bundled version (``acp/harness/codex.py``). The install probe looks for the host
+#: ``codex`` only to name it in ``present_components``, never for the verdict.
 COMPONENT_CODEX_ACP_ADAPTER = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CODEX]
+COMPONENT_CODEX_CLI = "codex"
 
 #: The component of a harness that serves ACP from its own binary is that binary, so
 #: it is read from ``ACP_BACKEND_LAUNCH`` rather than named a second time here. ONE
@@ -179,6 +181,11 @@ class BackendInstallState:
     ``install_instructions`` is prose for an install no one-line command performs
     (Antigravity's archive download): the panel shows it as text, never in the
     copy block ``install_command`` fills.
+
+    ``present_components`` is non-empty only on a ``MISSING`` verdict whose ACP
+    adapter is the absent component: it names the harness's own CLI, which DOES
+    resolve, so the card asks for the adapter rather than for the harness. Names
+    only, never a path, and nothing about which binary a session runs.
     """
 
     backend: str
@@ -189,6 +196,7 @@ class BackendInstallState:
     restart_required: bool = False
     found_version: str = ""
     install_instructions: str = ""
+    present_components: Tuple[str, ...] = ()
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -209,22 +217,12 @@ def _probe_kiro() -> BackendInstallState:
 
 
 def _kas_bundle_route() -> bool:
-    """Whether KAS runs Crew's own engine, not kiro-cli: ``agent.kas_bundle`` is on,
-    or kiro-cli's relay cannot run on this host (``acp/kas_route.py``).
+    """Whether KAS runs Crew's own engine, not kiro-cli: always True.
 
-    The shared route half, with no backend half on purpose: the KAS row describes
-    KAS whatever the default backend is, and the spec ``permissions`` gate guards
-    every backend's specs. Read on every probe, never remembered here: the panel
-    reads this verdict live, and the probe cache's TTL is the one staleness this
-    module already accepts.
+    Every KAS spawn runs Crew's own engine (``acp/kas_route.py``). Kept as the one
+    name the KAS row and the spec ``permissions`` gate ask. No IO.
     """
-    from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.config import KiroCrewConfig
-
-    try:
-        return kas_bundle.kas_spawn_takes_bundle(KiroCrewConfig.load().agent)
-    except Exception:
-        return False
+    return True
 
 
 def _engine_installable_here() -> bool:
@@ -239,74 +237,38 @@ def _engine_installable_here() -> bool:
     # Only the release's pin installs unattended (``acp/kas_engine_install.py``).
     if acp_kas_bundle.pinned_version() != acp_kas_bundle.host_pin_version():
         return False
-    from kiro_crew.acp import kas_pin
+    from kiro_crew.agent_sdk import kas_bundle
 
+    # The one host check the bundle status and doctor read too: the glibc floor, a
+    # build for this OS and architecture, and one in the pin's matrix (Windows on
+    # ARM has none).
     try:
-        platform_key = acp_kas_bundle.host_platform_key()
-        node_key = acp_kas_bundle.host_node_key()
-        acp_kas_bundle._require_loadable_glibc(None, None)
+        kas_bundle.require_loadable_host()
     except Exception:
         return False
-    # A key the pinned manifest publishes no build for (Windows on ARM) is
-    # refused by the download, so it is not installable either.
-    return (
-        platform_key in kas_pin.KAS_PIN_ENGINE_PLATFORMS and node_key in kas_pin.KAS_PIN_NODE_BUILDS
-    )
+    return True
 
 
 def _probe_kas() -> BackendInstallState:
-    """KAS's answer IS kiro's, by construction, on the relay route.
+    """KAS's answer: Crew's own engine.
 
-    KAS is not an independent harness there: it is reached through kiro-cli's own
-    ACP relay, resolved from the same binary and handed ``acp --agent-engine v3``.
-    There is no second binary to look for, so inventing a kas resolve would be a
-    search for something that is never spawned -- and it could then disagree with
-    kiro's verdict about the one binary they share.
-
-    On the BUNDLE route (``agent.kas_bundle`` on, or kiro-cli's relay cannot run
-    here) the answer is Crew's own engine instead: that route never runs kiro-cli,
-    so a host without it is INSTALLED. An engine not installed yet still answers
-    INSTALLED, because the gateway installs the pinned engine at the first spawn;
-    only a host that cannot run the engine (no build for its platform, a glibc
-    below the floor) is MISSING the bundle, with the command that names the cause.
-
-    Delegating through :func:`probe_backend` rather than calling ``_probe_kiro``
-    directly also means both rows share one cache entry on the relay route, so
-    listing the switch resolves the binary once.
+    KAS never runs kiro-cli (``acp/kas_route.py``), so a host without it is
+    INSTALLED. An engine not installed yet still answers INSTALLED, because the
+    gateway installs the pinned engine at the first spawn; only a host that cannot
+    run the engine (no build for its platform, a glibc below the floor) is MISSING
+    the bundle, with the command that names the cause.
     """
-    if _kas_bundle_route():
-        from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.agent_sdk import kas_bundle
 
-        # An engine that is not there yet is not a missing install: the gateway
-        # lays the pinned engine down at the first spawn (``acp/kas_engine_install.py``).
-        # Only a host that cannot run it at all is MISSING the bundle.
-        if kas_bundle.installed_bundle() is None and not _engine_installable_here():
-            return BackendInstallState(
-                ACP_BACKEND_KAS,
-                _policy_id(ACP_BACKEND_KAS),
-                MISSING,
-                (COMPONENT_KAS_BUNDLE,),
-                KAS_BUNDLE_INSTALL_COMMAND,
-            )
-        return BackendInstallState(ACP_BACKEND_KAS, _policy_id(ACP_BACKEND_KAS), INSTALLED)
-    kiro = probe_backend(ACP_BACKEND_KIRO)
-    # The one way KAS differs from kiro here: the boot-time floor found the shared
-    # binary too old to select the KAS engine. The panel prints the component, so
-    # it names what the update must bring rather than a bare "kiro-cli".
-    if kiro.installed == INSTALLED and host_unservable_reason(ACP_BACKEND_KAS):
+    if kas_bundle.installed_bundle() is None and not _engine_installable_here():
         return BackendInstallState(
             ACP_BACKEND_KAS,
             _policy_id(ACP_BACKEND_KAS),
             MISSING,
-            (COMPONENT_KAS_ENGINE,),
+            (COMPONENT_KAS_BUNDLE,),
+            KAS_BUNDLE_INSTALL_COMMAND,
         )
-    return BackendInstallState(
-        ACP_BACKEND_KAS,
-        _policy_id(ACP_BACKEND_KAS),
-        kiro.installed,
-        kiro.missing_components,
-        kiro.install_command,
-    )
+    return BackendInstallState(ACP_BACKEND_KAS, _policy_id(ACP_BACKEND_KAS), INSTALLED)
 
 
 def _probe_claude() -> BackendInstallState:
@@ -356,6 +318,9 @@ def _probe_claude() -> BackendInstallState:
         MISSING,
         tuple(missing),
         command,
+        present_components=(
+            (COMPONENT_CLAUDE_CODE_CLI,) if missing == [COMPONENT_CLAUDE_ACP_ADAPTER] else ()
+        ),
     )
 
 
@@ -424,6 +389,9 @@ def _probe_codex() -> BackendInstallState:
     ``restart_required`` mirrors the claude probe: when the adapter resolves now
     but the running gateway cached a negative, the honest answer is "installed,
     restart to use it" rather than a promise the next spawn breaks.
+
+    With the adapter absent, the host ``codex`` is looked up only so the row can say
+    it was found: a host with Codex and no adapter was told to install Codex.
     """
     policy_id = _policy_id(ACP_BACKEND_CODEX)
     if acp_driver.codex_adapter_resolves():
@@ -439,6 +407,7 @@ def _probe_codex() -> BackendInstallState:
         MISSING,
         (COMPONENT_CODEX_ACP_ADAPTER,),
         acp_driver.codex_adapter_install_command(),
+        present_components=(COMPONENT_CODEX_CLI,) if acp_driver.host_codex_resolves() else (),
     )
 
 
@@ -477,6 +446,7 @@ def _probe_pi() -> BackendInstallState:
         MISSING,
         tuple(missing),
         acp_driver.pi_install_command(),
+        present_components=(COMPONENT_PI_CLI,) if missing == [COMPONENT_PI_ACP_ADAPTER] else (),
     )
 
 
@@ -725,16 +695,16 @@ def startable_now(state: BackendInstallState, *, unknown_blocks: bool = False) -
 
 
 def probe_backends() -> List[BackendInstallState]:
-    """Every known backend, sorted by ``policy_id``.
+    """Every known backend but the removed Kiro CLI harness, sorted by ``policy_id``.
 
     Covers ids this build cannot serve: the switch lists all of them and has to
     be able to say which is which, so an unservable backend still needs a row
-    rather than being silently absent.
+    rather than being silently absent. The Kiro CLI id is known only so a stored
+    ``"kiro"`` translates to KAS; it has no row, and nothing probes kiro-cli for it.
     """
-    return sorted(
-        (probe_backend(backend) for backend in ACP_BACKENDS_KNOWN),
-        key=lambda state: state.policy_id,
-    )
+    removed = ACP_BACKEND_KIRO
+    listed = (b for b in ACP_BACKENDS_KNOWN if b != removed)  # harness-ok: removed id only
+    return sorted((probe_backend(backend) for backend in listed), key=lambda s: s.policy_id)
 
 
 __all__ = [

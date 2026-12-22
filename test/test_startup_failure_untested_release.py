@@ -190,9 +190,13 @@ SETTINGS_CONFLICT = (
 
 @pytest.mark.parametrize("version", [NEWER, CLAUDE_ACP_TESTED_VERSION])
 @pytest.mark.asyncio
-async def test_a_settings_flag_conflict_is_named_as_that_not_as_the_release(version):
-    """The release is not what failed this start, so the hint does not blame it."""
+async def test_a_settings_flag_conflict_is_named_as_that_not_as_the_release(version, monkeypatch):
+    """The release is not what failed this start, so the hint does not blame it.
+
+    The session already sends settings in the flag, so this refusal (settings past
+    the argv budget, over stdin) gets no start again."""
     client = _client_failing_at_session_new(AcpError(SETTINGS_CONFLICT, code=-32603), version)
+    client._claude_settings_in_flag = True
 
     with pytest.raises(AcpError) as raised:
         await client.ensure_ready()

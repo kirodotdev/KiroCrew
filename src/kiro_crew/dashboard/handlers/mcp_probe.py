@@ -65,7 +65,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
 _mcp_probe_cache: list[dict] = []
 _mcp_probe_ts: float = 0.0
-_MCP_PROBE_CACHE_SECS = 600  # 10 min
+_MCP_PROBE_CACHE_SECS = 10 * 60
 _mcp_probe_in_progress = False
 # Handle on the one probe allowed to be in flight. `_mcp_probe_in_progress` is
 # the flag the request handlers below consult to avoid STACKING a re-probe; this
@@ -227,13 +227,19 @@ def _recheck_routed(rows: list[dict[str, Any]], servers: list[McpServerInfo]) ->
         d["error"] = secret_reference_refusal(keys) if keys else ""
 
 
-def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
+def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo]) -> None:
     """Stamp ``probeFailures`` / ``probeFailing`` onto rows that have a record.
 
     The same rows also get ``lastError`` and ``lastFailedAt`` from the record, and
     ``lastErrorHint`` (a catalog key from ``mcp_error_hint``) when the saved error
     has a known shape. A record exists only while the latest verdict is a failure,
     so a row whose probe later passes carries none of the three.
+
+    Only a record whose launch is the row's configured one in *servers* counts,
+    the rule ``mcp_discovery._spawn_excluded`` holds a server back by. Records are
+    keyed by name, so a server removed and added again, or edited, would otherwise
+    show the old launch's error, which no probe of the new launch ever clears when
+    it answers ``needs_auth``. A record that names no launch matches nothing.
 
     Applied at RESPONSE time rather than baked into the cached rows, so
     resetting a server's count shows up on the next poll instead of waiting for a
@@ -248,6 +254,7 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """
     if not rows:
         return
+    from kiro_crew.mcp_discovery import _probe_identity
     from kiro_crew.security import redact
 
     try:
@@ -255,9 +262,11 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     except Exception:
         logger.debug("cannot read MCP quarantine state", exc_info=True)
         return
+    launches = {s.name: _probe_identity(s) for s in servers}
     for row in rows:
-        state = snap.get(str(row.get("name") or ""))
-        if state:
+        name = str(row.get("name") or "")
+        state = snap.get(name)
+        if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
             if state["lastError"]:
@@ -329,7 +338,9 @@ def _kirocrew_mcp_servers() -> dict[str, Any]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
+def _rows_for_config_key(
+    servers: list[Any], name: str, keys: Mapping[str, Any] | None = None
+) -> list[Any]:
     """The listed row that the config key *name* is shown as, or ``[]``.
 
     The list shows a slash-named key under its alias (``rf-t4/slash`` as
@@ -337,14 +348,16 @@ def _rows_for_config_key(servers: list[Any], name: str) -> list[Any]:
     ``/api/mcp/toggle`` accepts. Only a key some scope file holds counts. The row
     must stand for that key (:func:`_config_key_for`): a row that folds several
     keys and holds none under its own name raises :class:`AmbiguousServerKey`, so
-    the probe never runs an entry other than the one named.
+    the probe never runs an entry other than the one named. Only the keys of *keys*
+    are read; the merged ``mcpServers`` map is read here when it is not given.
 
     Blocking file I/O: the handler calls it through ``asyncio.to_thread``.
     """
     from kiro_crew.mcp_discovery import _load_mcp_json
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    keys = _load_mcp_json()
+    if keys is None:
+        keys = _load_mcp_json()
     if name not in keys:
         return []
     alias = mcp_server_alias(name)
@@ -588,7 +601,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         if result:
             if not overlapped_shutdown:
                 await asyncio.to_thread(_record_probe_verdicts, result, probed)
-            await asyncio.to_thread(_annotate_quarantine, result)
+            await asyncio.to_thread(_annotate_quarantine, result, probed)
         _mcp_probe_cache[:] = result
         _mcp_probe_ts = time.time()
         logger.info("MCP probe complete: %d servers", len(result))
@@ -757,7 +770,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # reporting the failure streak, and the only control that resets it, were
     # both absent on the surface a user actually lands on.
     if result:
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -955,7 +968,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     if result:
         if not overlapped_shutdown:
             await asyncio.to_thread(_record_probe_verdicts, result, servers)
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1166,7 +1179,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     # would need is a yield point that lets a reprobe task armed just above run
     # to completion before this handler returns.
     if result:
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1482,9 +1495,11 @@ async def _annotate_kas_chat_sign_in(rows: list[dict]) -> None:
     """Stamp ``kasChatSignIn`` on each sign-in row whose sign-in a KAS chat does not use.
 
     Only while ordinary chats run on KAS, and only on a row that asked for OAuth
-    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row runs on
-    kiro-cli (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`), whose cache
-    no KAS chat reads. ``"again"``: it would run on the KAS engine, but the grant the
+    and whose sign-in Crew does not hold. ``"chat"``: a sign-in from the row is not
+    saved where a KAS chat reads it
+    (:func:`kiro_crew.connections.mint_kas.kas_sign_in_routes`): it runs on kiro-cli,
+    whose cache no KAS chat reads, or on a KAS engine that keeps it in memory.
+    ``"again"``: it would be saved for KAS chats, but the grant the
     row reads as Signed in is one the KAS grant vault does not hold. Every other row
     carries no key, so a row served from a cache never keeps a stale one.
     """

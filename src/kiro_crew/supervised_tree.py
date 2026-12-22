@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -49,6 +50,7 @@ __all__ = [
     "STOP_GRACE_SECS",
     "SUPERVISOR_CODE",
     "can_stop_a_tree",
+    "is_dynamic_loader_name",
     "running_interpreter_path",
     "spawn_supervised",
     "supervisor_argv",
@@ -66,10 +68,77 @@ STOP_GRACE_SECS = 2.0
 #: Linux's name for the program this process runs, the file itself, not a path to it.
 _RUNNING_PROGRAM = "/proc/self/exe"
 
+#: The file names of a Linux dynamic loader: ``ld-linux-x86-64.so.2``,
+#: ``ld-linux-aarch64.so.1``, ``ld-musl-x86_64.so.1``, ``ld-2.26.so``, ``ld.so``.
+_LOADER_NAME = re.compile(r"ld(?:[-.][\w.-]*)?\.so(?:\.\d+)*")
+
+
+def is_dynamic_loader_name(name: str) -> bool:
+    """Whether the file name *name* (no folder) is a Linux dynamic loader's."""
+    return _LOADER_NAME.fullmatch(name) is not None
+
+
+def _runs_under_a_loader() -> bool:
+    """Whether this process's program is the dynamic loader, not the interpreter.
+
+    A runtime that starts Python as ``ld-linux-x86-64.so.2 --library-path ... python``
+    (a relocatable runtime that ships its own shared libraries can) runs the loader as
+    its program, so ``/proc/self/exe`` names the loader. Started with ``-I -S -c ...``
+    the loader reads ``-I`` as the program to load and fails with ``error while
+    loading shared libraries: -I``, so every start that takes it would fail. A loader
+    an update replaced while this process runs still counts: the kernel then gives
+    its old path with `` (deleted)`` after it.
+    """
+    try:
+        target = os.readlink(_RUNNING_PROGRAM)
+    except OSError:
+        return False
+    return is_dynamic_loader_name(os.path.basename(target.removesuffix(" (deleted)")))
+
 
 def can_stop_a_tree() -> bool:
     """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
     return bool(SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
+
+
+#: ``sys.executable`` and its resolved path, read once when this module is imported,
+#: before the gateway starts any agent: a symlink the sandbox can rewrite later (a
+#: virtual environment's ``bin/python``) is never resolved again.
+def _trusted_resolved(executable: str) -> str:
+    """*executable* with its symlinks resolved, or ``""`` when no trusted path is left.
+
+    ``""`` when *executable* is empty (``realpath("")`` would name the working folder),
+    and when the resolved file sits in a virtual environment (``<env>/bin/python``
+    beside ``<env>/pyvenv.cfg``): only an environment made with copies resolves there,
+    and its copy is a file the sandbox can replace.
+    """
+    if not executable:
+        return ""
+    resolved = os.path.realpath(executable)
+    if os.path.exists(os.path.join(os.path.dirname(os.path.dirname(resolved)), "pyvenv.cfg")):
+        return ""
+    return resolved
+
+
+#: ``sys.executable`` and the trusted path it resolves to (``""`` for none), both read
+#: once when this module is imported, before the gateway starts any agent. A symlink
+#: the sandbox can rewrite later (a virtual environment's ``bin/python``) is never
+#: resolved again, and a ``pyvenv.cfg`` the sandbox removes later never makes a
+#: rejected copy eligible.
+_EXECUTABLE_AT_IMPORT = (sys.executable, _trusted_resolved(sys.executable))
+
+
+def _resolved_executable() -> str:
+    """The trusted resolved path of ``sys.executable`` as decided at import, or ``""``.
+
+    The caller then keeps ``/proc/self/exe``, so a start fails closed instead of
+    running an untrusted path.
+    """
+    path, resolved = _EXECUTABLE_AT_IMPORT
+    if sys.executable != path:
+        # Only a caller that replaced sys.executable (a test) reaches this.
+        return _trusted_resolved(sys.executable)
+    return resolved
 
 
 def supervisor_interpreter() -> str:
@@ -86,11 +155,27 @@ def supervisor_interpreter() -> str:
     the standard library of that program's own runtime. Where there is no ``/proc``
     (macOS, Windows, a Linux without it mounted) it is ``sys.executable``.
 
+    Where ``/proc/self/exe`` names the dynamic loader that started this interpreter
+    (:func:`_runs_under_a_loader`), that name would start the loader, not Python, so it
+    is ``sys.executable`` with every symlink resolved, once, at import
+    (:data:`_EXECUTABLE_AT_IMPORT`): that runtime's own start script
+    or interpreter, which loads the interpreter the same way. In a virtual environment
+    made with symlinks that is the runtime the environment was made from, never the
+    environment's ``bin/python``, and no ``pyvenv.cfg`` sits beside it, as for
+    :func:`running_interpreter_path`.
+
     Not covered: a runtime the account owns (a standalone or uv-managed Python), whose
     standard library and shared library the sandbox leaves writable as for every start of
-    the gateway, the same install-root scope.
+    the gateway, the same install-root scope. Under a loader with no trusted path (an
+    environment made with copies, ``venv --copies``, or an empty ``sys.executable``) it
+    stays ``/proc/self/exe``, and those starts fail rather than run that copy
+    (:func:`_resolved_executable`).
     """
     if sys.platform == "linux" and os.path.exists(_RUNNING_PROGRAM):
+        if _runs_under_a_loader():
+            resolved = _resolved_executable()
+            if resolved:
+                return resolved
         return _RUNNING_PROGRAM
     return sys.executable
 
@@ -114,16 +199,17 @@ def running_interpreter_path() -> str:
     ``bin/python``. CPython started by that name looks for its standard library from the
     folder of the path the kernel gives, then at its build's own prefix, and reads a
     ``pyvenv.cfg`` only beside ``/proc/<pid>``: it starts while that runtime's standard
-    library is in place and fails to start when it is gone. Only where
-    :func:`supervisor_interpreter` is ``sys.executable`` (no ``/proc``) is it
-    ``sys.executable``.
+    library is in place and fails to start when it is gone. Where
+    :func:`supervisor_interpreter` names a path rather than ``/proc/self/exe`` (no
+    ``/proc``, or a dynamic loader), it is that same path.
 
     Not covered, beyond :func:`supervisor_interpreter`'s scope: an environment made with
     copies (``venv --copies``) runs its own copy of the program, so this path is inside
     the environment, and that environment's ``pyvenv.cfg`` names the standard library.
     """
-    if supervisor_interpreter() != _RUNNING_PROGRAM:
-        return sys.executable
+    interpreter = supervisor_interpreter()
+    if interpreter != _RUNNING_PROGRAM:
+        return interpreter
     try:
         path = os.readlink(_RUNNING_PROGRAM)
         if os.path.isabs(path) and os.path.samefile(path, _RUNNING_PROGRAM):

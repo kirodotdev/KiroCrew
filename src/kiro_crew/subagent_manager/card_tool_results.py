@@ -25,7 +25,8 @@ it, so the card finds its row. An empty field is left out.
 The frame reaches the run's subscribed dashboard clients only, never a channel
 (``slack/gateway_runtime/subagent_wiring.py``); above its threshold the scale coalescer
 holds it, never merged, behind the run's buffered call frame (``subagent_scale.py``). The
-same row, with the call's title (``tool``), is kept in ``SubagentInfo.tool_calls``
+same row, with the call's title (``tool``) and ACP kind (``tool_kind``, which the card
+derives its collapsed label from), is kept in ``SubagentInfo.tool_calls``
 (the newest :data:`KEPT_CALLS`) and, while the run's memory mode is ``persistent`` at
 that write, appended as one JSON line to :data:`TOOL_CALLS_FILE` in the run's folder,
 off the event loop; every :data:`KEPT_CALLS`-th write rewrites the file to the kept rows
@@ -61,6 +62,10 @@ logger = logging.getLogger(__name__)
 INPUT_CHARS = 2_000
 OUTPUT_CHARS = 4_000
 
+#: Characters of a call's ACP kind a row keeps. The harness states it; every ACP kind
+#: is far shorter, so a longer one is not kept rather than cut.
+KIND_CHARS = 32
+
 #: Finished calls a run keeps and reads back: the card's own ``SUBAGENT_TOOL_CALLS_CAP``.
 KEPT_CALLS = 50
 
@@ -82,6 +87,7 @@ def _cut(text: str, cap: int) -> str:
 class _Call:
     started: float
     title: str = ""
+    kind: str = ""
     input: str = ""
     output: str = ""
 
@@ -177,6 +183,8 @@ class CardToolResults:
         row["status"] = status if status in TERMINAL_TOOL_STATUSES else "completed"
         row["duration_ms"] = max(0, int((time.monotonic() - call.started) * 1000))
         kept = {**row, "tool": call.title} if call.title else dict(row)
+        if call.kind:
+            kept["tool_kind"] = call.kind
         info.tool_calls.append(kept)
         del info.tool_calls[:-KEPT_CALLS]
         await manager._fire_event("subagent_tool_result", info, row)
@@ -193,6 +201,8 @@ class CardToolResults:
             call.input = _cut(event.tool_input, INPUT_CHARS)
         if title and event.title:
             call.title = _cut(event.title, INPUT_CHARS)
+        if event.tool_kind and len(event.tool_kind) <= KIND_CHARS:
+            call.kind = event.tool_kind
 
 
 def _record(agent_id: str, text: str, replace: bool) -> None:

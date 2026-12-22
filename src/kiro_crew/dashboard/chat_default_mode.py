@@ -1,7 +1,10 @@
 """The start mode of a plain chat the owner opens from the dashboard.
 
-``dashboard.default_approval_mode`` (``normal``, ``trust_reads`` or ``trust``) is the mode the
-owner chose ahead of time for the plain chats they start with New chat. The create
+``dashboard.default_approval_mode`` (``normal``, ``trust_reads``, ``approve_for_me`` or
+``trust``) is the mode the owner chose ahead of time for the plain chats they start with New
+chat: the chat picker's All chats mode (``chat_api.mode_scope``). Approve for me is turned on
+only where the new chat can hold it (a KAS session the owner drives, permitted by policy);
+elsewhere the chat starts on Normal. The create
 route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot it
 just minted, before the slot's first frame, and only when the create asks for it
 (``start_mode_default: true``): the browser sends that from the person's own New
@@ -40,7 +43,7 @@ SEED_CALLER = "chat_default_mode"
 
 
 def configured_mode(cfg: Any) -> str:
-    """The stored start mode; a missing, unknown or mistyped value reads as ``normal``."""
+    """The stored start mode; All chats off, or a missing, unknown or mistyped value, is ``normal``."""
     from kiro_crew.config.sections import DEFAULT_APPROVAL_MODES
 
     dashboard = getattr(cfg, "dashboard", None)
@@ -71,6 +74,8 @@ async def seed_new_chat(
     raises: a failed seed leaves the chat on Normal and the create stands.
     """
     mode = requested if requested else configured_mode(cfg)
+    if not requested and mode == "approve_for_me" and _owner_browser_request(request):
+        return await _seed_approve_for_me(state, request, slot, cfg, execution)
     if mode not in ("trust_reads", "trust") or not _owner_browser_request(request):
         return ""
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
@@ -105,4 +110,43 @@ async def seed_new_chat(
         seed_slot_approval(state, slot, mode, caller=SEED_CALLER, owner_set=True)
     except Exception:
         logger.warning("Could not seed the start mode of new chat %s", slot.key, exc_info=True)
+    return ""
+
+
+async def _seed_approve_for_me(
+    state: Any, request: Any, slot: Any, cfg: Any, execution: Any
+) -> str:
+    """Start the owner's new plain chat with Approve for me on, where it can hold it."""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if relayed_by_pane(request):
+        return ""
+    try:
+        from kiro_crew.approval_mode_policy import session_mode_permitted
+        from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
+        from kiro_crew.dashboard.mode_scope import (
+            Pick,
+            approve_for_me_eligible,
+            approve_for_me_on,
+            save_widening,
+        )
+
+        if crewmate_name_for(cfg, execution):
+            return ""
+        if not session_mode_permitted("approve_for_me"):
+            return "policy"
+        if not await approve_for_me_eligible(state, slot):
+            return ""
+        saved = Pick(lambda: None, lambda: True, None)
+        # Saved before it takes effect: a record the disk refused leaves it on Normal.
+        if not await save_widening(
+            state, [slot], "approve_for_me", owner_set=True, pick=saved, own_pick=False
+        ):
+            return ""
+        try:
+            await approve_for_me_on(state, slot)
+        finally:
+            saved.release()
+    except Exception:
+        logger.warning("Could not start new chat %s on Approve for me", slot.key, exc_info=True)
     return ""

@@ -1,8 +1,8 @@
 """Regression guards for cli.py's module-scope import weight.
 
-``cli_commands``, ``cli_server`` and ``dashboard.state`` (numpy) are imported inside the
-``main()`` branch that uses each; at module scope every CLI call and MCP stdio server
-would pay ~1.3 s and ~112 MB. Pinned: a fresh import loads none of them, every local
+The ``cli_commands_*`` owners, ``cli_server`` and ``dashboard.state`` (numpy) are imported
+inside the ``main()`` branch that uses each; at module scope every CLI call and MCP stdio
+server would pay ~1.3 s and ~112 MB. Pinned: a fresh import loads none of them, every local
 import in ``main()`` and the ``cli_parser_*`` registrars resolves, the stdio servers
 still answer, and ``boot_platform`` runs before mcp-core dispatch.
 
@@ -58,6 +58,9 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands_learn",
     "kiro_crew.cli_commands_secrets",
     "kiro_crew.cli_commands_usage",
+    "kiro_crew.cli_commands_tailnet",
+    "kiro_crew.cli_commands_telemetry",
+    "kiro_crew.cli_commands_pod",
     "kiro_crew.cli_server",
     "kiro_crew.slack.gateway",
     "kiro_crew.dashboard.state",
@@ -138,7 +141,9 @@ def test_main_contains_the_deferred_dispatch_imports() -> None:
     """The dispatch imports really are function-local (not silently hoisted back)."""
     local = _local_imports_in_main()
     modules = {mod for mod, _ in local}
-    assert "kiro_crew.cli_commands" in modules
+    # Each command imports its handler from its cli_commands_* owner, never the facade.
+    assert "kiro_crew.cli_commands" not in modules
+    assert "kiro_crew.cli_commands_cron" in modules
     assert "kiro_crew.cli_server" in modules
     assert "kiro_crew.dashboard.state" in modules
     # Coherence check: the dispatch chain defers a substantial name set, not a remnant.

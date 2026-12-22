@@ -282,6 +282,9 @@ export interface ChatState {
    *  `foregroundCreateId`. While either is pending, the chat page does not
    *  auto-open another session after it lost its own. */
   pendingForkOpens?: number
+  /** Sessions whose Fork chat request is in flight, so the sidebar row of each
+   *  shows the fork as running until the request settles. */
+  forkingSources?: string[]
   messages: ChatMessage[]
   /** Replacements for the current pane only. Slot caches keep the original rows. */
   crewItemsOverlay?: import('./crewApiItems').CrewItemsOverlay
@@ -763,6 +766,9 @@ export interface ChatState {
    *  card) so concurrent ask_question calls from two slots cannot evict each
    *  other — the losing agent would block until its timeout. */
   pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean; choicesOnly?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: Record<string, string> }>
+  /** Per slot, by identity, the cards a newer card keeps off screen, with each one's
+   *  draft (written by `setQuestionCard` and `noteDisplacedQuestion`). */
+  displacedQuestions?: Record<string, Record<string, { draftAnswers?: Record<string, string>; ask?: true }>>
   questionRequestsInFlight: Record<string, true | 'composer' | 'queued'>
   /** Ask ids whose successful settlement must suppress draft recovery on every surface. */
   questionsSettled: Record<string, true>
@@ -863,6 +869,7 @@ export const initialState: ChatState = {
   creatingSlot: false,
   foregroundCreateId: null,
   pendingForkOpens: 0,
+  forkingSources: [],
   lastCreatedActivation: null,
   slotContextPct: {},
   slotContextTokens: {},

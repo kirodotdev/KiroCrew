@@ -7,6 +7,7 @@ import { ApiError } from '../api/apiError'
 import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import ErrorNotice from './ErrorNotice'
 import TruncatedText from './TruncatedText'
 
@@ -31,8 +32,15 @@ function useProjectAwsProfile(project: string) {
     refetchInterval: refetchWhileFailed,
     enabled: !!project,
   })
-  const refused = query.error instanceof ApiError && query.error.status === 403
-  return { ...query, refused }
+  // A re-read with nothing cached clears `error` while it runs, so the failure
+  // would blink out of the pill and the picker for each re-read. Hold the last
+  // error for that span, for this project only: the pill stays mounted when the
+  // chat's project changes, which `useHeldReadError` would not tell apart.
+  const [held, setHeld] = useState<{ project: string; error: Error } | null>(null)
+  if (query.error && query.error !== held?.error) setHeld({ project, error: query.error })
+  const error = query.error ?? (queryReadFailed(query) && held?.project === project ? held.error : null)
+  const refused = error instanceof ApiError && error.status === 403
+  return { ...query, error, refused }
 }
 
 /** The headline for a failed read. A timeout, a dropped connection or a proxy's

@@ -25,12 +25,13 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import git_coord, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
+from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
 from kiro_crew.task_reporter import (
     build_resume_context,
     format_completion_summary,
-    load_checkpoint,
+    load_checkpoint_steps,
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
@@ -170,6 +171,9 @@ async def run(
         agent=existing.agent if existing else "",
         include_memory=existing.include_memory if existing else True,
         memory_default=existing.memory_default if existing else False,
+        owner_grants_withheld=(
+            existing.owner_grants_withheld if existing else owner_grants.DISPATCH_WITHHELD.get()
+        ),
         workflow_run_id=existing.workflow_run_id if existing else "",
         workflow_id=existing.workflow_id if existing else "",
         workflow_slug=existing.workflow_slug if existing else "",
@@ -236,11 +240,12 @@ async def run(
             await git_coord.init_workspace(run)
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint(spec_path)
+        checkpoint = load_checkpoint_steps(spec_path)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
-                if task.title.lower().strip() in checkpoint:
+                # By number and title: two steps of one plan can share a title.
+                if (str(task.index), task.title.lower().strip()) in checkpoint:
                     task.status = TaskStatus.PASSED
                     skipped += 1
                 else:
@@ -382,6 +387,8 @@ async def start_background(
     *include_memory* (default on) gives every step the memory group; off, steps
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
+    A run started inside ``owner_grants.dispatching(True)`` (a non-owner's channel turn
+    or command) keeps that mark.
     """
     execution = await capture_admission_execution(
         self._ctx,
@@ -462,6 +469,7 @@ async def start_background(
                 started_at=time.time(),
                 source=source,
                 auto_approve=bool(auto_approve),
+                owner_grants_withheld=owner_grants.DISPATCH_WITHHELD.get(),
                 agent=agent,
                 include_memory=include_memory is True,
                 memory_default=memory_default is True,

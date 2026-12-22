@@ -13,12 +13,12 @@ from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
-    DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
     client_accepts_deny_waivers,
     deny_key_family,
     deny_key_note_label,
-    override_offer_key,
+    deny_override_key_fields,
+    override_offer_scoped,
     slot_deny_waivers,
 )
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
@@ -75,6 +75,7 @@ if TYPE_CHECKING:
         safety_override,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_fork_offer_meta
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
         _redact_display_text,
         _reject_attributed,
@@ -181,40 +182,7 @@ def _project_hook_files_unreadable_block(path: str = "", reason: str = "") -> st
 _spec_keys_notice = spec_keys_notice
 
 
-def _spec_confirm_hooks_notice(agent: str, count: int) -> str:
-    """The session-start notice for ``confirm: true`` spec hooks this backend skips."""
-    hooks = "hook asks" if count == 1 else "hooks ask"
-    return (
-        f"Note: Agent {agent} has {count} {hooks} to be confirmed before running. "
-        "This backend cannot ask, so they do not run in this session."
-    )
-
-
-def _spec_hooks_run_nowhere_notice(agent: str, events: list[str]) -> str:
-    """The session-start notice for spec hooks that nothing runs on this backend."""
-    return (
-        f"Note: Agent {agent} has hooks on {', '.join(events)}. This backend does not run "
-        "an agent's hooks, so they have no effect in this session."
-    )
-
-
-def _spec_withheld_hooks_notice(agent: str, *, user_hooks_run: bool) -> str:
-    """The session-start notice for a project spec's ``hooks`` Crew does not run.
-
-    *user_hooks_run* is whether the user-level spec of that name, the one read in
-    the project spec's place, carries hooks this session runs. Only then does the
-    notice say some still run; otherwise it names where a trusted hook can go.
-    """
-    lead = (
-        f"Note: Project hooks for agent {agent} do not run in this session: Crew does "
-        "not run commands from a project checkout."
-    )
-    if user_hooks_run:
-        return f"{lead} The hooks in your user-level spec for agent {agent} still run."
-    return f"{lead} To run a hook you trust, add it to your user-level spec for agent {agent}."
-
-
-def _slot_is_trusted(slot: Any) -> bool:
+def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
     """True when this slot's tool calls are auto-approved. TWO representations.
 
     * ``slot._trust`` — the interactive "trust this session" grant. A human clicked
@@ -225,9 +193,9 @@ def _slot_is_trusted(slot: Any) -> bool:
       via ``is_scope_active`` — so the grant lapsing is what revokes trust, with no
       cooperation required from whatever armed it.
 
-    Strictly additive: the scope is consulted only when the slot actually carries a
-    key, so a slot without the attribute — which is every ordinary chat session —
-    takes exactly the decision it took before this existed.
+    Strictly additive: the scope is consulted only when the slot carries a key.
+    A Bot's job turn takes no Trust; *granted* asks whether the grant is on anyway,
+    for a check that holds back because of it (``turn_ending``, the channel host).
 
     Deliberately does NOT renew the grant. The task runner slides its grant forward
     on tool activity because the run's own progress is the liveness signal; a crew's
@@ -235,9 +203,9 @@ def _slot_is_trusted(slot: Any) -> bool:
     keep its grant alive off its own tool calls — which is the bound this is for.
     """
     if getattr(slot, "_trust", False):
-        return True
+        return granted or not _bg().slot_asks_nobody(slot)  # a Bot's job turn takes none
     scope = str(getattr(slot, "_trust_scope", "") or "")
-    if not scope:
+    if not scope or (not granted and _bg().slot_asks_nobody(slot)):
         return False
     from kiro_crew.dashboard.approval_posture import remote_scope_denied
 
@@ -308,7 +276,7 @@ def _persistable_session_policy(slot: Any, yolo_active: bool) -> str:
     return "auto" if trust_reaches_subagents(slot) else ""
 
 
-def _native_crew_should_auto_approve(native_tracker, state, slot) -> bool:
+def _native_crew_should_auto_approve(native_tracker, state, slot, turn=None) -> bool:
     """Return True only when a native crew subagent is ACTIVE *and* an
     auto-approve condition holds — otherwise deny (CWE-1188 secure default).
 
@@ -325,11 +293,10 @@ def _native_crew_should_auto_approve(native_tracker, state, slot) -> bool:
     )
     if not has_active_crew:
         return False
-    return bool(
-        (state.context_builder and state.context_builder.hooks.auto_approve_subagent_tools)
-        or _slot_is_trusted(slot)
-        or (state.is_yolo_active() and state.yolo_reaches(slot))
-    )
+    hook = state.context_builder and state.context_builder.hooks.auto_approve_subagent_tools
+    if hook or (turn is not None and _bg().wake_asks_nobody(turn, slot)):
+        return bool(hook)
+    return bool(_slot_is_trusted(slot) or (state.is_yolo_active() and state.yolo_reaches(slot)))
 
 
 #: The reads a Crew Mode root makes of its own crew members. ``session_send`` is NOT
@@ -728,11 +695,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     _nobody = slot.unattended or bool(getattr(turn, "_directive_self_wake", False))
-    _soft = not _nobody and not (
-        state.is_yolo_active()
-        and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
+    _soft = not _nobody and (
+        _bg().wake_asks_nobody(turn, slot)  # YOLO lifts no confirm there
+        or not state.is_yolo_active()
+        or not state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
     )
-    _web_ask = await person_ask.needs_person(event, soft_confirm=_soft)
+    _web_ask = person_ask.term_past_trust(await person_ask.needs_person(event, soft_confirm=_soft))
     turn._web_ask = _web_ask
     if _nobody:
         await _soft_confirm.audit_unattended(
@@ -866,8 +834,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 # memory_recall`` and its siblings). A surface fact, like
                 # ``classifier_only``: it unlocks that one proof and
                 # nothing else, and the auto-approve it yields walks the
-                # same hook branch below -- PreToolUse hooks and all.
-                trust_reads=bool(slot._trust_reads),
+                # same hook branch below. Never in a Bot's job wake (no grant).
+                trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
                 # The hook branch below fires the PreToolUse hooks on an
                 # auto-approve too, so the gate may answer a grant a hook held.
                 pre_tool_hooks_fire=True,
@@ -884,16 +852,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _deny_title = _redact_display_text(event.title)
             _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
             _deny_msg, _ = redact_credentials(_deny_msg)
-            # A deny-rules refusal in a session a person drives from the dashboard is
-            # an override offer, so no auto-approve rung below answers it: a live YOLO
-            # or the chat's "Trust all tools" allows it once with no card, except that
-            # Trust leaves a rule held for a person to the card (grant_override);
-            # otherwise the card decides.
-            # The offer reads governance pins off the loop; a queue timeout offers
-            # nothing, so the flat refusal below stands.
-            _override_key = (
+            # A deny-rules refusal in a session a person drives from the dashboard is an override
+            # offer, so no auto-approve rung below answers it: a chat mode above the rule's scope
+            # stop allows it once with no card (grant_override); otherwise the card decides. The
+            # offer reads governance pins off the loop; a queue timeout offers nothing, so the flat
+            # refusal below stands.
+            _offer = (
                 await run_in_tool_gate_pool(
-                    override_offer_key,
+                    override_offer_scoped,
                     tool_result,
                     slot,
                     event,
@@ -902,14 +868,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 if client_accepts_deny_waivers(client)
                 else None
             )
-            if _override_key is not None:
+            if _offer is not None:
+                _override_key, _stop = _offer
                 turn._deny_override = DenyOverrideOffer(
                     key=_override_key,
                     reason=_deny_msg,
                     detail=deny_key_description(_override_key),
+                    stop=_stop,
                 )
-                if _by := override_answered_by(state, slot, turn, _override_key, event):
-                    _bg().note_timed_grant_call(event, _by == "yolo")  # YOLO alone waived it
+                if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
+                    _bg().note_timed_grant_call(event, _by == "yolo", _bg().grant_chat(slot, turn))
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer
                 return None
@@ -943,7 +911,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 "tool",
                 tool_row("refused", f"{_deny_title} — {_deny_msg}"),
                 "msg msg-tool",
-                meta=_tool_meta(event),
+                meta=_cron_fork_offer_meta(turn, tool_result, _tool_meta(event)),
             )
             # Broadcast a visible activity event (mirrors the
             # auto-approve branch) so the block isn't silent.
@@ -1211,10 +1179,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
         await _lesson_triggers_advise(turn, event)
-        # An installed App's turn that holds ``turns.unattended`` runs a listed call.
-        from kiro_crew.dashboard.crew_api_unattended import approve_listed_call
+        # A ``json_schema`` turn's result call, or an unattended App turn's listed call.
+        from kiro_crew.dashboard.crew_api_unattended import approve_unattended_call
 
-        _unattended = await approve_listed_call(
+        _unattended = await approve_unattended_call(
             turn, event, bool(_held) or bool(_web_ask), _deny_waiver_kwargs(turn)
         )
         if _unattended:
@@ -1267,7 +1235,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             or (
                 not _unattributed_children
                 and _crew_child_call
-                and _native_crew_should_auto_approve(_native_tracker, state, slot)
+                and _native_crew_should_auto_approve(_native_tracker, state, slot, turn)
             )
         )
         and _child_grant_eligible
@@ -1469,15 +1437,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     "Approve this command explicitly.",
                 )
                 matched = None
-        # The program-name check above and the transport's own floor
-        # check are awaited hops, long enough for a timed grant to
-        # pass its deadline (a slow pool, a host suspended mid-call).
-        # An approval that rests on timed grants carries their
-        # deadline down to the send, where the transport checks it
-        # last; one the chat-long patterns cover alone carries none.
+        # The checks above are awaited hops, long enough for a timed grant to pass
+        # its deadline or to leave the map (a host suspended mid-call, a worker
+        # lease ending), so a match made while one was live, or with one in the map
+        # now, is judged again on the grants left. Its deadline goes down to the
+        # transport, which checks it last, after its own awaited floor check; a part
+        # none covers gets one already past. Chat-long cover alone carries none.
         _tp_deadline: GrantDeadline | None = (
-            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines)
-            if matched and _tp_deadlines
+            _timed_grant_deadline(_tp_command, slot._trusted_patterns, _tp_deadlines or {})
+            if matched and (_tp_deadlines or _tp_live is not slot._trusted_patterns)
             else None
         )
         # A host grant: the op route checks the tab is still on that host. A note that
@@ -1600,7 +1568,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         slot_trusted = False
         yolo_active = False
-    if getattr(turn, "_kas_wake", False) is True and not _bg().wake_follows_chat_mode(slot):
+    if _bg().wake_takes_no_grant(turn, slot):
         slot_trusted = yolo_active = False  # a job's wake: the background-turn mode rule
     # Approve for me: KAS's own verdict that it would run this call. It approves
     # the call here, where Trust and YOLO do, so every check above has already run
@@ -1619,7 +1587,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         and not yolo_active
         and cmd
         and not _child_low_fidelity
-        and not _card_turn
+        and not (_card_turn or _bg().wake_asks_nobody(turn, slot))
     ):
         # Trust-reads never auto-approves git: git reads
         # ``.git/config`` on every invocation and ``core.fsmonitor``
@@ -1722,8 +1690,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
-        # Read before the approval's await, which the timed grant may outlive.
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_active()
+        _yolo_only = yolo_active and not (slot_trusted or afm_allows)
+        _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
@@ -1733,7 +1701,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _wt_note_approved(turn, event)
         if (slot_trusted or yolo_active) and not afm_allows:
             note_grant_approved_call(turn, event)
-        _bg().note_timed_grant_call(event, _yolo_only, checked=True)
+        _bg().note_timed_grant_call(event, _yolo_by is not None, _yolo_by or "", checked=True)
         _tool_title = _broadcast_auto_tool(state, slot, event)
         # Defense-in-depth: re-redact before the sel log (idempotent).
         _tool_title, _ = redact_exfiltration_urls(_tool_title)
@@ -1792,7 +1760,7 @@ def _request_deny_waivers(slot: Any, event: Any, client: Any) -> frozenset[str]:
     return slot_deny_waivers(slot, event)
 
 
-def _no_override_offer(_waited: float) -> str | None:
+def _no_override_offer(_waited: float) -> tuple[str, str] | None:
     """The offer when no gate worker took the lookup in time: none, so the refusal stands."""
     return None
 
@@ -1815,8 +1783,8 @@ def _deny_override_card_meta(perm_meta: dict[str, str], offer: DenyOverrideOffer
         perm_meta.pop(field, None)
     shown, _ = redact_exfiltration_urls(offer.key)
     shown, _ = redact_credentials(shown)
-    # Non-empty on every card: the approve route reads the field as the marker.
-    perm_meta[DENY_OVERRIDE_META_KEY] = shown or "?"
+    # Non-empty on every card (the approve route's marker); a changed key is marked.
+    perm_meta.update(deny_override_key_fields(offer.key, shown))
     perm_meta["deny_override_reason"] = offer.reason
     # The family slug picks the card's one translated line on what the rule
     # protects; the expert text below sits behind the card's "Details".
@@ -1861,7 +1829,7 @@ async def _rejudge_overridden_call(
             app=slot._app or "",
             **hook_gate_kwargs(event),
             resolved_agent=read_effective_agent(turn.client),
-            trust_reads=bool(slot._trust_reads),
+            trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
             deny_waivers=_override_waivers(turn, offer),
         )
     if result.action == TOOL_DENY:

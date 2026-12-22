@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { AcceptedWork, CapacityResponse, PresenceEntry, SharedDecision } from '../../../api/sharedCrew'
 import { api } from '../../../api/client'
@@ -112,6 +112,25 @@ describe('above the composer', () => {
     vi.mocked(failed).mockRejectedValue(new Error(`${which} read failed`))
     mount(<SessionCollabStrip sessionKey="s1" />)
     expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(`${which} read failed`)
+  })
+
+  it('with the Shared Crew preview off, a failed mode read on an ordinary Crew shows no notice', async () => {
+    window.localStorage.clear()
+    vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('mode read failed'))
+    const { qc, container } = mount(<SessionCollabStrip sessionKey="s1" />)
+    await waitFor(() => expect(qc.getQueryState(sharedCrewKeys.mode)?.status).toBe('error'), { timeout: CHAIN_TIMEOUT_MS })
+    await new Promise(r => setTimeout(r, 0))
+    expect(screen.queryByTestId('session-collab-error')).toBeNull()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('with the Shared Crew preview off, a failed mode refresh on a Crew the cached mode names a relay team Crew shows the notice', async () => {
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ schema_version: 1, mode: 'network', crew_id: 'c1', sources: [{ id: 'kiro_login', state: 'available', reason: '', people: 1 }] } as never)
+    const { qc } = mount(<SessionCollabStrip sessionKey="s1" />)
+    await waitFor(() => expect(qc.getQueryState(sharedCrewKeys.mode)?.status).toBe('success'), { timeout: CHAIN_TIMEOUT_MS })
+    vi.mocked(api.sharedCrewMode).mockRejectedValue(new Error('mode read failed'))
+    await act(async () => { await qc.refetchQueries({ queryKey: sharedCrewKeys.mode }) })
+    expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent('mode read failed')
   })
 
   // The composer dock floats over the transcript: a surface with no pane of its

@@ -110,6 +110,7 @@ _SERVED_GIT_HELPERS = frozenset(
         "_expected_replay_tree",
         "_fetched_tip_oid",
         "_full_head_id",
+        "_run_bounded",
     }
 )
 

@@ -3,14 +3,26 @@ import { i18nT } from '../i18n/t'
 import type { AppDispatch, RootState } from '../store'
 import { resumeFromHistory } from '../store/chatSlice'
 
+/** A closed-session chip's background lookup of one key (`ClosedSessionCtx.lookup`):
+ *  null when no such session exists. A failed read rejects and shows nothing here,
+ *  since the reader asked for nothing yet; the chip stays live and its click shows
+ *  the inline notice. The title stays raw ('' when untitled): the chip caches the
+ *  row for the page's life and localizes the label at render. */
+export async function lookupClosedSession(key: string): Promise<{ key: string; title: string } | null> {
+  const row = await api.sessionMeta(key)
+  return row ? { key: row.key, title: row.title || '' } : null
+}
+
 /** Recheck a closed session on a click. A failed lookup is not proof of deletion.
- *  `superseded`: a later pick owns the pane (`stillCurrent`), so nothing was
- *  resumed and nothing failed. */
+ *  `confirm` is asked only once the session is known to exist, right before the
+ *  resume. `superseded`: a later pick owns the pane (`stillCurrent`) or `confirm`
+ *  said no, so nothing was resumed and nothing failed. */
 export async function openClosedSession(
   { key, title, leaveSplit }: { key: string; title: string; leaveSplit?: boolean },
   dispatch: AppDispatch,
   showActionError: (message: string) => void,
   stillCurrent?: () => boolean,
+  confirm?: () => Promise<boolean>,
 ): Promise<'opened' | 'gone' | 'failed' | 'superseded'> {
   let row: Awaited<ReturnType<typeof api.sessionMeta>> | undefined
   try {
@@ -24,6 +36,7 @@ export async function openClosedSession(
     showActionError(i18nT('store.chatSlice.session_gone_open_failed_named', { name: title }))
     return 'gone'
   }
+  if (confirm && (!(await confirm()) || stillCurrent?.() === false)) return 'superseded'
   // The resume payload keeps its raw title (the key when untitled), never the label.
   void dispatch(resumeFromHistory({ key: row.key, title: row.title || row.key, ...(leaveSplit !== undefined ? { leaveSplit } : {}) }))
   return 'opened'

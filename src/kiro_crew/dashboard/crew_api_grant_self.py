@@ -12,8 +12,10 @@ The answer holds the fields of the contract's ``GrantSelf`` and nothing else: no
 no secret, and none of the fields the owner's view adds. ``status`` is ``active`` or
 ``paused``: this is the one route a paused grant's credential still reaches
 (``crew_api_auth.PAUSED_SERVED_ROUTES``), and ``pause`` then says who paused it and
-when. ``entitlements`` are those the owner gave and has not taken back. Local
-authorization knows no throttle or quota, so ``quota`` is left out. A grant the owner revoked is never read here: its
+when. ``entitlements`` are those the owner gave and has not taken back.
+``rate_limit_per_minute`` is the requests the grant may make a minute
+(``crew_api_auth.request_limit``). Local authorization knows no throttle or quota, so
+``quota`` is left out. A grant the owner revoked is never read here: its
 token does not verify, and token auth answers that request.
 
 A caller ``require_scope`` refuses gets its audit row here. An app credential's own
@@ -29,7 +31,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import local_authorization
-from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes
+from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes, request_limit
 from kiro_crew.dashboard.crew_api_chat_names import TITLES_FIELD
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -48,8 +50,9 @@ ROUTE_KEY: Final = ("GET", "/v1/crew/grant")
 OPERATION: Final = "crew_api.grant.read"
 
 
-def grant_self(view: dict[str, Any]) -> dict[str, Any]:
-    """A stored grant in the contract's ``GrantSelf`` shape."""
+def grant_self(view: dict[str, Any], workspace_roots: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A stored grant in the contract's ``GrantSelf`` shape. *workspace_roots* are the
+    folders its conversations may work in (``crew_api_conversations.workspace_roots``)."""
     return {
         "id": view["grant_id"],
         "object": "grant",
@@ -64,7 +67,11 @@ def grant_self(view: dict[str, Any]) -> dict[str, Any]:
         "status": view["status"],
         # ``by`` and ``at`` while the owner has it paused; the owner gives no reason.
         "pause": view["pause"],
+        # The gateway's REQUESTS_PER_MINUTE, or fewer when the owner lowered it. A view
+        # without the key reads as never lowered.
+        local_authorization.RATE_LIMIT: request_limit(view.get(local_authorization.RATE_LIMIT)),
         "created_at": view["created_at"],
+        "workspace_roots": list(workspace_roots),
     }
 
 
@@ -111,7 +118,15 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
     if view is None:
         # Revoked or run out between token auth's check and this read.
         return contract_error(404, "not_found", "this credential has no grant", request_id)
-    return web.json_response(grant_self(view))
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard.crew_api_conversations import workspace_roots
+
+    try:
+        roots = await asyncio.to_thread(workspace_roots, credential)
+    except session_mounts.WorkspaceRefused:
+        # The grant is read whole; only its folder cannot be made now.
+        roots = ()
+    return web.json_response(grant_self(view, roots))
 
 
 async def api_grant_self(request: web.Request) -> web.Response:

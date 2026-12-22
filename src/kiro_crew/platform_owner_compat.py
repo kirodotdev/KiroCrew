@@ -2,7 +2,8 @@
 
 Reads who an account is -- the invoking account's uid on POSIX and SID from its own
 access token on Windows (:func:`local_user_id`, :func:`current_user_sid`), and on
-Windows the SID owning another process (:func:`process_owner_sid`) -- decides whether
+Windows the SID owning another process (:func:`process_owner_sid`, with its integrity
+level: :func:`process_owner_sid_and_integrity`) -- decides whether
 the invoking account could replace a file (:func:`stat_writable_by_current_user`,
 :func:`path_writable_by_current_user`), and makes a file or directory owner-only:
 ``0o600`` / ``0o700`` on POSIX, a protected owner-only DACL on Windows
@@ -49,6 +50,10 @@ _MKDIR_MODE_SETS_A_LIST = _python_version >= (3, 12, 4)
 
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER_CLASS = 1  # TOKEN_INFORMATION_CLASS.TokenUser
+_TOKEN_INTEGRITY_LEVEL_CLASS = 25  # TOKEN_INFORMATION_CLASS.TokenIntegrityLevel
+
+#: An integrity level's SID is ``S-1-16-<rid>`` (the mandatory label authority).
+_INTEGRITY_SID_PREFIX = "S-1-16-"
 
 
 def _process_token_sid() -> str | None:
@@ -78,6 +83,19 @@ def _process_token_sid_unguarded(pid: int | None = None) -> str | None:
     with ``PROCESS_QUERY_LIMITED_INFORMATION`` -- the least right that still
     permits ``OpenProcessToken``, and one a user always holds over their own
     processes without elevation.
+    """
+    sids = _process_token_sids_unguarded(pid, (_TOKEN_USER_CLASS,))
+    return sids[0] if sids else None
+
+
+def _process_token_sids_unguarded(
+    pid: int | None, info_classes: tuple[int, ...]
+) -> tuple[str, ...] | None:
+    """The SID each of *info_classes* names in *pid*'s token, read through one handle.
+
+    Each class must name a buffer that starts with a ``SID_AND_ATTRIBUTES``, as
+    ``TokenUser`` and ``TokenIntegrityLevel`` both do, so one cast reads either.
+    ``None`` when any read fails; may raise.
     """
     from kiro_crew.platform_compat import _PROCESS_QUERY_LIMITED_INFORMATION, _TokenUser, ctypes
 
@@ -149,44 +167,47 @@ def _process_token_sid_unguarded(pid: int | None = None) -> str | None:
         ):
             return None
         try:
-            size = wintypes.DWORD()
-            # First call sizes the buffer and is expected to fail.
-            advapi32.GetTokenInformation(
-                token,
-                ctypes.c_int(_TOKEN_USER_CLASS),
-                None,
-                wintypes.DWORD(0),
-                ctypes.byref(size),
-            )
-            if size.value == 0:
-                return None
-            buf = (ctypes.c_byte * size.value)()
-            if not advapi32.GetTokenInformation(
-                token,
-                ctypes.c_int(_TOKEN_USER_CLASS),
-                ctypes.cast(buf, ctypes.c_void_p),
-                size,
-                ctypes.byref(size),
-            ):
-                return None
-            user = ctypes.cast(buf, ctypes.POINTER(_TokenUser)).contents
-            out = wintypes.LPWSTR()
-            if not advapi32.ConvertSidToStringSidW(
-                ctypes.c_void_p(user.User.Sid), ctypes.byref(out)
-            ):
-                return None
-            try:
-                sid = out.value
-            finally:
-                kernel32.LocalFree(out)
+            sids: list[str] = []
+            for info_class in info_classes:
+                size = wintypes.DWORD()
+                # First call sizes the buffer and is expected to fail.
+                advapi32.GetTokenInformation(
+                    token,
+                    ctypes.c_int(info_class),
+                    None,
+                    wintypes.DWORD(0),
+                    ctypes.byref(size),
+                )
+                if size.value == 0:
+                    return None
+                buf = (ctypes.c_byte * size.value)()
+                if not advapi32.GetTokenInformation(
+                    token,
+                    ctypes.c_int(info_class),
+                    ctypes.cast(buf, ctypes.c_void_p),
+                    size,
+                    ctypes.byref(size),
+                ):
+                    return None
+                user = ctypes.cast(buf, ctypes.POINTER(_TokenUser)).contents
+                out = wintypes.LPWSTR()
+                if not advapi32.ConvertSidToStringSidW(
+                    ctypes.c_void_p(user.User.Sid), ctypes.byref(out)
+                ):
+                    return None
+                try:
+                    sid = out.value
+                finally:
+                    kernel32.LocalFree(out)
+                if not sid or not sid.startswith("S-1-"):
+                    return None
+                sids.append(sid)
         finally:
             kernel32.CloseHandle(token)
     finally:
         if own_handle:
             kernel32.CloseHandle(process)
-    if not sid or not sid.startswith("S-1-"):
-        return None
-    return sid
+    return tuple(sids)
 
 
 def process_owner_sid(pid: int) -> str | None:
@@ -225,6 +246,30 @@ def process_owner_sid(pid: int) -> str | None:
     except Exception:  # noqa: BLE001 - best-effort: the caller fails closed
         logger.debug("process_owner_sid(%s) failed", pid, exc_info=True)
         return None
+
+
+def process_owner_sid_and_integrity(pid: int | None) -> tuple[str, int] | None:
+    """The owner SID and integrity level RID of *pid* (``None``: this process), or ``None``.
+
+    Both come from one token handle, so they describe one process. The RID is
+    the last part of the level's SID: ``0x1000`` Low, ``0x2000`` Medium,
+    ``0x3000`` High. ``None`` on POSIX and on any failure, which callers treat
+    as unverifiable.
+    """
+    from kiro_crew.platform_compat import IS_POSIX
+
+    if IS_POSIX:
+        return None
+    try:
+        sids = _process_token_sids_unguarded(
+            None if pid is None else int(pid),
+            (_TOKEN_USER_CLASS, _TOKEN_INTEGRITY_LEVEL_CLASS),
+        )
+        if sids and sids[1].startswith(_INTEGRITY_SID_PREFIX):
+            return sids[0], int(sids[1][len(_INTEGRITY_SID_PREFIX) :])
+    except Exception:  # noqa: BLE001 - best-effort: the caller fails closed
+        logger.debug("process_owner_sid_and_integrity(%s) failed", pid, exc_info=True)
+    return None
 
 
 #: Memo for :func:`current_user_sid`. Only ever holds a token-derived bare SID.

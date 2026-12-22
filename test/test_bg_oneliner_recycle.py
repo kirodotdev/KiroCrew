@@ -166,8 +166,7 @@ class TestSwallowedOverflowStillRecycles:
 
 class TestRuntimeBackendsUnchanged:
     @pytest.mark.asyncio
-    # ``""`` is kiro's backend id (``ACP_BACKEND_KIRO``).
-    @pytest.mark.parametrize("backend", ["", "kas", "codex"])
+    @pytest.mark.parametrize("backend", ["kas", "codex"])
     async def test_an_overflow_mark_does_not_recycle_a_runtime_backend(self, backend):
         """kiro/kas/codex keep the threshold criteria they had on ``_bg``."""
         mgr = await _manager(backend)

@@ -293,16 +293,6 @@ def _exec(cfg, tmp_path, mp):
     return lambda: rt.exec_in_pod(cfg, _POD, ["status"])
 
 
-def _child_probe(cfg, tmp_path, mp):
-    from kiro_crew.agent_sdk import pod_child_probe
-
-    def _capture(_env: object, *, timeout_secs: float) -> object:
-        raise _Reached(timeout_secs)
-
-    mp.setattr(pod_child_probe, "probe_pod_child_bootstrap", _capture)
-    return lambda: rt._probe_pod_child_bootstrap({})
-
-
 def _seed_scenario(cfg, tmp_path, mp):
     return lambda: rt.seed_home_from_scenario(cfg, _POD, "minimal")
 
@@ -411,9 +401,6 @@ SEAMS = [
     pytest.param("write_pod_config", _boot_after_port, id="boot<-write_pod_config"),
     pytest.param("_seed_pod_os_home", _boot_after_port, id="boot<-_seed_pod_os_home"),
     pytest.param("build_pod_env", _boot_after_os_home, id="boot<-build_pod_env"),
-    pytest.param(
-        "_probe_pod_child_bootstrap", _boot_after_os_home, id="boot<-_probe_pod_child_bootstrap"
-    ),
     pytest.param("_record_refusal", _refuse, id="_refuse<-_record_refusal"),
     pytest.param("refusal_reason", _terminal_code, id="terminal_exit_code<-refusal_reason"),
     pytest.param("pod_context", _exec, id="exec_in_pod<-pod_context"),
@@ -500,12 +487,6 @@ def test_a_constant_patched_on_the_runtime_reaches_its_reader(
     monkeypatch.setattr(rt, "API_BODY_MAX_BYTES", 3)
     with pytest.raises(rt.PodError, match="more than 3 bytes"):
         read()
-
-    probe = _child_probe(cfg, tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "_CHILD_VIABILITY_TIMEOUT_SECS", 1.5)
-    with pytest.raises(_Reached) as reached:
-        probe()
-    assert reached.value.args == (1.5,)
 
 
 def test_the_package_reexports_are_the_runtime_objects() -> None:
@@ -698,7 +679,6 @@ _RUNTIME_SURFACE = frozenset(
         "UTF8_TEXT",
         "UserBusProbe",
         "_CGROUP_ROOT",
-        "_CHILD_VIABILITY_TIMEOUT_SECS",
         "_HOME_RECLAIM_ATTEMPTS",
         "_HOME_RECLAIM_PAUSE_SECS",
         "_MAX_ECHOED_DETAIL_LEN",
@@ -748,7 +728,6 @@ _RUNTIME_SURFACE = frozenset(
         "_prepare_seeded_home_dir",
         "_prepare_seeded_home_fd",
         "_probe_health",
-        "_probe_pod_child_bootstrap",
         "_read_capped",
         "_read_peer_env",
         "_read_pod_secret_file",

@@ -24,8 +24,8 @@ callback and ``DashboardState``:
   — preserving the existing heavy-data routing split.
   A ``subagent_tool_result`` decorates the card row its ``tool_call_id`` names,
   so it is never merged. One for an agent with a buffered delta waits behind it
-  (arrival order, bounded) and is sent to subagent subscribers right after the
-  next ``subagent_batch_update``; any other passes through.
+  (arrival order, bounded) and is sent to subagent subscribers with the next
+  flush, after its ``subagent_batch_update``; any other passes through.
 - **Lifecycle events are NEVER coalesced**: ``subagent_spawn``,
   ``subagent_done``, ``subagent_recovering``, ``subagent_injection_failed``,
   ``spawn_batch_started``, and ``batch_finished`` always pass through
@@ -138,6 +138,11 @@ class SubagentEventCoalescer:
             elif etype == "subagent_retrying" and aid in self._chunks:
                 # This agent's older chunk item would clear the retrying flag.
                 self._flush_if_pending()
+            elif etype == "subagent_retrying" and "tool" in self._updates.get(aid, {}):
+                # So would its older buffered tool: the client applies a merged entry's
+                # `attempt` before its `tool`, which means work resumed. Only this
+                # agent's entry goes out first; the others wait for the tick.
+                self._send_updates([{"id": aid, **self._updates.pop(aid)}])
             entry = self._updates.setdefault(aid, {"slot": payload.get("slot", "")})
             # Latest state wins; merge so a tool update and a stalled update
             # for the same agent ride one entry. Incompatible fields are

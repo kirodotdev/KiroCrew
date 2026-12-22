@@ -18,12 +18,27 @@ import pytest
 from aiohttp import web
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 
 from kiro_crew import kiro_prerequisite as prerequisite_module
 from kiro_crew.dashboard.kiro_readiness import kiro_session_ready
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService, ProcessResult
 from kiro_crew.testing.wait import await_until
+
+
+@pytest.fixture
+def kiro_cli_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A harness that runs kiro-cli is chosen, so the probe and Update run kiro-cli.
+
+    The default harness is KAS, which runs Kiro Crew's own engine: an established
+    install then treats an installed kiro-cli as unused
+    (``crewmate_harness.kiro_cli_outside_installation``). Tests of kiro-cli's own
+    probe and update paths select the Kiro CLI case here.
+    """
+    from kiro_crew import crewmate_harness
+
+    monkeypatch.setattr(crewmate_harness, "kiro_cli_outside_installation", lambda *_a: False)
 
 
 class TestKiroPrerequisiteWorkflowReadinessLatch:
@@ -511,6 +526,7 @@ class TestKiroPrerequisiteWorkflowReadinessLatch:
         assert probe_cancelled.is_set()
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("kiro_cli_in_use")
     async def test_status_endpoint_probes_only_when_refresh_is_forced(
         self,
         tmp_path: Path,
@@ -959,6 +975,7 @@ class TestTerminalAuditErrorLabels:
         self._assert_outcome_and_error_agree(events)
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("kiro_cli_in_use")
     async def test_successful_update_carries_the_empty_label(self, tmp_path: Path) -> None:
         async def run(_command: str, args: list[str], **_kwargs: Any) -> ProcessResult:
             if args == ["update"]:
@@ -979,6 +996,7 @@ class TestTerminalAuditErrorLabels:
         self._assert_outcome_and_error_agree(events)
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("kiro_cli_in_use")
     async def test_timed_out_update_is_labeled_timeout(self, tmp_path: Path) -> None:
         async def run(_command: str, args: list[str], **_kwargs: Any) -> ProcessResult:
             if args == ["update"]:
@@ -996,6 +1014,7 @@ class TestTerminalAuditErrorLabels:
         self._assert_outcome_and_error_agree(events)
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("kiro_cli_in_use")
     async def test_nonzero_update_is_labeled_nonzero_exit(self, tmp_path: Path) -> None:
         async def run(_command: str, args: list[str], **_kwargs: Any) -> ProcessResult:
             if args == ["update"]:
@@ -1015,15 +1034,14 @@ class TestTerminalAuditErrorLabels:
 
 @pytest.mark.asyncio
 class TestKasRecordsFirstRunSetup:
-    """KAS (kiro-cli's relay) records first-run completion on the acp_supported
-    rule, in lock-step with the onboarding gate's client admission.
+    """KAS records first-run completion from Kiro Crew's own engine.
 
     Before the fix ``record_independent_backend_setup`` refused KAS outright (it
     is deliberately absent from ``ACP_BACKENDS_INDEPENDENT_SETUP``), so a KAS
     first run never wrote the durable marker and ``initial_setup_complete``
-    stayed false forever — the gate force-probed kiro-cli and a non-owner was
-    pinned on the owner-setup screen. The client admits KAS when
-    ``acp_supported`` holds; this test pins the server marker to the SAME rule.
+    stayed false forever. KAS runs Kiro Crew's own engine and never kiro-cli, so
+    the engine (installed, or installable by the first spawn) is its
+    prerequisite, and no kiro-cli check applies.
     """
 
     def _service(
@@ -1066,6 +1084,11 @@ class TestKasRecordsFirstRunSetup:
                 backend, backend, backend_install.INSTALLED
             ),
         )
+        # Kiro Crew's own engine is installed, so the answer never depends on
+        # whether this host could install it.
+        from kiro_crew.agent_sdk import kas_bundle
+
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda *a, **k: object())
         return service
 
     @pytest.mark.parametrize("installed", [False, True], ids=["no-engine", "engine-installed"])
@@ -1104,95 +1127,24 @@ class TestKasRecordsFirstRunSetup:
         assert service._setup_marker.exists() is installed
         assert calls == []
 
-    @pytest.mark.parametrize("acp_supported", [False, True], ids=["too-old", "acp-capable"])
-    async def test_signed_out_kas_setup_uses_probed_acp_support(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acp_supported: bool
+    async def test_kas_records_no_setup_when_a_policy_denies_every_harness(
+        self, tmp_path: Path, monkeypatch, _floor_monkeypatch
     ) -> None:
-        executable = tmp_path / ".local" / "bin" / "kiro-cli"
-        _make_executable(executable)
-        runtime = _FakeRuntime(executable)
-        runtime.acp_supported = acp_supported
-        service = self._service(tmp_path, monkeypatch, acp_supported=True, runner=runtime.run)
+        """KAS stays listed only as the floor and refuses every spawn, so nothing
+        here can start: the durable marker is not written."""
+        from kiro_crew.agent_sdk import backends as registry
 
-        status = await service.snapshot(force=True)
+        service = self._service(tmp_path, monkeypatch, acp_supported=True)
+        service._has_probed = True
 
-        assert status["installed"] is True
-        assert status["authenticated"] is False
-        assert status["ready"] is False
-        assert status["acp_supported"] is acp_supported
-        assert status["initial_setup_complete"] is False
-        assert not service._setup_marker.exists()
-        assert runtime.calls == [
-            (str(executable), ["--version"]),
-            (str(executable), ["whoami"]),
-            (str(executable), ["acp", "--help"]),
-        ]
+        async def _same_identity() -> bool:
+            return False
 
-        assert await service.record_independent_backend_setup("kas") is acp_supported
-        assert service.initial_setup_complete is acp_supported
-        assert service._setup_marker.exists() is acp_supported
-        if acp_supported:
-            assert service._setup_marker.read_text(encoding="utf-8") == "complete\n"
-
-    async def test_kas_setup_reprobes_acp_support_when_recording(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The probe saw an ACP-capable kiro-cli; it is then replaced by a build
-        # without `acp`. Recording must ask the binary again, not trust the
-        # earlier verdict, and must serve the too-old status afterwards.
-        executable = tmp_path / ".local" / "bin" / "kiro-cli"
-        _make_executable(executable)
-        runtime = _FakeRuntime(executable)
-        service = self._service(tmp_path, monkeypatch, acp_supported=True, runner=runtime.run)
-
-        status = await service.snapshot(force=True)
-        assert status["acp_supported"] is True
-
-        runtime.acp_supported = False
-        runtime.calls.clear()
-
-        assert await service.record_independent_backend_setup("kas") is False
-        assert runtime.calls == [(str(executable), ["acp", "--help"])]
-        assert service.initial_setup_complete is False
-        assert not service._setup_marker.exists()
-        assert service._status.acp_supported is False
-
-    @pytest.mark.parametrize("acp_supported", [False, True], ids=["too-old", "acp-capable"])
-    async def test_kas_setup_before_any_probe_resolves_and_checks_the_binary(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, acp_supported: bool
-    ) -> None:
-        # Recording can arrive before the boot probe has resolved a kiro-cli
-        # (its warm-up delay), while acp_supported still reads True. Recording
-        # must resolve the binary sessions launch and check it for `acp`.
-        executable = tmp_path / ".local" / "bin" / "kiro-cli"
-        _make_executable(executable)
-        runtime = _FakeRuntime(executable)
-        runtime.acp_supported = acp_supported
-        service = self._service(
-            tmp_path, monkeypatch, acp_supported=True, runner=runtime.run, resolved=False
-        )
-        assert service._viable_binary == ""
-
-        assert await service.record_independent_backend_setup("kas") is acp_supported
-        assert (str(executable), ["--version"]) in runtime.calls
-        assert (str(executable), ["acp", "--help"]) in runtime.calls
-        assert service._status.acp_supported is acp_supported
-        assert service.initial_setup_complete is acp_supported
-        assert service._setup_marker.exists() is acp_supported
-
-    async def test_kas_setup_refused_when_no_kiro_cli_resolves(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # KAS runs on kiro-cli, so with no runnable kiro-cli there is nothing a
-        # KAS session could launch and the marker must not be written.
-        runtime = _FakeRuntime(tmp_path / ".local" / "bin" / "kiro-cli")
-        service = self._service(
-            tmp_path, monkeypatch, acp_supported=True, runner=runtime.run, resolved=False
-        )
-
+        monkeypatch.setattr(service, "identity_changed_since_probe", _same_identity)
+        _floor_monkeypatch.setattr(registry, "_floor_denied_by_policy", True)
         assert await service.record_independent_backend_setup("kas") is False
         assert service.initial_setup_complete is False
-        assert not service._setup_marker.exists()
+        assert service._setup_marker.exists() is False
 
     async def test_kas_records_setup_when_kiro_cli_speaks_acp(
         self, tmp_path: Path, monkeypatch
@@ -1241,14 +1193,12 @@ class TestKasRecordsFirstRunSetup:
         assert await service.record_independent_backend_setup("kas") is False
         assert service.initial_setup_complete is False
 
-    async def test_kas_refused_when_kiro_cli_too_old_for_acp(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
-        # A too-old kiro-cli (acp_supported False) blocks KAS here, matching the
-        # client's `status.acp_supported !== false` refusal.
+    async def test_a_too_old_kiro_cli_does_not_block_kas(self, tmp_path: Path, monkeypatch) -> None:
+        # KAS runs Kiro Crew's own engine and never kiro-cli, so a kiro-cli too old
+        # for ACP (acp_supported False) changes nothing about KAS's first run.
         service = self._service(tmp_path, monkeypatch, acp_supported=False)
-        assert await service.record_independent_backend_setup("kas") is False
-        assert service.initial_setup_complete is False
+        assert await service.record_independent_backend_setup("kas") is True
+        assert service.initial_setup_complete is True
 
     async def test_kas_refused_when_an_agent_spec_is_missing(
         self, tmp_path: Path, monkeypatch

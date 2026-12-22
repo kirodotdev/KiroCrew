@@ -107,6 +107,7 @@ class TestTheDashboardRestart:
         set_owner_id("U_OWNER")
         orch = MagicMock()
         orch.dashboard_state = None
+        orch.subagent_mgr = None
         orch.sessions = MagicMock()
         orch.sessions.close_all = AsyncMock(side_effect=lambda **_k: order.append("close_all"))
 

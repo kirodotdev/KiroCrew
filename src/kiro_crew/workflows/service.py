@@ -133,7 +133,7 @@ ctx in this runtime — any other ctx attribute or method fails at runtime, so d
 not invent one.
 
 BUDGET — ctx.budget is a host-owned Budget object, NOT a number or a timeout.
-Never assign to or delete ctx.budget. The caller sets the run's token ceiling
+Never assign to or delete ctx.budget. The caller sets the run's token budget
 with budget_total when starting the workflow. Read ctx.budget.total,
 ctx.budget.spent(), or ctx.budget.remaining() to inspect it; remaining() is
 float('inf') when total is None, so do not return or log it raw. Keep any
@@ -1052,6 +1052,7 @@ class WorkflowService:
                     )
                 elif errors:
                     prompt += f"\n\nYour previous script was INVALID: {'; '.join(errors)}. Fix it."
+                from kiro_crew.dashboard.handlers.usage import turn_usage_row
                 from kiro_crew.messaging.identity import publish_turn_identity
 
                 await publish_turn_identity(self._sessions, key)
@@ -1072,12 +1073,16 @@ class WorkflowService:
                     include_memory=True,
                 )
                 stop_reasons.clear()
-                text = await stream_and_collect(
-                    provider,
-                    prompt,
-                    approval_policy=ToolApprovalPolicy.REJECT_ALL,
-                    on_complete=_record_stop,
-                )
+                async with turn_usage_row(
+                    key, provider, surface="workflow", trigger="workflow"
+                ) as billed:
+                    text = await stream_and_collect(
+                        provider,
+                        prompt,
+                        approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                        on_complete=_record_stop,
+                    )
+                    billed.delivered = bool(text)
                 await memory_scope.validate()
                 author_is_new = False
                 source = _strip_fence(text)

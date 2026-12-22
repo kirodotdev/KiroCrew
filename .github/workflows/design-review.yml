@@ -214,6 +214,9 @@ jobs:
           if [ -n "$actor" ] && [ -n "$source" ]; then
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
+            # Line 3 of the record names an agent sign-off and the person it acted for.
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -893,6 +896,7 @@ jobs:
           EXEC_FILE: ${{ steps.review.outputs.execution_file }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           ACTOR: ${{ github.actor }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
           DESCRIPTION_DIGEST: ${{ steps.intent.outputs.description_digest }}
@@ -976,7 +980,7 @@ jobs:
               echo "$MARKER"
               echo "## Design Review (Opus 5.5) — ✅ human override accepted"
               echo
-              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
+              echo "_${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
             } > "${RUNNER_TEMP:-/tmp}/ai-override-note.md"
             confirm_head
             # The slot read comes last, immediately before the write: this arm creates when
@@ -1953,9 +1957,10 @@ jobs:
           VERDICT: ${{ steps.post.outputs.verdict }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "Human judgment by $OVERRIDE_ACTOR overrides Design Review for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Design Review for $HEAD. Passing gate."
             exit 0
           fi
           if [ "$ACTOR" = "dependabot[bot]" ]; then

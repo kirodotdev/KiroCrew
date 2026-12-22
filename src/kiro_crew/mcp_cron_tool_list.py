@@ -45,6 +45,25 @@ _ALERT_AFTER_DESCRIPTION = (
 
 def _list_tools() -> list[dict[str, Any]]:
     """Return MCP tool definitions."""
+    tools = _tool_catalog()
+    _offer_host_sign_in_wait(tools)
+    return with_titles("kirocrew-cron", tools)
+
+
+def _list_tool_names() -> list[str]:
+    """Tool NAMES only, the ones ``_list_tools`` lists, in the same order.
+
+    For callers on the gateway's event loop (``api_cron_tools`` validating a name,
+    ``mcp_discovery_managed._managed_tools_in_process``): it skips the host sign-in
+    probe ``_offer_host_sign_in_wait`` runs, which only adds a property.
+    """
+    return [tool["name"] for tool in _tool_catalog()]
+
+
+def _tool_catalog() -> list[dict[str, Any]]:
+    """The tool definitions before the host sign-in property and titles are added."""
+    from kiro_crew.cron_service.approval_modes import SCHEMA_VALUES as _APPROVAL_MODE_VALUES
+
     tools: list[dict[str, Any]] = [
         {
             "name": "cron_list",
@@ -174,7 +193,13 @@ def _list_tools() -> list[dict[str, Any]]:
                     "channel": {
                         "type": "string",
                         "description": "Slack channel ID to post results to (e.g. 'C0AP3QR7Z4M'). "
-                        "If omitted, posts in the originating thread/DM.",
+                        "If omitted, a job scheduled from Slack posts in the originating "
+                        "thread/DM, and an agent job scheduled from another chat channel "
+                        "posts in that conversation. A job scheduled from a dashboard chat "
+                        "(not a Bot's) posts nothing in that chat but a script's Done/Report "
+                        "message: an agent job's results go to the dashboard bell and, by "
+                        "default, its own chat tab, a command's output to the bell. An agent "
+                        "run can still write in that chat with send_message(session='origin').",
                     },
                     "thread_ts": {
                         "type": "string",
@@ -204,11 +229,11 @@ def _list_tools() -> list[dict[str, Any]]:
                     },
                     "approval_mode": {
                         "type": "string",
-                        "enum": ["", "auto"],
-                        "description": "Tool approval mode for this job. "
-                        "Empty or omitted uses default hook-based approval. "
-                        "'auto' (auto-approve all tools) is refused here: only the "
-                        "owner can turn it on, on the Schedule page.",
+                        "enum": list(_APPROVAL_MODE_VALUES),
+                        "description": "Tool approval mode. 'normal' (or empty): "
+                        "default approval. 'trust_reads' and 'trust' ('auto') are "
+                        "refused here (owner-only, Schedule page); "
+                        "'approve_for_me' is never for a job.",
                     },
                     "model": {
                         "type": "string",
@@ -247,9 +272,11 @@ def _list_tools() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Whether this cron reuses one agent session across "
                         "runs (True, default) or opens a fresh session per run (False). "
+                        "Either way the session is the job's own, not the chat that "
+                        "scheduled it. "
                         "Set False for polling/scanner jobs with no conversational state — "
                         "avoids unbounded context growth. Set True (or omit) for "
-                        "conversational reminders that should remember prior runs.",
+                        "jobs that should remember their own prior runs.",
                     },
                     "new_chat_per_run": {
                         "type": "boolean",
@@ -309,7 +336,10 @@ def _list_tools() -> list[dict[str, Any]]:
                         "refused with not_creator, and ctx.set_session_mode() "
                         "refuses a closed session as unknown slot. "
                         "ctx.send_to_session() on a name no session uses yet "
-                        "opens a new session for this cron. "
+                        "opens a new session for this cron. A Bot's cron is refused "
+                        "these three calls with member_scope_denied; "
+                        'ctx.notify(text, session="origin") instead starts or queues '
+                        "a turn in the chat that owns the job if that chat is reachable. "
                         "When set, 'message' is passed to the script as ctx.message "
                         "(used for arguments) rather than being sent to an LLM.",
                     },
@@ -404,9 +434,9 @@ def _list_tools() -> list[dict[str, Any]]:
                     },
                     "approval_mode": {
                         "type": "string",
-                        "enum": ["", "auto"],
-                        "description": "New tool approval mode. '' turns auto-approve "
-                        "off; 'auto' is refused here (owner-only, Schedule page).",
+                        "enum": list(_APPROVAL_MODE_VALUES),
+                        "description": "New tool approval mode. 'normal' (or '') turns "
+                        "a grant off; grants are owner-only (Schedule page).",
                     },
                     "silent": {"type": "boolean", "description": "Whether the job runs silently"},
                     "skip_dates": {
@@ -560,7 +590,39 @@ def _list_tools() -> list[dict[str, Any]]:
             },
         },
     ]
-    return with_titles("kirocrew-cron", tools)
+    return tools
+
+
+#: The job field an agent sets when a job needs none of the host's own sign-in.
+_HOST_SIGN_IN_WAIT_PROPERTY: dict[str, Any] = {
+    "type": "boolean",
+    "description": (
+        "Agent jobs only. Whether a scheduled run waits while this computer's own "
+        "sign-in (the one its edition's tools use) has expired. Default true: the "
+        "run waits and its owner is told how to sign in again. Set false when the "
+        "job calls no tool that needs that sign-in (it only reads the web, writes "
+        "files, or uses tools that sign in on their own); the run then starts "
+        "whatever the sign-in says, and a tool that needs it fails inside the run. "
+        "A run held for the sign-in names this field in its notice; set it false "
+        "with cron_update when the job does not need the sign-in."
+    ),
+}
+
+
+def _offer_host_sign_in_wait(tools: list[dict[str, Any]]) -> None:
+    """Add ``wait_for_host_sign_in`` to cron_add and cron_update on an edition that has a host sign-in.
+
+    The public edition has none (``preflight.has_host_sign_in``), so its agents never see it.
+    """
+    from kiro_crew.preflight import has_host_sign_in
+
+    if not has_host_sign_in():
+        return
+    for tool in tools:
+        if tool.get("name") in ("cron_add", "cron_update"):
+            tool["inputSchema"]["properties"]["wait_for_host_sign_in"] = dict(
+                _HOST_SIGN_IN_WAIT_PROPERTY
+            )
 
 
 def _redeem_pickup() -> None:

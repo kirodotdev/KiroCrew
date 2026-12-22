@@ -3,10 +3,11 @@
 Config location: ~/.kiro/crew/config.json (overridden by KIROCREW_HOME)
 Credentials:    ~/.kiro/crew/.env (overridden by KIROCREW_HOME)
 
-KiroCrew is KiroACP-only: the sole provider is the ACP adapter driving the
-kiro-cli backend. This module handles session timeouts, hook rules, and the
-dashboard URL via the config file. (The dashboard *port* is set with the
-``KIROCREW_PORT`` env var, not a config key.)
+Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving the
+harness ``agent.acp_backend`` selects (KAS when it holds no choice). This module
+handles session timeouts, hook rules, and the dashboard URL via the config file.
+(The dashboard *port* is set with the ``KIROCREW_PORT`` env var, not a config
+key.)
 """
 
 from __future__ import annotations
@@ -292,7 +293,6 @@ from kiro_crew.config.sections import (  # noqa: F401
     SOFT_STOP_BUDGET_MIN,
     STT_PROVIDER_LOCAL,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     TELEGRAM_ACTIVATIONS,
     THRESHOLD_PCT_MAX,
@@ -446,7 +446,6 @@ from kiro_crew.constants import (  # noqa: F401 - loader namespace compatibility
     DEFAULT_SUBAGENT_COST_GB,
     DEFAULT_SUBAGENT_MAX_TURNS,
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
-    SUBAGENT_TIMEOUT_MAX,
     SUBAGENT_TIMEOUT_MIN,
     SUBAGENT_TIMEOUT_SECS,
 )
@@ -796,15 +795,15 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _folder_sort_from,
         _jira_auth_entry,
         _jira_custom_field_list,
+        _kas_bundle_ignored_logged,
         _lane_weights_from,
         _load_background_hold_secs,
         _load_idle_exempt_keys,
         _log_config_clamp_event,
         _market_registry_ids,
         _member_fallback_logged,
-        _member_remap_logged,
+        _note_kas_bundle_ignored,
         _note_member_fallback,
-        _note_member_remap,
         _otlp_endpoint_rows,
         _percent_list,
         _read_backend_choice,
@@ -952,7 +951,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _stored_agent_value,
         _type_names,
         _write_lock_held,
-        acp_backend_bundle_route,
         acp_backend_declared,
         acp_backend_overlay_owned,
         acp_backend_stored_as_kiro,
@@ -960,8 +958,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         coerce_config_field,
         coerce_dict_section,
         config_content_stamp,
-        kas_bundle_declared,
         member_acp_backend_declared,
+        merged_raw_agent_section,
         read_config_for_update,
         refresh_config_meta_stamp,
         stamp_config_meta,
@@ -973,9 +971,14 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         write_config_atomically,
     )
     from kiro_crew.config.loader_locations import (  # noqa: F401
+        WORKSPACE_FALLBACK_ENV,
         WorkspaceDirUnusable,
+        _create_workspace_root,
+        _fall_back_from,
+        _fallen_back,
         _first_non_directory_on_path,
         _is_broad_root,
+        _is_under_profile,
         _PinnedCreateRefusal,
         _read_saved_workspace_dir,
         _resolve_workspace_root,
@@ -989,6 +992,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         credential_redaction_path,
         decisions_consent_path,
         denied_commands_path,
+        env_without_workspace_fallback,
+        fallback_workspace_root,
         materialize_workspace_dir,
         memory_provider_bench_dir,
         memory_provider_consent_path,
@@ -1017,6 +1022,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         ConfigDocument,
         _drop_unsafe_agent_rows,
         _observe_ttl_hours,
+        _overlay_keeping_previews_off,
         _parse_app_settings,
         _parse_app_updates,
         _parse_template_settings,

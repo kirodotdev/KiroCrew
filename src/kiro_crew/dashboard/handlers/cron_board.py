@@ -220,7 +220,11 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
 
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
+        from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.dashboard import crew_api_schedule_runs
 
+        # One read of each MCP source for the whole list.
+        mcp_check = McpCheck()
         data = [
             {
                 "id": j.id,
@@ -239,6 +243,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # only one a consumer here wants. Host-written at creation, so an
                 # app cannot claim another app's jobs by supplying it.
                 "app": app_owner_name(j.created_by) or None,
+                # A Crew API schedule: its run reads none of the chat, model, approval,
+                # minimal-context or channel settings, so the job form leaves them out.
+                "crew_api_schedule": crew_api_schedule_runs.is_schedule_job(j),
                 # Whether the USER paused this job, as opposed to execution pausing
                 # it after repeated failures. Both land as `enabled=False`, so
                 # `enabled` alone cannot tell them apart -- and the difference is the
@@ -321,6 +328,14 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # A cron expression that matches no calendar date (`0 0 31 2 *`):
                 # saved as given, so the page says the job never runs.
                 "never_runs": never_fires(j.schedule),
+                # The MCP servers and sign-ins the job needs that its agent lacks
+                # (cron_service/mcp_check), or None: the row names them. `code` is
+                # one of mcp_check's fixed reason codes, which the page translates.
+                "mcp_missing": [
+                    {"server": _r(m.server), "reason": _r(m.reason), "code": m.code}
+                    for m in missing_mcp_servers(j, mcp_check)
+                ]
+                or None,
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.
@@ -371,6 +386,51 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
             }
             for j in jobs
         ]
+        from kiro_crew.preflight import has_host_sign_in
+
+        # Only an edition with a host sign-in holds a run for it, so only there
+        # does a row carry the job's switch and whether its last run was held.
+        # A reminder is delivered before the hold, so its row carries neither.
+        # Held is the stored outcome alone, so the held run never reads as a
+        # failure until the next run, whether the wait is turned off or the
+        # person signs in again. Waiting is a held run whose wait is on while
+        # the sign-in still reads expired: once the person signs in again the
+        # row stops waiting at once, not at the next run. A probe with no
+        # answer keeps it waiting, and one still running after
+        # ``has_host_sign_in`` waited its bound is not waited for again, so a
+        # listing pays that bound at most once. A schedule that never fires
+        # is not waiting for anything, so Never runs wins over the wait. With
+        # ``cron.sign_in_notice`` off the owner
+        # chose not to hear of the wait, so a held run shows as the error it
+        # is stored as, neither held nor waiting.
+        host_sign_in = has_host_sign_in()
+        if host_sign_in:
+            from kiro_crew.config import KiroCrewConfig
+            from kiro_crew.config import live as live_config
+            from kiro_crew.preflight import host_sign_in_expired_now, host_sign_in_probe_pending
+
+            notice = (live_config.snapshot() or KiroCrewConfig.load()).cron.sign_in_notice
+            still_expired: bool | None = None
+            probed = False
+            for row, j in zip(data, jobs):
+                if j.notify_only:
+                    continue
+                row["wait_for_host_sign_in"] = j.wait_for_host_sign_in is not False
+                held = bool(
+                    notice
+                    and j.last_status == "error"
+                    and j.last_error_kind == "host_sign_in_held"
+                    and not j.script
+                    and not j.command
+                )
+                waits = held and row["wait_for_host_sign_in"] and not row["never_runs"]
+                if waits and not probed:
+                    still_expired = (
+                        None if host_sign_in_probe_pending() else host_sign_in_expired_now()
+                    )
+                    probed = True
+                row["host_sign_in_held"] = held
+                row["host_sign_in_waiting"] = waits and still_expired is not False
         if job_id is not None:
             return json.dumps(data[0])
         return json.dumps(
@@ -379,6 +439,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "server_tz": _r(tz_name or "") or None,
                 "default_tz": _r(default_tz),
                 "host_tz": _r(host_tz) or None,
+                "host_sign_in": host_sign_in,
             }
         )
 

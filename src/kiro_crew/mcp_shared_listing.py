@@ -213,6 +213,15 @@ def within_policy(
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]
+    if policy.result_tool is None:
+        return tools
+    name = policy.result_tool["name"]
+    if policy.gives_result_tool(server_name, name):
+        # The gateway gives this one session the tool its turn's answer is handed in
+        # (``mcp_tools.catalog.result``) past a non-empty include list: it reaches
+        # nothing but that turn. ``ToolPolicy.gives_result_tool`` is the rule, so a
+        # call is judged as the list is.
+        tools = [*(t for t in tools if t.get("name") != name), dict(policy.result_tool)]
     return tools
 
 

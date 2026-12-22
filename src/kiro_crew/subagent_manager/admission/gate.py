@@ -139,6 +139,7 @@ class _GateMixin(ManagerComponent):
         _card_turn: bool = False,
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
+        _owner_grants_withheld: bool = False,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -156,7 +157,8 @@ class _GateMixin(ManagerComponent):
         6. Otherwise → rejected
 
         Under a moved Bot's held ``subagent`` limit (``mate_held_rules``) the
-        parent's spawn skips rungs 1-4: it asks on rung 5 or is rejected on 6.
+        parent's spawn skips rungs 1-4: it asks on rung 5 or is rejected on 6. A run
+        a non-owner's channel turn asked for skips 1, 3 and 4 (``messaging.owner_grants``).
 
         When ``approval_mode="auto"`` is set, it has two effects:
         - Skips the spawn approval gate (this method)
@@ -775,21 +777,24 @@ class _GateMixin(ManagerComponent):
                 )
             )
 
-        # --- Persist BEFORE any resource check: write-before-ack. Policy refusals
-        # above (empty task, memory identity, cwd, governance, the parent spec's
-        # allowlist) never reach the
-        # store, so a refused spawn leaves no row; from here on the row exists
-        # and every later exit either starts it, defers it, or marks it failed.
-        # A drained spawn (_from_queue) already has its row. ---
-        # The asking unit, turn and attempt, read once on the first pass and carried
-        # on the row below, so a durable replay after a restart pins the unit that
-        # asked rather than the parent's post-restart one.
-        # The trace origin is pinned on the same first pass. Imported here: this body
-        # runs on the facade's globals.
+        # --- Persist BEFORE any resource check: write-before-ack. Policy refusals above
+        # (empty task, memory identity, cwd, governance, the parent spec's allowlist) never
+        # reach the store, so a refused spawn leaves no row; from here on the row exists and
+        # every later exit starts it, defers it, or marks it failed. A drained spawn
+        # (_from_queue) already has its row. ---
+        # The asking unit, turn and attempt, read once on the first pass and carried on the row
+        # below, so a durable replay after a restart pins the unit that asked rather than the
+        # parent's post-restart one. The trace origin is pinned on the same first pass. Imported
+        # here: this body runs on the facade's globals.
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
         _crew_log_asked = pin_spawn_origins(
             self._manager._sessions, agent_id, parent_session_key, _crew_log_asked, _from_queue
+        )
+        # Carried on the row the same way: the owner's grants the run is denied.
+        _owner_grants_withheld = owner_grants.admitted_withheld(
+            self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
         queue_params: dict = {
             "task": task,
@@ -827,34 +832,30 @@ class _GateMixin(ManagerComponent):
             "include_memory": include_memory,
             "include_lessons": include_lessons,
             "include_project": include_project,
-            # Queued alongside the context triple, and for the same
-            # reason: the drain re-enters `spawn` from this dict alone, so
-            # a field missing here is a scope the run silently regains.
-            # For the store that means a delegation which happened to hit
-            # the concurrency gate runs against the GLOBAL memory instead
-            # of the crew it was handed to.
+            # Queued alongside the context triple, and for the same reason: the drain re-enters
+            # `spawn` from this dict alone, so a field missing here is a scope the run silently
+            # regains. For the store that means a delegation which happened to hit the concurrency
+            # gate runs against the GLOBAL memory instead of the crew it was handed to.
             "memory_store": memory_store,
             "_execution_context": execution.to_record(),
-            # Deliberately NOT queued: ``_parent_spawn_policy``, nor the parent
-            # Bot's held limits (``_parent_held_spawn``, re-read by the durable
-            # pump off-loop and by the in-memory synchronous drain at the start
-            # ladder below, from ``_parent_live_agent``). The queued entry waits
-            # on capacity, so the wait is unbounded in time, and
-            # the declaration it was admitted under may have been tightened
-            # while it waited. Every drain re-reads it: the durable pump
-            # off-loop before its re-check, the in-memory synchronous drain
-            # through the gate's inline fallback above -- a memo-pinned
-            # directory read (``_PARENT_ALLOWLIST_MEMO``), so a ``scandir``
-            # in the ordinary case, and a full parse only when the memo
-            # declines to pin. What IS queued is where to read it from: the
-            # parent's project directories at accept time, applied on top of
-            # its live ones at every drain.
+            # Deliberately NOT queued: ``_parent_spawn_policy``, nor the parent Bot's held limits
+            # (``_parent_held_spawn``, re-read by the durable pump off-loop and by the in-memory
+            # synchronous drain at the start ladder below, from ``_parent_live_agent``). The queued
+            # entry waits on capacity, so the wait is unbounded in time, and the declaration it was
+            # admitted under may have been tightened while it waited. Every drain re-reads it: the
+            # durable pump off-loop before its re-check, the in-memory synchronous drain through the
+            # gate's inline fallback above -- a memo-pinned directory read
+            # (``_PARENT_ALLOWLIST_MEMO``), so a ``scandir`` in the ordinary case, and a full parse
+            # only when the memo declines to pin. What IS queued is where to read it from: the
+            # parent's project directories at accept time, applied on top of its live ones at every
+            # drain.
             "_parent_project_dirs": _parent_project_dirs,
             "_parent_live_agent": _parent_live_agent,
             "crew": crew,
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            "_owner_grants_withheld": _owner_grants_withheld,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -1790,6 +1791,7 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
+        info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
         # ``POST /api/spawn`` named (``carry_spawn_attempt``), before the pending
@@ -1842,10 +1844,10 @@ class _GateMixin(ManagerComponent):
 
         spawn_auto = approval_mode == "auto" and session_mode_permitted("trust")
         # Check parent session trust (approval_policy="auto") set by dashboard trust toggle.
-        from kiro_crew.subagent_manager.turn_session import approval_policy_of
+        from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
 
-        parent_trusted = (
-            parent_session_key and approval_policy_of(self._manager, parent_session_key) == "auto"
+        parent_trusted = parent_auto_starts_spawn(
+            self._manager, parent_session_key, info.root_session_key
         )
 
         # Shared Crew: each run's runtime starts in its initiator's containment slice.
@@ -1863,13 +1865,15 @@ class _GateMixin(ManagerComponent):
             self._manager, info, starts_shared, _parent_held_spawn, _parent_live_agent, loaded_cfg
         )
         held_spawn = bool(_parent_held_spawn)
+        # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
+        no_owner_grant = held_spawn or _owner_grants_withheld
         # Counted in startup from here when the run starts now; a start sent to
         # the approval prompt below is counted only once the pump releases it.
         info._startup_before_exec = starts_shared
         if held_spawn:
             logger.info("Subagent %s asks a person before it starts", agent_id)
 
-        if _yolo and not held_spawn:
+        if _yolo and not no_owner_grant:
             self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
         elif spawn_auto and not held_spawn:
@@ -1882,7 +1886,7 @@ class _GateMixin(ManagerComponent):
                 outcome="auto_approved_spawn",
                 metadata={"subagent_id": agent_id, "reason": "approval_mode_auto"},
             )
-        elif parent_trusted and not held_spawn:
+        elif parent_trusted and not no_owner_grant:
             self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
             self._manager._log_spawned(info)
             sel().log_tool_invocation(
@@ -1893,7 +1897,7 @@ class _GateMixin(ManagerComponent):
                 metadata={"subagent_id": agent_id, "reason": "parent_trusted"},
             )
         elif _hooks:
-            if _hooks.auto_approve_subagent_spawn is True and not held_spawn:
+            if _hooks.auto_approve_subagent_spawn is True and not no_owner_grant:
                 self._manager._tasks[agent_id] = _start_run_task(self._manager._run(info), info)
                 self._manager._log_spawned(info)
                 sel().log_tool_invocation(
@@ -1923,12 +1927,10 @@ class _GateMixin(ManagerComponent):
                     outcome="rejected_spawn",
                     metadata=guards.refused(info, _parent_held_spawn, "no_approval_mechanism"),
                 )
-                # Batch members must still reach the gateway's completion
-                # consumer: this is a REGISTERED rejection
-                # (done=True in _agents), so batch_members_pending() already
-                # counts it as complete — without an announce, a wave whose
-                # final member lands here closes with no event and every held
-                # sibling digest strands forever.
+                # Batch members must still reach the gateway's completion consumer: this is a
+                # REGISTERED rejection (done=True in _agents), so batch_members_pending() already
+                # counts it as complete — without an announce, a wave whose final member lands here
+                # closes with no event and every held sibling digest strands forever.
                 self._manager._admission.taskq_settle(info)
                 return self._manager._announce_rejection(info)
         elif self._manager._on_spawn_approval:
@@ -1962,13 +1964,11 @@ class _GateMixin(ManagerComponent):
             # store too, under the generation the claim minted.
             self._manager._admission.taskq_settle(info)
         else:
-            # Registered and handed to a run (or to the approval prompt, which
-            # is part of starting): admitted -> starting. A row the off-loop
-            # pump claimed is ``starting`` already (``claim_and_start`` took
-            # that write as its compare-and-set), and ``advance`` writes
-            # nothing for it; an inline claim writes it here. ``running`` is
-            # written by the run itself at its first stream event addressed to
-            # its session.
+            # Registered and handed to a run (or to the approval prompt, which is part of starting):
+            # admitted -> starting. A row the off-loop pump claimed is ``starting`` already
+            # (``claim_and_start`` took that write as its compare-and-set), and ``advance`` writes
+            # nothing for it; an inline claim writes it here. ``running`` is written by the run
+            # itself at its first stream event addressed to its session.
             self._manager._admission.taskq_mark(info, "starting")
             # Nested: a parent blocked in spawn_sub_agents yields its lane slot
             # for this child (taskq.waits, W3); an event-loop caller awaits the

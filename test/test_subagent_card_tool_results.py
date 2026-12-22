@@ -49,6 +49,7 @@ pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_mana
 # The contract's values, restated so a changed cap or file name is a decision.
 _INPUT_CHARS = 2_000
 _OUTPUT_CHARS = 4_000
+_KIND_CHARS = 32
 _KEPT = 50
 _FILE = "tool_calls.jsonl"
 
@@ -139,6 +140,45 @@ async def test_a_finished_call_sends_its_latest_input_result_status_and_duration
         "duration_ms": duration,
     }
     assert getattr(info, "tool_calls", None) == [{**row, "tool": "Read file"}]
+
+
+@pytest.mark.asyncio
+async def test_the_kept_and_recorded_row_carries_the_calls_kind() -> None:
+    # The card derives a collapsed row's label from the kind, so a row read back
+    # after a reload needs it; the frame's row does not, its call frame sent it.
+    info, rows = await _run_managed(
+        [
+            _call("tc-k", title="Read File", tool_kind="read", tool_input='{"path": "src/a.ts"}'),
+            _result("tc-k", tool_output="contents", tool_final=True, tool_status="completed"),
+        ],
+        run_id="tr-kind",
+    )
+
+    [row] = rows
+    assert "tool_kind" not in row
+    assert getattr(info, "tool_calls", None) == [{**row, "tool": "Read File", "tool_kind": "read"}]
+    assert _recorded("tr-kind") == [{**row, "tool": "Read File", "tool_kind": "read"}]
+
+
+@pytest.mark.asyncio
+async def test_a_kind_at_its_cap_is_kept_and_a_longer_one_is_not() -> None:
+    # Every other kept field is bounded, and the record's tail read is sized for that.
+    at_cap, over = "r" * _KIND_CHARS, "r" * (_KIND_CHARS + 1)
+    info, rows = await _run_managed(
+        [
+            _call("tc-a", title="Read File", tool_kind=at_cap),
+            _result("tc-a", tool_output="contents", tool_final=True, tool_status="completed"),
+            _call("tc-x", title="Read File", tool_kind=over),
+            _result("tc-x", tool_output="contents", tool_final=True, tool_status="completed"),
+        ],
+        run_id="tr-kind-long",
+    )
+
+    first, second = rows
+    assert getattr(info, "tool_calls", None) == [
+        {**first, "tool": "Read File", "tool_kind": at_cap},
+        {**second, "tool": "Read File"},
+    ]
 
 
 @pytest.mark.asyncio

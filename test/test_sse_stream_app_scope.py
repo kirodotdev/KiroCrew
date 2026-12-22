@@ -516,6 +516,32 @@ async def test_replayed_log_entries_stop_when_the_log_scope_is_revoked(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("revoked_at", [0, 2])
+async def test_a_line_logged_during_a_revoked_replay_is_not_sent(
+    scope_state, log_ring, monkeypatch, revoked_at
+):
+    """Revoked mid-replay, or as it ends: the line queued for the tail meanwhile is not sent."""
+    during = "sse-scope-logged-during-the-replay"
+    root = logging.getLogger("kiro_crew")
+    log_ring.clear()
+    log_ring.extend(json.dumps({"msg": f"{_LOG_LINE}-{n}"}) for n in range(3))
+    real_write = web.StreamResponse.write
+
+    async def write(self, data):
+        await real_write(self, data)
+        if f"{_LOG_LINE}-{revoked_at}".encode() in data:
+            root.error(during)
+            _revoke_log_scope()
+
+    monkeypatch.setattr(web.StreamResponse, "write", write)
+    leaks = [during.encode()] + [f"{_LOG_LINE}-{n}".encode() for n in range(revoked_at + 1, 3)]
+    body = await _logger_body(scope_state, lines=3, leaks=leaks)
+    assert all(f"{_LOG_LINE}-{n}".encode() in body for n in range(revoked_at + 1))
+    assert not any(leak in body for leak in leaks)
+    assert not any(type(h).__name__ == "_QueueLogHandler" for h in root.handlers)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cause", ["revoked", "unreadable"])
 async def test_live_log_entries_stop_when_the_log_scope_is_revoked(
     scope_state, log_ring, corrupt_manifest, cause

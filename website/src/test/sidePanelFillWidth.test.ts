@@ -66,6 +66,20 @@ describe('sidePanelFillWidth', () => {
     // …but never below the panel floor.
     expect(fill({ winW: 280, railW: 0, sidebarW: 0, isMobile: true })).toBe(SIDE_PANEL_MIN_W)
   })
+
+  it('on mobile subtracts the full side insets when the panel fits its overlay', () => {
+    // An iPhone in landscape: 59px each side. The overlay is 844 - 118 = 726 wide,
+    // and a 844px panel right-aligned in it would lose its first 118px.
+    expect(fill({ winW: 844, railW: 0, sidebarW: 0, isMobile: true, insetX: 118 })).toBe(726)
+    // Off the phone the insets are not this function's input.
+    expect(fill({ winW: 800, insetX: 118 })).toBe(SIDE_PANEL_MIN_W)
+  })
+
+  it('fits the padded overlay on the Duo outer display with a one-sided rail', () => {
+    // The overlay reserves the 69px rail, leaving 313px; a 320px panel would
+    // push its first 7px off the left edge.
+    expect(fill({ winW: 382, railW: 0, sidebarW: 0, isMobile: true, insetX: 69 })).toBe(313)
+  })
 })
 
 /**

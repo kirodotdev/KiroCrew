@@ -123,7 +123,7 @@ instead of the row simply disappearing.
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is not one of the causes above, it also logs one WARNING naming the label, the step (`install rename` of a verified file, such as a Windows hold outlasting the retry or a directory at the name, or `transfer`, such as a refused body read), the `errno`, `winerror` and exception type, and the redacted url, with no exception text |
 | Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
-| App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
+| App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. A clone the git host refused read access to (its `do not have sufficient permissions` line, on a line git or ssh printed, never a `remote:` line) returns `git_clone_failed` with the fixed sentence `Git clone failed: this account has no read access to the repository.`, from the marker behind the registry index fetch's `no_access` cause. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
 ## Dashboard Error Codes
@@ -642,8 +642,14 @@ FAILS the prompt with a JSON-RPC error (0.115.0, live captures
 `acp_frames/claude/credential-expired-live.jsonl` and
 `credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
 (Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
-required` with no `data`, which the formatter reads as a sign-out of Claude Code;
-a cloud credential that cannot load ends as `-32603` with
+required` with no `data`, which the formatter reads as a sign-out of Claude Code.
+claude-agent-acp 0.117.1 ends the same answer as `-32603` with
+`data.errorKind: authentication_failed` and the chunk's prose, which names a "proxy
+token" beside the provider's 403; that kind is tagged the same sign-in failure,
+terminal, and worded "The model provider refused the agent's credentials … Details:
+<the provider's prose>" by the formatter itself, so a chat on the shared runtime reads
+it too (`structured_error_data.frame_names_authentication_failure`). It is read ahead of
+the proxy-refusal arm; the prose without the kind is not. A cloud credential that cannot load ends as `-32603` with
 `data.errorKind: cloud_credential_error`. `AcpClient.stream_events` wraps a
 member's turn in `acp.failure_text_hold.hold_failure_text`:
 
@@ -667,17 +673,21 @@ member's turn in `acp.failure_text_hold.hold_failure_text`:
   runtime sharing preview, off for claude by default) still shows the text as a
   reply.
 
-pi-acp writes nothing at all of a failed model call: the run settles and the
-prompt answers `end_turn` with no text, an empty reply. Crew's gate extension
+pi-acp 0.0.35 writes nothing at all of a failed model call: the run settles and
+the prompt answers `end_turn` with no text, an empty reply. pi-acp 0.0.36 answers
+it with a JSON-RPC error carrying pi's error text alone: an internal error
+(-32603), or authentication required (-32000) when that text reads as a refused
+credential. Crew's gate extension
 inside pi records the failure at `turn_end` (the assistant message's
 `provider`, `model` and `errorMessage`) and, when the run settles still failed
 and not aborted, notifies one `kiro-crew-model-error` envelope under the launch's
 gate nonce; a failure pi retried successfully reports nothing. pi runs on
 `AcpClient`, so each of its read loops (`_dispatch_events`, `send_message_stream`,
 `_read_prompt_response`; `acp/pi_steer_turn.model_error`) holds the envelope back
-from the turn's text and, when the prompt then answers `end_turn`, raises through
-`_raise_acp_error` with
-`pi's model call failed (<provider>/<model>): <error>`. pi is not a member of
+from the turn's text and, when the prompt then answers `end_turn` or the internal
+error (`pi_steer_turn.raise_prompt_error`), raises through `_raise_acp_error` with
+`pi's model call failed (<provider>/<model>): <error>`. The authentication-required
+answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a member of
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
 

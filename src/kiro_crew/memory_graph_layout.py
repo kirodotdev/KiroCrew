@@ -73,7 +73,7 @@ from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 16
+LAYOUT_VERSION = 17
 #: The meta key of a build's own time in seconds, filed by the build child.
 BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
@@ -198,6 +198,14 @@ def vector_fingerprint(blob: bytes | None) -> str:
     return blob[:16].hex().upper() if blob else ""
 
 
+def usable_vector(blob: bytes | None, dim: int) -> np.ndarray | None:
+    """*blob* as *dim* floats, or None: a vector of another width cannot be projected, and
+    one holding a NaN or an infinity has no direction (the store index reads it as none,
+    memory_index.store_index._unit), so it cannot turn a build's covariance NaN."""
+    vec = np.frombuffer(blob, np.float32) if dim and blob and len(blob) == dim * 4 else None
+    return vec if vec is not None and np.isfinite(vec).all() else None
+
+
 def band_group(row_id: str, kind: str) -> str:
     """The band arc a row with nothing to place it by goes on."""
     if kind == "fact" and "." in row_id:
@@ -239,11 +247,13 @@ class StoreRows:
     """What :func:`read_store` read."""
 
     proj: Projection | None
+    #: The store's vector width (:func:`_store_width`), also when no vector was usable.
+    dim: int = 0
     #: Rows with a usable vector, in the order of :attr:`vectors`.
     ids: list[str] = field(default_factory=list)
     kinds: list[str] = field(default_factory=list)
     vectors: np.ndarray = field(default_factory=lambda: np.empty((0, PROJ_DIM), np.float32))
-    #: ``(id, kind)`` of rows with no vector, or one of another width.
+    #: ``(id, kind)`` of rows with no usable vector (:func:`usable_vector`).
     unembedded: list[tuple[str, str]] = field(default_factory=list)
     #: Tokens of every row, embedded or not.
     tokens: dict[str, list[str]] = field(default_factory=dict)
@@ -341,7 +351,7 @@ def read_store(db_path: Path, progress: BuildProgress = NO_PROGRESS) -> StoreRow
         cov = np.zeros((dim, dim))
         total = np.zeros(dim)
         count = 0
-        out = StoreRows(proj=None)
+        out = StoreRows(proj=None, dim=dim)
         batch: list[np.ndarray] = []
 
         def flush_cov() -> None:
@@ -359,16 +369,17 @@ def read_store(db_path: Path, progress: BuildProgress = NO_PROGRESS) -> StoreRow
         for rid, kind, blob, tags in _iter_rows(db):
             read_one()
             out.tokens[rid] = row_tokens(rid, kind, tags)
-            if dim and blob and len(blob) == dim * 4:
+            vec = usable_vector(blob, dim)
+            if vec is not None:
                 out.ids.append(rid)
                 out.kinds.append(kind)
                 out.fps[rid] = vector_fingerprint(blob)
-                batch.append(np.frombuffer(blob, np.float32))
+                batch.append(vec)
                 if len(batch) >= READ_CHUNK:
                     flush_cov()
             else:
                 if blob:
-                    # A vector of another width cannot be projected, but its
+                    # A vector of another width, or a non-finite one, cannot be projected, but its
                     # fingerprint is filed so the reconcile does not place it again.
                     out.fps[rid] = vector_fingerprint(blob)
                 out.unembedded.append((rid, kind))
@@ -551,6 +562,8 @@ class Layout:
     token_sums: dict[str, tuple[int, float, float]]
     #: ``(a, b, cosine)`` with ``a < b``: see :func:`memory_links`.
     links: list[tuple[str, str, float]] = field(default_factory=list)
+    #: :attr:`StoreRows.dim`, which :attr:`proj` lacks when no vector was usable.
+    dim: int = 0
 
 
 #: The golden ratio: the client's zoom levels step by it (graphView.ts PHI),
@@ -823,6 +836,7 @@ def compute_layout(rows: StoreRows, progress: BuildProgress = NO_PROGRESS) -> La
         proj=rows.proj,
         token_sums=sums,
         links=links,
+        dim=rows.dim,
     )
 
 
@@ -1188,7 +1202,8 @@ def write_layout(layout: Layout, path: Path, progress: BuildProgress = NO_PROGRE
             "built_at": time.time(),
             "positions": 0,
             "n": len(layout.nodes),
-            "embed_dim": layout.proj.dim if layout.proj else 0,
+            # The width read, usable or not, which needs_rebuild compares the store's width with.
+            "embed_dim": layout.dim,
             "incr_count": 0,
             # Each disc's sunflower has a slot per row the build gave it.
             "slots": {str(c.id): c.count for c in layout.clusters},

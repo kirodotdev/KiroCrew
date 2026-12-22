@@ -41,7 +41,6 @@ logger = logging.getLogger("kiro_crew.config.loader")
 # GET /api/config/kirocrew response (which serializes a freshly loaded config)
 # reports the clamped value rather than the tampered one.
 SUBAGENT_AUTO_MAX_CEILING = 64  # agent.subagent_auto_max — concurrent subagent ceiling
-SUBAGENT_MAX_TURNS_CEILING = 1000  # agent.subagent_max_turns — per-subagent turn budget
 POOL_SIZE_MAX = 10  # session.pool_size — pre-warmed process pool
 
 # agent.chat_turn_timeout_secs — wall-clock ceiling for one chat turn. The ACP
@@ -385,7 +384,9 @@ def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
 _WARNED_RESOURCE_LIMIT_KEYS: set[str] = set()
 
 
-def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> int | None:
+def _limit_int(
+    value: object, key: str, *, lo: int, hi: int | None = None, off: int | None = None
+) -> int | None:
     """Coerce one ``resource_limits`` value, or ``None`` when it is out of domain.
 
     ``None`` means "no usable value here" and is deliberately NOT a number: each
@@ -415,6 +416,8 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
       file; checking after truncation would let a value below the floor land back
       inside it (``int(-0.5) == 0`` passes a ``>= 0`` floor and then reads as
       "leave inherited", removing the ceiling entirely).
+    - ``off`` is the one value kept outside ``[lo, hi]``: a key whose off switch
+      lies below its range (``slice_reclaim_trigger_pct``: ``0``, then 50..99).
 
     Every refusal is logged once per key per process: the value is security
     relevant, so an operator must not have to infer it was dropped.
@@ -445,8 +448,11 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
     # ``int(-0.5) == 0`` satisfies a ``>= 0`` floor and then reads as this
     # block's "leave inherited" sentinel, REMOVING the ceiling the operator was
     # trying to set.
-    if value < lo or (hi is not None and value > hi):
-        _refuse(f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]")
+    if value != off and (value < lo or (hi is not None and value > hi)):
+        also = "" if off is None else f" or {off}"
+        _refuse(
+            f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]{also}"
+        )
         return None
     if isinstance(value, float) and not value.is_integer():
         # A fraction that truncates to zero is refused whatever its sign. Zero
@@ -639,7 +645,9 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            min=50,
             max=99,
+            off_value=0,
         ),
     )
     xdist_auto_cap: int | None = field(
@@ -689,7 +697,11 @@ class ResourceLimitsConfig:
                 section.get("scope_memory_high_pct"), "scope_memory_high_pct", lo=0, hi=100
             ),
             slice_reclaim_trigger_pct=_limit_int(
-                section.get("slice_reclaim_trigger_pct"), "slice_reclaim_trigger_pct", lo=0, hi=99
+                section.get("slice_reclaim_trigger_pct"),
+                "slice_reclaim_trigger_pct",
+                lo=50,
+                hi=99,
+                off=0,
             ),
             xdist_auto_cap=_limit_int(section.get("xdist_auto_cap"), "xdist_auto_cap", lo=-1),
         )

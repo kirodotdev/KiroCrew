@@ -1,4 +1,7 @@
-"""A Settings or Connections sign-in while chats run on KAS lands in Crew's grant vault.
+"""A Settings or Connections sign-in while chats run on KAS runs on the KAS engine.
+
+With MCP sign-ins saved it lands in Crew's grant vault; with them off it stays in
+that engine's memory and the vault is neither read nor written.
 
 A KAS chat reads a remote server's tokens from the gateway-wide vault
 (``acp/kas_secret_storage.py``). The sign-in behind Settings -> MCP -> Sign in and
@@ -145,6 +148,12 @@ class _Engine:
         self.handle.place("failed")
         self.signing_in = False
 
+    def consent_in_memory(self) -> None:
+        """Consent on a process whose handshake declared no secret storage: nothing stored."""
+        assert self.handle is not None
+        self.handle.place("ready")
+        self.signing_in = False
+
     def answer_reset(self) -> None:
         """The engine answers the reset at its 60 s ceiling while the connect still runs."""
         self.signing_in = False
@@ -287,7 +296,9 @@ async def test_the_sign_in_runs_on_one_kas_engine_mounting_only_its_server():
 
     await _consent()
     await _until_state("granted")
-    # The process held for the consent is released once the sign-in is saved.
+    # The process held for the consent is released once the sign-in is saved; the
+    # row reads granted before that teardown ends.
+    await async_wait_until(lambda: engine.kills == 1, describe=lambda: engine.kills)
     assert engine.kills == 1 and engine.handle is not None and engine.handle.destroyed
 
 
@@ -473,6 +484,7 @@ async def test_stale_vault_tokens_do_not_grant_a_sign_in_before_consent():
 
     assert granted["state"] == "granted"
     assert _saved_tokens() == _TOKENS
+    await async_wait_until(lambda: engine.kills == 1, describe=lambda: engine.kills)
     assert engine.kills == 1
 
 
@@ -535,13 +547,84 @@ async def test_an_entry_the_engine_is_not_sent_bare_keeps_the_kiro_cli_mint(entr
 
 
 @pytest.mark.asyncio
-async def test_with_persistence_off_the_sign_in_stays_on_kiro_cli(monkeypatch):
+async def test_with_persistence_off_a_bare_entry_signs_in_on_kas_not_kiro_cli(monkeypatch):
+    # No kiro-cli is needed: the sign-in runs on Kiro Crew's own engine.
     monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
 
     await _sign_in()
-    await _until_state("waiting")
+    row = await _until_state("waiting", "failed", "granted")
 
-    assert _Engine.instances == [] and len(_KiroCli.instances) == 1
+    assert row["state"] == "waiting" and row["oauth_url"] == _AUTHORIZE, row
+    assert row.get("reason") != "mint_kiro_cli_missing"
+    assert len(_Engine.instances) == 1 and _KiroCli.instances == []
+
+
+@pytest.mark.asyncio
+async def test_with_persistence_off_the_sign_in_neither_reads_nor_writes_the_vault(monkeypatch):
+    # A grant saved while the setting was on is left exactly as it is.
+    await kss.McpGrantStore(data_home()).store(mcp_grant_kas.kas_tokens_entry_name(_URL), "{}")
+    vault_file = mcp_grant_kas.grant_store_root(data_home()) / ".vault" / "secrets.enc"
+    before = (vault_file.read_bytes(), vault_file.stat().st_mtime_ns)
+    monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
+    real_presence = mcp_grant_kas.kas_grant_presence
+    presence_reads: list[str] = []
+
+    def _presence(url: str, **kwargs: Any) -> bool | None:
+        presence_reads.append(url)
+        return real_presence(url, **kwargs)
+
+    monkeypatch.setattr(mcp_grant_kas, "kas_grant_presence", _presence)
+
+    await _sign_in()
+    await _until_state("waiting", "failed", "granted")
+    assert len(_Engine.instances) == 1 and _KiroCli.instances == []
+    engine = _Engine.instances[0]
+    engine.consent_in_memory()
+    row = await _until_state("granted", "expired", "failed")
+
+    assert row == {"state": "granted", "token": row["token"], "not_saved": True}
+    assert presence_reads == []
+    assert (vault_file.read_bytes(), vault_file.stat().st_mtime_ns) == before
+    await async_wait_until(lambda: engine.kills == 1, describe=lambda: engine.kills)
+    assert engine.kills == 1
+
+
+@pytest.mark.asyncio
+async def test_with_persistence_off_a_server_ready_at_once_is_granted_with_no_not_saved_mark(
+    monkeypatch,
+):
+    # No consent URL was made, so the card has nothing to say about saving.
+    monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
+    _Engine.starts_connected = True
+
+    await _sign_in()
+    row = await _until_state("granted", "waiting", "failed")
+
+    assert row == {"state": "granted", "token": row["token"]}
+
+
+@pytest.mark.asyncio
+async def test_the_mint_state_answer_carries_the_not_saved_mark():
+    app = web.Application()
+    app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
+    as_owner(app)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        mint._mints["notion"] = {
+            "state": "granted",
+            "token": "t2",
+            "started": 0.0,
+            "not_saved": True,
+        }
+        with_mark = await (await client.get("/api/connections/mint?slug=notion")).json()
+        mint._mints["notion"] = {"state": "granted", "token": "t3", "started": 0.0}
+        without = await (await client.get("/api/connections/mint?slug=notion")).json()
+    finally:
+        await client.close()
+
+    assert with_mark == {"slug": "notion", "state": "granted", "token": "t2", "not_saved": True}
+    assert without == {"slug": "notion", "state": "granted", "token": "t3"}
 
 
 # ── the Connections card ──
@@ -600,6 +683,22 @@ async def test_connect_on_kas_never_adopts_a_kiro_cli_warm_url(monkeypatch, _kas
 
 
 @pytest.mark.asyncio
+async def test_with_persistence_off_connect_on_kas_never_adopts_a_kiro_cli_warm_url(
+    monkeypatch, _kas_chats
+):
+    # The Connect signs in on the KAS engine and keeps it in memory, so a URL
+    # kiro-cli warmed is not the one to hand the card.
+    _install_notion(_kas_chats)
+    monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
+
+    status_code, body, adopted, started = await _connect_notion(monkeypatch)
+
+    assert status_code == 200 and body["state"] == "minting", body
+    assert adopted == []
+    await async_wait_until(lambda: started == ["notion"], describe=lambda: started)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "entry",
     [
@@ -610,7 +709,7 @@ async def test_connect_on_kas_never_adopts_a_kiro_cli_warm_url(monkeypatch, _kas
 async def test_a_connect_whose_sign_in_stays_on_kiro_cli_still_adopts_its_warm_url(
     monkeypatch, _kas_chats, entry
 ):
-    # The mint runs such a sign-in on kiro-cli (kas_sign_in_entry), so the warm URL
+    # The mint runs such a sign-in on kiro-cli (kas_connect_entry), so the warm URL
     # kiro-cli already holds for it is the one to hand the card.
     if entry is not None:
         (_kas_chats / "kirocrew.json").write_text(
@@ -648,6 +747,12 @@ def test_the_premint_warms_only_the_providers_whose_connect_stays_on_kiro_cli(
     kept = mint_kas.kiro_cli_sign_in_providers(providers)
 
     assert [p["slug"] for p in kept] == ["notion", "github"]
+    # The same with sign-ins not saved: those Connects sign in on the KAS engine too.
+    monkeypatch.setattr(mcp_grant_kas, "persistence_enabled", lambda: False)
+    assert [p["slug"] for p in mint_kas.kiro_cli_sign_in_providers(providers)] == [
+        "notion",
+        "github",
+    ]
     monkeypatch.setattr(status, "chat_backend_is_kas", lambda: False)
     assert mint_kas.kiro_cli_sign_in_providers(providers) == providers
 
@@ -1113,7 +1218,7 @@ async def test_the_mcp_list_serves_each_row_its_caveat(monkeypatch):
     monkeypatch.setattr(mcp_handlers, "_mcp_probe_ts", time.time())
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [])
     for name in ("_annotate_quarantine", "_annotate_owner_sign_in", "_annotate_agent_drops"):
-        monkeypatch.setattr(mcp_handlers, name, lambda rows: None)
+        monkeypatch.setattr(mcp_handlers, name, lambda *_args: None)
     app = web.Application()
     app.router.add_get("/api/mcp/probe", mcp_handlers.api_mcp_probe_cached)
     client = TestClient(TestServer(as_owner(app)))

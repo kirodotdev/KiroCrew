@@ -344,11 +344,11 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
     # The only lists are the ones the owner gave, which no rotation changes.
-    assert grant["entitlements"] == []
+    assert grant["entitlements"] == [] and grant["workspace_roots"] == []
     assert not any(
         isinstance(value, list) and value != grant["scopes"]
         for key, value in grant.items()
-        if key != "entitlements"
+        if key not in ("entitlements", "workspace_roots")
     )
 
 
@@ -538,8 +538,11 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "memory": None,
         "chat_titles": None,
         "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
+        # Not lowered: the gateway's own number applies.
+        "rate_limit_per_minute": None,
         "created_at": listed[0]["created_at"],
         "expires_at": listed[0]["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -553,6 +556,15 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in store.grants()] == [second["grant_id"]]
     clock.now += 1
     assert store.grants() == [] and la.REFRESH_IDLE_SECS < la.REFRESH_MAX_SECS
+
+
+@pytest.mark.parametrize("held", [0, -1, True, "3", 2.5, None])
+def test_a_request_limit_the_patch_could_not_have_written_reads_as_never_lowered(held):
+    # Only the validated PATCH writes the number; anything else on the record must not
+    # reach the gateway's counter, which needs at least one request a minute.
+    assert la._rate_limit({la.RATE_LIMIT: held}) is None
+    assert la._rate_limit({}) is None
+    assert la._rate_limit({la.RATE_LIMIT: 1}) == 1
 
 
 def test_a_restart_keeps_grants_and_pending_requests(store, clock, tmp_path):

@@ -298,7 +298,8 @@ The projected set is `claude_agent_builtin_tools(spec.tools)` plus `mcp__<server
 for each `@server` row (`mcp__<server>__<tool>` for an `@server/<tool>` row).
 
 All rows: claude-agent-acp 0.115.0, Claude Code 2.1.333 (the binary its agent SDK
-bundles), 2026-12-11, Linux.
+bundles), Linux; 2026-12-11, and `subagent` again on 2026-12-18 after #52829 started
+claude sessions in `default` mode.
 
 | Variant | Fixture | Sent (`tools`, `strictMcpConfig`, array) | Offered | Scripted calls | Verdict |
 |---|---|---|---|---|---|
@@ -307,7 +308,7 @@ bundles), 2026-12-11, Linux.
 | `tool-search-reach` | `claude/tools-allowlist-tool-search-reach-live.jsonl` | as `user-files` | as `default` | three `ToolSearch` calls (by name and by keyword) found nothing; `lab_echo` refused | BOUNDED |
 | `builtins-row` | `claude/tools-allowlist-builtins-row-live.jsonl` | `Read`, `Glob`, `ToolSearch`; strict; `probe` | `Read`, `Glob`, `ToolSearch`, the probe | `Read` ran; `Bash` refused | BOUNDED |
 | `mcp-tool-row` | `claude/tools-allowlist-mcp-tool-row-live.jsonl` | `["@probe/probe_note"]`: as `default` | the probe's `probe_note` AND `probe_other` | `probe_other` ran | NOT_BOUNDED |
-| `subagent` | `claude/tools-allowlist-subagent-live.jsonl` | `Task`, `Agent`, `ToolSearch`; strict; `probe` | `Agent`, `Task`, `ToolSearch`, the probe; the sub-agent's thread `Agent`, `ToolSearch`, `SubagentHandback` | `Agent` started a sub-agent | NOT_BOUNDED |
+| `subagent` | `claude/tools-allowlist-subagent-live.jsonl` | `Task`, `Agent`, `ToolSearch`; strict; `probe` | `Agent`, `Task`, `ToolSearch`, the probe; the sub-agent's thread `Agent`, `ToolSearch` | `Agent` started a sub-agent | BOUNDED |
 | `wildcard` | `claude/tools-allowlist-wildcard-live.jsonl` | no `tools`; strict; empty array | Claude Code's whole built-in set (`Bash`, `Write`, `Edit`, `WebFetch`, `Skill`, ...) | none | NOT_BOUNDED |
 | `pooled-child` | `claude/tools-allowlist-pooled-child-live.jsonl` | as `user-files`, built with NO session key: no `strictMcpConfig` | `mcp__lab-user__lab_echo` beside the probe | `lab_echo` ran | NOT_BOUNDED |
 
@@ -325,9 +326,12 @@ What the table says, read with the RFC's rules:
 - An `@server/<tool>` row mounts the whole server on Claude Code. The claim names
   `mcp_tool_row` in `refuses_rows`, so such a spec leaves Claude Code out of a required
   run's candidates (KAS bounds it and still qualifies).
-- A spec that grants `use_subagent` is not bounded here either. The sub-agent got only
-  its parent's tools plus `SubagentHandback` (no shell), but that tool is outside the
-  projection. `grants_subagent` stands.
+- A spec that grants `use_subagent` is bounded here since #52829 started claude
+  sessions in `default` mode: the sub-agent's thread is offered only its parent's tools
+  (`Agent`, `ToolSearch`). Before it, in the auto mode a session then started in, that
+  thread was also offered `SubagentHandback`, outside the projection. `grants_subagent`
+  still refuses such a spec on every harness; this capture alone does not widen the
+  claim.
 - A warm-pool child's envelope has no `strictMcpConfig`, and a user server reached the
   session and ran. A required run never takes a pooled child (`bypass_required_run`).
 

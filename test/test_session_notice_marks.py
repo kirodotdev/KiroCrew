@@ -133,7 +133,6 @@ _ADAPTER_NOTICES = (
     "known_limitation_notice",
     "withheld_credentials_notice",
     "kiro_cli_model_notice",
-    "engine_fallback_notice",
     "mode_pinned_notice",
     "zero_tool_ban_notice",
 )

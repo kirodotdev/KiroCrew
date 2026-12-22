@@ -39,6 +39,12 @@ Label the namespace `pod-security.kubernetes.io/enforce=restricted` (see
   (see [Network policy](#network-policy) for excluding the Kubernetes API).
 - Agent commands run in Kiro Crew's inner sandbox under the chart's Localhost
   seccomp profile. `allowUnsandboxedAgentExec` is false.
+- Chats run on Kiro Crew's own KAS engine; the chart names no kiro-cli binary.
+  An image that carries the engine (the Kiro Crew image from `0.17.0` on)
+  starts chats with no download. On an image without it, such as `0.15.0`,
+  the gateway downloads the pinned engine (about 55 MB) into the data home
+  over TCP 443 at its first start, and again after every pod restart, since
+  the data home is an emptyDir.
 - Remote Control is off: with `relay.enabled=false` the seed `config.json`
   stores `tunnel.relay_enabled: false`, so the Crew does not host through the
   Kiro relay even after someone signs in to Kiro inside the pod (Kiro Crew

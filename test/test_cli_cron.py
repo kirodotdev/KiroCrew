@@ -925,6 +925,24 @@ class TestCronUpdateJobSettings:
         assert (job.persistent_session, job.minimal_context) == (True, False)
         assert (job.hide_in_chat, job.silent) == (False, False)
 
+    def test_the_silent_abbreviations_keep_their_meaning(self, svc):
+        job_id = svc.add_job("standup", "post it", cron_expr="0 9 * * *").id
+        self._update(job_id, "--s")
+        assert (self._stored().silent, self._stored().strict_schedule) == (True, False)
+        self._update(job_id, "--no-s")
+        assert (self._stored().silent, self._stored().strict_schedule) == (False, False)
+
+    def test_strict_schedule_turns_jitter_off_and_on_again(self, svc):
+        job_id = svc.add_job("standup", "post it", cron_expr="0 9 * * *").id
+        assert self._stored().strict_schedule is False
+        self._update(job_id, "--strict-schedule")
+        assert self._stored().strict_schedule is True
+        self._update(job_id, "--name", "standup-2")
+        assert self._stored().strict_schedule is True, "an update that omits the flag keeps it"
+        self._update(job_id, "--no-strict-schedule")
+        job = self._stored()
+        assert (job.id, job.name, job.strict_schedule) == (job_id, "standup-2", False)
+
     @pytest.mark.parametrize(
         ("argv", "expected"),
         [

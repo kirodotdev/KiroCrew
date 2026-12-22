@@ -348,7 +348,10 @@ def _mark_running_turn(slot: Any, message: str) -> None:
         return
     # Channel content reached the chat, as other work does (``deny_override``),
     # so its sub-agents and later background turns get no YOLO answer after this.
+    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
     slot._others_wrote = True
+    mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True
 
@@ -965,6 +968,8 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
             # has no claim that re-projects a scheduled run's batch, so it resets it here.
             person_projection=True,
             require_binding=require_binding,
+            # The launch claims this session; a background switch is a chat turn's.
+            switch_background=False,
         )
     except _ChatRebound:
         return False
@@ -1011,17 +1016,20 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
 
     A chat whose turn runs, or whose process is up while it is idle, has a live
     session, read without a claim as the KAS local commands read it; a background
-    start already in flight is awaited first, as a turn's claim joins it.
+    start already in flight is awaited first, as a turn's claim joins it; one still
+    held for the boot's MCP apply is cancelled instead, as a turn does not wait for it.
     Otherwise the route claims the session itself (:func:`_claim_chat_session`),
     unless a turn would first wait or set something up (:func:`_launch_start_refused`).
     None when no session can be had.
     """
     from kiro_crew.dashboard.chat_runner import (
         _retire_sessions_on_identity_change,
+        eager_spawn_is_starting,
         slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
+    from kiro_crew.mcp_gateway.live_manager import boot_apply_pending
 
     key = effective_session_key(slot)
     async with slot_switch_session_lock(key):
@@ -1037,6 +1045,16 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
         if provider is not None:
             return provider
         start = getattr(slot, "_eager_spawn_task", None)
+        if (
+            start is not None
+            and not start.done()
+            and not eager_spawn_is_starting(start)
+            and boot_apply_pending()
+        ):
+            # Parked until the boot's MCP apply lands, up to minutes: a person's
+            # launch does not wait for it. Its claim below starts the session.
+            start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
         if start is not None and not start.done():
             try:
                 await asyncio.shield(start)
@@ -1114,46 +1132,52 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     if state.get_slot(slot_key) is not slot:
         return _error("slot must name an open chat", "invalid_slot", 400)
     router = get_router()
-    try:
-        provider = await _live_chat_provider(request, state, slot)
-    except Exception as exc:  # noqa: BLE001
-        return _router_error(exc)
-    # The chat can be closed while its session comes up, after its close removed
-    # nothing yet registered; a session the route's own claim created is removed.
-    if state.get_slot(slot_key) is not slot:
-        return _error("slot must name an open chat", "invalid_slot", 400)
-    # Bringing a cold chat's session up takes seconds: a Pause all pressed
-    # meanwhile holds the chat before its run would start.
-    paused = _paused_refusal(slot)
-    if paused is not None:
-        return paused
-    try:
-        if provider is None:
-            raise KasWorkflowError(_NO_SESSION_TO_START)
-        binding = session_binding(provider)
-        if binding is None:
-            raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
-        launch = router.launch_request(
-            cwd,
-            source.strip(),
-            inputs,
-            run_label=run_label,
-            model=options.get("model"),
-            effort=options.get("effort"),
-        )
-        router.note_chat_session(
-            slot.key,
-            provider,
-            _kas_step_mode_reader(state, slot),
-            identity=_kas_step_identity_reader(slot),
-            turn_channel=_kas_turn_channel_reader(slot),
-        )
-        # The run is the session's engine state even where nobody typed, so a
-        # teardown keeps the record of the run's parent; set before it goes out.
-        mark_holds_engine_state(provider)
-        row = await router.start_in_session(*binding, launch)
-    except Exception as exc:  # noqa: BLE001
-        return _router_error(exc)
+    from kiro_crew.dashboard.chat_runner import _bg_compact_launch_hold
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    # From the settle to the run's registration, no background compaction switch
+    # discards the session this run starts under (the router's hold then takes over).
+    with _bg_compact_launch_hold(effective_session_key(slot)):
+        try:
+            provider = await _live_chat_provider(request, state, slot)
+        except Exception as exc:  # noqa: BLE001
+            return _router_error(exc)
+        # The chat can be closed while its session comes up, after its close removed
+        # nothing yet registered; a session the route's own claim created is removed.
+        if state.get_slot(slot_key) is not slot:
+            return _error("slot must name an open chat", "invalid_slot", 400)
+        # Bringing a cold chat's session up takes seconds: a Pause all pressed
+        # meanwhile holds the chat before its run would start.
+        paused = _paused_refusal(slot)
+        if paused is not None:
+            return paused
+        try:
+            if provider is None:
+                raise KasWorkflowError(_NO_SESSION_TO_START)
+            binding = session_binding(provider)
+            if binding is None:
+                raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
+            launch = router.launch_request(
+                cwd,
+                source.strip(),
+                inputs,
+                run_label=run_label,
+                model=options.get("model"),
+                effort=options.get("effort"),
+            )
+            router.note_chat_session(
+                slot.key,
+                provider,
+                _kas_step_mode_reader(state, slot),
+                identity=_kas_step_identity_reader(slot),
+                turn_channel=_kas_turn_channel_reader(slot),
+            )
+            # The run is the session's engine state even where nobody typed, so a
+            # teardown keeps the record of the run's parent; set before it goes out.
+            mark_holds_engine_state(provider)
+            row = await router.start_in_session(*binding, launch)
+        except Exception as exc:  # noqa: BLE001
+            return _router_error(exc)
     workflow_id = row.get("workflowId")
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(

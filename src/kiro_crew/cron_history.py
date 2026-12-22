@@ -465,7 +465,7 @@ class CronRunRecord:
     summary: str = ""
     trace: str = ""
     error: str = ""
-    # The run's CronJob.last_error_kind: "throttle", "capacity", "never_started" or "".
+    # The run's CronJob.last_error_kind, including "host_sign_in_held".
     last_error_kind: str = ""
     idle: bool = False  # a script's Skip(): it ran and found nothing to do
 
@@ -713,15 +713,17 @@ class CronHistoryStore:
                 cut -= 1
             record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
-    async def append(self, record: CronRunRecord) -> None:
-        """Write record to job file and index."""
+    async def append(self, record: CronRunRecord) -> bool:
+        """Write record to job file and index. True once the row is written."""
         self._fit(record)
         if not self._enabled:
-            return
+            return False
         try:
             await asyncio.to_thread(self._append_sync, record)
         except OSError as exc:
             self._degrade("append", exc)
+            return False
+        return True
 
     def append_sync(self, record: CronRunRecord) -> bool:
         """Synchronous :meth:`append`, for a worker-thread caller. True once the row is written.

@@ -91,6 +91,7 @@ from kiro_crew.dashboard.crash_dump_store import (  # noqa: F401
     rotate_dumps,
     sweep_stale_dumps,
 )
+from kiro_crew.dashboard.crew_api_auth import bearer_without_session_cookie  # noqa: F401
 from kiro_crew.dashboard.dist_file_response import DistFileResponse  # noqa: F401
 from kiro_crew.dashboard.handlers.artifacts import (  # noqa: F401
     api_artifact_asset,
@@ -335,6 +336,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
     _kick_otel_crew_log_subscriber,
@@ -445,6 +447,7 @@ from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
+    workflow_not_ready,
 )
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware  # noqa: F401
 from kiro_crew.dashboard.slowloris import (  # noqa: F401
@@ -521,6 +524,7 @@ if TYPE_CHECKING:
         SubagentManager,
         TaskRunner,
     )
+    from kiro_crew.dashboard.low_battery_notice import LowBatteryNotifier  # noqa: F401
     from kiro_crew.dashboard.ssm_gate import GateRef as SsmGateRef
     from kiro_crew.dashboard.tailnet_direct import DirectGate, GateRef  # noqa: F401
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -813,6 +817,10 @@ async def start_dashboard(
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
     state.begin_slot_list_rebuild()
+    from kiro_crew.dashboard.chat_trust_restart import expect_record
+
+    # Likewise: until the restore arms the chats record, a widening pick is refused.
+    expect_record(state)
 
     # --- Pending-skill approval notifications ---
     _register_pending_skill_hooks(state)
@@ -1238,7 +1246,11 @@ async def start_dashboard(
         host_validation_middleware = _make_host_validation_middleware("dashboard_user")
         # Same factory as the headless server's barrier, so the CSRF exemption set is
         # one decision rather than two (see _make_csrf_middleware).
-        csrf_middleware = _make_csrf_middleware("dashboard_user")
+        # The listener holders are the ones token auth gets: on those listeners a
+        # bearer is not what admits the request, so it keeps the Origin check.
+        csrf_middleware = _make_csrf_middleware(
+            "dashboard_user", tailnet_direct=_direct, ssm_gate=_ssm_ref
+        )
         # Audit boundary for refusals raised before sel_audit_middleware runs. Same
         # factory as the headless server's, so the guarantee cannot hold on one
         # entrypoint and not the other (see _make_deny_audit_middleware).
@@ -1448,8 +1460,8 @@ async def start_dashboard(
     _kick_pinned_order_load(state)
     # (No _export_bound_port republish here: the reservation above already
     # exported this same socket's name before the spawn pass — the one
-    # authoritative write on this path. The headless entrypoint, which binds
-    # via _start_site with no reservation step, still exports post-listen.)
+    # authoritative write on this path. The headless entrypoint, which spawns
+    # no app backends before it serves, still exports post-listen.)
     _kick_default_app_installs(state)
     _kick_builtin_adoption_staging(state)
     _kick_interrupted_update_sweep(state)
@@ -1557,6 +1569,7 @@ async def start_dashboard(
     # files the user has accumulated.
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
     # which the crew log's default-on flag would otherwise put in front of the bind.
@@ -1692,10 +1705,6 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
-        # A background job that ran under the grant that just ended stops too.
-        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
-
-        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

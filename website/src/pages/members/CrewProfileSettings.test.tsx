@@ -32,6 +32,7 @@ const mockApi = vi.hoisted(() => ({
   harnessModels: vi.fn(),
   memberDashboard: vi.fn(),
   kirocrewConfig: vi.fn(),
+  botChannels: vi.fn(),
 }))
 vi.mock('../../api/client', () => ({ api: mockApi }))
 const modelsState = vi.hoisted(() => ({ isDegraded: false }))
@@ -47,6 +48,7 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
 import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
@@ -58,7 +60,7 @@ const member = (overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   ...overrides,
 } as MemberRosterRow)
 
-function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true } = {}) {
+function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true, openSetting, onSettingOpened }: { openGroup?: boolean; openSetting?: 'acp_backend'; onSettingOpened?: () => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [m])
   lastQc = qc
@@ -72,7 +74,7 @@ function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', wai
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ProfilePagePushContext.Provider value={p}>
-          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} />
+          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} openSetting={openSetting} onSettingOpened={onSettingOpened} />
         </ProfilePagePushContext.Provider>
       </Provider>
     </QueryClientProvider>
@@ -99,6 +101,7 @@ const checked = (key: string) => within(page(key)).getByRole('radio', { checked:
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockApi.botChannels.mockReset()
   modelsState.isDegraded = false
   mockApi.memberDashboard.mockResolvedValue({})
   mockApi.updateKirocrewAgent.mockResolvedValue({ ok: true })
@@ -345,6 +348,35 @@ describe('CrewProfileSettings permission', () => {
     expect(p).toHaveTextContent('oncall runs tools without asking you first, in every chat with it.')
     // Normal is the row above, so no description tells the person to go pick it.
     expect(p).not.toHaveTextContent('Pick Normal')
+  })
+
+  const SLACK_HINT = "On Trust, a live Slack message from anyone listed under Who it listens to for oncall, a Bot included, can run tools without asking you. With *, so can anyone in its channels. Other Slack messages do not."
+  const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
+
+  it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(connected)
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
+    expect(mockApi.botChannels).toHaveBeenCalledWith('oncall', 'oncall')
+  })
+
+  it.each([
+    ['has no channel connection', true, { ...connected, connections: [] }],
+    ['is connected but the preview is off', false, connected],
+  ])('says nothing about Slack senders when the Bot %s', async (_case, previews, read) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, previews)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, previews)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(read)
+    setup(member())
+    const p = open('approval_mode')
+    if (previews) await waitFor(() => expect(mockApi.botChannels).toHaveBeenCalled())
+    else expect(mockApi.botChannels).not.toHaveBeenCalled()
+    expect(p).not.toHaveTextContent('Slack senders')
   })
 
   it('sends one compare-and-set write; the server moves the live thread', async () => {
@@ -813,6 +845,15 @@ describe('CrewProfileSettings harness', () => {
     model: 'claude-opus-5', acp_backend: '', harness: 'kas', inherited_harness: 'kas',
     harnesses: ['claude', 'codex', 'kas'], worker_harnesses: ['claude', 'kas'],
     ...over,
+  })
+
+  it('opens straight on the Agent harness page when a link names it', async () => {
+    readout()
+    const onSettingOpened = vi.fn()
+    setup(member(), 'member-oncall', false, { openGroup: false, openSetting: 'acp_backend', onSettingOpened })
+    await waitFor(() => expect(within(hosts[1]).getByRole('radio', { name: /Claude Code/ })).toBeInTheDocument())
+    // The host is told once, so it can drop the ask before a remount repeats it.
+    expect(onSettingOpened).toHaveBeenCalledTimes(1)
   })
 
   it('reads Inherited and names what that runs on, with no preview switch', async () => {

@@ -46,11 +46,13 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    workflow_agent_calls,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     MAX_ACTIVE_TOOL_CALLS,
     _loggable_request_id,
+    add_credits,
     error_is_refusal_terminal,
     parse_message_id,
 )
@@ -498,7 +500,12 @@ async def _prompt_loop(
                 await asyncio.sleep(0)
                 _last_yield = time.monotonic()
 
-            msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+            msg = await workflow_agent_calls.next_frame(
+                self,
+                lambda wait: self._read_message(timeout=wait),
+                min(remaining, _READ_TIMEOUT),
+                none_is_silence=True,
+            )
             if msg is None:
                 consecutive_empty += 1
                 if consecutive_empty >= _MAX_CONSECUTIVE_EMPTY and not self._is_process_alive():
@@ -876,7 +883,8 @@ async def send_message_stream(
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # aclosing(): _prompt_loop holds _turn_lock and releases it in its
@@ -916,7 +924,7 @@ async def send_message_stream(
                     self._last_stop_reason = reason
                     self._turn_done.set()
                     return
-                _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
             if action == "permission":
                 await self._handle_permission(msg)
             elif action == "elicitation":
@@ -1134,7 +1142,8 @@ async def _dispatch_events(
     _draws_background = raw_sdk_tasks.begin_draw(self)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
@@ -1190,8 +1199,8 @@ async def _dispatch_events(
         None if extract_agent_from_result or req_id == _AGENT_STARTED_REQUEST_ID else req_id
     )
 
-    # pi's report of a failed model call (``pi_steer_turn.model_error``); pi-acp
-    # still ends that turn ``end_turn``, which then fails with it.
+    # pi's report of a failed model call (``pi_steer_turn.model_error``); the turn fails
+    # with it when pi-acp ends it ``end_turn`` or -32603 (``raise_prompt_error``).
     _pi_model_error: str | None = None
     _prompt_events = self._prompt_loop(req_id, timeout)
     async for action, msg in _prompt_events:
@@ -1305,7 +1314,7 @@ async def _dispatch_events(
             # lock, _turn_done) runs before the error reaches a caller that acts on
             # it at once (a fallback switch), not at deferred generator finalization.
             await _prompt_events.aclose()
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             permission_event = self._build_permission_event(msg)
             if permission_event is None:
@@ -1846,7 +1855,8 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     _pi_model_error: str | None = None  # as in _dispatch_events
@@ -1882,7 +1892,7 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                 self._last_stop_reason = reason
                 self._turn_done.set()
                 return "".join(output)
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             await self._handle_permission(msg)
         elif action == "elicitation":

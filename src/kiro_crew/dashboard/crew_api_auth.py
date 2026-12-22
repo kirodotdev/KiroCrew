@@ -16,8 +16,8 @@ authorization issues to an app, and judges it by the matched route's row in
 :data:`APP_SERVED_ROUTES` names and refuses it on every other. While the owner has
 paused its grant it is refused ``grant_paused`` there too, except on
 :data:`PAUSED_SERVED_ROUTES`. One grant gets :data:`REQUESTS_PER_MINUTE` requests a
-minute across those routes, outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited``
-past them.
+minute across those routes, or fewer when the owner lowered it (:func:`request_limit`),
+outside :data:`OWN_LIMIT_ROUTES`, and ``429 rate_limited`` past them.
 
 :func:`app_credential_refusal_now` judges an admitted app credential again, for a
 request that stays open (an event stream, a wait): the 401 or 403 the credential
@@ -28,7 +28,7 @@ would get now, or ``None`` while it still holds.
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
 list, one chat's items, the knowledge search, the memory recall, the notification
-send and the two file routes) served through
+send, the two file routes and the schedules) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -51,6 +51,7 @@ from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request, is_entry_request, is_proxied_request
+from kiro_crew.dashboard.refresh_tokens import ACCESS_COOKIE_PREFIX, REFRESH_COOKIE_PREFIX
 from kiro_crew.dashboard.token_auth_paths import ENTRY_TOKEN_PATH
 from kiro_crew.dashboard.token_auth_tokens import validate_token_with_app_off_loop
 from kiro_crew.sel import sel
@@ -118,6 +119,22 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # The running turn of one chat (crew_api_chat_stream_route), the owner only.
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
+    # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
+    # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
+    "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",
+    "/v1/crew/bot-messaging/conversations": "crew_api.bot_messaging.conversations.list",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages": "crew_api.bot_messaging.messages.create",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/read": "crew_api.bot_messaging.read.mark",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}": (
+        "crew_api.bot_messaging.reactions.add"
+    ),
+    "/v1/crew/bot-messaging/channels": "crew_api.bot_messaging.channels.create",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}": (
+        "crew_api.bot_messaging.members.add"
+    ),
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen": "crew_api.bot_messaging.listen.set",
+    "/v1/crew/bot-messaging/status": "crew_api.bot_messaging.status.read",
+    "/v1/crew/bot-messaging/bots/{bot}/home": "crew_api.bot_messaging.home.open",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
@@ -135,6 +152,11 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/workflows/runs": "crew_api.workflows.runs.start",
     "/v1/crew/workflows/runs/{run_id}": "crew_api.workflows.runs.read",
     "/v1/crew/workflows/runs/{run_id}/cancel": "crew_api.workflows.runs.cancel",
+    # The path's GET lists, under its own name (crew_api_schedules.LIST_OPERATION).
+    "/v1/crew/schedules": "crew_api.schedules.create",
+    # The path's DELETE removes, under its own name (crew_api_schedules.DELETE_OPERATION).
+    "/v1/crew/schedules/{schedule_id}": "crew_api.schedules.update",
+    "/v1/crew/schedules/{schedule_id}/run": "crew_api.schedules.run",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -183,6 +205,11 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/workflows/runs"),
         ("GET", "/v1/crew/workflows/runs/{run_id}"),
         ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
+        ("GET", "/v1/crew/schedules"),
+        ("POST", "/v1/crew/schedules"),
+        ("PATCH", "/v1/crew/schedules/{schedule_id}"),
+        ("DELETE", "/v1/crew/schedules/{schedule_id}"),
+        ("POST", "/v1/crew/schedules/{schedule_id}/run"),
     }
 )
 
@@ -224,8 +251,15 @@ _now = time.monotonic
 _requests: dict[str, deque[float]] = {}
 
 
-def _spend_request(grant_id: str) -> int | None:
-    """Count one request of *grant_id*, or the whole seconds to wait when it has none left."""
+def request_limit(lowered: int | None) -> int:
+    """A grant's requests a minute: the number the owner lowered it to, never more than
+    :data:`REQUESTS_PER_MINUTE`, which a grant never lowered (*lowered* ``None``) gets."""
+    return REQUESTS_PER_MINUTE if lowered is None else min(lowered, REQUESTS_PER_MINUTE)
+
+
+def _spend_request(grant_id: str, limit: int) -> int | None:
+    """Count one request of *grant_id*, or the whole seconds to wait when it has none of
+    its *limit* left."""
     now = _now()
     cutoff = now - REQUEST_WINDOW_SECS
     for stale in [key for key, kept in _requests.items() if kept[-1] <= cutoff]:
@@ -233,8 +267,9 @@ def _spend_request(grant_id: str) -> int | None:
     times = _requests.setdefault(grant_id, deque())
     while times and times[0] <= cutoff:
         times.popleft()
-    if len(times) >= REQUESTS_PER_MINUTE:
-        return max(1, math.ceil(times[0] + REQUEST_WINDOW_SECS - now))
+    if len(times) >= limit:
+        # Until fewer than *limit* are left in the window: after a lowering more may be.
+        return max(1, math.ceil(times[len(times) - limit] + REQUEST_WINDOW_SECS - now))
     times.append(now)
     return None
 
@@ -277,6 +312,23 @@ def crew_api_bearer(request: web.Request) -> str | None:
     kind, reads the bearer through here, so a bearer meets each check a cookie meets.
     """
     return bearer_credential(request) if is_crew_api_path(request.path) else None
+
+
+def bearer_without_session_cookie(request: web.Request) -> bool:
+    """Whether a Crew API request names its caller by a bearer and sends no session cookie.
+
+    Such a request is not one the CSRF barrier guards against: a page on another site
+    cannot set the ``Authorization`` header, and the browser attaches only cookies. So
+    the barrier lets it through, and token auth judges it by the bearer alone, as it
+    judges every Crew API request that sends the header. A server on another machine
+    behind an ingress sends no ``Origin``; without this it is refused before its token
+    is read. Any access or refresh cookie, for any port, keeps the Origin check. The
+    barrier also keeps it on a listener or relay that admits by its own identity
+    (``_make_csrf_middleware``).
+    """
+    return crew_api_bearer(request) is not None and not any(
+        name.startswith((ACCESS_COOKIE_PREFIX, REFRESH_COOKIE_PREFIX)) for name in request.cookies
+    )
 
 
 async def verify_bearer(credential: str) -> tuple[bool, str, str, str]:
@@ -457,7 +509,7 @@ async def judge_app_credential(
     in is refused ``403 grant_paused`` instead, on every route but
     :data:`PAUSED_SERVED_ROUTES`: a new app route is covered by joining
     :data:`APP_SERVED_ROUTES`. A request let in is counted for its grant, once, off
-    :data:`OWN_LIMIT_ROUTES`; past :data:`REQUESTS_PER_MINUTE` it is
+    :data:`OWN_LIMIT_ROUTES`; past the grant's :func:`request_limit` it is
     ``429 rate_limited`` with ``Retry-After``. It is accepted only from this machine, like the
     routes that issued it, except an entry grant's token, which is accepted only on the
     entry port (:func:`_wrong_path`): anywhere else this returns ``None`` as well, so the
@@ -503,15 +555,16 @@ async def judge_app_credential(
     if refusal is None and found.paused and key not in PAUSED_SERVED_ROUTES:
         refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
     wait = None
+    limit = request_limit(found.rate_limit_per_minute)
     if refusal is None and first and key not in OWN_LIMIT_ROUTES:
-        wait = _spend_request(found.grant_id)
+        wait = _spend_request(found.grant_id, limit)
     audit = RATE_LIMITED if wait is not None else "" if refusal is None else refusal.audit
     await _audit_app_credential(request, caller, audit, resources)
     if wait is not None:
         return contract_error(
             429,
             RATE_LIMITED,
-            f"This grant made {REQUESTS_PER_MINUTE} requests in the last minute; "
+            f"This grant's request limit ({limit} a minute) is reached; "
             "retry after Retry-After seconds.",
             request_id_for(request),
             {"Retry-After": str(wait)},

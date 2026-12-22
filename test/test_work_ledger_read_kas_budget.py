@@ -82,3 +82,36 @@ def test_a_long_compact_read_on_kas_is_trimmed_under_its_cut_and_says_so(tmp_pat
     cut = len(doc["omitted_items"])
     assert cut and doc["omitted_items"] == ids[:cut]
     assert sorted(row["item_id"] for row in doc["items"]) == sorted(ids[cut:])
+
+
+def test_the_route_names_the_budget_from_the_callers_own_engine(tmp_path, monkeypatch):
+    """The bound follows the engine of the session that asked, not any other session's."""
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    async def _recognized(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(routes, "_recognize_session", _recognized)
+    monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
+    monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    wl.ensure_conductor(CONDUCTOR, goal="drive the fleet")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot(CONDUCTOR)
+    on_kas = object()
+    state.sessions.get_provider = lambda key: on_kas if key == CONDUCTOR else None
+    monkeypatch.setattr(
+        "kiro_crew.agent_discovery.served_provider_label",
+        lambda served: PROVIDER_LABEL_KAS if served is on_kas else PROVIDER_LABEL_DEFAULT,
+    )
+    app = web.Application()
+    app["state"] = state
+    answers = {}
+    for key in (CONDUCTOR, "chat-2-other"):
+        request = make_mocked_request(
+            "GET", "/api/work-ledger?compact=true", app=app, headers={"X-Session-Key": key}
+        )
+        request["internal_auth"] = True
+        response = asyncio.run(routes.api_work_ledger_get(request))
+        answers[key] = json.loads(response.text) if response.status == 200 else None
+    assert answers[CONDUCTOR]["read_budget"] == KAS_SKILL_READ_CAPACITY
+    assert answers["chat-2-other"] is None or "read_budget" not in answers["chat-2-other"]

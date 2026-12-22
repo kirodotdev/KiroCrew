@@ -286,21 +286,13 @@ def _orphan_reject_done(task: asyncio.Task[Any]) -> None:
 def _body_field_link_origin() -> str:
     """The dashboard origin a size refusal links to, or ``""``. Blocking; never raises.
 
-    Same origin choice as the Slack->dashboard links
-    (``dashboard.urls.dashboard_link_origin``). No click token: the refusal reaches
-    the model and may be relayed to a shared channel.
+    The Slack->dashboard links' origin (``dashboard.urls.configured_link_origin``).
+    No click token: the refusal reaches the model and may be relayed to a shared
+    channel.
     """
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.dashboard.urls import dashboard_link_origin, tunnel_origin_if_opted_in
+    from kiro_crew.dashboard.urls import configured_link_origin
 
-        cfg = KiroCrewConfig.load()
-        return dashboard_link_origin(
-            cfg.dashboard.url, tunnel_origin_if_opted_in(cfg.slack.use_tunnel_url)
-        )
-    except Exception:
-        logger.debug("body-field refusal: dashboard origin unavailable", exc_info=True)
-        return ""
+    return configured_link_origin()
 
 
 def tool_input_screen(
@@ -709,6 +701,19 @@ def tool_input_screen(
     return _bounded_scan_off_loop()
 
 
+class _ReadsAwareGate:
+    """A hook gate that adds ``trust_reads`` when *reads* holds as it judges a call."""
+
+    def __init__(self, hooks: Any, reads: Callable[[], bool]) -> None:
+        self._hooks = hooks
+        self._reads = reads
+
+    def on_tool_call(self, title: str, **kwargs: Any) -> Any:
+        if self._reads():
+            kwargs["trust_reads"] = True
+        return self._hooks.on_tool_call(title, **kwargs)
+
+
 async def _resolve_permission(
     provider: LLMProvider,
     event: LLMEvent,
@@ -725,8 +730,14 @@ async def _resolve_permission(
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
+    trust_reads: Callable[[], bool] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *trust_reads*, when given, is asked once per request: True hands the hook gate
+    ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
+    Crew's own read-only tools), as a dashboard chat on Reads does. A scheduled
+    job on Reads passes it.
 
     *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
     (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
@@ -1143,8 +1154,9 @@ async def _resolve_permission(
     # no rung below approves a call it covers on its own; the caller's approver
     # is asked as a person's (``held_call``), and with none the call is refused.
     # A READ_ONLY turn has no approver, so a held read is refused there.
-    # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
-    # way under every policy: KAS asks so a person answers.
+    # A call only a person may approve (``person_ask``: an organisation's ``ask`` on
+    # a KAS web call, the AWS access tool, a Kiro Agent plan handoff) is held the
+    # same way under every policy.
     from kiro_crew import mate_held_rules, person_ask
     from kiro_crew.security import soft_confirm
 
@@ -1163,21 +1175,26 @@ async def _resolve_permission(
     # A cloud command that cannot be undone is not held here: this ladder serves
     # surfaces nobody drives (cron, task runner, headless runs), so their grants
     # answer it as before and it leaves an audit row, whichever rung approves it.
-    _web_held = await person_ask.held_phrases(event)
+    _person_held = await person_ask.held_phrases(event)
     await soft_confirm.audit_unattended(
         event,
         session_key=session_key,
         agent=agent,
         surface="headless" if on_tool_approval is None else "unattended",
     )
-    _held = list(_bot_held) + _web_held
+    _held = list(_bot_held) + _person_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
+        # Read by the gate worker itself, as it judges the call, so a Reads the
+        # policy ended while the request waited is not carried in. Without a
+        # predicate the gate is called exactly as before.
+        gate: Any = hooks if trust_reads is None else _ReadsAwareGate(hooks, trust_reads)
+
         # A person can answer this request only when the caller passed an approver;
         # with none, the gate judges a Windows share read as before (approver_present).
         with approver_present(on_tool_approval is not None):
             tool_result = await run_in_tool_gate_pool(
-                hooks.on_tool_call,
+                gate.on_tool_call,
                 event.title,
                 on_queue_timeout=hook_gate_busy,
                 session_key=session_key,
@@ -1202,7 +1219,7 @@ async def _resolve_permission(
             # The call's second name, judged the same way; the stricter verdict holds.
             with approver_present(on_tool_approval is not None):
                 also_result = await run_in_tool_gate_pool(
-                    hooks.on_tool_call,
+                    gate.on_tool_call,
                     event.title,
                     on_queue_timeout=hook_gate_busy,
                     session_key=session_key,
@@ -1375,9 +1392,9 @@ async def _resolve_permission(
                 + "), so a person must approve it, and this surface has no approver"
             )
         else:
-            _log("rejected", metadata={"reason": person_ask.headless_reason(_web_held)})
+            _log("rejected", metadata={"reason": person_ask.headless_reason(_person_held)})
             _why = (
-                "; ".join(_web_held)
+                "; ".join(_person_held)
                 + ", so a person must approve it, and this surface has no approver"
             )
         reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)

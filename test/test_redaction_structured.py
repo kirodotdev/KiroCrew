@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
 
 import pytest
@@ -16,8 +17,10 @@ from redaction_structured_cases import (
 )
 
 import kiro_crew.security.redaction_structured as rs
+from kiro_crew.apps.app_redaction import redacted_for_app
 from kiro_crew.security.redaction_structured import TAG, TableError, build_table, redact
 from kiro_crew.security.redaction_structured.table import ROWS
+from kiro_crew.testing.synthetic_credentials import synth
 
 SECRET_CASES = secret_cases()
 BENIGN_CASES = benign_cases()
@@ -113,6 +116,40 @@ def test_quoted_assignment_on_a_longer_line_is_masked() -> None:
     # The same assignment led by a blank inside the quotes is a read form.
     caught = f'run("x AWS_SECRET_ACCESS_KEY={secret}") now'
     assert redact(caught)[0] == f'run("x AWS_SECRET_ACCESS_KEY={TAG}") now'
+
+
+_ESCAPED_PW = synth(24, seed=21)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'x "Cookie: session={_ESCAPED_PW}" y',
+        f'x "Set-Cookie: session={_ESCAPED_PW}" y',
+        f'run: curl -u user:{_ESCAPED_PW}" x',
+        f'run: mysql -p{_ESCAPED_PW}" x',
+        f'run: docker login -p {_ESCAPED_PW}" x',
+        f'x machine h login u password {_ESCAPED_PW}" y',
+    ],
+    ids=["cookie", "set-cookie", "curl-u", "mysql-p", "docker-login", "netrc"],
+)
+def test_a_masked_value_before_an_escaped_quote_keeps_the_json_decodable(body: str) -> None:
+    # Written into a JSON string, the quote after the value is ``\"``: its backslash is
+    # not part of the value and stays, so the text still decodes.
+    doc = json.dumps({"body": body})
+    out = redacted_for_app(doc)
+    assert _ESCAPED_PW not in out
+    assert json.loads(out) == {"body": body.replace(_ESCAPED_PW, TAG)}
+    assert redacted_for_app(out) == out
+
+
+def test_a_value_with_no_escaped_quote_after_it_is_masked_as_before() -> None:
+    plain = f"Cookie: session={_ESCAPED_PW}; x=1"
+    assert redacted_for_app(plain) == f"Cookie: session={TAG}; x=1"
+    # An even run of backslashes escapes none of them: the value takes the whole run.
+    even = json.dumps({"body": f"x Cookie: session={_ESCAPED_PW}\\"})
+    assert even.endswith('\\\\"}')
+    assert redacted_for_app(even) == '{"body": "x Cookie: session=' + TAG + '"}'
 
 
 def test_known_key_lookups_are_built_once(monkeypatch: pytest.MonkeyPatch) -> None:

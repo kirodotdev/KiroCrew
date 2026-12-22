@@ -456,12 +456,19 @@ def harness_that_runs(lost: tuple[str, ...], backend: str, config: Any) -> str |
     Blocking: probes the machine.
     """
     from kiro_crew.acp_failover_chain import _available_backends
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_KIRO,
+        resolve_selected_backend,
+    )
 
     if not lost or GUARD_UNREADABLE in lost:
         return None
     try:
-        available = [b for b in _available_backends() if b != backend]
+        # ``""`` (no choice) runs KAS, so it is the same harness as ``kas``, never
+        # another one to switch to.
+        runs_on = resolve_selected_backend(backend)
+        available = [b for b in _available_backends() if resolve_selected_backend(b) != runs_on]
         if lost == (GUARD_HOOK,):
             runs = [b for b in available if _runs_spec_hooks(b)]
         elif ACP_BACKEND_KIRO in available:
@@ -1144,17 +1151,21 @@ def _line_place(
 ) -> tuple[str, Callable[[str, dict | None], object]] | None:
     """Where the line goes and how it is written, or ``None`` when there is no place.
 
-    Into the origin chat as a notice row (with its ``meta``) when it has a dashboard
-    tab; else on the sub-agent run's own result (``SubagentInfo.guard_note``, which
-    its completion and ``spawn_status`` carry), or a workflow run's log (*on_notice*).
+    Into the origin chat as a notice row (with its ``meta``) when an open dashboard
+    tab shows it (``_displaying_slot``, so a Task Runner result chat and a workflow
+    result tab are found too); else on the sub-agent run's own result
+    (``SubagentInfo.guard_note``, which its completion and ``spawn_status`` carry),
+    or a workflow run's log (*on_notice*).
     """
-    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
     from kiro_crew.slack.handler import get_dashboard_state
 
     state: Any = get_dashboard_state()
     origin = run_origin(origin_key) if origin_key else ""
-    slot_key = dashboard_slot_key(origin) if origin and state is not None else ""
-    slot = state.get_slot(slot_key) if slot_key else None
+    slot = None
+    if origin and state is not None:
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(state, origin)
     if slot is not None:
         from kiro_crew.dashboard.state import append_and_surface
 

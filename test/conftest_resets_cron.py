@@ -18,13 +18,16 @@ def _forget_cron_turn_agents():
 
     ``cron_turn_agents._AGENTS`` maps a cron session key to the agent its streaming
     turn is judged as, process-wide. Tests reuse keys, so a note one test left would
-    judge the next test's spawn under that key by the wrong profile.
+    judge the next test's spawn under that key by the wrong profile. A tab's report
+    turn note (``_SLOT_NOTES``, by slot key) goes with it.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.cron_turn_agents")
         if module is not None:
             module._AGENTS.clear()
+            # By name: prove.py runs these resets on a tree whose module lacks the table.
+            getattr(module, "_SLOT_NOTES", {}).clear()
 
     clear()
     try:

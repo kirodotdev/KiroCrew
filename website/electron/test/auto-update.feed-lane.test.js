@@ -185,6 +185,27 @@ test("'update-downloaded' surfaces 'downloaded' and arms install-on-quit", () =>
   assert.ok(appOnce.some((c) => c.ev === "before-quit"), "deferred install must be armed");
 });
 
+test("a downloaded build older than the running one on the same channel is not staged or armed", async () => {
+  // electron-updater downloads its LAST available offer, which can be an older
+  // build this lane refused or ignored (an abandoned check's late answer), not
+  // the version the download was asked for.
+  const { deps, calls, emit, states } = makeDeps({ appVersion: "0.17.0-rc.2" });
+  deps.getAutoDownloadPreference = () => true;
+  const lines = [];
+  deps.log = { info: (m) => lines.push(m), warn: () => {}, error: () => {} };
+  const u = initAutoUpdate(deps);
+  await u.check();
+  emit("update-available", { version: "0.17.0" });
+  assert.strictEqual(calls.downloadUpdate, 1);
+  emit("update-downloaded", { version: "0.16.0" });
+  assert.strictEqual(u.isReady(), false, "an older same-channel download must not be staged");
+  assert.strictEqual(u.pendingVersion(), null);
+  assert.ok(!states.some((s) => s.state === "downloaded"), "no 'downloaded' for a refused build");
+  assert.strictEqual(states.at(-1).state, "not-available");
+  await u.install();
+  assert.ok(!lines.some((l) => /armed 0\.16\.0/.test(l)), "an Install click must not arm it");
+});
+
 test("release-notes arrays ({version,note}[] feed shape) are flattened", () => {
   const { deps, emit, states } = makeDeps();
   initAutoUpdate(deps);

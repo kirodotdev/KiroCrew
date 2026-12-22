@@ -609,6 +609,27 @@ class TestAnOversizedSharedProcessDrains:
         finally:
             ro._reset_for_tests()
 
+    def test_closing_a_runtime_object_leaves_another_on_the_same_pid_open(self):
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        ro._reset_for_tests()
+        try:
+            old, kept = KillableRuntime(pid=UNALLOCATABLE_PID), KillableRuntime(
+                pid=UNALLOCATABLE_PID
+            )
+            new = KillableRuntime(pid=UNALLOCATABLE_PID)
+            live = ro.RUNTIME_OWNERSHIP
+            spawn = spawner(old, kept, new)
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=1))
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=1))
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 1
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 0
+            again = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
+            assert again.runtime is kept and again.joined is True
+            assert old.kills == []
+        finally:
+            ro._reset_for_tests()
+
     def test_the_ceiling_closes_only_a_shared_runtime_over_it(self, monkeypatch):
         from types import SimpleNamespace
 
@@ -694,7 +715,7 @@ def fresh_table(monkeypatch):
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 
@@ -1303,7 +1324,7 @@ class TestResolveChatShare:
             share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
         )
         monkeypatch.setattr(
-            share_mod, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
+            share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 

@@ -55,7 +55,6 @@ from kiro_crew.config.sections import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     TOOL_APPROVAL_TIMEOUT_MAX,
     TOOL_APPROVAL_TIMEOUT_MIN,
     AgentConfig,
@@ -82,7 +81,7 @@ from kiro_crew.config.sections import (
     coerce_role_efforts,
     coerce_role_models,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
+from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
 from kiro_crew.crewmate_worktree import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
@@ -170,16 +169,16 @@ def launched_as_managed_service() -> bool:
 
 
 def _subagent_timeout_from(raw: object, default: int) -> int:
-    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` sentinel.
+    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` value.
 
-    ``0`` means "use the default" and is normalized by the manager, so it must
-    survive coercion: running it through the ``[MIN, MAX]`` clamp turns a
-    documented sentinel into a 60-second deadline that kills healthy subagents.
-    Coercion still happens here as well as in ``_clamp_security_bounds``, because
-    that clamp skips non-int values and a numeric STRING (``"30"``) reaches this
-    site unbounded. A value it cannot read takes *default*, the field's.
+    ``0`` means no deadline, so it must survive coercion: running it through the
+    floor turns it into a 60-second deadline that kills healthy subagents. The
+    floor applies to a positive value only. Coercion happens here as well as in
+    the load-time floor in ``_clamp_security_bounds``, because that one skips
+    non-int values and a numeric STRING (``"30"``) reaches this site. A value it
+    cannot read takes *default*, the field's.
     """
-    value = _safe_int(raw, default, 0, SUBAGENT_TIMEOUT_MAX)
+    value = _safe_int(raw, default, 0)
     return value if value == 0 else max(SUBAGENT_TIMEOUT_MIN, value)
 
 
@@ -223,8 +222,13 @@ def _default_memory_mode_from(raw: object) -> str:
 
 
 def _default_approval_mode_from(raw: object) -> str:
-    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
-    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
+    """The stored All chats mode; an absent or unknown value, or a bare legacy
+    ``normal`` (the old default every full save wrote), reads as All chats off."""
+    return (
+        raw
+        if isinstance(raw, str) and raw in _sections.ALL_CHATS_VALUES
+        else _sections.ALL_CHATS_OFF
+    )
 
 
 def _folder_sort_from(raw: object, default: str) -> str:
@@ -268,18 +272,15 @@ def _session_sort_from(raw: object, default: str) -> str:
 # (``subagent._LEGACY_DEFAULT_MAX`` — the auto-size minimum), so a value < 3 is
 # clamped UP to 3 with a warning, mirroring the > ceiling clamp. max_subagents
 # keeps a 0 floor here (0 = auto sentinel) — its 0-or-(>=3) rule is applied as a
-# special case after the generic loop. subagent_timeout_secs keeps a 0 floor for
-# the same reason: 0 is its documented "use the default" sentinel, which the
-# manager normalizes, so a MIN floor in the generic loop would turn it into a
-# 60-second deadline. Only out-of-range values are altered.
+# special case after the generic loop. subagent_timeout_secs is
+# not here: it is 0 (no deadline) or a positive limit the operator chose, with no
+# upper bound, and its floor for a positive value is its own special case below. Only out-of-range values are altered.
 # The dashboard's generic write rule for a listed key with no `_EDITABLE_CONFIG`
 # rule reads this table (`config_all_settings._security_bounds`), so a save from
 # Settings -> Advanced stays inside the same range and never trips the clamp.
 _SECURITY_BOUNDED_FIELDS: tuple[tuple[str, str, int, int], ...] = (
     ("agent", "subagent_auto_max", 3, SUBAGENT_AUTO_MAX_CEILING),
     ("agent", "max_subagents", 0, SUBAGENT_AUTO_MAX_CEILING),
-    ("agent", "subagent_max_turns", 1, SUBAGENT_MAX_TURNS_CEILING),
-    ("agent", "subagent_timeout_secs", 0, SUBAGENT_TIMEOUT_MAX),
     ("agent", "chat_turn_timeout_secs", CHAT_TURN_TIMEOUT_MIN, CHAT_TURN_TIMEOUT_MAX),
     (
         "agent",
@@ -430,19 +431,16 @@ def _clamp_security_bounds(data: dict) -> None:
                 SUBAGENT_AUTO_MAX_CEILING,
             )
 
-    # subagent_timeout_secs special case, and the reason its table floor is 0:
-    # 0 is the field's documented "use the default" sentinel, which the manager
-    # normalizes (``SubagentManager.__init__``). A MIN floor in the generic loop
-    # would rewrite that 0 to 60 and hand a healthy subagent a one-minute
-    # deadline, so 0 is preserved here and only a NON-zero value below the floor
-    # is raised to it.
+    # subagent_timeout_secs floor: 0 is no deadline and is kept; only a POSITIVE
+    # value below the floor is raised to it, because a deadline that short kills
+    # ordinary work.
     if isinstance(agent, dict):
         st = agent.get("subagent_timeout_secs")
         if isinstance(st, int) and not isinstance(st, bool) and 0 < st < SUBAGENT_TIMEOUT_MIN:
             agent["subagent_timeout_secs"] = SUBAGENT_TIMEOUT_MIN
             logger.warning(
                 "config agent.subagent_timeout_secs=%d is below the floor of %d "
-                "(0 = use the default); clamped UP to %d",
+                "(0 = no deadline); clamped UP to %d",
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
@@ -452,7 +450,7 @@ def _clamp_security_bounds(data: dict) -> None:
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
-                SUBAGENT_TIMEOUT_MAX,
+                SUBAGENT_TIMEOUT_MIN,
             )
 
     # tool_approval_timeout_secs cross-field case: the approval window must end
@@ -522,8 +520,9 @@ def _read_backend_choice(
     """Resolve a stored harness field to a runtime backend id at the one gate.
 
     The config-file vocabulary is translated first
-    (:func:`~kiro_crew.acp_backends.backend_from_stored`): ``"kiro"`` is the Kiro
-    CLI choice, while absent and ``""`` are "no choice" and read the field default.
+    (:func:`~kiro_crew.acp_backends.backend_from_stored`): ``"kiro"``, the removed
+    Kiro CLI harness, reads as KAS, while absent and ``""`` are "no choice" and read
+    the field default.
     A default is not a pick, so when the registry does not serve it (a policy
     denies KAS) the gate gets ``None`` and takes the floor silently instead of
     warning on every load about a value nobody wrote. Any other stored value goes
@@ -542,87 +541,83 @@ def _read_backend_choice(
     read the field default: Crew bots follow the Settings harness through
     :func:`~kiro_crew.agent_sdk.backends.crewmate_inherited_backend` (Kiro CLI
     reads as KAS; a harness Crew bots cannot run on runs them on KAS, logged).
-    So the loaded field is the one answer every reader of the Crew bot backend
-    gets, and a stored value, the legacy setting, still wins over inheritance.
+    Where a policy denies KAS they land where a Bot pin does
+    (:func:`~kiro_crew.crewmate_harness.bot_fallback_backend`): the gate's own
+    fallback when it carries a Bot, else the first selectable harness that does,
+    and the gate's fallback anyway when none here does. So the loaded field is
+    the one answer every reader of the Crew bot backend gets, and a stored value,
+    the legacy setting, still wins over inheritance.
     """
-    from kiro_crew.acp_backends import (
-        ACP_BACKEND_KAS,
-        ACP_BACKEND_KIRO,
-        backend_from_stored,
-        kiro_cli_pick_backend,
-        selectable_backends,
-    )
+    from kiro_crew.acp_backends import backend_from_stored, selectable_backends
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
 
     if agent_data.get(key) == MALFORMED_BACKEND_FLOOR:
-        # The floor for an unusable value (``validate_config_data``), already
-        # warned about there: never a Kiro CLI pick, so never moved onto KAS.
-        from kiro_crew.acp_backends import governance_floor_backend
+        # An unusable value (``validate_config_data``), already warned about there,
+        # lands where every unusable choice lands: the floor, unless a policy denied it.
+        from kiro_crew.acp_backends import fallback_backend
 
-        return governance_floor_backend()
+        return fallback_backend()
     value = backend_from_stored(agent_data.get(key))
     if value is None and key == _MEMBER_HARNESS_KEY and inherit is not None:
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
         inherited, fell_back = crewmate_inherited_backend(inherit)
-        if fell_back:
-            _note_member_fallback(inherit, inherited)
-        value = inherited if inherited in selectable_backends() else None
+        landed: str | None = inherited
+        if inherited not in selectable_backends():
+            from kiro_crew.crewmate_harness import bot_fallback_backend
+
+            landed = bot_fallback_backend()
+        if fell_back and landed is not None:
+            _note_member_fallback(inherit, landed)
+        value = landed
     elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
-    elif key == _MEMBER_HARNESS_KEY and value == ACP_BACKEND_KIRO:
-        value = ACP_BACKEND_KAS
-        _note_member_remap(agent_data.get(key), value)
-    elif value == ACP_BACKEND_KIRO and not _resolved_kas_bundle(agent_data):
-        # The one place a stored Kiro CLI pick in ``agent.acp_backend`` moves onto
-        # KAS: once the gateway's probe confirmed v3 and while KAS is selectable.
-        # Here, not in the gate, so a Kiro CLI id the gate already answered (a
-        # degraded value's floor) is never moved by a later resolution. Not on the
-        # bundle route: the confirmation is about kiro-cli's own engine, and KAS
-        # there spawns Kiro Crew's bundled engine instead.
-        value = kiro_cli_pick_backend()
+    # A stored ``"kiro"`` (the removed Kiro CLI harness) already reads as KAS here
+    # (``backend_from_stored``), for both fields.
     return _normalize_acp_backend(value)
 
 
 def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
-    """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
+    """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``. Logs once if saved.
 
-    An unset key is not resolved into the field: the build only prefers the
-    engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
-    every reader of the loaded field still reads "the user chose the engine".
-    ``save()`` keeps the undeclared key off disk, so that preference stays live.
+    The key is ignored: every KAS spawn runs Kiro Crew's own engine
+    (``acp/kas_route.py``). A saved value is still loaded into the field, so a
+    ``save()`` writes back what the user saved and never rewrites it; ``save()``
+    keeps an undeclared key off disk. Nothing reads the field to pick a route.
     """
+    if "kas_bundle" in agent_data:
+        _note_kas_bundle_ignored(agent_data.get("kas_bundle"))
     return _safe_bool(agent_data.get("kas_bundle", False), False)
 
 
-#: Whether the member-backend remap was logged in this process (see below).
-_member_remap_logged = False
+#: Whether a saved ``agent.kas_bundle`` was logged as ignored in this process.
+_kas_bundle_ignored_logged = False
 
 
-def _note_member_remap(stored: object, used: str) -> None:
-    """Say once per process that a stored ``member_acp_backend`` runs as another backend."""
-    global _member_remap_logged
-    if _member_remap_logged:
+def _note_kas_bundle_ignored(stored: object) -> None:
+    """Say once per process that a saved ``agent.kas_bundle`` changes nothing."""
+    global _kas_bundle_ignored_logged
+    if _kas_bundle_ignored_logged:
         return
-    _member_remap_logged = True
+    _kas_bundle_ignored_logged = True
     logger.info(
-        "agent.member_acp_backend is stored as %r; Bot DMs run on %r, the Kiro "
-        "backend that carries their dispatch tools (config.json is left as it is)",
+        "agent.kas_bundle is saved as %r and is ignored: KAS always runs Kiro Crew's own "
+        "engine (config.json is left as it is)",
         stored,
-        used,
     )
 
 
-#: The inherited harnesses whose Crew bot fallback was logged in this process.
-_member_fallback_logged: set[str] = set()
+#: ``(inherited, used)`` pairs whose Crew bot fallback was logged in this process. A
+#: load before a policy narrows the registry can land elsewhere than a later one.
+_member_fallback_logged: set[tuple[str, str]] = set()
 
 
 def _note_member_fallback(inherited: str, used: str) -> None:
-    """Say once per process per harness that Crew bots cannot follow ``agent.acp_backend``."""
-    if inherited in _member_fallback_logged:
+    """Say once per process per landing that Crew bots cannot follow ``agent.acp_backend``."""
+    if (inherited, used) in _member_fallback_logged:
         return
-    _member_fallback_logged.add(inherited)
+    _member_fallback_logged.add((inherited, used))
     logger.warning(
         "agent.acp_backend is %r, which Crew bots cannot run on (no saved spec, dispatch "
         "tools or worker kit there); Crew bot chats and their workers run on %r instead. "
@@ -827,6 +822,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
         kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
+        kas_api_key_first=section.read("kas_api_key_first", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -934,6 +930,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             section.get("chat_runtime_sharing_harnesses")
         ),
         agent_started_turns=bool(section.get("agent_started_turns")),
+        kas_auto_background=section.get("kas_auto_background") is not False,
         max_subagents=section.read("max_subagents", _safe_int, 0, SUBAGENT_AUTO_MAX_CEILING),
         max_stop_hook_nudges=section.read("max_stop_hook_nudges", _safe_int, 0),
         subagent_mem_buffer_pct=section.read("subagent_mem_buffer_pct", _safe_int),
@@ -1000,6 +997,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
+        resource_pressure_pct=section.read("resource_pressure_pct", _safe_int, 0, 50),
+        resource_critical_pct=section.read("resource_critical_pct", _safe_int, 0, 50),
         admission_gate=section.read("admission_gate", _safe_bool),
         # Durable task queue keys, adjacent to admission_gate because a
         # gated spawn is what the queue defers instead of refusing.
@@ -1077,9 +1076,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             if section.get("interactive_command_policy") == "wait"
             else section.default("interactive_command_policy")
         ),
-        subagent_max_turns=section.read(
-            "subagent_max_turns", _safe_int, 1, SUBAGENT_MAX_TURNS_CEILING
-        ),
+        subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),
         completion_keep=_validated_completion_keep(section.get("completion_keep")),
@@ -1428,22 +1425,31 @@ def _chat_runtime_sharing_harnesses(value: object) -> dict:
 def _feature_previews(value: object, default: dict) -> dict:
     """``dashboard.feature_previews`` as ``{name: bool}`` over the known preview names.
 
-    A non-object reads as *default* (nothing on). Inside it, a name this build does
-    not know and a value that is not a literal ``true``/``false`` are dropped, so a
-    hand-edited ``"yes"`` or ``1`` reads as absent (off) rather than as on.
+    A non-object reads as every preview off. Inside it, a
+    name this build does not know and a value that is not a literal ``true``/``false``
+    are dropped, so a hand-edited ``"yes"`` or ``1`` reads as absent rather than as on.
+    A name absent then reads as off, except one of
+    ``FEATURE_PREVIEW_DEFAULT_ON``, which reads as on until the person saves ``false``;
+    such a name saved with a value that is not a boolean reads as off, since it may be
+    the person's own attempt to turn it off.
     """
     if not isinstance(value, dict):
-        return default
+        # A stored value that is not an object may be the person's attempt to turn the
+        # previews off, so the default-on ones read as off too.
+        return {name: False for name in _sections.FEATURE_PREVIEW_DEFAULT_ON}
     value = dict(value)
     for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
         # A renamed preview keeps the person's saved switch under its new name.
         if new not in value and isinstance(value.get(old), bool):
             value[new] = value[old]
-    return {
+    previews = {
         name: flag
         for name, flag in value.items()
         if name in _sections.FEATURE_PREVIEW_FLAGS and isinstance(flag, bool)
     }
+    for name in _sections.FEATURE_PREVIEW_DEFAULT_ON:
+        previews.setdefault(name, name not in value)
+    return previews
 
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
@@ -1650,6 +1656,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
         tips_contextual=section.read("tips_contextual", _safe_bool),
+        tips_generated=section.read("tips_generated", _safe_bool),
+        tips_rotation=section.read("tips_rotation", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,

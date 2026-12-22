@@ -11,15 +11,16 @@
  * The task board is the side panel's Board tab (`workers`, the conductor mode crew
  * view). It is opened the way
  * every other caller outside the panel opens a view (open the panel, then
- * `openView`), and only for a ROOT session (`isRootSession`): any other session
- * has no Overview of its own, and the gateway would refuse the read.
+ * `openView`), for a root session or a server-stamped conductor mode root. A
+ * released conductor keeps its `created_by` birth stamp but owns a Board; the
+ * separate dashboard package gate (`isRootSession`) still excludes that stamp.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatSlot } from '../../../types'
 import { dropPanelViews, panelStripOf, type ViewKind } from '../../../hooks/usePanelTabs'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, hasSavedActivityOpen, openActivityPanel } from '../../../store/chatSlice'
-import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
+import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, crewModeRoot, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
 import { isRootSession } from '../command-center/model'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { confirmCrewModeMidChat } from './crewModeMidChatConfirm'
@@ -74,7 +75,8 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   const crewModeOn = plainChat && showsAsCrewMode(currentSlot)
   const crewModeEligible = plainChat && !runsConductor(defaultAgent, 'template')
     && (crewModeOn || (currentSlot?.agent_kind !== 'member' && isDefaultAgentName(currentSlot?.agent ?? '', defaultAgent)))
-  const taskBoardOffered = !!openView && (crewModeEligible || crewModeOn) && isRootSession(currentSlot)
+  const boardRoot = crewModeRoot(currentSlot) || isRootSession(currentSlot)
+  const taskBoardOffered = !!openView && (crewModeEligible || crewModeOn) && boardRoot
   // The welcome page's Board button: the panel on the Board tab (`workers`), in
   // front. On a phone too, as the panel sheet: the person pressed it.
   const openTaskBoard = useCallback(() => {
@@ -109,7 +111,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   // phone always lands on the chat.
   const isMobile = useIsMobile()
   const enteredKey = useRef<string | null>(null)
-  const rootKey = openView && crewModeOn && isRootSession(currentSlot) ? currentSlot!.key : null
+  const rootKey = openView && crewModeOn && boardRoot ? currentSlot!.key : null
   useEffect(() => {
     if (!rootKey || enteredKey.current === rootKey) { if (!rootKey) enteredKey.current = null; return }
     if (autoOpenBoard === undefined) return

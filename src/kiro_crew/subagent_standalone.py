@@ -123,6 +123,11 @@ def _available_memory_gb(**options: Any) -> float:
     return _facade_first(host_memory, "_available_memory_gb")(**options)
 
 
+def agent_memory_total_gb() -> float:
+    """The memory agents can use in total, in GB (``host_memory.agent_memory_total_gb``)."""
+    return _facade_first(host_memory, "agent_memory_total_gb")()
+
+
 def _gateway_available_memory_gb() -> float:
     """Available memory for work inside this process (``subagent._gateway_available_memory_gb``)."""
     return _facade_first(host_memory, "_gateway_available_memory_gb")()
@@ -146,6 +151,11 @@ def check_memory_available(**options: Any) -> tuple[bool, float]:
 def _agents_slice_available_gb() -> float:
     """The agents slice's memory headroom in GB (``subagent._agents_slice_available_gb``)."""
     return _facade_first(host_memory, "_agents_slice_available_gb")()
+
+
+def _agents_slice_binding() -> tuple[Any, float]:
+    """The binding agents-slice level and its headroom (``subagent._agents_slice_binding``)."""
+    return _facade_first(host_memory, "_agents_slice_binding")()
 
 
 def _container_cgroup_available_gb(**options: Any) -> float:

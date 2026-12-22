@@ -18,6 +18,7 @@ import logging
 import sys
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 
 from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp import runtime_spawn_launch
@@ -841,14 +842,11 @@ _STUB_AGENT_SPEC = {
 def kas_secret_stub(tmp_path, monkeypatch):
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SECRET_CAPTURE", str(capture))

@@ -99,6 +99,7 @@ _POPULATED: dict = {
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
+    "fork_copy_end_mid": "mid-child-last-copy",
     "fork_point_mid": "mid-parent-3",
     "fork_point_ts": "2026-10-29T12:00:00Z",
     "fork_direction": "tail",

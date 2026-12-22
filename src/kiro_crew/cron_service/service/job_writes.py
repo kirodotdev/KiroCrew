@@ -65,6 +65,7 @@ def add_job(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -126,6 +127,7 @@ def add_job(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
         notify_only=notify_only,
@@ -362,6 +364,7 @@ async def add_job_async(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -385,6 +388,7 @@ async def add_job_async(
     source_template_prompt: str = "",
     channel_type: str = "",
     target_id: str = "",
+    crew_api_conversation: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -418,6 +422,7 @@ async def add_job_async(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=new_chat_per_run,
         notify_only=notify_only,
@@ -453,6 +458,9 @@ async def add_job_async(
     _validate_cron_string_fields({"channel_type": channel_type, "target_id": target_id})
     check_delivery_pin(channel, channel_type, target_id)
     job.channel_type, job.target_id = channel_type, target_id
+    # A Crew API schedule's conversation (``crew_api_schedules``), set the same way.
+    _validate_cron_string_fields({"crew_api_conversation": crew_api_conversation})
+    job.crew_api_conversation = crew_api_conversation
     await asyncio.to_thread(self._persist_add_locked, job)
     self._arm_timer()
     logger.info("Added cron job '%s' (%s)", name, job.id)
@@ -715,7 +723,7 @@ def _record_continued_run_locked(
             or job.new_chat_per_run
             or job.hide_in_chat
             or job.last_status != "error"
-            or job.last_error_kind == "never_started"
+            or job.last_error_kind in ("never_started", "host_sign_in_held")
             or job.auto_paused
             or self.is_running(job_id)
         ):
@@ -734,5 +742,52 @@ def _record_continued_run_locked(
             self._save()
         except BaseException:
             vars(job).update(vars(before))
+            raise
+        return True
+
+
+async def record_crew_api_stop_async(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Make a stopped Crew API schedule run the schedule's last run, status ``error``.
+
+    For a run that Cancel run or the reaper ended: they file its terminal record
+    themselves, so the run's own merge never lands its outcome (``crew_api_response``
+    *response_id*, ``""`` when none was kept, and ``crew_api_run_at`` *ended_at*).
+    Nothing is written over an outcome stamped after *started_at*, when this run was
+    claimed. One stamped at that same instant is taken as the run before it, since a
+    clock that steps coarsely can give both the same time.
+    Returns whether it wrote. Raises :class:`CronStoreBusy` (retryable) on sustained
+    contention.
+    """
+    wrote = await asyncio.to_thread(
+        self._record_crew_api_stop_locked, job_id, response_id, ended_at, started_at
+    )
+    if wrote and self._push_refresh:
+        self._push_refresh("crons")
+    return wrote
+
+
+def _record_crew_api_stop_locked(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :meth:`record_crew_api_stop_async`."""
+    with self._file_lock():
+        self._sync_for_write()
+        job = next((j for j in self._jobs if j.id == job_id), None)
+        # Never over an outcome stamped after this run was claimed.
+        if job is None or job.crew_api_run_at > started_at:
+            return False
+        before = job.crew_api_response, job.crew_api_run_at, job.crew_api_status
+        job.crew_api_response, job.crew_api_run_at, job.crew_api_status = (
+            response_id,
+            ended_at,
+            "error",
+        )
+        # Restore the job a failed save never persisted (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            job.crew_api_response, job.crew_api_run_at, job.crew_api_status = before
             raise
         return True

@@ -7,13 +7,17 @@ to list a Kiro Crew's models, run turns on it and read its events.
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the native-callable operations
-the gateway serves today. It is not on crates.io yet; depend on it from this
-repository:
+the gateway serves today. Once a maintainer has published it to crates.io, it
+is a pre-release there, which Cargo picks only when it is named exactly:
 
 ```toml
 [dependencies]
-kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }
+kiro-crew = "=1.0.0-preview.0"
 ```
+
+Until that version is on crates.io, or to use changes that are not released,
+depend on this repository instead:
+`kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.
 
 Rust 1.85 or newer, on a tokio runtime.
 

@@ -51,6 +51,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.end_token import drop_end_token
+from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_FLAG_CONFLICT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.transport_framing import write_notification_best_effort
@@ -230,13 +231,16 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
     """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.62.x`` for a minor line."""
+    release up to a major's end, ``0.117.1 to 0.117.x`` from a release past a minor
+    line's first up to that line's end, else ``1.62.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
         return ".".join(str(part) for part in low)
     if high[1:] == (0, 0) and high[0] > low[0]:
         return f"{'.'.join(str(part) for part in low)} to {high[0] - 1}.x"
+    if low[2] and high == (low[0], low[1] + 1, 0):
+        return f"{'.'.join(str(part) for part in low)} to {low[0]}.{low[1]}.x"
     return f"{low[0]}.{low[1]}.x"
 
 
@@ -339,17 +343,18 @@ def untested_startup_hint(client: object, *, scheduled: bool) -> str:
 
 
 #: What Claude Code prints when it is started with the adapter's stdin delivery of a
-#: session's settings (``--initialize-fields=settings``) beside a ``--settings`` flag
-#: of its launcher's own.
-_CLAUDE_SETTINGS_FLAG_CONFLICT = "--initialize-fields=settings cannot be used with --settings"
+#: session's settings beside a ``--settings`` flag of its launcher's own.
+_CLAUDE_SETTINGS_FLAG_CONFLICT = CLAUDE_SETTINGS_FLAG_CONFLICT
 
 
 def startup_failure_hint(client: object, error: BaseException, *, scheduled: bool) -> str:
     """What a person reads first when *client*'s session could not start, else ``""``.
 
     A claude that refused the adapter's settings beside its own ``--settings`` is named
-    as that, whatever the adapter's release: the release is not what failed it.
-    Otherwise :func:`untested_startup_hint`.
+    as that, whatever the adapter's release: the release is not what failed it. When
+    Crew's own file asks are what kept the settings too long
+    (``_claude_own_asks_past_budget``), the message says so instead of pointing at the
+    folder's rules. Otherwise :func:`untested_startup_hint`.
     """
     release = _client_harness_release(client)
     if (
@@ -357,6 +362,18 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
         and release[0] == ACP_BACKEND_CLAUDE
         and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
     ):
+        if getattr(client, "_claude_own_asks_past_budget", False):
+            # The settings would fit without Crew's own credential and write-protected
+            # ask rules, which this envelope does not drop to fit, so the message names
+            # those rules rather than the folder's.
+            return (
+                f"This {'job' if scheduled else 'chat'} couldn't start. The claude "
+                "program Crew runs adds a --settings of its own, so Claude Code refused "
+                f"the settings the Claude adapter {release[1]} sent it at startup, which "
+                "are too long for the command line because they carry Crew's ask rules "
+                "for this computer's credential and write-protected files. Run a claude "
+                f"that adds no --settings, then {'run the job again' if scheduled else 'start a new chat'}."
+            )
         return (
             f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
             "Crew runs adds a --settings of its own, so Claude Code refused the "

@@ -245,24 +245,32 @@ def run_later_targets(
         if sealed:
             continue
         (held if _link_to_hold(blocker, home) else unsealed).append(blocker)
+    # Call-time import: ``sandbox_seals`` is one of the owners ``kiro_crew.sandbox``
+    # is carved into, and this module must not change that facade's census.
+    from kiro_crew.sandbox_seals import _warn_link_once
+
+    def reaches(name: str) -> str:
+        try:
+            return os.path.realpath(name)
+        except (OSError, ValueError, RecursionError):  # pragma: no cover - defensive
+            return ""
+
+    # Each warning is keyed on what the name reaches too, so a repointed link warns again.
     for blocker in dict.fromkeys(held):
-        logger.warning(
+        _warn_link_once(
             "%s links out of the home to a file: the link is held, what it reaches is "
             "not sealed",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
-    reached = set()
-    for link in held:
-        try:
-            reached.add(os.path.realpath(link))
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            pass
+    reached = {reaches(link) for link in held}
     # What a held link reaches is named once, by the line above, not again here.
     for blocker in dict.fromkeys(b for b in unsealed if b not in reached):
-        logger.warning(
+        _warn_link_once(
             "%s is not a folder and is not sealed, so the run-later folders under it are "
             "not either",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
     return list(dict.fromkeys(kept))
 

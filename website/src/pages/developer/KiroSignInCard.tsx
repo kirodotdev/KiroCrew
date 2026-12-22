@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, CheckCircle2, Eye, EyeOff, Loader2, LogOut, RefreshCw } from 'lucide-react'
 import { emailInitials } from '../../lib/emailInitials'
+import { isRelayedPane } from '../../lib/basePath'
 import { LookingGhost } from '../../assets/onboarding/LookingGhost'
 import { api, type KasLoginSources, type KasLoginStatus } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
@@ -32,9 +33,9 @@ import { fmtDateTime, fmtRelative } from '../../i18n/format'
 import { signInLapsed } from './kiroSignInState'
 import { KiroAccountUnlocksList } from './KiroAccountUnlocks'
 import { KiroProfileChange } from './KiroProfileChange'
+import { ApiKeyChoiceButton, ApiKeyForm, ApiKeyInUse } from './KiroApiKeySignIn'
 import {
   ApiKeyIgnoredText,
-  ApiKeyStopText,
   SignInStoreUnreadableErrors,
   KiroSignInSourcesNotice,
   SOURCES_QUERY_KEY,
@@ -162,7 +163,7 @@ function KiroCliSignedInHeader({ name, isEmail }: { name: string; isEmail: boole
  * notice above names, so the one stored here is not the account in use. It
  * shows as one small line naming it as Kiro Agent's, with no avatar or title.
  */
-function SignedInSummary({ status, onReauth, secondary = false }: { status: KasLoginStatus; onReauth: () => void; secondary?: boolean }) {
+function SignedInSummary({ status, onReauth, secondary = false, apiKeyInUse = false }: { status: KasLoginStatus; onReauth: () => void; secondary?: boolean; apiKeyInUse?: boolean }) {
   const logout = useKiroSignOut(status.identity ?? '')
   const lapsed = signInLapsed(status)
   // Signing the Crew in, switching its account and signing it out are the
@@ -182,6 +183,8 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
     ? null
     : i18nT(notOwner
       ? 'components.kasLogin.crew_ask_owner'
+      : apiKeyInUse
+      ? 'pages.developer.kiroApiKey.sign_in_expired_body'
       : kasInUse(cfg)
       ? 'pages.developer.kiroSignInCard.sign_in_expired_body'
       : 'pages.developer.kiroSignInCard.sign_in_expired_body_account')
@@ -313,8 +316,11 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
  */
 function SignInBody({
   renderSignedIn,
+  extraChoice,
 }: {
   renderSignedIn: (status: KasLoginStatus, reauth: () => void) => ReactNode
+  /** One more choice under the sign-in buttons, while signed out. */
+  extraChoice?: ReactNode
 }) {
   // This card is what keeps the shared status fresh while Settings is open.
   const statusQuery = useKasLoginStatus({ poll: 30_000 })
@@ -342,6 +348,7 @@ function SignInBody({
       <div className={signedOut ? 'mx-auto flex w-full max-w-[320px] flex-col gap-6' : undefined}>
         <div data-testid={signedOut ? 'kiro-sign-in-inline' : undefined}>
           <KiroSignInFlow renderSignedIn={signedIn => renderSignedIn(signedIn, () => setReauthOpen(true))} />
+          {signedOut && extraChoice ? <div className="mt-2">{extraChoice}</div> : null}
         </div>
         {signedOut ? <KiroAccountUnlocksList /> : null}
       </div>
@@ -421,12 +428,27 @@ export function KiroSignInCard() {
   const cliAccount = useKiroCliAccountName(sources)
   const cliHeader = signedOut && notice === 'kiro_cli_harness' && !back
   const engine = useObservedEngineStatus()
+  // "Use a Kiro API key": the form replaces the sign-in choices while it shows.
+  const [keyFormOpen, setKeyForm] = useState(false)
+  // The pane relay denies key saves and removal, including priority-only changes.
+  const canManageKey = !notOwner && !isRelayedPane()
+  const keySource = engine?.api_key_source ?? ''
+  const canOpenKeyForm = canManageKey && (keySource !== 'launch' || engine?.api_key_can_take_priority !== false)
+  const keyForm = keyFormOpen && canOpenKeyForm
   // The engine signs in with the key: the header says so in place of "Sign in to
-  // Kiro", and the sign-in choices under it stay, as an option.
-  const keyHeader = signedOut && engine?.api_key_in_use === true && !back
+  // Kiro", or of the stored sign-in when the key comes first. Signed out, the
+  // sign-in choices stay under it, as an option.
+  const keyHeader = engine?.api_key_in_use === true && !back && !keyForm
+  // A saved key has Replace; an unused launch key can open the form only when
+  // it can take priority. Presence does not depend on the engine route.
+  const keyChoice = engine !== undefined && keySource !== 'env_file' && canOpenKeyForm && !keyHeader && !back
+    ? <ApiKeyChoiceButton onClick={() => setKeyForm(true)} />
+    : null
   // A key that is set but not used, under the header when signed out and under the
-  // account when signed in.
-  const keyIgnoredLine = (spacing: string, signedIn: boolean) => (engine?.api_key_ignored === true && !back ? (
+  // account when signed in. Signed out, a saved key has Use this key instead of
+  // the line's setting-and-restart step.
+  const keyIgnoredLine = (spacing: string, signedIn: boolean) => (engine?.api_key_ignored === true && !back && !keyForm
+    && (signedIn || keySource !== 'env_file') ? (
     <p className={`${spacing} mx-auto max-w-sm text-center text-[13px] leading-relaxed text-muted`} role="status" data-testid="kiro-sign-in-api-key-ignored">
       <ApiKeyIgnoredText signedIn={signedIn} />
     </p>
@@ -439,21 +461,28 @@ export function KiroSignInCard() {
       data-testid="kiro-sign-in-card"
       className="flex flex-col items-center"
     >
-      {keyHeader ? (
+      {keyForm ? (
+        <div className="mb-6 flex flex-col items-center text-center" data-testid="kiro-sign-in-hero" data-hero="api-key-form">
+          <LookingGhost size={72} />
+          <h2 className="mt-4 text-2xl font-bold tracking-tight text-text-strong">
+            {i18nT('pages.developer.kiroApiKey.use_api_key')}
+          </h2>
+        </div>
+      ) : keyHeader ? (
         <div className="mb-6 flex flex-col items-center text-center" data-testid="kiro-sign-in-hero" data-hero="api-key">
           <LookingGhost size={72} />
           <h2 className="mt-4 text-2xl font-bold tracking-tight text-text-strong" data-testid="kiro-sign-in-state">
             {i18nT('pages.developer.kiroSignInCard.api_key_in_use_title')}
           </h2>
-          <p className="mt-1 max-w-sm text-sm text-muted">
-            {/* A teammate cannot sign the Crew in, so their line stops at the key. */}
-            {notOwner
-              ? i18nT('pages.developer.kiroSignInCard.api_key_in_use_body_teammate')
-              : i18nT('pages.developer.kiroSignInCard.api_key_in_use_body')}
-          </p>
-          <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-muted" data-testid="kiro-sign-in-api-key-stop">
-            <ApiKeyStopText />
-          </p>
+          {/* Put first, the key needs no line: its controls say the rest. */}
+          {engine?.api_key_first === true && !notOwner ? null : (
+            <p className="mt-1 max-w-sm text-sm text-muted">
+              {/* A teammate cannot sign the Crew in, so their line stops at the key. */}
+              {notOwner
+                ? i18nT('pages.developer.kiroSignInCard.api_key_in_use_body_teammate')
+                : i18nT('pages.developer.kiroSignInCard.api_key_in_use_body')}
+            </p>
+          )}
         </div>
       ) : cliHeader ? (
         <KiroCliSignedInHeader name={cliAccount.name} isEmail={cliAccount.isEmail} />
@@ -482,12 +511,12 @@ export function KiroSignInCard() {
         testId="kiro-sign-in-sources-error"
       />
       <SignInStoreUnreadableErrors sources={sources} />
-      {back ? (
+      {back || keyForm ? (
         <div className="mx-auto w-full max-w-[320px]">
           <Btn
             type="button"
-            disabled={back.disabled}
-            onClick={back.onBack}
+            disabled={back?.disabled}
+            onClick={back ? back.onBack : () => setKeyForm(false)}
             className={`mb-3 ${SIGN_IN_TEXT_BUTTON}`}
             data-testid="kas-login-back-to-options"
           >
@@ -496,18 +525,33 @@ export function KiroSignInCard() {
           </Btn>
         </div>
       ) : null}
+      {keyForm ? (
+        <ApiKeyForm
+          keySource={keySource}
+          // With no sign-in stored there is nothing to rank the key against.
+          canTakePriority={authenticated && engine?.api_key_can_take_priority !== false}
+          onDone={() => setKeyForm(false)}
+        />
+      ) : null}
       <SignInBackContext.Provider value={backSlot}>
-        <div className="w-full">
+        {/* Hidden, not unmounted, under the form, and under a key put first, where a
+            sign-in made here would not be used. */}
+        <div className={keyForm || (keyHeader && engine?.api_key_first === true && signedOut) ? 'hidden' : 'w-full'}>
           <SignInBody
-            renderSignedIn={(status, reauth) => (
+            extraChoice={keyChoice}
+            renderSignedIn={(status, reauth) => (keyHeader && !signInLapsed(status) ? null : (
               <>
-                <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} />
+                <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} apiKeyInUse={keyHeader} />
                 {keyIgnoredLine('mt-4', true)}
+                {keyChoice ? <div className="mx-auto mt-4 w-full max-w-[320px]">{keyChoice}</div> : null}
               </>
-            )}
+            ))}
           />
         </div>
       </SignInBackContext.Provider>
+      {engine && keySource !== '' && canManageKey && !back && !keyForm ? (
+        <ApiKeyInUse engine={engine} canUseSignIn={authenticated && observed !== undefined && !signInLapsed(observed)} signedOut={signedOut} onReplace={() => setKeyForm(true)} />
+      ) : null}
     </section>
   )
 }

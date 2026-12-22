@@ -447,6 +447,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Infra failure loading config must not block slot creation outright, so
         # validation below is skipped rather than failing closed.
         logger.warning("Failed to load config for slot create", exc_info=True)
+    # A hub's `session_create(crew=)` asks (`refuse_unserved_model`) that its model be
+    # judged as a local `session_create` judges one, on the harness this unnamed chat
+    # launches on: refused before anything is made, a Kiro CLI alias stored as that
+    # harness's id. Every other create keeps its model as written.
+    if model and not name and body.get("refuse_unserved_model") is True and cfg is not None:
+        from kiro_crew.dashboard.chat_utils import _normalize_model
+        from kiro_crew.dashboard.session_control_parts.session_create_pins import _child_model_pin
+
+        birth_backend = _birth_spawn_backend(cfg) or ""
+        model, model_reason = _child_model_pin(_normalize_model(model), birth_backend)
+        if model_reason is not None:
+            return web.json_response({"error": model_reason, "code": "model_rejected"}, status=400)
     # A project the person's dashboard asks the new chat to start on, judged the way
     # the project route judges a pick and applied before the chat is first published,
     # so a refused directory leaves no session behind (an app's Sessions New row).
@@ -1126,7 +1138,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         ""
                         if agent_kind == "template"
                         else await pin_private_agent_store(
-                            state, assignment_key, agent, cfg, memory_mode=slot.memory_mode
+                            state,
+                            assignment_key,
+                            agent,
+                            cfg,
+                            memory_mode=slot.memory_mode,
+                            created_at=slot.created_at_for_new_record,
                         )
                     )
                     chosen = await asyncio.to_thread(
@@ -1149,6 +1166,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         config=cfg,
                         memory_mode=slot.memory_mode,
                         app=slot._app or "",
+                        created_at=slot.created_at_for_new_record,
                     )
                 except Exception as exc:
                     from kiro_crew.dashboard.handlers.memory import _store_unavailable_response

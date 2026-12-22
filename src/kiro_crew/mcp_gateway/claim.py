@@ -552,9 +552,11 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
     from the ``--server`` / ``--agent`` flags the rewriter packs into the
     ``--stub-flags-b64`` envelope. An unrelated agent-spec server that happens to
     pass ``--server`` / ``--agent`` CLI flags of its own is not a stub and binds no
-    agent. Read from the ``session/new`` / ``session/load`` params the gateway
-    itself built, so the answer is the agents whose stubs this session is about to
-    start.
+    agent. Neither does a ``--refuse`` stub (``rewriter_spec._refusing_stub_entry``):
+    it opens no connection to gatewayd, so no stub of it is ever served an agent's
+    env, and gatewayd waits on no stub of it. Read from the ``session/new`` /
+    ``session/load`` params the gateway itself built, so the answer is the agents
+    whose stubs this session is about to start.
     """
     # Local: every Kiro Crew MCP server imports this module, and only the gateway
     # process calls this function.
@@ -584,7 +586,7 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
                     args = expand_stub_flags(args)
                 except ValueError:
                     args = []
-                if "--server" in args:
+                if "--server" in args and "--refuse" not in args:
                     for flag, value in zip(args, args[1:]):
                         if flag == "--agent" and isinstance(value, str) and value:
                             found.add(value)

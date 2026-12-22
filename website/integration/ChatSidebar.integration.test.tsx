@@ -449,8 +449,9 @@ describe('ChatSidebar Folder Grouping', () => {
     renderWithProviders(<ChatSidebar {...defaultProps} slots={slotsWithFolder} />)
 
     await waitFor(() => expect(screen.getByText('Team')).toBeInTheDocument())
-    const folderHeader = screen.getByText('Team').closest('.flex')
-    expect(folderHeader).toHaveTextContent('2')
+    // The count is the folder row's last item, after its action cluster.
+    const folderRow = screen.getByText('Team').closest('[data-folder-row]')
+    expect(folderRow?.lastElementChild?.textContent).toBe('2')
   })
 
   it('sessions are draggable', async () => {

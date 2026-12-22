@@ -23,7 +23,7 @@ import math
 import os
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
 from kiro_crew.history_search_query import logger
@@ -158,6 +158,17 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
     """
     if line.get("created_at"):
         meta["created"] = line["created_at"]
+        # Writers stamp it in two zones: a dashboard chat's slot clock is UTC,
+        # ``metadata_now_iso`` the host's local time. Readers order rows by the
+        # text, which is chronological only within one offset, so the row lists
+        # the instant in UTC. A stamp with no offset is read as the host's local
+        # time, as ``transcript_sort_key`` reads one; text that does not parse
+        # is listed as stored.
+        try:
+            created = datetime.fromisoformat(meta["created"])
+            meta["created"] = created.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
     if line.get("title"):
         meta["title"] = line["title"]
     if line.get("agent"):
@@ -308,7 +319,7 @@ def listing_row(
         "messages": max(1, int(stat.st_size / 200)),
         "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
-        "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+        "created": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
     }
     # The head scan's answer when it was read from the metadata line's open handle.
     head: tuple[object, bool | None] | None = None

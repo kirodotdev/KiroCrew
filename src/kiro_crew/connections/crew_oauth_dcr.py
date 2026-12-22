@@ -12,7 +12,8 @@ operator's client and fixed endpoints. A DCR card has neither, so at sign-in:
   redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
 * :func:`prepare` registers Crew's own client once per card and keeps it in the
   vault (``CONNECTIONS_<SLUG>_OAUTH_CLIENT``). It registers again when the stored
-  client's redirect or issuer differs, its secret has expired, or after the token
+  client's redirect or issuer differs, its secret has expired, its entry does not
+  decrypt (a vault key that opens no entry raises instead), or after the token
   endpoint answered ``invalid_client`` (:func:`forget_client`).
 * every authorize, token and refresh call carries ``resource`` (RFC 8707); the
   client authenticates the way the AS metadata allows (``none`` first, else
@@ -144,7 +145,20 @@ class ClientStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Client | None, str | None]:
-        held = self._vault.get_with_revision(client_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = client_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except (InvalidTag, ValueError):
+            # This one entry does not open (another key's, or malformed): no client,
+            # and its own revision, so commit() replaces exactly that entry. A vault
+            # key that opens no entry at all raises here instead. The revision is
+            # taken before the check, so an entry another writer stored in between
+            # opens, gets no revision, and commit() leaves it alone.
+            revisions = {row["name"]: row["revision"] for row in self._vault.list_items()}
+            unreadable = self._vault.get_items_readable([name])[1]
+            return None, revisions.get(name) if name in unreadable else None
         if held is None:
             return None, None
         return Client.from_json(held[0].reveal()), held[1]

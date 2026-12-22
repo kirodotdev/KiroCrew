@@ -340,6 +340,9 @@ _MEMBER_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*YOUR\s*GOALS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*\]", re.IGNORECASE),
+    # The Focus header is YOUR FOCUS, so a bare [focus] in an owner's text is left alone.
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*CREW\s*LOG\b", re.IGNORECASE),

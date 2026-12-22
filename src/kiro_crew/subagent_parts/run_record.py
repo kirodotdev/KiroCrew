@@ -199,6 +199,16 @@ class SubagentInfo:
     _stall_suspect_at: float = (
         0.0  # first reaper sweep that saw the idle threshold exceeded; 2-sweep confirmation (scale dampening)
     )
+    # Health notices this run has sent its parent (``subagent_manager/health_notice``):
+    # how many, and when the last went (``time.monotonic()``).
+    _health_notices: int = 0
+    _health_last_at: float = 0.0
+    #: A stall flagged but not yet told to the parent (held by the gap or declined): the
+    #: liveness verdict and the wall time of the reading.
+    _stall_notice_owed: tuple[str, float] | None = None
+    # Usage-limit waits for this execution attempt, completed and in progress.
+    _exec_paused_secs: float = 0.0
+    _exec_pause_started_mono: float | None = None
     # True while blocked on a human approval prompt — either the pre-execution
     # spawn gate or a mid-run tool prompt; exempt from idle-stall. Paired with
     # ``_exec_started is None`` it also tells the reaper which of the two a
@@ -484,6 +494,9 @@ class SubagentInfo:
     # reload changes the manager default for future runs only; it never
     # rewrites this run's deadline.
     timeout_secs: int = 0
+    # Whether that capture happened: a captured ``0`` is "no deadline", which a
+    # later start of the same record (a recovery) and the reaper must keep.
+    _deadline_captured: bool = False
     # Cumulative across every attempted turn, including transient retries that
     # consumed credits before failing. Providers that do not bill in credits
     # report zero through the shared TurnUsage contract.
@@ -780,6 +793,8 @@ class SubagentInfo:
     _exec_timeout: Any = None
     # True while the run waits for a spent usage limit's reset: the stall flag skips it.
     _usage_limit_wait: bool = False
+    # True while the run waits for its own background jobs to end: the stall flag skips it.
+    _jobs_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -814,6 +829,13 @@ class SubagentInfo:
     # when the run's permission ladder is first built; a member started from the
     # queue is admitted with False. Never persisted, so a restored run reads False.
     _deny_follows_chat_mode: bool | None = None
+    # Whether a non-owner's channel turn started, continued or steered this run or one
+    # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
+    # spawn auto-approve hook do not reach it. Carried on its queued row.
+    _owner_grants_withheld: bool = False
+    # Whether the "auto" this run inherited rests on the parent's stored policy or YOLO
+    # (``turn_session.resolve_parent_policy``), which the mark above takes away.
+    _auto_rests_on_owner_grant: bool = False
     # Set only on the synthetic marker `_conversation_busy` returns for a
     # conversation held by an abandoned state writer, so the two
     # retention callers can say "still settling a state write" instead of
@@ -948,6 +970,15 @@ class SubagentInfo:
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).
     _stop_recovery_used: int = 0
+
+    def reap_deadline(self, live_default: float) -> float:
+        """The deadline the reaper holds this run to, in seconds; 0 is none.
+
+        A run that captured its deadline keeps it, a captured 0 included, so a
+        deadline set later is for the next run. Only a run that has not captured
+        one yet (parked before its first start) reads *live_default*.
+        """
+        return self.timeout_secs or (0 if self._deadline_captured else live_default)
 
     @property
     def made_no_tool_calls(self) -> bool:

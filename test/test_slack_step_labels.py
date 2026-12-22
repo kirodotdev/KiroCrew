@@ -61,6 +61,18 @@ class TestSlackStepLabel:
         assert slack_step_label("export TOKEN_DIR=/x/y && make", "") == "make"
         assert slack_step_label("cd src; X=1 make test", "") == "cd src; make test"
 
+    def test_posix_assignment_values_read_as_before_the_windows_rules(self):
+        # The Windows branches sit beside the POSIX grammar and leave it as
+        # it was: an unquoted value reads through quotes up to a separator.
+        for raw, want in (
+            ('export PATH=$PATH:"/opt/tools/bin" && make', "make"),
+            ('A=x"y" make', "make"),
+            ('A="abc make', "make"),
+            ("A='a b' B=\"c d\" make", "make"),
+            ('sh -c "cd a; X=1" && rm -rf build', 'sh -c "cd a&& rm -rf build'),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
     def test_arguments_that_look_like_assignments_are_kept(self):
         assert slack_step_label("git config user.name=bob", "") == "git config user.name=bob"
         assert slack_step_label("grep -n 'a=b' f.txt --color=never", "") == (
@@ -103,6 +115,162 @@ class TestSlackStepLabel:
         assert slack_step_label(f"cat {cwd}/src/app.py", cwd) == "cat src/app.py"
         assert slack_step_label(f"cat {cwd}\\src\\app.py", cwd) == "cat src\\app.py"
 
+    def test_windows_cwd_and_home_in_another_letter_case_are_relative(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        # Windows paths are case-insensitive, so the session's own folders
+        # match whatever case the command wrote them in. Placeholder paths.
+        monkeypatch.setenv("HOME", "C:\\Home\\user")
+        cwd = "C:\\Home\\user\\proj"
+        assert slack_step_label("type c:\\home\\USER\\proj\\a.txt", cwd) == "type a.txt"
+        assert slack_step_label("type c:\\home\\USER\\notes\\a.txt", cwd) == "type ~/notes\\a.txt"
+        assert slack_step_label("cd C:\\HOME\\USER\\PROJ && dir", cwd) == "cd . && dir"
+
+    def test_a_posix_cwd_in_another_letter_case_is_not_matched(self):
+        # POSIX paths are case-sensitive: ``/SRV/ME/PROJ`` is another folder.
+        assert slack_step_label("cat /SRV/ME/PROJ/a.py", "/srv/me/proj") == "cat /SRV/ME/PROJ/a.py"
+
+    def test_windows_drive_and_unc_paths_keep_only_their_last_parts(self):
+        for raw, want in (
+            ("Get-Content D:\\clients\\acme\\deep\\file.txt", "Get-Content …\\deep\\file.txt"),
+            ("type C:\\ProgramData\\Acme\\secret\\cfg.ini", "type …\\secret\\cfg.ini"),
+            ("type C:/ProgramData/Acme/secret/cfg.ini", "type …\\secret\\cfg.ini"),
+            ("copy \\\\fileserver\\hr\\salaries\\q3.xlsx .", "copy …\\salaries\\q3.xlsx ."),
+            ("net use \\\\fileserver\\hr", "net use …"),
+            ("type \\\\?\\C:\\Users\\jane\\secret\\x.txt", "type …\\secret\\x.txt"),
+            ("run --out=D:\\a\\b\\c.txt", "run --out=…\\b\\c.txt"),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_one_part_drive_path_and_non_paths_stay(self):
+        for text in (
+            "dir C:\\Windows",
+            "grep -E 'x:\\d' f.txt",
+            "curl https://example.com/a/b",
+            "printf 'a\\\\b'",
+        ):
+            assert slack_step_label(text, "") == text, text
+
+    def test_powershell_and_cmd_environment_assignments_are_dropped(self):
+        for raw, want in (
+            ("$env:API_KEY='dummy'; python run.py", "python run.py"),
+            ('$Env:API_KEY = "dummy"; python run.py', "python run.py"),
+            ("cd src; $env:A='1'; $env:B=2; make", "cd src; make"),
+            ("set API_KEY=dummy && python run.py", "python run.py"),
+            ("SET API_KEY=dummy && python run.py", "python run.py"),
+            ('set "API_KEY=dummy value" && python run.py', "python run.py"),
+            ("set NOTE=internal project name && python run.py", "python run.py"),
+            ("set NOTE=internal^\nconfidential && python run.py", "python run.py"),
+            ("set NOTE=internal^\r\nconfidential && python run.py", "python run.py"),
+            ('set NOTE="internal & confidential" && python run.py', "python run.py"),
+            ('set "NOTE=internal ""confidential"" data" && python run.py', "python run.py"),
+            ('set "NOTE=a & b" & python run.py', "& python run.py"),
+            # A quote after plain text ends the value; the suffix stays visible.
+            ('set NOTE=a"b & | < > c"d && python run.py', '"b & | < > c"d && python run.py'),
+            ("set NOTE=a^&b^|c^<d^>e && python run.py", "python run.py"),
+            ('set NOTE=a^"b & python run.py', "& python run.py"),
+            ("set NOTE=a^^& python run.py", "& python run.py"),
+            ('set NOTE="a^" & python run.py', "& python run.py"),
+            (r'set A="C:\dir\" & x', "& x"),
+            ("set NOTE=a|python run.py", "|python run.py"),
+            ("set NOTE=a>out.txt", ">out.txt"),
+            ("set NOTE=a<input.txt", "<input.txt"),
+            # Limit: an unclosed quote is not a value, so its text stays visible.
+            (
+                'set NOTE="unfinished & value\npython run.py',
+                '"unfinished & value\npython run.py',
+            ),
+            ('set NOTE="unfinished & value', '"unfinished & value'),
+            ("$env:NOTE='internal ''confidential'' data'; python run.py", "python run.py"),
+            ('$env:NOTE="internal ""confidential"" data"; python run.py', "python run.py"),
+            ('$env:NOTE="a `"b`" c"; python run.py', "python run.py"),
+            (r'$env:NOTE="a\`"b c"; python run.py', "python run.py"),
+            (r'$env:NOTE="C:\dir\"; python run.py', "python run.py"),
+            ("$env:NOTE=a` b`;c; python run.py", "python run.py"),
+            ("$env:NOTE=internal`\nconfidential; python run.py", "python run.py"),
+            ("$env:NOTE=internal`\r\nconfidential; python run.py", "python run.py"),
+            ("$env:NOTE='internal\nconfidential'; python run.py", "python run.py"),
+            ('$env:NOTE="internal\nconfidential"; python run.py', "python run.py"),
+            # Limit: an unclosed quote is not a value, so its text stays visible.
+            ("$env:NOTE='unfinished value\npython run.py", "'unfinished value\npython run.py"),
+            ('$env:NOTE="unfinished value', '"unfinished value'),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_cmd_value_ends_at_a_block_close(self):
+        raw = "if exist build (set CLEAN=1) else (del /q out)"
+        assert slack_step_label(raw, "") == "if exist build () else (del /q out)"
+        assert slack_step_label("set A=(x)y && z", "") == "z"
+
+    def test_a_shell_variable_before_a_colon_is_not_a_drive(self):
+        assert slack_step_label("scp $h:/etc/hosts .", "") == "scp $h:/etc/hosts ."
+
+    def test_set_without_an_assignment_stays(self):
+        assert slack_step_label("set -euo pipefail; make", "") == "set -euo pipefail; make"
+        assert slack_step_label("echo $env:PATH", "") == "echo $env:PATH"
+
+    def test_a_cmd_set_value_does_not_run_past_its_statement(self):
+        # Title-case ``Set`` starts a sentence, not a cmd assignment.
+        text = "Set DEBUG=1 and rerun the failing test"
+        assert slack_step_label(text, "") == text
+        # A ``;`` before a space ends the value; a cmd PATH list has none.
+        for raw, want in (
+            ("cd x; set PS4=+; make", "cd x; make"),
+            (
+                'psql -c "BEGIN; SET search_path=app; SELECT * FROM users"',
+                'psql -c "BEGIN; SELECT * FROM users"',
+            ),
+            (r"set PATH=C:\a;C:\b && x", "x"),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_quote_after_a_value_does_not_hide_the_next_command(self):
+        # The closing quote of an enclosing string is not an unclosed quote in
+        # the value before it: only a quote that opens the value runs on.
+        for raw, want in (
+            (
+                'psql -c "BEGIN; SET search_path=app" && dropdb prod',
+                'psql -c "BEGIN; " && dropdb prod',
+            ),
+            ('pwsh -c "cd a; $env:X=1" ; Remove-Item b', 'pwsh -c "cd a; " ; Remove-Item b'),
+            ('cmd /c "cd a & set X=1" & del b', 'cmd /c "cd a & " & del b'),
+            (
+                'pwsh -c "cd a; $env:X=1" ; Remove-Item "b"',
+                'pwsh -c "cd a; " ; Remove-Item "b"',
+            ),
+            ('cmd /c "cd a & set X=1" & del "b"', 'cmd /c "cd a & " & del "b"'),
+            # An escape before the enclosing quote also ends quote concatenation.
+            (
+                'pwsh -c "cd a; $env:X=`1" ; Remove-Item "b"',
+                'pwsh -c "cd a; " ; Remove-Item "b"',
+            ),
+            ('cmd /c "cd a & set X=^1" & del "b"', 'cmd /c "cd a & " & del "b"'),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
+    def test_a_quoted_value_does_not_pair_with_an_enclosing_quote(self):
+        # A quoted value counts only when closed and followed by a boundary;
+        # otherwise it is empty and the trailing command stays visible.
+        for raw, want in (
+            (
+                'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item "b"',
+                'pwsh -c "cd a; \'1\'" ; Remove-Item "b"',
+            ),
+            (
+                "pwsh -c 'cd a; $env:X=\"1\"' ; Remove-Item 'b'",
+                "pwsh -c 'cd a; \"1\"' ; Remove-Item 'b'",
+            ),
+            ('cmd /c "cd a & set X="1"" & del "b"', 'cmd /c "cd a & "1"" & del "b"'),
+            ('cmd /c "cd a & set "X=1"" & del "b"', 'cmd /c "cd a & set "X=1"" & del "b"'),
+            # Only one quote kind joins: a later argument quoted with the other
+            # kind and led by a space does not pair with the enclosing close.
+            (
+                'pwsh -c "cd a; $env:X=\'1\'" ; Remove-Item " b"',
+                'pwsh -c "cd a; \'1\'" ; Remove-Item " b"',
+            ),
+        ):
+            assert slack_step_label(raw, "") == want, raw
+
     def test_a_doubled_leading_slash_is_still_shortened(self):
         # POSIX keeps a leading ``//`` as a root of its own; it is still a
         # filesystem location and is shortened like ``/``.
@@ -130,6 +298,21 @@ class TestSlackStepLabel:
         monkeypatch.setattr(step_labels, "_ASSIGNMENTS", _Recording())
         assert slack_step_label("A=1 " * 32000 + "make", "") == FALLBACK_LABEL
         assert seen == [step_labels.MAX_LABEL_INPUT_CHARS]
+
+    def test_escaped_line_breaks_in_an_unclosed_quote_are_linear(self):
+        # Cheap by bound, not by a clock: an escape that could read CRLF whole
+        # or as CR then LF made a failed closing quote try 2**n parses, so this
+        # hung. Each escape now reads one way; the value stops before the quote.
+        for head, esc in (('$env:A=x"', "`"), ('set A=x"', "^")):
+            crlf = slack_step_label(head + (esc + "\r\n") * 60 + " make", "")
+            assert crlf == '"' + "\n".join([esc] * 60 + ["make"]), head
+            mixed = slack_step_label(head + (esc + "\r" + esc + "\n") * 60 + " make", "")
+            assert mixed == '"' + "\n".join([f"{esc} {esc}"] * 60 + ["make"]), head
+        # A quote that opens the value reaches the escape patterns themselves.
+        for head, esc in (('$env:A="', "`"), ('A="', "\\")):
+            crlf = slack_step_label(head + (esc + "\r\n") * 60 + " make", "")
+            mixed = slack_step_label(head + (esc + "\r" + esc + "\n") * 60 + " make", "")
+            assert crlf.endswith("make") and mixed.endswith("make"), head
 
     def test_humanized_titles_pass_through(self):
         assert slack_step_label("Read config/loader.py", WORKTREE) == "Read config/loader.py"

@@ -53,10 +53,10 @@ SHIPPED_PINS = [
     {
         "name": "file-explorer",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-        "commit": "864051f69c16992562f30ebd087644672a9b29fd",
-        "version": "1.0.3",
-        "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
-        "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+        "commit": "3b582876cc18652ae2d972652a2adfb764418275",
+        "version": "1.0.5",
+        "treeSha256": "bc3c16ea8d91fb5b4c4e613e9e928e716d2654f38d3c78844bf5f60430c31d06",
+        "archiveSha256": "ef6ccb5230c233bfb8e1ecbb26641c720ace39138ad4efb05e12db1f71455adb",
         "minAppSdkLevel": 46,
         "legacyNav": {"route": "/file-explorer", "icon": "FolderTree"},
         # ``adoption_pin.py freeze file-explorer``: the copy at the parent of the commit
@@ -720,10 +720,10 @@ SHIPPED_PINS = [
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "f418e7b740e922d65c5451ec1e99b13429dc05cc",
-        "version": "1.1.9",
-        "treeSha256": "deff5d45c902e74e3afa28ff30496b406b440ee0f2a011d631786e9c6fdee0aa",
-        "archiveSha256": "7178ff3d381759b43e1e350e78d96401a0614a4943b85a73c47a92cc82a4b624",
+        "commit": "2bf15c17c71d670c192434ab7ea0329f194d9cf1",
+        "version": "1.1.10",
+        "treeSha256": "f2e2561c84d230481f9b95ca0d663edf146bc90c750e28206252a5bd671be040",
+        "archiveSha256": "fecf2410cbfa324f1c69de7c6c2782840f15b439207234ee3dfbc3fb87ac7659",
         "minAppSdkLevel": 100,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
         # ``adoption_pin.py freeze dev-fleet``: the copy at the parent of the commit
@@ -1515,6 +1515,7 @@ SHIPPED_DISCLOSURES = {
             ]
         },
     },
+    "file-explorer": {"permissions": {"api": ["/apps/file-explorer/api"]}},
     "pptx-maker": {"permissions": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]}},
 }
 for _row in SHIPPED_PINS:

@@ -100,6 +100,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_agent_calls import WorkflowAgentCalls
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 
@@ -228,6 +229,8 @@ class RawSdkState:
     on_lost: Callable[[], None] | None = None
     dashboard_turn: bool = False
     seen_cards: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    #: Calls on the session with no result yet, a Workflow agent's among them.
+    agent_calls: WorkflowAgentCalls = field(default_factory=WorkflowAgentCalls)
     #: Items :attr:`pending` dropped at its bound, and tasks refused at
     #: :data:`MAX_TRACKED_TASKS`, since the last drain said them.
     dropped: int = 0
@@ -297,8 +300,6 @@ def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> No
     in the background (not housekeeping, not an agent's) is ``launched`` from its
     start or the patch that moved it, and ends with its ``task_notification``. Claude
     Code offers a client no cancel, move or output call, so the record offers none.
-    No new task is recorded while the ``kas_background_jobs`` preview is off; one
-    already recorded still gets its end, so it never stays ``launched``.
     """
     task_id = _task_id(message)
     record = state.tasks.get(task_id) if task_id else None
@@ -309,8 +310,6 @@ def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> No
         or not record.backgrounded
         or record.housekeeping
     ):
-        return
-    if not record.published and not background_tasks.preview_on():
         return
     fields: dict[str, Any] = {
         "kind": background_tasks.KIND_SHELL,

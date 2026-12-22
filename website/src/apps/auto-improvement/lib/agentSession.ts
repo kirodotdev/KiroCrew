@@ -23,6 +23,7 @@ import { useNavigate } from 'react-router-dom'
 
 import { api } from '../../../api/client'
 import { sendTurn } from '../../../chat-core/transport/sendTurn'
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { ensureChatFolder } from '../../../utils/ensureChatFolder'
 import { settleSeedReceipt } from '../../../utils/seedReceipt'
 import { isMissingSlotError } from '../../../utils/thunkError'
@@ -49,7 +50,7 @@ export interface SessionRecord {
 }
 
 export function truncate(s: string, max: number = TITLE_MAX): string {
-  return s.length > max ? s.slice(0, max).trimEnd() + '…' : s
+  return s.length > max ? sliceCodePoints(s, 0, max).trimEnd() + '…' : s
 }
 
 /** Strip a component down to something safe to put in a filename.

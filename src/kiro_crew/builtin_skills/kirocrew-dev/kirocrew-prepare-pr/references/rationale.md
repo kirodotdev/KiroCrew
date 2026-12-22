@@ -101,11 +101,50 @@ already answers, or asking for machinery the goal does not need. Waiting on a
 maintainer for each of those costs hours and teaches nothing. The override stays
 writer-only (the handler checks), SHA-scoped, posted after an evidence-backed
 `rebutted` disposition, and reported afterwards so a human can reverse it. The
-carve-out is fixed: a security, data-loss or corruption finding, a crash or a
-removed guard is never overridden by the agent. Those are the findings the lanes
-exist to catch, and the override record is read as proof a person checked the
-finding, so even a security finding the agent judges *not a defect* goes to a
-writer to verify and post.
+carve-out is fixed: a real security, data-loss or corruption defect, a crash or a
+removed guard is never overridden. Those are the findings the lanes exist to
+catch. A plain override record is read as proof a person checked the finding, so
+one of those findings that the agent judges *not a defect* never goes out as a
+plain override.
+
+## Why a security-class override and the Sensitive Change record are agent sign-offs
+
+Both records bind one head, so every push needs a new one, and the writer posted
+them by hand each time while the PR sat red. A writer may put a standing grant on
+record as a decision entry, and the agent then posts the record from the writer's
+account with a label the handler and the checker verify. The label is the point:
+an unlabelled comment from that account says the writer decided in person, which
+is false. With it the record says an agent signed, names the writer who answers
+for it, and links the grant.
+
+The skill adds what the gates cannot check. The record clears a whole lane on a
+head, so every BLOCK in that lane needs its own evidence first. Nothing orders
+the record against an approval, so the agent reads the approvals before and after
+it posts. And the Sensitive Change gate has one trusted run, whose own failure
+line says whether it wants a record or a rerun.
+
+## Why local review stops at three passes
+
+The cap was ten, and loops spent all ten and more: 18 rounds and 9.5 hours on
+one change before its first push, 55 rounds on another. A fresh whole-diff
+review is not a convergent check. Each run reads the diff anew and returns new
+Medium advice, and each fix is new code for the next run to read. Meanwhile CI
+has not seen the head, and CI is where the full suites and the whole-design
+lanes run. Three passes is one full review and two verifications of its fixes.
+A Critical/High that survives them is rarely one more patch away: the mechanism
+that carries it is too large for the PR, so the cap sends it to question 3
+(remove) instead of to pass 4. Security, data-loss, corruption and crash defects
+are the exception, because pushing one is worse than a slow PR.
+
+## Why the second finding in one mechanism changes the approach
+
+`--rounds` counts fixes per span, and a span is one path and one lane. A
+mechanism spread over several files produces findings on several spans, so the
+count stays low while the same test is patched at one call site per round. At
+about 35 minutes a CI round, eleven rounds on one PR went to two tests that
+were each spelled at several sites, and to a retry that kept producing cases.
+One predicate ends the first kind: there is one place left to be wrong.
+Deleting the generator ends the second: there is nothing left to re-spell.
 
 ## Why the fetch in Phase 1 must succeed
 
@@ -434,6 +473,8 @@ The implicit form (`--force-with-lease` with no SHA) silently accepts a
 just-fetched remote-tracking ref, so a maintainer commit pushed between iterations is
 overwritten without the lease firing. The pin must record the remote tip *before*
 any fetch/rebase/squash that could advance the ref.
+The push names the recorded SHA itself, not a shell variable: the push floor
+refuses any `$` expansion in a push, because it cannot verify the target.
 
 The pre-squash ancestor check (`git merge-base --is-ancestor origin/<branch> HEAD`)
 is not re-run after the squash because it can never pass on a rewritten branch — the

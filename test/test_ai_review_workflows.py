@@ -423,7 +423,7 @@ class TestPrReadiness:
                 uses, run = step.get("uses") or "", step.get("run") or ""
                 if "configure-aws-credentials" in uses:
                     creds.append(i)
-                elif "claude-code-action" in uses or 'timeout "$PASS_WALL"' in run:
+                elif "claude-code-action" in uses or 'gpt_call "pass ' in run:
                     calls.append((i, step.get("name")))
             return creds, calls
 
@@ -468,7 +468,7 @@ class TestPrReadiness:
         for name in ("codex-review.yml", "fork-gpt-review.yml"):
             workflow = _workflow(name)
             assert "PASS_WALL: 55m" in workflow
-            assert workflow.count('timeout "$PASS_WALL" \\') == 2
+            assert workflow.count('"$PASS_WALL" \\') == 2
 
     def test_no_workspace_write_can_follow_a_pr_planted_symlink(self) -> None:
         """`: > name` follows a symlink and truncates its TARGET. These lanes

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { NextRunIn } from '../components/NextRunIn'
 import { useSecondClock } from '../hooks/useSecondClock'
 import { Badge } from '../components/ui'
+import { HostSignInHeldBadge } from './ScheduleHostSignInHeld'
 import { isAutoPaused } from '../appRunState'
 import { fmtDateTimeNumeric, fmtRelative, fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
@@ -10,10 +11,14 @@ import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { runWaitingUntil } from '../utils/cronRunWait'
+import { isTimedOut } from '../utils/cronTimedOut'
 
-/** The Next Run column is narrow: a long status wraps inside it rather than
- *  running under the pinned Actions column. */
-const WRAP = 'whitespace-normal max-w-full'
+/** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
+ *  Next Run column's width is set so the longest English pill fits, and a
+ *  longer translation is cut, with the whole text on hover. */
+function OneLinePill({ variant, text, title, testId }: { variant: 'err' | 'warn'; text: string; title?: string; testId?: string }) {
+  return <Badge variant={variant} className="max-w-full min-w-0" title={title ?? text} data-testid={testId}><span className="truncate">{text}</span></Badge>
+}
 
 /** A past time as the row words it: "just now", else the locale's own
  *  relative form in the largest unit that fits ("9h ago", "1y ago"), which
@@ -52,40 +57,57 @@ export function jobWhenTitle(j: CronJob): string {
   return note ? `${next}\n${note}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}` : next
 }
 
-/**
- * The When cell: when the job runs next and how its last run went, which is
- * also the job's status, so the list needs no Status column.
- *
- * Line 1 is the next run, or the state that replaces it: Waiting (a claimed run
- * in its start delay, with "Starts by" under it), Running, Paused (or paused
- * after N failures), Never runs. Line 2 is the last run, worded by how it
- * ended. A healthy job reads "in 3h / Last run 2h ago" in the muted colour;
- * only a state the user may act on takes a colour, and its reason is the hover
- * text.
- */
-export function JobWhen({ job: j }: { job: CronJob }) {
-  const waitingUntil = runWaitingUntil(j)
-  const note = backoffNote(j)
-  // A state that replaces the next run is a status, so it is a `Badge`.
-  let now: ReactNode
-  if (waitingUntil !== null) {
-    now = <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge>
+/** The state that stands in for the next run (Waiting, Running, Paused, Paused
+ *  after N failures, Waiting for sign-in, Never runs) as its `Badge`, or null
+ *  when the next run itself shows. */
+export function jobStatePill(j: CronJob): ReactNode {
+  if (runWaitingUntil(j) !== null) {
+    return <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge>
   } else if (j.is_running) {
-    now = (
+    return (
       <Badge variant="ok">
         <span aria-hidden="true" className="inline-block w-1.5 h-1.5 shrink-0 rounded-full bg-ok motion-safe:animate-pulse" />
         {i18nT('pages.schedulePage.running')}
       </Badge>
     )
   } else if (!j.enabled) {
-    now = isAutoPaused(j)
-      ? <Badge variant="err" className={WRAP}>{i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })}</Badge>
+    return isAutoPaused(j)
+      ? <OneLinePill variant="err" text={i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })} />
       : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>
+  } else if (j.host_sign_in_waiting) {
+    // Waiting for the host sign-in: no next run is coming until the sign-in is
+    // back, so the badge stands in for "in 2s". The note and button follow it
+    // (SchedulePage: in this cell, or on a phone the job's own line). Once the wait is off or the sign-in is back
+    // the next run shows again, and the held attempt stays as "Last run ..."
+    // below.
+    return <HostSignInHeldBadge />
   } else if (j.never_runs) {
-    now = <Badge variant="warn" className={WRAP} title={i18nT('pages.schedulePage.never_runs_hint')} data-testid="cron-never-runs-badge">{i18nT('pages.schedulePage.never_runs')}</Badge>
-  } else {
-    now = <span className="text-text"><NextRunIn ts={j.next_run_ts} /></span>
+    return <OneLinePill variant="warn" text={i18nT('pages.schedulePage.never_runs')} title={i18nT('pages.schedulePage.never_runs_hint')} testId="cron-never-runs-badge" />
   }
+  return null
+}
+
+/**
+ * The When cell: when the job runs next and how its last run went, which is
+ * also the job's status, so the list needs no Status column.
+ *
+ * Line 1 is the next run, or the state that replaces it: Waiting (a claimed run
+ * in its start delay, with "Starts by" under it), Running, Paused (or paused
+ * after N failures), Waiting for sign-in, Never runs; with `pillInRow` (a
+ * phone) that state is drawn on the job's own line instead and line 1 is empty.
+ * Line 2 is the last run, worded by how it
+ * ended: a run stopped at its time limit reads Timeout, not Failed. A
+ * healthy job reads "in 3h / Last run 2h ago" in the muted colour; only a
+ * state the user may act on takes a colour, and its reason is the hover text.
+ */
+export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow?: boolean }) {
+  const waitingUntil = runWaitingUntil(j)
+  const note = backoffNote(j)
+  // On a phone the state pill is drawn on the job's own line under it
+  // (`ScheduleHostSignInHeld`, given `jobStatePill`), where it has the row's
+  // width: beside the pinned Actions column the cell cannot show a long one.
+  const pill = jobStatePill(j)
+  const now: ReactNode = pill ? (pillInRow ? null : pill) : <span className="text-text"><NextRunIn ts={j.next_run_ts} /></span>
 
   let last: ReactNode = null
   if (waitingUntil !== null) {
@@ -113,7 +135,13 @@ export function JobWhen({ job: j }: { job: CronJob }) {
         ? ended('warn', i18nT('pages.schedulePage.partial'), 'cron-partly-blocked-note', i18nT('pages.schedulePage.partial_hint'))
         : isCancelledByUser(j)
           ? ended('warn', i18nT('components.executionsView.cancelled'), 'cron-cancelled-badge')
-          : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
+          // Held for the host sign-in: the job did nothing wrong, so no red,
+          // whether it still waits (the badge above) or not.
+          : j.host_sign_in_held
+            ? <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
+            : isTimedOut(j)
+              ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
+              : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
   }
 
   return (

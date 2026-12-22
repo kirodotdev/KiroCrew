@@ -50,6 +50,22 @@ logger = logging.getLogger("kiro_crew.context")
 _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
+def agent_prompt_not_held(agent_prompt: str, native_prompt: str) -> str:
+    """Return the part of *agent_prompt* absent from the harness's native prompt.
+
+    Harness records normalize the prompt they carry. Compare the same normalized
+    text, and remove a held prefix only at a line boundary so an appended contract
+    section still reaches the model.
+    """
+    prompt = agent_prompt.strip()
+    held = native_prompt.strip()
+    if held and prompt.startswith(held):
+        rest = prompt[len(held) :]
+        if not rest or rest.startswith("\n"):
+            return rest.strip()
+    return agent_prompt
+
+
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
     r"""Admission gate for a steering document's RESOLVED path.
 
@@ -1122,9 +1138,11 @@ def _crewmate_worker_prompt(
     try:
         disk = _worker_base().get("prompt")
         disk_prompt = disk if isinstance(disk, str) else ""
-        merged = worker_session_spec({"prompt": disk_prompt}, session_key, mounted=mounted).get(
-            "prompt"
-        )
+        # Without the channel rewrite, so the Bot's additions come off the disk prompt
+        # intact; a channel session's rewrite is applied to the whole block below.
+        merged = worker_session_spec(
+            {"prompt": disk_prompt}, session_key, mounted=mounted, channel=False
+        ).get("prompt")
     except (WorkerKitUnreadable, AgentSpecUnreadable):
         # The session itself is refused where its spec is projected; the
         # contract keeps the worker's base rather than failing the turn's assembly.
@@ -1132,7 +1150,11 @@ def _crewmate_worker_prompt(
         return worker_base
     merged = merged if isinstance(merged, str) else ""
     addition = merged[len(disk_prompt) :].strip() if merged.startswith(disk_prompt) else ""
-    return f"{worker_base}\n\n{addition}" if addition else worker_base
+    block = f"{worker_base}\n\n{addition}" if addition else worker_base
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec
+
+    rewritten = channel_session_spec({"prompt": block}, session_key).get("prompt")
+    return rewritten if isinstance(rewritten, str) else block
 
 
 def _resolve_agent_prompt(
@@ -1226,8 +1248,8 @@ def _resolve_agent_prompt(
         background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
     )
-    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
-    # preview), after a shipped conductor's whole contract. "" while it is off.
+    # A repo's or the owner's conductor.md (``kiro_crew.worker_guidance``), after a
+    # shipped conductor's whole contract. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     if not rendered:
@@ -1341,6 +1363,14 @@ def _render_contract(
     # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
     if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
         agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # A worker or conductor with jobs on: how a job it starts meets its reports.
+    # A custom agent with no prompt of its own gets the rule alone.
+    if background_jobs():
+        from kiro_crew.agent_sdk.background_tasks import chat_kind
+
+        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
+        if role_rule:
+            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
     # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
     from kiro_crew import platform_compat
 
@@ -1373,9 +1403,9 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
-    # preview), after the stock prompt and after every placeholder above is filled,
-    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    # A dispatched worker's guidance file (``kiro_crew.worker_guidance``), after the
+    # stock prompt and after every placeholder above is filled, so nothing in a
+    # repo's text is ever resolved. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     guidance = (

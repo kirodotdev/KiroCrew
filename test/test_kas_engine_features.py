@@ -260,7 +260,7 @@ class TestShellLoadsNoProfileReachesTheEvent:
 
     @pytest.mark.parametrize(
         "versions",
-        [{"bundle": "0.66.117-node22.23.4"}, {"bundle": "0.66.33"}, {"relay": "0.66.117"}],
+        [{"bundle": "0.66.117-node22.23.4"}, {"bundle": "0.66.33"}],
     )
     def test_a_kas_handle_at_or_above_the_floor_marks_it(self, versions):
         from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -268,7 +268,10 @@ class TestShellLoadsNoProfileReachesTheEvent:
         event = _shell_permission_event(ACP_BACKEND_KAS, **versions)
         assert event.shell_loads_no_profile is True
 
-    @pytest.mark.parametrize("versions", [{}, {"bundle": "0.66.32"}, {"relay": "0.66.32"}])
+    # A relay reading is no engine Crew runs, so it marks nothing.
+    @pytest.mark.parametrize(
+        "versions", [{}, {"bundle": "0.66.32"}, {"relay": "0.66.32"}, {"relay": "0.66.117"}]
+    )
     def test_a_kas_handle_with_an_unread_or_older_engine_does_not(self, versions):
         from kiro_crew.acp.types import ACP_BACKEND_KAS
 
@@ -418,8 +421,8 @@ class TestRuntimeSeam:
 
 class TestOAuthNotice:
     """The "sign-in will not work here" notice shows only where Crew KNOWS the
-    engine drops the block: its own bundle, or the engine kiro-cli's relay
-    unpacked, below 0.66.104. A relay whose engine version is unread shows nothing."""
+    engine drops the block: its own engine below 0.66.104. A kiro-cli relay
+    reading is never read, so it shows nothing."""
 
     @staticmethod
     def _discards(monkeypatch, bundle_engine_version: str, relay_engine: str = "") -> bool:
@@ -464,13 +467,8 @@ class TestOAuthNotice:
     def test_the_relay_gets_no_notice(self, monkeypatch):
         assert self._discards(monkeypatch, "") is False
 
-    def test_a_relay_on_an_older_engine_gets_the_notice(self, monkeypatch):
-        assert self._discards(monkeypatch, "", "0.66.91") is True
-
-    def test_a_relay_on_an_engine_that_keeps_oauth_gets_no_notice(self, monkeypatch):
-        assert self._discards(monkeypatch, "", "0.66.111") is False
-
-    def test_the_bundle_version_wins_over_the_relay_reading(self, monkeypatch):
+    def test_a_relay_reading_is_never_read(self, monkeypatch):
+        assert self._discards(monkeypatch, "", "0.66.91") is False
         assert self._discards(monkeypatch, "0.66.117", "0.66.91") is False
         assert self._discards(monkeypatch, "0.66.33", "0.66.111") is True
 
@@ -493,14 +491,13 @@ class TestBundleEngineVersionReachesTheHandle:
         harness.record_session_projection(handle, [], "")
         assert handle.kas_bundle_engine_version == ""
 
-    def test_the_relay_engine_version_is_recorded(self):
+    def test_no_relay_engine_version_is_recorded(self):
         from types import SimpleNamespace
 
         harness = KasHarness()
         handle = SimpleNamespace()
-        harness.relay_engine_version = "0.66.91"
         harness.record_session_projection(handle, [], "")
-        assert handle.kas_relay_engine_version == "0.66.91"
+        assert not hasattr(handle, "kas_relay_engine_version")
 
 
 class TestRecordSessionProjectionBindsSnapshot:

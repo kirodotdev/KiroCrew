@@ -7,7 +7,8 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
+Instance fields written: ``_claude_inline_project_asks``, ``_claude_inline_settings``,
+``_claude_local_settings_excluded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``, ``_claude_settings_shared``,
 ``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
@@ -43,6 +44,7 @@ from kiro_crew.acp.client_claude_session import (
     _CLAUDE_PINNED_MODE,
     _CLAUDE_SCHEDULER_ASK_RULES,
     _claude_carries_gate_asks,
+    _claude_seed_text,
     _prepare_claude_credential_asks,
 )
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -523,7 +525,7 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     adopted = getattr(self, "_adopted_substitute_model", None)
     if adopted and self._model == adopted:
         data["model"] = adopted
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _claude_seed_text(data)
 
 
 def _substitution_retry_model(self: ClaudeAcpClient, substitute: str) -> str:
@@ -652,6 +654,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     self._claude_local_settings_excluded = False
     self._claude_project_tier_by_hold = False
     self._claude_inline_settings = None
+    self._claude_inline_project_asks = frozenset()
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None
     self._claude_rules_past_budget = False

@@ -9,7 +9,7 @@ import type { ConversationItem, OutputItem, Response, ResponseStreamEvent } from
  *   answers it in Kiro Crew, at `approvalUrl` when the gateway gives one.
  */
 export type TurnItem =
-  | { kind: 'message'; id: string; role: 'user' | 'assistant' | 'developer' | 'system'; text: string }
+  | { kind: 'message'; id: string; role: 'user' | 'assistant' | 'developer' | 'system'; text: string; incomplete?: true; input?: true }
   | { kind: 'tool'; id: string; name: string; server: string | undefined; state: 'running' | 'done' | 'failed' }
   | { kind: 'approval'; id: string; name: string; server: string; approvalUrl: string | undefined };
 
@@ -65,7 +65,11 @@ export function itemView(item: OutputItem | ConversationItem): TurnItem | undefi
   switch (item.type) {
     case 'message': {
       const text = item.content.map((part) => ('text' in part ? part.text : '')).join('');
-      return { kind: 'message', id: item.id, role: item.role, text };
+      return {
+        kind: 'message', id: item.id, role: item.role, text,
+        ...(item.status === 'incomplete' ? { incomplete: true as const } : {}),
+        ...(item.content.length > 0 && item.content.every((part) => part.type === 'input_text') ? { input: true as const } : {}),
+      };
     }
     case 'function_call':
       return {

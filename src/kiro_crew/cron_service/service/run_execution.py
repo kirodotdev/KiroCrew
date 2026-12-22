@@ -407,7 +407,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     idle=terminal.idle_run and status == "success",
                 )
                 if not quiet:
-                    await self._history.append(record)
+                    claim.history_written = await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
             except Exception:
@@ -500,6 +500,9 @@ async def _execute_with_timeout(
     job.failure_recorded = False
     # Read by the timeout handler too: set only while this run waits on an approval.
     job.awaiting_approval = ""
+    if claim is not None:
+        # The deadline as armed, which a run waiting for its background jobs reads.
+        claim.deadline_awake = platform_compat.awake_now() + deadline
     # One trace per run (tracing/surfaces.py): a ``cron <kind>`` anchor the run's
     # turns join, each retry the callback re-enters is the next attempt of the
     # same turn, and a script or command run is a step span. Opened around the
@@ -675,7 +678,8 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
                 job.record_success()
         elif job.run_never_started:
             # Never started (``run_never_started``): a kind, not only last_error's text.
-            job.last_error_kind = "never_started"
+            if job.last_error_kind != "host_sign_in_held":
+                job.last_error_kind = "never_started"
     except Exception as exc:
         job.last_status = "error"
         job.last_error = str(exc)

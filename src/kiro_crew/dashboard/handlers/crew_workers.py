@@ -800,6 +800,27 @@ def _remote_facts(state: Any, remote: list[tuple[str, LedgerFacts]]) -> dict[str
     return out
 
 
+def _wake_rows(state: Any, rows: list[dict[str, Any]], root: str, bot: str) -> list[dict[str, Any]]:
+    """The turns apps woke Bot *bot* in (``crew_api_bot_wake_view``), as rows of its
+    thread *root*: the running ones read from their live rows, then the ended ones."""
+    from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
+
+    if not bot:
+        return []
+    get_slot = getattr(state, "get_slot", None)
+    keys = wake_view.live_keys(bot)
+    live: dict[str, tuple[str, str, str]] = {}
+    for row in rows:
+        if row.get("key") not in keys:
+            continue
+        key = str(row.get("key"))
+        live_slot = get_slot(key) if callable(get_slot) else None
+        activity = session_activity(state, live_slot) if live_slot is not None else ()
+        status = _status(row, activity)
+        live[key] = (status, _group(status, ""), _last_activity(row))
+    return wake_view.rows_for(bot, live, root)
+
+
 async def api_crew_workers(request: web.Request) -> web.Response:
     """GET /api/chat/slots/{slot}/crew-workers -- one Crew Mode root's workers.
 
@@ -820,7 +841,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
     root = request.match_info.get("slot", "")
     rows = await _stamped_rows(state)
     root_closed = False
-    kind = _live_root(rows, root)[0]
+    kind, root_row = _live_root(rows, root)
     if not kind:
         # A closed root (its tab gone, its saved session a known root) still has
         # workers: the list is read from saved data, and says so, so a worker page
@@ -919,7 +940,17 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "remote_crew": name,
                 }
             )
+    wakes_omitted = 0
+    if kind == ROOT_KIND_MATE:
+        bot = str(root_row.get("agent") or "") if root_row else closed_meta.get(root, ("", ""))[1]
+        workers.extend(_wake_rows(state, rows, root, bot))
+        from kiro_crew.dashboard import crew_api_bot_wake_view
+
+        wakes_omitted = crew_api_bot_wake_view.evicted(bot) if bot else 0
     out: dict[str, Any] = {"root": root, "workers": workers}
+    if wakes_omitted:
+        # Ended wakes past the ones the list keeps: counted, never loadable.
+        out["wakes_omitted"] = wakes_omitted
     if len(closed) > len(shown):
         out["closed_omitted"] = len(closed) - len(shown)
     from kiro_crew.dashboard.handlers.crew_pause import pause_view

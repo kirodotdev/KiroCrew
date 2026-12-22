@@ -126,10 +126,11 @@ bullets. A security-class rebuttal argues *not a defect*. Read
 ### Overriding a false positive or over-engineering
 
 A **writer** of the repository may record `/ai-review override <lane> <head-sha>
-<class>: <reason>`, which turns one lane green for one head. Never for a
-security, data-loss or corruption finding, a crash or a removed guard: a real
-one gets fixed. Read `references/overrides.md` before you post or propose one,
-and report every override (lane, span, SHA, reason) in the Phase 4 report.
+<class>: <reason>`, which turns one lane green for one head. A real security,
+data-loss or corruption defect, a crash or a removed guard gets fixed, never
+overridden. Read `references/overrides.md` before you post or propose one, or
+sign a `Sensitive Change Review` record: both can need a labelled agent
+sign-off. Report each (lane, span, SHA, reason) in the Phase 4 report.
 
 ## Scripts — decisions come from exit codes
 
@@ -171,6 +172,7 @@ shared-file regeneration: `references/scripts.md`, `references/pre-push-gate.md`
 - `--force-with-lease` only on your **own** feature branch, and **always SHA-pinned** (`--force-with-lease=<branch>:<lease_sha>`). The implicit form silently accepts a just-fetched ref and can overwrite a maintainer commit.
 - Confirm before destructive history ops (`reset --hard`, discarding commits) on non-throwaway branches.
 - Keep pre-commit hooks (no `--no-verify`) unless asked. Never commit secrets.
+- Never drive this loop from a cron job or HEARTBEAT.md task: `references/poll-running.md`.
 
 ## Project profile — everything repo-specific
 
@@ -211,7 +213,7 @@ that view; no local round log is needed.
 - `monitor_start` is bounded to `max_cycles=144` and `max_runtime_secs=86400`
   (24 hours, Phase 4's watch included); the agent never raises either. At
   exhaustion, hand over `--rounds` and open findings. Phase 2 separately caps
-  local review at 10 passes.
+  local review at 3 passes.
 
 ### Phase 0 — Preflight (once)
 
@@ -253,11 +255,12 @@ may edit it.
    `references/body.md` first, every round: the rules, each exit code, and the
    cold-reader check.
 
-### Phase 2 — Local review is THE GATE (inner loop, cap 10)
+### Phase 2 — Local review is THE GATE (inner loop, cap 3)
 
 Never push until this is locally green — no open Critical/High. **Locally green
 means the static gates plus the change-RELATED tests, never the full suite.** The
-full suites are CI's job and the Phase 3 poll is the authority on them.
+full suites are CI's job and the Phase 3 poll is the authority on them. Read
+`references/time-budget.md` before the first round.
 
 1. **Run `setup[]` once, then `gates[]` on every pass.** Setup provisions a per-user
    cache; a setup failure is an environment problem to fix or report first. Gates
@@ -266,7 +269,16 @@ full suites are CI's job and the Phase 3 poll is the authority on them.
    for frontend changes; `scripts/local-gate.py` runs both surfaces' related sets
    at once. **There is no automatic path to a full local suite**: `local-gate.py
    --full` is for a human who asks; the agent never passes it. `related: 0` is
-   normal; exit 2 means nothing ran — fix that. **When CI
+   normal; exit 2 means nothing ran — fix that. **Deferring tests to CI defers
+   the full suites, never a gate:** every `gates[]` entry (lint, types, static
+   ratchets, commit subjects, frontend build) and every check in
+   `references/phase-2-gates.md` that applies must exit 0 on the exact head
+   before EVERY push, so CI gets no red a local run could show. In a profile
+   other than Kiro Crew's, a gate that runs a whole test suite (an auto-detected
+   `python -m pytest -q`) is a full suite and stays CI's. A gate whose tool
+   is missing is reported by name, not skipped silently. Only a user who forbids
+   every local pytest run in so many words turns off the pytest gates; name them
+   as not run in the report. **When CI
    reports failing tests**: reproduce EXACTLY the node ids from
    `gh run view <run-id> --log-failed`; fix; push.
 
@@ -278,14 +290,14 @@ full suites are CI's job and the Phase 3 poll is the authority on them.
      checks each apply to some diffs: read `references/phase-2-gates.md` and run every one
      that applies to this diff.
 
-2. **Local review — one read-only, model-pinned subagent per profile
-   reviewer**, briefed by `local_review.py --base refs/remotes/origin/<base>` from CI's own
-   workflows. Read `references/local-review.md` before you dispatch them: the
-   launch batch, exit 40, model fallback and the read-only charter. On exit 40, brief
-   from `references/fallback-charters.md`.
+2. **Local review — one subagent per profile reviewer**, briefed by
+   `local_review.py --base refs/remotes/origin/<base>` from CI's own workflows, on the
+   full diff of the exact head you push, before every push. Read
+   `references/local-review.md` first (lanes, GPT samples, `--screenshot`, body draft).
+   On exit 40, brief from `references/fallback-charters.md`.
 
 3. **Reconcile, fix, re-verify.** Apply the three questions to every finding. **Sweep each one before you edit:** write its class, a `git grep` pattern and every site to `<git-dir>/prepare-pr-sweep.md` (`references/seam-protocol.md`) and fix the whole class in one amend. Dedupe, then fix all legitimate Critical/High that are also proportional (plus any `blocking: true` AUTOSDE hit). Amend the single commit by name (`push_guard.py --amend -- <path>...`), re-run the gates, and dispatch **one focused verifier** (given the original blockers + before/after SHAs) to confirm they are closed with no new Critical/High. **After any amend that changed the diff, re-run `diff_signals.py --check-body` and rewrite the PR body from the whole diff.** Rewrite, do not append.
-4. **Repeat 1–3** until locally green, the inner cap, or a stall. Set `REVIEWED_SHA=$(git rev-parse HEAD)` only once the verifier clears that exact commit. If a verified blocker cannot be resolved, hand it to the user — never push a known-red commit.
+4. **Repeat 1 and 3** until locally green, the inner cap (then cut: `references/time-budget.md`), or a stall. Then run step 2 once more on the final head; at most 3 step-2 rounds per head. Set `REVIEWED_SHA=$(git rev-parse HEAD)` only once that round clears that exact commit. If a verified blocker cannot be resolved, hand it to the user — never push a known-red commit.
 
 ### Phase 3 — Push & check
 
@@ -306,10 +318,19 @@ identical tree. Read `references/rerun-red.md` first.
 
 1. **Push only the reviewed commit.** Require a clean index/worktree and fail closed unless `[ "$(git rev-parse HEAD)" = "$REVIEWED_SHA" ]`; any intervening mutation returns to Phase 2. Run the post-squash guard (`single_commit` only): `python3 $SKILL_DIR/scripts/push_guard.py --base <base> --require-single-on-base` — **0** safe, **40** do NOT push (read each diff; name yours after `--`; it also checks `prepare-pr-sweep.md`, read stderr), **41** follow the remedy, **2** env. A base that moved on while the commit was reviewed is not a refusal: the guard checks the commit still merges into the fresh base, so push it as reviewed, with no rebase and no new review round; only a conflict refuses, or a git older than 2.38, which cannot run that check and names the rebase that clears it.
 
-   **SHA-pinned force-with-lease.** Record `LEASE_SHA=$(git rev-parse origin/<branch>)` at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, a maintainer commit is on the remote that local history never had; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:$LEASE_SHA origin <branch>`.
+   **SHA-pinned force-with-lease.** Record `<lease_sha>` (`git rev-parse origin/<branch>`) at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, the remote has a maintainer commit local history lacks; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:<lease_sha> origin <branch>`.
 
 2. **Create/update the PR** from Phase 1 step 5's checked body file, as
    `references/body.md` (*create or update the PR*) says; verify the body landed.
+   When the profile sets `single_commit` (Kiro Crew does), the PR title is the
+   commit's subject, word for word: the commit-subject gate checked that text,
+   and PR Hygiene checks the title the same way. With `single_commit`, on an open
+   PR, read the title (`gh pr view <n> --json title`) before every push and run
+   `gh pr edit <n> --title "$(git log -1 --no-show-signature --format=%s)"`
+   when it differs, whether or not the body changed. Pass the subject from git, never retyped: a backtick
+   in it would run as a command. Without `single_commit`, keep one title for the
+   whole PR.
+
 
    **Then report the PR's full `https://.../pull/<n>` URL in your chat message.**
    **Prepare-only stops here** after one `pr_status.py` snapshot.
@@ -330,7 +351,7 @@ identical tree. Read `references/rerun-red.md` first.
    `green_age.py --pr <n>` first, as `references/triage.md` (*green-age*) says.
    **Green: do NOT push.**
 
-   Then `python3 $SKILL_DIR/scripts/pr_status.py <pr#> --reviewers <profile reviewer names>`.
+   Then `python3 $SKILL_DIR/scripts/pr_status.py <pr#> --reviewers <stamped lanes>`.
    **Always pin the fleet** (Kiro Crew: `--reviewers gpt,opus`): bare `pr_status.py`
    runs discovery mode, where a lane that never posted passes silently.
 
@@ -388,10 +409,3 @@ is absent, the ten sections are in `references/pr-description-contract.md`.
 Read `references/pr-body-rules.md` before you write or rewrite a body: the two
 checks and their exit codes, snapshot-not-changelog, the Age 5 register,
 screenshots (attach, never commit) and the issue link. A picture in the body: `references/body-picture.md`.
-
-## Which mechanism drives the loop
-
-**Never hand the fix-and-push loop to a cron job or a HEARTBEAT.md task.** Neither
-can push a revision, and both report success while doing nothing (why:
-`references/rationale.md`). `monitor_watch` sees provider facts only, never reviewer
-posts, so this loop stays on `monitor_start`.

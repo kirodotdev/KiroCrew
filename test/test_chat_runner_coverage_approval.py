@@ -31,7 +31,7 @@ from chat_runner_coverage_helpers import (
     _write_recorder,
 )
 
-from kiro_crew import hooks, name_grant
+from kiro_crew import hooks, name_grant, person_ask
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
@@ -149,6 +149,35 @@ class TestRunChatAutoApproveRungs:
         # Then: the request was shown, and the switch approved it
         assert asked == ["asked"]
         client.approve_tool.assert_awaited_once_with("req-cov-1")
+
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_approval_shows_no_person_ask_notice(self, tmp_path):
+        """The chat turn takes KAS's plan approval like any other request, so in Normal
+        mode ``person_ask``'s plan term adds no "Auto-approve not applied" line to the chat."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        plan = _permission(
+            title="Add 2 workflow steps to wf_1",
+            tool_input="{}",
+            tool_kind="other",
+            is_shell=False,
+        )
+        plan.harness_tool_id = "update_workflow"
+        _set_stream(client, [plan, _complete()])
+        prompted: list[str] = []
+
+        def _allow_once_when_registered():
+            future = slot._approval_futures.get("req-cov-1")
+            if future is not None and not future.done():
+                prompted.append("card")
+                future.set_result("approved")
+
+        state.push_slots_update.side_effect = _allow_once_when_registered
+        await _drive(state, slot)
+
+        assert prompted == ["card"], "the plan reached the person's card"
+        shown = [str(m.get("content", "")) for m in slot.messages]
+        assert not [text for text in shown if person_ask.PLAN_HELD_PHRASE in text], shown
 
     @staticmethod
     def _kas_question(*, answers_only: bool = True) -> LLMEvent:
@@ -1118,8 +1147,9 @@ class TestRunChatAutoApproveRungs:
         assert slot._trusted_pattern_deadlines == {}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("removed", [False, True], ids=["deadline_passed", "entry_removed"])
     async def test_timed_grant_expiring_during_the_program_check_prompts(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, removed
     ):
         """A grant that ends during the awaited check is not answered: the call prompts."""
         from kiro_crew import permission_floor
@@ -1142,7 +1172,11 @@ class TestRunChatAutoApproveRungs:
         async def _expire_while_checking(_command, **_):
             # The executor hop lasts past the deadline (a slow pool, a host
             # suspended mid-call): the grant is live when matched, gone after.
-            slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
+            # A worker lease's expiry deletes its entry, leaving the map empty.
+            if removed:
+                del slot._trusted_pattern_deadlines["ls*"]
+            else:
+                slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
             return None
 
         def _allow_once_when_registered():
@@ -1162,8 +1196,10 @@ class TestRunChatAutoApproveRungs:
             await _drive(state, slot)
 
         assert order == ["prompted", "sent"]
+        # With no entry left, nothing covers the command: a deadline already past.
+        ended = float("-inf") if removed else 0.0
         assert client.approve_tool.await_args_list[0] == call(
-            "req-cov-1", deadline=GrantDeadline(wall=0.0, mono=0.0)
+            "req-cov-1", deadline=GrantDeadline(wall=ended, mono=ended)
         )
 
     @staticmethod

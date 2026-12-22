@@ -10,6 +10,8 @@ from __future__ import annotations
 import difflib
 import hashlib
 import logging
+import typing
+from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
@@ -86,6 +88,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "cron_history",
         "decisions",
         "browser",
+        "files",
         "knowledge",
         "heartbeat",
         "monitoring",
@@ -171,7 +174,12 @@ _SECTION_KEYS_RETIRED: dict = {
     # RETIRED: agent.subagent_cpu_cost_cores priced a subagent start in CPU
     # cores. CPU never sizes subagent concurrency (memory does), so nothing read
     # it, and every saved config carried its 1.0 default.
-    "agent": frozenset({"conductor_skill", "subagent_cpu_cost_cores"}),
+    # RETIRED: agent.subagent_max_turns was a gateway-wide tool-call limit per
+    # subagent. A run is bounded by its own spawn `max_turns`, the credit budget
+    # (subagent_max_credits) and the optional deadline (subagent_timeout_secs),
+    # so nothing reads it. Named once at load (warn_retired_section_keys) when
+    # the value differs from the written defaults or the operator acknowledged it.
+    "agent": frozenset({"conductor_skill", "subagent_cpu_cost_cores", "subagent_max_turns"}),
     # RETIRED: auto_discover_folder, auto_discover_dirname,
     # auto_ingest_chunk_budget, auto_register_project_docs and max_sources all
     # configured the automatic folder-registration paths, which are gone, so
@@ -207,7 +215,13 @@ _SECTION_KEYS_RETIRED: dict = {
 _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: the layout_harness preview switch gated nothing;
     # /developer/layout-editor opens with no switch.
-    ("dashboard", "feature_previews"): frozenset({"layout_harness"}),
+    # RETIRED: dashboard_stale_wake; dashboard_stale_fields turned the wake on too.
+    # RETIRED: kas_background_jobs graduated; KAS background jobs are always on.
+    # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
+    # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
+    ("dashboard", "feature_previews"): frozenset(
+        {"layout_harness", "dashboard_stale_wake", "kas_background_jobs", "dashboard_stale_fields"}
+    ),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
     section: _SECTION_KEYS_RENAMED.get(section, frozenset())
@@ -216,11 +230,12 @@ _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
 }
 
 #: The subset of ``_SECTION_KEYS_RETIRED`` worth ONE load-time warning: keys an
-#: operator set by hand whose feature is gone. Each maps to the default the last
-#: build that modelled it wrote into every config it saved, so a key still at
-#: that value is Kiro Crew's own and is dropped without a notice.
-_RETIRED_SECTION_KEYS_WARNED: dict = {
-    "dashboard": {"use_builtin_browser": True, "browser_view_port": 0},
+#: operator set by hand whose feature is gone. Each maps to every default a build
+#: that modelled it wrote into the configs it saved, so a key still at one of
+#: those values is dropped without a notice unless the operator explicitly kept that value.
+_RETIRED_SECTION_KEYS_WARNED: dict[str, dict[str, tuple]] = {
+    "agent": {"subagent_max_turns": (0, 100, 1000)},
+    "dashboard": {"use_builtin_browser": (True,), "browser_view_port": (0,)},
 }
 
 
@@ -368,25 +383,34 @@ def warn_misspelled_section_keys(data: dict, cfg: object) -> None:
         )
 
 
-def warn_retired_section_keys(data: dict) -> None:
-    """One WARNING naming retired keys the operator changed from their old default.
+def warn_retired_section_keys(
+    data: dict, *, read_acks: Callable[[], dict[str, object]] | None = None
+) -> None:
+    """Warn once per load about retired keys the operator changed or explicitly kept.
 
     The keys are inert (nothing reads them) and the next ``save()`` or locked write
-    to ``config.json`` drops them (:data:`_SECTION_KEYS_DELIBERATELY_DROPPED`); this
-    line is the only notice an operator who set one gets. Silent when none is
-    present, and for a key still at the default an older build wrote into every
-    config it saved.
+    to ``config.json`` drops them (:data:`_SECTION_KEYS_DELIBERATELY_DROPPED`).
     """
     found: list[str] = []
+    acks: dict[str, object] | None = None
     for section, defaults in sorted(_RETIRED_SECTION_KEYS_WARNED.items()):
         raw = data.get(section)
         if not isinstance(raw, dict):
             continue
-        found.extend(
-            f"{section}.{key}"
-            for key, written_default in sorted(defaults.items())
-            if key in raw and raw[key] != written_default
-        )
+        for key, written_defaults in sorted(defaults.items()):
+            if key not in raw:
+                continue
+            dotted = f"{section}.{key}"
+            stored = raw[key]
+            if stored in written_defaults:
+                if acks is None:
+                    acks = read_acks() if read_acks is not None else {}
+                if dotted not in acks:
+                    continue
+                kept = acks[dotted]
+                if not (type(kept) is type(stored) and kept == stored):
+                    continue
+            found.append(dotted)
     if found:
         logger.warning(
             "Config: %s no longer exist and are ignored; they are dropped from "
@@ -573,6 +597,62 @@ def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
             part.update((k, merged[k]) for k in keys if k in merged)
         view[section] = part
     return view
+
+
+#: A legacy top-level section name the loader still reads, mapped to its current
+#: name: ``build_config`` takes the legacy section from the merged document when
+#: that document has no section under the current name.
+_LEGACY_SECTION_ALIASES: dict[str, str] = {"wechat": "wecom"}
+
+
+def overlay_keys_not_in_effect(
+    overlay: dict, config_cls: type, base: dict | None = None
+) -> set[tuple[str, ...]]:
+    """The unmodelled key paths of *overlay* whose value no reader takes.
+
+    The readers of :data:`OVERLAY_READ_UNMODELLED_KEYS` merge the overlay over
+    config.json. The paths returned are the other unmodelled keys: a top-level key
+    outside the modelled sections, and a key the capture lists directly inside a
+    modelled section or a named record. Such a key is kept in the file and not in
+    effect; its reader, where it has one, takes config.json alone. Each path names
+    the key itself, as segments, and stands for everything under it. A key deeper
+    inside a modelled field's own object is not judged here.
+
+    The capture is run against the model's shape, not a loaded config:
+    *config_cls* built with its defaults gives each section, and each record the
+    overlay names stands in by its map's record type. Whether the loader builds
+    that record is not asked (it skips an empty ``apps`` or ``templates`` name and
+    drops an unsafe ``agents`` row), so a modelled field of a record it does not
+    build is not listed.
+
+    A legacy section alias (:data:`_LEGACY_SECTION_ALIASES`) is in effect, and not
+    listed, when neither *overlay* nor *base* (config.json) holds its current name.
+    """
+    shape = config_cls()
+    hints = typing.get_type_hints(config_cls)
+    record_maps = [(name, name) for name in _RECORD_MAP_SECTIONS] + list(
+        _NESTED_RECORD_MAPS.items()
+    )
+    for dotted, attr in record_maps:
+        records = _walk(overlay, dotted)
+        if isinstance(records, dict):
+            setattr(shape, attr, dict.fromkeys(records, typing.get_args(hints[attr])[1]))
+    present = set(overlay) | set(base or ())
+    paths: set[tuple[str, ...]] = {
+        (top,)
+        for top in overlay
+        if top not in _KNOWN_CONFIG_SECTIONS
+        and top not in OVERLAY_READ_UNMODELLED_KEYS
+        and not (top in _LEGACY_SECTION_ALIASES and _LEGACY_SECTION_ALIASES[top] not in present)
+    }
+    for section, unknown in _collect_extra_section_keys(overlay, shape).items():
+        head = tuple(section.split("."))
+        if _is_record_map(section):
+            paths.update(head + (name, key) for name, keys in unknown.items() for key in keys)
+        else:
+            merged = OVERLAY_READ_UNMODELLED_KEYS.get(section) or frozenset()
+            paths.update(head + (key,) for key in unknown if key not in merged)
+    return paths
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
