@@ -23,12 +23,13 @@ import io
 import json
 import logging
 import secrets
-import time
 import urllib.parse
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.wakatime.client import WakaTimeClient
@@ -214,7 +215,7 @@ _OAUTH_STATE_TTL_SECS = 600
 _OAUTH_STATE_MAX = 16
 
 # States this gateway issued at authorize and not yet used, keyed by value and
-# mapped to their monotonic expiry. The callback accepts only a state found
+# mapped to their deadline-clock expiry. The callback accepts only a state found
 # here, and removes it on first use, so a state planted in the browser by
 # anything other than this gateway's authorize step never completes, and a
 # used state cannot be replayed. One process holds them: the gateway is one
@@ -223,7 +224,7 @@ _pending_oauth_states: dict[str, float] = {}
 
 
 def _remember_oauth_state(state: str) -> None:
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     for key, expiry in list(_pending_oauth_states.items()):
         if expiry <= now:
             del _pending_oauth_states[key]
@@ -236,7 +237,7 @@ def _remember_oauth_state(state: str) -> None:
 def _consume_oauth_state(state: str) -> bool:
     """Remove ``state`` and return True if this gateway issued it and it is live."""
     expiry = _pending_oauth_states.pop(state, None)
-    return expiry is not None and expiry > time.monotonic()
+    return expiry is not None and expiry > platform_compat.deadline_now()
 
 
 async def api_wakatime_oauth_authorize(request: web.Request) -> web.Response:

@@ -1705,10 +1705,6 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
-        # A background job that ran under the grant that just ended stops too.
-        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
-
-        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

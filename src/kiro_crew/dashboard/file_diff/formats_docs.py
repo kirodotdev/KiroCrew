@@ -603,7 +603,7 @@ def _write_sheets(
 
 def _office_format(fh: IO[bytes]) -> str:
     """``docx`` or ``pptx`` for the OOXML document open on *fh*, vetted; *fh* is rewound."""
-    if not fh.read(2) == b"PK":
+    if fh.read(2) != b"PK":
         raise NormalizeStop("unsupported")  # .doc, .ppt and other non-OOXML files
     fh.seek(0)
     vet_zip_handle(fh, max_members=OFFICE_MAX_MEMBERS)

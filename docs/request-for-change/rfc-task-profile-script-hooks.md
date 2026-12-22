@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Task profiles decide their own agent's script hooks
 
-Status: draft. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399) (head `54311cc5795c`), held for this decision. Phase 1 is blocked on open question 1. Nothing is on main. Measured at main `a26d74c57ef`.
+Status: draft. The code is in [#54399](https://github.com/kirodotdev/KiroCrew/pull/54399), held for this decision. It ships option B; widening waits on open question 1. Nothing is on main. Measured at main `a26d74c57ef`.
 
 ## Summary
 
@@ -22,8 +22,8 @@ A governance profile bound to an agent (`{"bind": {"type": "task", "id": "<agent
 already decides that agent's tool calls and spawns. It does not decide that agent's
 own script hooks: every `capabilities.script_hooks` check asks with the session key
 only, so the surface profile (`cron`, `subagent`, ...) always answers. #54399 makes a
-`task` profile that **names** `capabilities.script_hooks` answer for its agent's spec
-hooks. A `task` profile that leaves the row out changes nothing.
+`task` profile that **names** `capabilities.script_hooks` have a say over its agent's
+spec hooks. A `task` profile that leaves the row out changes nothing.
 
 One question is a maintainer's to settle, because it moves a trust boundary: when
 that row **enables** hooks, may it run the agent's hooks where the surface profile
@@ -95,8 +95,8 @@ decision. The options:
 
 | Option | A `task` row that enables hooks, on a surface that refuses them | A `task` row that refuses hooks, on a surface that allows them |
 | --- | --- | --- |
-| A. Replace (as #54399 ships) | runs | refused |
-| B. Intersect (the messaging/browse rule) | refused | refused |
+| A. Replace | runs | refused |
+| B. Intersect (the messaging/browse rule; what #54399 ships) | refused | refused |
 | C. Replace for user-level specs, intersect for project specs | runs for a `user` spec hook, refused for a `project` spec hook | refused |
 | D. Surface opt-in: the surface profile lists the agents whose `task` profile may widen it | runs only if the surface names the agent | refused |
 
@@ -118,17 +118,14 @@ decision. The options:
 
 ## Migration plan
 
-1. **Phase 1, #54399, blocked on open question 1.** Ship the names-the-row rule
-   and the replace behaviour, adjusted to the chosen option. Under C,
-   `deciding_agent` also takes the hook's `spec_origin`; for `project`, the check
-   asks twice (no agent, then the agent's `task` profile alone) and refuses when
-   either refuses.
+1. **Phase 1, #54399.** Ship the names-the-row rule as B: `deciding_agents(agent)`
+   asks the surface and then the agent's `task` profile alone, and refuses when
+   either refuses. Widening, under C or D, waits on open question 1.
    Exit criteria: with a `cron` surface that disables hooks and a `task` profile
-   that enables them, a `user` spec hook runs and a `project` spec hook is refused;
+   that enables them, a `user` and a `project` spec hook are both refused
+   (`test/test_governance_hook_agent_profile.py::test_the_agents_profile_cannot_turn_on_a_hook_its_surface_refuses`);
    with a `task` profile that omits the row, both follow the surface; a policy that
-   disables hooks refuses both; an LTS build with no policy row refuses both;
-   a `project` spec that takes the name of an agent whose `task` profile widens
-   hooks has its hooks refused.
+   disables hooks refuses both; an LTS build with no policy row refuses both.
 2. **Phase 2 (optional).** A startup or audit warning for a `task` profile whose
    `script_hooks` row widens past its surface, so an owner sees the effect.
    Exit criteria: one warning per such profile per load, naming the profile and

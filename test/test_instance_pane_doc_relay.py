@@ -16,7 +16,7 @@ import types
 import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from instances_helpers import _enable
+from instances_helpers import _enable, _FakeReq
 from test_instance_pane_relay_route import _GEN, _PORT, _FakeMgr, _FakeUpstream, _state_with
 
 _DOC = "sandbox-doc/d1/t1"
@@ -181,6 +181,58 @@ async def test_a_doc_capability_expires_and_dies_with_its_pane(tmp_path, monkeyp
         store._by_hash.clear()  # the pane capability is revoked
         assert (await client.get(location)).status == 404
     assert mgr.calls == []
+
+
+@pytest.mark.parametrize(
+    ("outlived", "reason"),
+    [("doc", "unknown or expired"), ("pane", "pane capability gone")],
+)
+def test_a_doc_capability_is_judged_on_the_clock_read_after_the_peer_read(
+    tmp_path, monkeypatch, outlived, reason
+):
+    """The host slept past the doc capability, or past the pane capability it was minted
+    under, while the peer was read: both were live before that await."""
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard import instance_pane_doc_relay as doc_mod
+    from kiro_crew.dashboard import instance_pane_relay as store_mod
+    from kiro_crew.dashboard.instance_pane_doc_capability import DOC_CAPABILITY_TTL_SECS
+    from kiro_crew.testing.clock import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
+    _enable(tmp_path, monkeypatch, pane_relay=True)
+    store = store_mod.PaneCapabilityStore()
+    pane = store.mint(
+        instance_id="cdd2",
+        forward_generation=_GEN,
+        forward_port=_PORT,
+        pane_slot="",
+        peer="ip:127.0.0.1",
+    )
+    # For "pane" the doc capability is minted late enough in the pane's life to outlive it.
+    sleep = DOC_CAPABILITY_TTL_SECS
+    if outlived == "pane":
+        sleep = DOC_CAPABILITY_TTL_SECS // 2
+        clock.advance(store_mod.CAPABILITY_TTL_SECS - sleep)
+    doc = store.docs.mint(
+        instance_id="cdd2",
+        forward_generation=_GEN,
+        forward_port=_PORT,
+        peer="ip:127.0.0.1",
+        pane_capability=pane,
+        path=_DOC,
+        query="",
+    )
+    req = _FakeReq(_state_with(_FakeMgr()), raw_path=f"/instance-doc/{doc}/{_DOC}")
+    req.rel_url = types.SimpleNamespace(raw_query_string="")
+    req.app[store_mod.PANE_CAPABILITY_STORE_KEY] = store
+
+    async def _peer_read_while_the_host_sleeps(_request):
+        clock.advance(sleep)
+        return "ip:127.0.0.1"
+
+    monkeypatch.setattr(doc_mod, "_mint_peer_key", _peer_read_while_the_host_sleeps)
+    assert asyncio.run(doc_mod._valid_doc(req, doc)) == (None, reason)
 
 
 def test_the_doc_csp_is_always_opaque():

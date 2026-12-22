@@ -26,6 +26,7 @@ Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 from collections import OrderedDict, deque
@@ -295,6 +296,8 @@ def _on_any_change(state: Any) -> bt.Listener:
         # A card that a YOLO switched on while it waited answered (the sweep in
         # chat_api/slot_approval.py) counts too, unless that YOLO has no end.
         running = task.status == bt.STATUS_RUNNING
+        if not running:
+            _NOTED_JOB_HOLDERS.pop((session_id, task.id), None)
         chat = bt.STORE.session_key_of(session_id)
         # A cron run's or a sub-agent's job (no chat slot), first seen: no chat card
         # records who approved its call, so a time-limited grant on now, or one that
@@ -302,17 +305,24 @@ def _on_any_change(state: Any) -> bt.Listener:
         # Once per job: a stop already marked (this one's own notify) is not judged again.
         first = running and not task.limits_seen and task.stop_reason is None
         run_since = _run_started(state, session_id) if first else None
+        noted = _GRANT_CALLS.pop(task.tool_call_id or "", None) if running else None
+        # A call noted with no chat only the gateway's grant approved: judged by it alone.
+        held_by = "" if noted is not None and not noted[0] else chat
         by_card = running and (
-            _approved_by_timed_grant(task.tool_call_id)
+            noted is not None
             or (_card_swept_by_yolo(state, task.tool_call_id) and not _permanent_for(chat))
         )
         late = run_since is not None and (_timed_grant_active() or _GRANT_ENDED_AT[0] > run_since)
         if running and (by_card or late):
-            if _timed_for(chat):
+            if _timed_for(held_by) and not (noted is not None and noted[1]):
                 bt.STORE.mark_under_timed_grant(session_id, task.id)
-            elif not by_card or not _permanent_for(chat):
-                # The grant that approved it ended before its card named the call, or,
-                # for a run with no card, at any time during the run.
+                if by_card:
+                    _NOTED_JOB_HOLDERS[(session_id, task.id)] = held_by
+                    _bound(_NOTED_JOB_HOLDERS)
+            elif not by_card or not _permanent_for(held_by):
+                # The grant that approved it ended before its card named the call (a
+                # grant on now is another one), or, for a run with no card, at any
+                # time during the run.
                 notice = _TRUST_NOTICE.format(description=task.description or task.id)
                 crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
         if not bt.STORE.first_running(session_id, task.id):
@@ -342,14 +352,25 @@ def _run_started(state: Any, session_id: str) -> float | None:
     return run_started(session_id)
 
 
-#: When a time-limited grant last ended (``on_timed_grant_expired``), on the clock
+#: When a time-limited grant last ended (``_on_grant_transition``), on the clock
 #: a run's start reads (``background_settle.stamp``).
 _GRANT_ENDED_AT = [0.0]
 
 
-#: Tool calls that YOLO alone approved, newest last (``note_timed_grant_call``).
-_GRANT_CALLS: OrderedDict[str, None] = OrderedDict()
+#: Tool calls that YOLO alone approved and that are not jobs yet, newest last
+#: (``note_timed_grant_call``): call id -> ``(chat, ended)``. *chat*: the chat whose own
+#: YOLO reached the call's turn, or whose card a YOLO answered (moved in by
+#: :func:`_end_pending_calls`); ``""`` when only the gateway's grant reached it. *ended*: a
+#: time-limited grant's end found the call not yet a job (:func:`_end_pending_calls`). A
+#: call leaves when it becomes a job or its result comes back (:func:`call_finished`).
+_GRANT_CALLS: OrderedDict[str, tuple[str, bool]] = OrderedDict()
+#: Past this many, the oldest calls are dropped from :data:`_GRANT_CALLS` and
+#: :data:`_CARD_CALLS` (:func:`_bound`). A call whose result came back is gone already,
+#: so these are calls whose end was never seen, such as a turn cut off before it.
 _GRANT_CALLS_MAX = 1024
+#: A running job tied from a note or an answered card -> the chat whose YOLO holds it,
+#: ``""``: the gateway's alone. Bounded by :data:`_GRANT_CALLS_MAX` (:func:`_bound`).
+_NOTED_JOB_HOLDERS: OrderedDict[tuple[str, str], str] = OrderedDict()
 
 
 def note_timed_grant_call(
@@ -357,24 +378,20 @@ def note_timed_grant_call(
 ) -> None:
     """When *yolo_only*, a time-limited YOLO alone approved *event*'s tool call.
 
-    Not Trust or a person. *checked*: the caller read the grant itself before it
-    sent the approval, which the grant may have outlived; else it is read here,
-    the gateway's or chat *session_key*'s own.
+    Not Trust or a person. *session_key*: the chat whose own YOLO reached the call's
+    turn (:func:`grant_chat`), ``""`` for the gateway's grant alone. *checked*: the
+    caller read the grant itself before it sent the approval, which the grant may have
+    outlived; else it is read here.
     """
     tool_call_id = getattr(event, "tool_call_id", "") or ""
     if not yolo_only or not tool_call_id or not (checked or _timed_for(session_key)):
         return
-    _GRANT_CALLS[tool_call_id] = None
+    _GRANT_CALLS[tool_call_id] = (session_key, False)
     _GRANT_CALLS.move_to_end(tool_call_id)
-    while len(_GRANT_CALLS) > _GRANT_CALLS_MAX:
-        _GRANT_CALLS.popitem(last=False)
+    _bound(_GRANT_CALLS)
 
 
-def _approved_by_timed_grant(tool_call_id: str | None) -> bool:
-    return bool(tool_call_id) and _GRANT_CALLS.pop(tool_call_id or "", 1) is None
-
-
-#: Tool calls put to a person's approval card: call id -> (chat, request id), newest last.
+#: Tool calls put to a person's approval card, newest last: call id -> (chat, request id).
 _CARD_CALLS: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
 
@@ -386,20 +403,44 @@ def note_card_call(event: Any, slot_key: str) -> None:
         return
     _CARD_CALLS[tool_call_id] = (slot_key, request_id)
     _CARD_CALLS.move_to_end(tool_call_id)
-    while len(_CARD_CALLS) > _GRANT_CALLS_MAX:
-        _CARD_CALLS.popitem(last=False)
+    _bound(_CARD_CALLS)
+
+
+def call_finished(tool_call_id: str | None) -> None:
+    """*tool_call_id*'s result came back, so it is no job: its notes go.
+
+    A call that moved to the background was read first: the card naming its job is read
+    before any session reader sees the frame (``acp.kas_background_jobs.observe_frame``).
+    """
+    _GRANT_CALLS.pop(tool_call_id or "", None)
+    _CARD_CALLS.pop(tool_call_id or "", None)
+
+
+def _bound(calls: OrderedDict[Any, Any]) -> None:
+    """Past :data:`_GRANT_CALLS_MAX`, drop the oldest of *calls*, and say how many."""
+    dropped = 0
+    while len(calls) > _GRANT_CALLS_MAX:
+        calls.popitem(last=False)
+        dropped += 1
+    if dropped:
+        logger.info("background tasks: let go of %d calls whose end was not seen", dropped)
 
 
 def _card_swept_by_yolo(state: Any, tool_call_id: str | None) -> bool:
-    """Whether turning YOLO on answered the card of *tool_call_id* (no person did).
+    """Whether turning YOLO on answered the card of *tool_call_id* (no person did)."""
+    entry = _CARD_CALLS.pop(tool_call_id or "", None)
+    return entry is not None and _swept_chat(state, entry) is not None
+
+
+def _swept_chat(state: Any, entry: tuple[str, str]) -> str | None:
+    """The chat of card *entry* when turning YOLO on answered it (no person did), else None.
 
     The sweep writes ``resolved: "yolo"`` on the card's row (``_mark_permission_resolved``).
     """
-    entry = _CARD_CALLS.pop(tool_call_id or "", None)
-    if entry is None:
-        return False
     try:
         import json
+
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
         slot = state._slots.get(entry[0])
         for msg in reversed(getattr(slot, "messages", None) or []):
@@ -407,10 +448,39 @@ def _card_swept_by_yolo(state: Any, tool_call_id: str | None) -> bool:
                 continue
             cls = json.loads(msg.get("cls") or "{}")
             if isinstance(cls, dict) and str(cls.get("request_id")) == entry[1]:
-                return cls.get("resolved") == "yolo"
+                if cls.get("resolved") != "yolo":
+                    return None
+                try:
+                    return effective_session_key(slot)
+                except Exception:  # noqa: BLE001 -- unknown chat: no YOLO of its own holds it
+                    return ""
     except Exception:  # noqa: BLE001 -- unreadable: a person's answer, as before
         logger.debug("background tasks: card answer not read", exc_info=True)
-    return False
+    return None
+
+
+def _end_pending_calls(state: Any, *, every: bool) -> None:
+    """A time-limited grant ended: the calls it approved that are not jobs yet stop when
+    they move to the background, unless a grant with no end holds their chat by then.
+
+    *every*: the gateway's grant ended: a call noted under a chat whose own YOLO is on is
+    left, every other one stops. Else those of a chat no YOLO holds stop. A card a YOLO
+    answered counts as a call noted under its chat: while that chat's own YOLO is on,
+    only its switch-on answers its cards (a YOLO picked for every chat ends each chat's).
+    """
+
+    def held(chat: str) -> bool:
+        return _chat_yolo_left(chat) != 0 if every else _held_for(chat)
+
+    for call, (chat, _ended) in list(_GRANT_CALLS.items()):
+        if not held(chat):
+            _GRANT_CALLS[call] = (chat, True)
+    for call, entry in list(_CARD_CALLS.items()):
+        swept = _swept_chat(state, entry)
+        if swept is not None and not held(swept):
+            del _CARD_CALLS[call]
+            _GRANT_CALLS[call] = (swept, True)
+    _bound(_GRANT_CALLS)
 
 
 def _chat_yolo_left(session_key: str) -> int:
@@ -460,6 +530,24 @@ def timed_grant_on(slot: Any) -> bool:
     return _timed_for(effective_session_key(slot))
 
 
+def grant_chat(slot: Any, turn: Any) -> str:
+    """The chat a call YOLO approved on *turn* is noted under (:func:`note_timed_grant_call`).
+
+    *turn*'s session key when the chat's own YOLO reaches the turn, else ``""``: only
+    the gateway's grant, which reaches turns the chat's own never does, approved it.
+    """
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+    origin = getattr(turn, "_directive_channel_origin", False) is True
+    return turn.session_key if chat_yolo_reaches(slot, channel_origin=origin) else ""
+
+
+def timed_grant_chat(slot: Any, turn: Any) -> str | None:
+    """:func:`grant_chat` when a time-limited grant reaches it, its own or the gateway's."""
+    chat = grant_chat(slot, turn)
+    return chat if _timed_for(chat) else None
+
+
 def _timed_grant_active() -> bool:
     """Whether a time-limited Trust grant (an override that is not permanent) is on."""
     try:
@@ -471,26 +559,73 @@ def _timed_grant_active() -> bool:
         return False
 
 
-def on_timed_grant_expired(state: Any) -> int:
-    """Stop every job that started under the time-limited Trust grant that just ended.
+def on_timed_grant_expired(state: Any, *, marked: bool = False) -> int:
+    """Stop each job a time-limited grant approved, but one its chat's own YOLO holds.
 
-    How many were stopped. Called by the gateway's override-expiry hook.
+    How many were stopped. Called on the loop when the gateway's time-limited grant
+    lapses, is turned off or is revoked by policy (:func:`_on_grant_transition`). A job
+    whose call the chat's own YOLO reached, or whose card it answered (the chat its
+    :data:`_NOTED_JOB_HOLDERS` entry names), is left while that YOLO is on; it stops once
+    no YOLO holds that chat (:func:`_on_chat_yolo_change`). *marked*: the end is in
+    :data:`_GRANT_ENDED_AT` already, stamped at the transition itself.
     """
     from kiro_crew.agent_sdk.background_settle import stamp
 
-    _GRANT_ENDED_AT[0] = stamp()
+    if not marked:
+        _GRANT_ENDED_AT[0] = stamp()
+    _end_pending_calls(state, every=True)
     stopped = 0
     for session_id, task in bt.STORE.under_timed_grant():
+        held_by = _NOTED_JOB_HOLDERS.get((session_id, task.id), "")
+        if held_by and _chat_yolo_left(held_by) != 0:
+            continue
         notice = _TRUST_NOTICE.format(description=task.description or task.id)
         if crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice):
             stopped += 1
     return stopped
 
 
+def _timed_grant_exists() -> bool:
+    """Whether the gateway's grant is a time-limited one, as it exists (policy aside)."""
+    from kiro_crew.safety_override import safety_override
+
+    grant = safety_override()
+    return grant.has_grant() and not grant.is_permanent
+
+
+def _on_grant_transition(state: Any, loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """Hear each transition of the gateway's grant. A time-limited one that is gone, with
+    no grant in its place, ended however it ended: it lapsed, was turned off, or policy
+    revoked it. One armed again, or replaced by one with no end, did not end."""
+    timed = [_timed_grant_exists()]  # at the last transition this install heard
+
+    def heard() -> None:
+        # On the transition's own thread. The end is stamped here, so a job whose first
+        # update is what read a lapse is judged by it; the stop runs on the loop.
+        from kiro_crew.agent_sdk.background_settle import stamp
+        from kiro_crew.safety_override import safety_override
+
+        ended = timed[0] and not safety_override().has_grant()
+        timed[0] = _timed_grant_exists()
+        if ended:
+            _GRANT_ENDED_AT[0] = stamp()
+        if loop.is_closed():
+            return
+        if ended:
+            loop.call_soon_threadsafe(functools.partial(on_timed_grant_expired, state, marked=True))
+        else:
+            loop.call_soon_threadsafe(_on_chat_yolo_change, state)
+
+    return heard
+
+
 def _on_chat_yolo_change(state: Any) -> None:
-    """Stop each job a time-limited grant approved once no YOLO holds its chat."""
+    """Stop each job a time-limited grant approved once no YOLO holds the chat its note or
+    card names (:data:`_NOTED_JOB_HOLDERS`), or its own chat when it has neither."""
+    _end_pending_calls(state, every=False)
     for session_id, task in bt.STORE.under_timed_grant():
-        if not _held_for(bt.STORE.session_key_of(session_id)):
+        chat = bt.STORE.session_key_of(session_id)
+        if not _held_for(_NOTED_JOB_HOLDERS.get((session_id, task.id), chat)):
             notice = _TRUST_NOTICE.format(description=task.description or task.id)
             crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
 
@@ -803,6 +938,11 @@ def install(state: Any) -> None:
             loop.call_soon_threadsafe(_on_chat_yolo_change, state)
 
         _UNINSTALL.append(chat_yolo.add_change_listener(_yolo_changed))
+        from kiro_crew.safety_override import _transition_listeners, add_transition_listener
+
+        heard = _on_grant_transition(state, loop)
+        add_transition_listener(heard)
+        _UNINSTALL.append(lambda: _transition_listeners.remove(heard))
     sessions = getattr(state, "sessions", None)
     set_hold = getattr(sessions, "set_idle_hold", None)
     if callable(set_hold):
@@ -1330,6 +1470,8 @@ __all__ = [
     "creator_vouches",
     "watch",
     "timed_grant_on",
+    "grant_chat",
+    "timed_grant_chat",
     "gateway_stopping",
     "wake_turn_started",
     "load_interrupted",

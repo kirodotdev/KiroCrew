@@ -99,6 +99,13 @@ _WATCH_JS = (
 _WATCH_TAG = f'<script src="{WATCH_PATH}"></script>'.encode()
 
 
+def _redeem_clock() -> float:
+    """Now on the clock the redeem window is kept on: it counts a host suspend."""
+    from kiro_crew import platform_compat
+
+    return platform_compat.deadline_now()
+
+
 @dataclass
 class _Open:
     endpoint_id: str
@@ -177,7 +184,8 @@ def register(
         expires_at=now + max(0.0, expires_in),
         marker=marker,
         cookie_value=secrets.token_urlsafe(32),
-        deadline=now + REDEEM_SECONDS,
+        # The redeem window keeps counting while the host is suspended.
+        deadline=_redeem_clock() + REDEEM_SECONDS,
         renew=renew,
         marker_now=marker_now,
     )
@@ -438,7 +446,7 @@ async def serve_relay_origin(
             cookie is None
             and request.method == "GET"
             and not websocket
-            and time.monotonic() < opened.deadline
+            and _redeem_clock() < opened.deadline
         ):
             opened.redeemed = True
             await _audit_decision(request, "granted", "redeemed")

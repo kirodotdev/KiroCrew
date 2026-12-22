@@ -923,12 +923,15 @@ async def stop_slot_turn(
     _unblock_pending_waits(state, slot)
 
     preparing = getattr(slot, "_preparing_turn", None)
+    from kiro_crew.dashboard.chat_runner import compact_command_stop_wait
+
     outcome = await state.sessions.stop_turn(
         cancel_key,
         force=False,
         preserve_queue=True,
         on_soft=_on_soft,
         on_hard=_on_hard,
+        **compact_command_stop_wait(state, slot, pressed=source == "dashboard" and escalate),
     )
     # A genuine in-flight turn whose cooperative cancel does not confirm within
     # the budget answers ``stop_turn`` with a non-acked outcome, which that

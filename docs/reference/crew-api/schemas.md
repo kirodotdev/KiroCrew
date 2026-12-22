@@ -1553,6 +1553,33 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
 
+## OwnerBotRegister
+
+The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `approval_mode` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `workspace` | string | no |  |
+| `session_color` | string | no |  |
+
+## OwnerBotRegistered
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `created` | boolean | yes | true when this call made the Bot. |
+| `name` | string | yes | The Bot's config name. |
+| `slug` | string | yes | The Bot's slug, the path value of its other Owner routes. |
+| `member_id` | string | no | The new Bot's immutable identity. Only on a create. |
+| `warnings` | array of string | no | The create's warnings, as POST /api/agents answers them. Only on a create, when there are any. |
+
 ## OwnerBotRemoved
 
 | Field | Type | Required | Description |

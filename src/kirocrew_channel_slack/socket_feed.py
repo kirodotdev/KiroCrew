@@ -228,7 +228,9 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         # through, never a bot: two bots on "*" would otherwise answer each other
         # without end.
         "is_bot": bool(ev.get("bot_id") or ev.get("app_id") or ev.get("bot_profile"))
-        or ev.get("subtype") == "bot_message",
+        or ev.get("subtype") == "bot_message"
+        # Slackbot's own post (a reminder) carries none of those marks.
+        or ev.get("user") == "USLACKBOT",
         "text": text,
         "thread": thread if thread and thread != ts else None,
         "mentions_bot": bool(bot_user) and f"<@{bot_user}>" in text,

@@ -3,7 +3,8 @@ answers a local slash command before a session is claimed): /workflow, /agent an
 backend a slash command would run on, the refusal of a slash command the dashboard does not
 offer, the answer to a slash command no channel can take, and the answer to a /compact the
 session did not compact for (``_turn_compact_command``), with the mark a /compact carries while
-it runs (``_begin_compact_command``)."""
+it runs (``_begin_compact_command``) and the wait a Stop press gives it
+(``compact_command_stop_wait``)."""
 
 from __future__ import annotations
 
@@ -1143,6 +1144,20 @@ def _begin_compact_command(turn: _ChatTurn) -> None:
         turn.state.broadcast_ws(
             "chat_message", {"slot": turn.slot.key, "role": "compacting", "content": ""}
         )
+
+
+def compact_command_stop_wait(state: Any, slot: Any, *, pressed: bool) -> dict[str, Any]:
+    """The ``stop_turn`` keywords for a Stop on *slot*'s turn (soft-stop.md, "The budget").
+
+    On KAS, a typed /compact acknowledges a cancel only when its summary call
+    returns, which can outlast the soft-stop budget, and the hard reset at the end
+    of that budget restarts the session. The Stop button's press (*pressed*) waits
+    for the ack up to the session's compaction wait budget instead; its second
+    press still kills. Any other turn or caller keeps the soft-stop budget.
+    """
+    if pressed and getattr(slot, "_compact_command_turn", False) is True:
+        return {"ack_budget": state.sessions.compact_wait_budget_secs()}
+    return {}
 
 
 async def _turn_compact_command(turn: _ChatTurn) -> None:

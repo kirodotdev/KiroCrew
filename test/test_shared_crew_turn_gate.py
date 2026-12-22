@@ -348,15 +348,15 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
 
 @pytest.fixture
 def native_slack(monkeypatch):
+    from kiro_crew import platform_compat
     from kiro_crew import safety_override as overrides
-    from kiro_crew import safety_override_grant
     from kiro_crew.slack import handler
 
     grant = overrides.SafetyOverride()
     monkeypatch.setattr(overrides, "sel", Mock())
     monkeypatch.setattr(overrides, "yolo_policy_permits", lambda: True)
     monkeypatch.setattr(overrides, "_yolo_policy_permitted_now", lambda: True)
-    ManualClock(start=50_000.0).install(monkeypatch, safety_override_grant)
+    monkeypatch.setattr(platform_compat, "deadline_now", ManualClock(start=50_000.0).monotonic)
     monkeypatch.setattr(handler, "safety_override", lambda: grant)
     monkeypatch.setattr(handler, "_owner_id", "UOWNER")
     monkeypatch.setattr(handler, "_dashboard_state", None)

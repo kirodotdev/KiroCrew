@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import aws_consent
+from kiro_crew import aws_consent, platform_compat
 from kiro_crew.apps import aws_cli_operations as ops
 from kiro_crew.apps import aws_cli_sdk as cli
 from kiro_crew.apps import host_exec_grants, manager
@@ -849,7 +849,7 @@ def test_an_account_that_cannot_be_checked_bills_nothing(granted, calls, consent
 def test_an_expired_ticket_is_refused(granted, calls, consent, monkeypatch) -> None:
     sdk = _sdk()
     clock = ManualClock()
-    clock.install(monkeypatch, cli)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     ticket = _run(sdk.authorize("s3", profile=PROFILE, region=REGION))
     clock.advance(cli.TICKET_TTL_SECS)
     with pytest.raises(cli.AwsCliRefused) as raised:

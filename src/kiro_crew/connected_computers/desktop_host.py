@@ -58,10 +58,10 @@ import logging
 import os
 import secrets
 import sys
-import time
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Final, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.connected_computers.flag import DISABLED_REASON, local_enabled, local_switch
 from kiro_crew.connected_computers.permission_audit import (
     as_caller,
@@ -367,7 +367,7 @@ class DesktopHost:
             generation = await share_mod.read_off_generation(self.store)
         except share_mod.ShareRefused as exc:
             return _fail(rid, exc.code, exc.message)
-        now = time.monotonic()
+        now = platform_compat.deadline_now()
         for key in [k for k, entry in self._consents.items() if entry[1] <= now]:
             del self._consents[key]
         while len(self._consents) >= _MAX_CONSENTS:
@@ -413,7 +413,11 @@ class DesktopHost:
             return _fail(rid, "connected_computers_disabled", DISABLED_REASON)
         token = msg.get("consent")
         opened = self._consents.pop(token, None) if isinstance(token, str) else None
-        if opened is None or opened[0] != instance.id or opened[1] <= time.monotonic():
+        if (
+            opened is None
+            or opened[0] != instance.id
+            or opened[1] <= platform_compat.deadline_now()
+        ):
             return _fail(rid, "no_consent", "describe this Remote Crew first, then share")
         try:
             share_mod.approved_connection(instance, opened[3])

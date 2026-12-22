@@ -9,11 +9,12 @@ person's own typing. A live YOLO grant or the session's Trust holds no chat
 message back (except an untrusted one while Kiro Workflows can run,
 ``boot.workflows_on``).
 
-Where the message came from decides what its turn may take. A person's message
-that the Bot's own running server took off the chat app itself, from a sender
-the Bot lists by name (:func:`listed_message`), starts a turn that follows the
-session's Trust, YOLO and always-allow rules, as a message typed in the dashboard
-does. Every other message's turn is ``untrusted=True``: it takes none of them, so
+Where the message came from decides what its turn may take. A message that the
+Bot's own running server took off the chat app itself, from a sender the Bot
+lists by name, a person or a bot (:func:`listed_message`), starts a turn that
+follows the session's Trust, YOLO and always-allow rules, as a message typed in
+the dashboard does. So does a person's from a conversation the Bot lists, when
+its senders hold ``*`` (``boot.start_channel_host``). Every other message's turn is ``untrusted=True``: it takes none of them, so
 each tool call of its turn that asks for permission reaches the approval card.
 A tool the Bot's own spec pre-allows (``allowedTools``) raises no permission
 request on a harness that reads those grants, so it runs with no card there.
@@ -77,11 +78,12 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
 
 
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
-    """Whether *event* is a person's plain message, proven live, from an id *listed* names.
+    """Whether *event* is a plain message, proven live, from an id *listed* names.
 
     Decided by the sender id the server read from the chat app, never by a name or
-    the text, which the sender chooses. A button press, a reaction, another app's
-    post under that id, or an event that does not say what it is, is not one.
+    the text, which the sender chooses. The id is a person's or a bot's alike: who
+    wrote under it is *listed*'s to weigh (:func:`person_message`). A button press,
+    a reaction, or an event that does not say what it is, is not one.
     Nor is one the server did not mark ``live``: a message it read back from its
     state files after a restart, or any event of a server that sends no mark. The
     events shim writes ``live`` from the server's answer (``EventsShim._take``),
@@ -94,7 +96,6 @@ def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool
     vouched = event.get("vouched")
     return (
         d.get("kind") == "message"
-        and d.get("sender_is_bot") == "false"
         and d.get("live") == "true"
         and callable(vouched)
         and vouched() is True
@@ -103,14 +104,23 @@ def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool
     )
 
 
+def person_message(event: dict[str, Any]) -> bool:
+    """Whether the server says a person posted *event*, no bot or app under any id.
+
+    An event that does not say who posted is not a person's.
+    """
+    return event["data"].get("sender_is_bot") == "false"
+
+
 def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> bool:
-    """Whether the Crew's owner wrote *event*: a :func:`listed_message` from an id *is_owner* names.
+    """Whether the Crew's owner wrote *event*: a person's own
+    :func:`listed_message` from an id *is_owner* names.
 
     It picks the label on the line the model reads (:func:`event_text`), nothing
     else: what the turn may take is :func:`listed_message`'s answer for the Bot's
-    own list of senders.
+    own list of senders. An app's post under the owner's id is not the owner's.
     """
-    return listed_message(event, is_owner)
+    return person_message(event) and listed_message(event, is_owner)
 
 
 def _role_block(
@@ -123,14 +133,15 @@ def _role_block(
     is the chat app of the server's own entry, never the event's word for it: another
     chat app has no people record and gets no block.
 
-    A sender is looked up only for a message the host proved (*trusted*, the host's
-    one answer: a person's own post, live, from an id the Bot's list names) and only
+    A sender is looked up only for a person's own post the host proved (*trusted*,
+    the host's one answer: a live post from a sender the Bot's list admits) and only
     in the built-in Slack's own workspace, whose member ids the people record holds.
     While the built-in Slack is not connected, an entry whose own owner id
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
-    Every other sender is a guest with no name and the record is not read: one heard
-    only through ``*``, a reaction or a button press, a message from another
+    Every other sender is a guest with no name and the record is not read: a bot or
+    an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
+    conversations), a reaction or a button press, a message from another
     workspace, and every sender while neither workspace is known. So is one the
     record does not name.
     """
@@ -140,8 +151,9 @@ def _role_block(
         return "[role owner] "
     from kiro_crew.slack.sender_label import role_and_name
 
+    person = trusted and d.get("sender_is_bot") == "false"
     role, given = role_and_name(
-        d["user_id"], d.get("workspace", "") if trusted else "", entry_owner=entry_owner
+        d["user_id"], d.get("workspace", "") if person else "", entry_owner=entry_owner
     )
     # The people record bounds names to 80 characters on read; only scrub the frame's marks.
     name = display_name(given, limit=None)

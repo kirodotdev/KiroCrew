@@ -273,7 +273,8 @@ class TestDashboardImportIsLeaf:
         must also succeed: the eager handlers/__init__ re-export this test pins
         against once closed a boot-order cycle through session_control. The
         low-battery note and its battery reader are off by default, so the
-        heartbeat imports them only once the setting is on."""
+        heartbeat imports them only once the setting is on; the ``/api/system``
+        collector imports the reader on its first collection, after boot."""
         result = _probe(
             "import json, sys\n"
             "import kiro_crew.dashboard.server\n"

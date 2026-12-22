@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import BotChannelsSection from './BotChannelsSection'
 import { api } from '../../api/client'
+import { ApiError } from '../../api/apiError'
 import type { BotChannelsRead } from '../../api/client/agents'
 import { i18nT } from '../../i18n/t'
 import { setUpdateProgress } from '../../store/dashboardSlice'
@@ -171,6 +172,25 @@ describe('BotChannelsSection', () => {
     fireEvent.click(screen.getByTestId('bot-channel-save'))
     await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', 'U0ADA0001'])
+  })
+
+  it('says who follows the Trust, and why a * with no channel is refused', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    vi.mocked(api.saveBotChannel).mockRejectedValue(
+      new ApiError(400, 'raw text', JSON.stringify({ error: 'raw text', code: 'everyone_needs_channel' })),
+    )
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    const trustHint = screen.getByText(i18nT('pages.membersPage.bot_channels_senders_trust_hint', {
+      trust: i18nT('components.approvalModePicker.trust_label'),
+    }))
+    expect(trustHint.textContent).toContain('On Trust')
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9, *' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', '*'])
+    expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_err_everyone'))).toBeTruthy()
   })
 
   it('offers Connect Slack and says a restart is needed', async () => {

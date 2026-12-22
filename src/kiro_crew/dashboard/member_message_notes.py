@@ -72,9 +72,13 @@ def is_member_message(msg: dict[str, Any]) -> bool:
     )
 
 
-def _thread_url(name: str) -> str:
-    """The Members page deep link to *name*'s thread (the page reads the exact name)."""
-    return "/members?" + urlencode({"member": name}, quote_via=quote)
+def thread_url(name: str, session: str = "") -> str:
+    """The Members page deep link to *name*'s thread (the page reads the exact name).
+
+    With *session*, the link also opens that session of the Bot's in its side panel.
+    """
+    query = {"member": name, **({"session": session} if session else {})}
+    return "/members?" + urlencode(query, quote_via=quote)
 
 
 def _resolve(slot_key: str) -> tuple[dict[str, str], str] | None:
@@ -99,7 +103,7 @@ def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title
             title,
             text,
             {"slot": slot_key},
-            url=_thread_url(member["name"]),
+            url=thread_url(member["name"]),
             channel=MEMBER_CHANNEL,
             member=member,
             publisher_session=slot_key,

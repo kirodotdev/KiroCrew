@@ -362,6 +362,26 @@ def dashboard_link_origin(dashboard_url: str, tunnel_url: str = "") -> str:
     return dashboard_origin(dashboard_url or "")
 
 
+def configured_link_origin() -> str:
+    """The origin a link read outside the dashboard opens from, or ``""``. Blocking.
+
+    :func:`dashboard_link_origin` over the loaded config: the tunnel when
+    ``slack.use_tunnel_url`` opts in and one is connected, else the configured
+    dashboard origin. Never raises: an unreadable config is no origin, and a caller
+    then omits the link. No click token rides on it.
+    """
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        return dashboard_link_origin(
+            cfg.dashboard.url, tunnel_origin_if_opted_in(cfg.slack.use_tunnel_url)
+        )
+    except Exception:  # noqa: BLE001 - no origin: the caller links nothing
+        logger.debug("dashboard link origin unavailable", exc_info=True)
+        return ""
+
+
 def tunnel_origin_if_opted_in(use_tunnel_url: bool) -> str:
     """The live tunnel URL when *use_tunnel_url* is set, otherwise ``""``.
 

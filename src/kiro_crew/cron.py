@@ -612,6 +612,9 @@ class CronService:
         self._last_mtime_ns: int = 0
         self._last_size: int = -1
         self._last_digest: bytes = b""
+        # Set by a save that changed the approval record while holding jobs a load
+        # could not check: later saves keep the fingerprint reset until a load runs.
+        self._vouch_recheck_owed: bool = False
         # Set when _load could not read the store, cleared on every load that
         # DID resolve (including a missing file and an honestly empty one).
         # _save consults it so a degraded-to-empty job list is never persisted

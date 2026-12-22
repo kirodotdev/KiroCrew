@@ -78,6 +78,7 @@
   "get_v1_crew_owner_artifacts_artifact_id_versions": "listOwnerArtifactVersions",
   "get_v1_crew_owner_artifacts_artifact_id_comments": "listOwnerArtifactComments",
   "get_v1_crew_owner_bots_slug": "getOwnerBot",
+  "put_v1_crew_owner_bots_slug": "createOwnerBot",
   "patch_v1_crew_owner_bots_slug": "updateOwnerBot",
   "delete_v1_crew_owner_bots_slug": "deleteOwnerBot",
   "post_v1_crew_owner_bots_slug_avatar": "createOwnerBotAvatar",

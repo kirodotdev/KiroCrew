@@ -231,7 +231,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``),
             # and never restamp one: a job with a grant already is left as it is.
-            stripped = set(strip_unvouched_records(store_dir, data))
+            unchecked: set[str] = set()
+            stripped = set(strip_unvouched_records(store_dir, data, unchecked))
             stamped: list[str] = []
             for record in records:
                 if not isinstance(record, dict) or record.get("owner_member_id"):
@@ -245,7 +246,7 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 record["owner_approval_mode"] = mode
                 stamped.append(str(record.get("id") or ""))
             if stamped:
-                publish_store(store_dir, path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2), unchecked=unchecked)
             _mark_done()
         return stamped
     except Exception:

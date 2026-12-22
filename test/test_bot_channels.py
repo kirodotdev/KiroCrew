@@ -139,6 +139,43 @@ class TestCatalog:
         spec = parse_server("slack-momo", entry)
         assert spec is not None and spec.bots[0].owner_id == ""
 
+    def test_the_wildcard_is_saved_beside_a_channel(self):
+        entry = _entry(allow_senders=[OWNER, " * ", "*"], allow_conversations=["C0TEAM"])
+        assert entry["bots"][MOMO]["allow_senders"] == [OWNER, "*"]
+        assert entry["bots"][MOMO]["allow_conversations"] == ["C0TEAM"]
+
+    @pytest.mark.parametrize(
+        "conversations",
+        [None, [], ["D0DIRECT"]],
+        ids=["no list sent", "an empty list", "only a one-to-one direct message"],
+    )
+    def test_the_wildcard_with_no_channel_is_refused(self, conversations):
+        over = {} if conversations is None else {"allow_conversations": conversations}
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(allow_senders=[OWNER, "*"], **over)
+        assert caught.value.code == "everyone_needs_channel"
+
+    def test_the_wildcard_is_checked_against_the_channels_an_edit_keeps(self):
+        first = _entry(allow_conversations=["C0TEAM"])
+        # The edit sends no list: the stored channel is the one "*" stands on.
+        kept = _entry(rev="r2", current=first, tokens={}, allow_senders=["*"])
+        assert kept["bots"][MOMO]["allow_conversations"] == ["C0TEAM"]
+        # Clearing the list under a saved "*" is refused too.
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(rev="r3", current=kept, tokens={}, allow_senders=["*"], allow_conversations=[])
+        assert caught.value.code == "everyone_needs_channel"
+
+    @pytest.mark.parametrize("bad", ["**", "*U0177", "U0177*", "?"])
+    def test_only_the_wildcard_itself_is_taken_beside_the_ids(self, bad):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(allow_senders=[bad], allow_conversations=["C0TEAM"])
+        assert caught.value.code == "invalid_allow_senders"
+
+    def test_the_wildcard_is_no_conversation(self):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(allow_conversations=["*"])
+        assert caught.value.code == "invalid_allow_conversations"
+
     def test_an_edit_may_leave_the_tokens_out(self):
         parsed = bot_channels.parse_request("slack", _request(tokens={}), creating=False)
         assert parsed["tokens"] == {}
@@ -608,6 +645,9 @@ class TestSenderViews:
         self._store()
         view = self._views([self.ADA], listed=[self.ADA], enabled=False)[self.ADA]
         assert (view["name"], view["role"], view["status"]) == ("Ada", "guest", "sharing_off")
+
+    def test_the_wildcard_is_no_one_person_s_row(self):
+        assert list(self._views([self.ADA, "*"])) == [self.ADA]
 
     def test_without_the_built_in_slack_every_sender_is_a_guest(self):
         self._store()

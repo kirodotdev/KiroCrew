@@ -891,7 +891,7 @@ class TestInlinePayloadNamesTheMintSurface:
             ),
             # The cron approval record (``cron_service.auto_vouch``): the key only keys
             # MACs of job records under a purpose-derived key, kept in a masked leaf.
-            "publish_store": "writes the cron store and its approval record; returns None",
+            "publish_store": "writes the cron store and its approval record; returns a bool",
             "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
             "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
             "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",

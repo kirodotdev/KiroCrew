@@ -113,7 +113,11 @@
 > its own Remove key (below), and `kirocrew kas logout` prints the line to set
 > `agent.kas_api_key_sign_in` to false and restart when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
-> Kiro Crew sign-in and names the key. The agent's own commands can read the key on that route, as on the kiro backend.
+> Kiro Crew sign-in and names the key. Only the engine gets the key: it starts with a `--require` preload
+> (`acp/kas_key_preload.py`) that takes `KIRO_API_KEY` out of the environment of every process it
+> starts, so the agent's commands, tools and MCP servers do not inherit it. They
+> run as the same user as the engine, so a command that reads the engine's own process environment
+> (`/proc/<engine pid>/environ`) can still read the key.
 >
 > **Settings > Kiro account saves the key** (decision 2026-12-17, "Settings saves a Kiro API key
 > and removes it", in `docs/decisions/`). With Kiro

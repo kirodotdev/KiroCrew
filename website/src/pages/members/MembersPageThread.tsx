@@ -74,6 +74,7 @@ import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
 import { useOpenChannel } from './botMessaging/useBotMessaging'
+import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -677,6 +678,10 @@ export function MembersPageThreadColumn({
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
+  // The thread answers the move-to-background chord on its dictation key's
+  // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
+  // composer has no stop key, so neither answers it there.
+  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView

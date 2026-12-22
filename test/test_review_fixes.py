@@ -104,7 +104,7 @@ class TestYoloExpiry:
         assert is_yolo_mode()
 
         future = safety_override()._expires_at + 1
-        with patch("time.monotonic", return_value=future):
+        with patch("kiro_crew.platform_compat.deadline_now", return_value=future):
             assert not is_yolo_mode(), "Slack YOLO should have auto-expired"
 
     def test_config_yolo_does_not_expire(self) -> None:
@@ -121,7 +121,7 @@ class TestYoloExpiry:
 
         base = time.monotonic()
         with patch(
-            "kiro_crew.safety_override.time.monotonic",
+            "kiro_crew.platform_compat.deadline_now",
             return_value=base + SafetyOverride._MAX_TTL + 60,
         ):
             assert is_yolo_mode(), "Config-declared YOLO must not expire"
@@ -138,7 +138,7 @@ class TestYoloExpiry:
         assert so._expires_at > 0
 
         future = so._expires_at + 1
-        with patch("time.monotonic", return_value=future):
+        with patch("kiro_crew.platform_compat.deadline_now", return_value=future):
             assert not is_yolo_mode(), "Dashboard YOLO should expire after 6h"
 
     def test_yolo_disable_clears(self) -> None:
@@ -621,7 +621,7 @@ class TestYoloFromConfigGuard:
         assert so.is_permanent is True
         base = time.monotonic()
         with patch(
-            "kiro_crew.safety_override.time.monotonic",
+            "kiro_crew.platform_compat.deadline_now",
             return_value=base + SafetyOverride._MAX_TTL + 60,
         ):
             assert is_yolo_mode(), "Config-declared YOLO must not expire"

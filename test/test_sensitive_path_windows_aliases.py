@@ -22,6 +22,7 @@ import ntpath
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -367,6 +368,154 @@ def test_without_the_fold_a_loopback_share_is_allowed(
     """Mutation check: the loopback fold is what refuses these spellings."""
     monkeypatch.setattr(security.paths, "_fold_windows_alias", lambda p: p)
     assert not security.is_sensitive_path(path)
+
+
+#: Stand-ins for this machine's own names and addresses (``paths_resolver._own_share_hosts``).
+OWN_HOSTS = frozenset(
+    {"MYHOST", "myhost", "myhost.corp.example", "10.1.2.3", "fd00::5", "fd00--5.ipv6-literal.net"}
+)
+
+
+def _own_host_shares(path: str) -> list[str]:
+    """Spellings of a ``C:\\...`` path on a drive share named through this machine's own names."""
+    rest = path[len("C:\\") :]
+    back = [
+        "\\\\MYHOST\\C$\\",
+        "\\\\myhost\\c$\\",
+        "\\\\MyHost.Corp.Example\\C$\\",
+        "\\\\10.1.2.3\\C$\\",
+        "\\\\fd00::5\\C$\\",
+        "\\\\fd00--5.ipv6-literal.net\\C$\\",
+        "\\\\?\\UNC\\MYHOST\\C$\\",
+        "\\\\.\\UNC\\myhost\\C$\\",
+        "\\??\\UNC\\10.1.2.3\\C$\\",
+        "\\\\.\\UNC\\MYHOST\\C$\\..\\C$\\",
+    ]
+    return [prefix + rest for prefix in back] + ["//myhost/C$/" + rest.replace("\\", "/")]
+
+
+@pytest.fixture
+def own_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+        security.paths, "_own_share_hosts", lambda: OWN_HOSTS, raising=False
+    )
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(CRED) + _own_host_shares(LEAF))
+def test_a_share_named_through_this_machines_own_name_is_refused(path: str) -> None:
+    assert security.is_sensitive_path(path)
+    assert security.is_sensitive_canonical_path(path)
+    assert security.sensitive_path_refusal(path) is not None
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(HOME))
+def test_the_contains_gate_refuses_an_own_name_share_root(path: str) -> None:
+    assert security.path_contains_sensitive(path)
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(HOME + r"\proj\a.txt"))
+def test_an_ordinary_file_behind_an_own_name_share_stays_allowed(path: str) -> None:
+    assert not security.is_sensitive_path(path)
+
+
+@pytest.mark.usefixtures("windows")
+def test_a_host_name_holding_unc_is_not_a_verbatim_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    r"""Win32 stops the ``..`` of ``\\DUNCAN-PC\C$\..\x`` at the share root and opens
+    ``C:\x``: only a ``\\?\UNC\`` or ``\??\UNC\`` prefix makes a share path verbatim."""
+    from kiro_crew.security import paths_resolver
+
+    monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+        security.paths, "_own_share_hosts", lambda: frozenset({"DUNCAN-PC"}), raising=False
+    )
+    path = "\\\\DUNCAN-PC\\C$\\..\\" + CRED[len("C:\\") :]
+    assert security.is_sensitive_path(path)
+    assert security.sensitive_path_refusal(path) is not None
+    assert paths_resolver._fold_loopback_admin_share(r"\\DUNCAN-PC\C$\..\x") == "C:\\..\\x"
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"\\myhost.evil.example\C$\Users\alice\.aws\credentials",
+        r"\\myhostx\C$\Users\alice\.aws\credentials",
+        r"\\10.1.2.30\C$\Users\alice\.aws\credentials",
+        r"\\fd00::50\C$\Users\alice\.aws\credentials",
+        r"\\myhost\share\Users\alice\.aws\credentials",
+    ],
+)
+def test_a_name_that_is_not_this_machines_stays_lexical(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    resolved: list[str] = []
+    monkeypatch.setattr(security.paths, "_resolved_spellings", lambda e: resolved.append(e) or {e})
+    assert security.paths._fold_windows_alias(path) == path
+    assert not security.is_sensitive_path(path)
+    assert resolved == []
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _own_host_shares(CRED))
+def test_without_this_machines_own_names_their_shares_are_allowed(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Mutation check: this machine's own names are what refuse these spellings."""
+    monkeypatch.setattr(security.paths, "_own_share_hosts", frozenset, raising=False)
+    assert not security.is_sensitive_path(path)
+
+
+def test_this_machines_share_hosts_are_the_names_and_addresses_it_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.security import argv_floor_hosts, host_addresses, paths_resolver
+
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="win32"))
+    seed = frozenset({"myhost", "10.1.2.3", "fd00::5"})
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_seed", lambda: seed)
+    monkeypatch.setattr(
+        host_addresses, "_windows_computer_names", lambda: {"MYHOST", "myhost.corp"}
+    )
+    assert paths_resolver._own_share_hosts.__wrapped__() == {
+        "myhost",
+        "10.1.2.3",
+        "fd00::5",
+        "fd00--5.ipv6-literal.net",
+        "MYHOST",
+        "myhost.corp",
+    }
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="linux"))
+    assert paths_resolver._own_share_hosts.__wrapped__() == frozenset()
+
+
+@pytest.mark.usefixtures("windows")
+def test_the_own_host_warm_reads_the_share_hosts_a_later_check_folds_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway's own-host warm reads this machine's share hosts once, and a path
+    check after it folds an own-name share from that set without reading them again."""
+    from kiro_crew.security import argv_floor_hosts, host_addresses, paths_resolver
+
+    reads: list[str] = []
+    # raising=False: these names are new, and prove.py runs this on the base
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_names", frozenset)
+    monkeypatch.setattr(
+        argv_floor_hosts, "_own_host_seed", lambda: reads.append("seed") or frozenset({"myhost"})
+    )
+    monkeypatch.setattr(
+        host_addresses,
+        "_windows_computer_names",
+        lambda: reads.append("names") or {"MYHOST"},
+        raising=False,
+    )
+    argv_floor_hosts.warm_own_host_names()
+    assert sorted(reads) == ["names", "seed"]
+    assert paths_resolver._own_share_hosts.cache_info().currsize == 1
+    assert security.is_sensitive_path("\\\\MYHOST\\C$\\" + CRED[len("C:\\") :])
+    assert sorted(reads) == ["names", "seed"]
 
 
 @pytest.mark.usefixtures("windows")

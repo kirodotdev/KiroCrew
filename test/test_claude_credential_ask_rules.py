@@ -396,9 +396,9 @@ class TestCredentialAskRules:
     def test_a_resaved_seed_of_real_size_keeps_its_credential_asks_on_the_command_line(
         self, tmp_path, monkeypatch
     ):
-        """The same at the real limits: settings between the 96,000-byte budget and
-        Linux's 131,071-byte argument limit keep every credential ask, as on main."""
-        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(360))
+        """The same at the real limits: settings between the budget and Linux's
+        131,071-byte argument limit keep every credential ask."""
+        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(375))
         monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
         _resave_seed(tmp_path)
         client = _client(tmp_path)
@@ -406,7 +406,7 @@ class TestCredentialAskRules:
         _seeded(client)
         size = len(json.dumps(client._claude_inline_settings, separators=(",", ":")))
 
-        assert 96_000 < size <= 131_071
+        assert client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET < size <= 131_071
         assert client._claude_local_settings_excluded is True
         assert set(client._claude_credential_asks) <= set(_envelope_ask(client))
 
@@ -718,6 +718,16 @@ class TestHeldRootSeedPastTheBudget:
 
         assert client._claude_own_asks_past_budget is False
         assert options["settingsDelivery"] == "argv"
+
+    def test_settings_of_about_108_kb_go_by_argv_off_windows(self, tmp_path, _floor_monkeypatch):
+        # Crew's real seed under a 44-character home folder is about this size.
+        pad = [f"Read(//repo/pad-{i:05d}/**)" for i in range(3_800)]
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch, pad)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert 100_000 < _compact_bytes(options["settings"]) < 116_000
+        delivery = None if platform_compat.IS_WINDOWS else "argv"
+        assert options.get("settingsDelivery") == delivery
 
 
 _FAKE_WRITE_ASKS = ["Edit(//fake-home/.kiro)", "Edit(//fake-home/.kiro/**)"]

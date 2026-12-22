@@ -110,7 +110,13 @@ def _stored(name: str = ORDINARY) -> Any:
 
 def test_each_route_is_an_owner_row_with_a_label() -> None:
     served = {(m, p) for m, p, _ in _owner_routes()}
-    assert served == {("GET", BASE), ("PATCH", BASE), ("DELETE", BASE), ("POST", BASE + "/avatar")}
+    assert served == {
+        ("GET", BASE),
+        ("PUT", BASE),
+        ("PATCH", BASE),
+        ("DELETE", BASE),
+        ("POST", BASE + "/avatar"),
+    }
     for key in served:
         assert ROUTES[key].api_tier == OWNER, key
         assert key in route_access.ROUTES, key

@@ -349,6 +349,17 @@ class KasHarness(MembershipHarness):
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)
+        elif key_signs_in:
+            # The engine keeps KIRO_API_KEY; the commands and servers it starts do not.
+            from kiro_crew.acp import kas_key_preload
+
+            try:
+                preload = await asyncio.to_thread(kas_key_preload.ensure_preload)
+            except OSError as exc:
+                raise AcpRuntimeError(
+                    f"{route.describe()}. Cannot write the engine's key preload: {exc}"
+                ) from exc
+            argv = kas_key_preload.with_preload(argv, preload)
         return SpawnPlan(
             argv=argv,
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,

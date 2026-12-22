@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import kept_grants, kept_yolo
+from kiro_crew import kept_grants, kept_yolo, platform_compat
 from kiro_crew import safety_override as so
 from kiro_crew.dashboard import chat_yolo, effective_mode, token_secret, yolo_migration
 from kiro_crew.dashboard.state_parts import dashboard_services
@@ -96,12 +96,32 @@ class TestPerChatYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: now[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         now[0] += 1800
         assert chat_yolo.arm(OTHER, "chat-2-b")
         now[0] += 1801  # the first chat's hour is over, the second's is not
         assert not chat_yolo.live(SESSION)
         assert chat_yolo.live(OTHER)
+
+    def test_a_chat_grant_ends_when_the_host_sleeps_past_it(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A host suspend stops ``time.monotonic()``; the chat's hour still ends on time."""
+        _boot()
+        chat_yolo.set_available(True)
+        wall, awake, asleep = [1_000_000.0], [500.0], [0.0]
+        monkeypatch.setattr(
+            chat_yolo, "time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: awake[0])
+        )
+        # raising=False: a build without the deadline clock has no name to replace.
+        monkeypatch.setattr(
+            platform_compat, "deadline_now", lambda: awake[0] + asleep[0], raising=False
+        )
+        assert chat_yolo.arm(SESSION, "chat-1-a")
+        wall[0] += 7200
+        asleep[0] += 7200
+        assert not chat_yolo.live(SESSION)
 
     def test_a_wall_clock_moved_back_does_not_extend_a_grant(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
@@ -112,6 +132,7 @@ class TestPerChatYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         # An hour passes, and the wall clock is set back by a day meanwhile.
         mono[0] += 3601
@@ -130,6 +151,7 @@ class TestPerChatYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: wall[0], monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         grant = ParentPolicyAuto("auto", None, trust_gated=True, session=SESSION)
         assert await grant.offer(MagicMock()) is not None
@@ -152,6 +174,7 @@ class TestPerChatYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: 1_000_000.0, monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         mono[0] += 3601
         # ``auto_approve_subagent_tools`` (not trust-gated) is its own grant.
@@ -165,6 +188,7 @@ class TestPerChatYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: 1000.0, monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         row = chat_yolo.ChatGrant(SESSION, "chat-1-a", 900.0, 1005.0)
         kept = chat_yolo._restored(row, 1000.0, 50.0)
         assert kept is not None
@@ -235,6 +259,7 @@ class TestARestartKeepsIt:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: later, monotonic=lambda: later)
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: later)
         assert _boot() == 0
         # Per chat stays offered; only the chat's grant is gone.
         assert chat_yolo.scope() == chat_yolo.SCOPE_CHAT
@@ -509,6 +534,7 @@ class TestAnEndReachesTheStoredPolicy:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: now[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         now[0] += 120
         monkeypatch.setattr(so, "yolo_ttl_cap", lambda: 60)
@@ -523,6 +549,7 @@ class TestAnEndReachesTheStoredPolicy:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: now[0])
         assert chat_yolo.arm(SESSION, "chat-1-a")
         calls: list[int] = []
         chat_yolo.set_change_callback(lambda: calls.append(1))
@@ -692,6 +719,7 @@ class TestASlackChannelYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: 1_000_000.0, monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         _boot()
         chat_yolo.set_available(True)
         key = chat_yolo.slack_channel_key("C1")
@@ -712,6 +740,7 @@ class TestASlackChannelYolo:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: 1_000_000.0, monotonic=lambda: mono[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: mono[0])
         monkeypatch.setattr(so, "yolo_ttl_cap", lambda: 3600)
         _boot()
         chat_yolo.set_available(True)

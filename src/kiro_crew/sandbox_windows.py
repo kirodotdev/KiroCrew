@@ -173,7 +173,9 @@ def mask_argv(
     harness writes must neither hold one nor sit in one. The data-home leaves the mask
     leaves unlabelled (``WINDOWS_MASK_UNHIDDEN_LEAVES``) count as program folders too.
     Its ``ceiling`` lists the policy files the governance variables name that are
-    regular files, as their loader spells them and resolved.
+    regular files, as their loader spells them and resolved, and its ``own_hosts``
+    this machine's own names and addresses, whose drive shares the launcher judges as
+    the drive folders they open.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
     plan cannot be written; nothing starts without it.
@@ -181,6 +183,7 @@ def mask_argv(
     from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_UNHIDDEN_LEAVES
     from kiro_crew.security import crew_home_prefixes
     from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
+    from kiro_crew.security.paths_resolver import _own_share_hosts
 
     home = os.path.realpath(os.path.expanduser("~"))
     data_home = os.path.realpath(str(config_dir()))
@@ -199,6 +202,8 @@ def mask_argv(
         "project": os.path.realpath(project) if project else "",
         "home": home,
         "data_home": data_home,
+        # This machine's own names and addresses: the launcher folds a share on them too.
+        "own_hosts": sorted(_own_share_hosts()),
         # The data-home leaves left unlabelled hold programs too, under the active
         # data home and every known spelling of it (a later gateway may use one).
         # Off the hide list, only this keeps a write folder out of them.

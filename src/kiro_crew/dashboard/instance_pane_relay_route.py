@@ -29,6 +29,7 @@ from urllib.parse import unquote
 
 from aiohttp import WSMsgType, web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import _audit
 from kiro_crew.dashboard.instance_pane_body_redaction import (
@@ -395,6 +396,10 @@ async def _valid_capability(
     # is refused -- fail-closed, so a leaked capability does not work from
     # elsewhere and an unresolved peer is not a free pass.
     peer = await _mint_peer_key(request)
+    # Its life is judged again on a clock read after that await: a host that slept
+    # through the peer read may have outlived the capability.
+    if not entry.is_live(platform_compat.deadline_now()):
+        return None, "unknown or expired"
     if peer != entry.peer:
         return None, "peer mismatch"
     # Forward generation + port: a capability is bound to the forward that was up

@@ -15,6 +15,11 @@ durable queue lost 0.
 Sender check: a bot sees only events whose sender is on that bot's allow list.
 The list is deny by default: a bot with no list sees nothing. ``"*"`` on the
 list lets every person through (the bot's own posts are still dropped).
+
+Held: over the Kiro relay the queue shows no bot an event until the gateway's
+workspace gate has passed (:meth:`Inbox.admit`), so a message this server reads
+back from its own files after a restart starts no turn for a workspace the gate
+now refuses. A held event stays in the queue and in the state file.
 """
 
 from __future__ import annotations
@@ -75,8 +80,12 @@ class Inbox:
         own_user_ids: frozenset[str] = frozenset(),
         log: Callable[..., None] = lambda event, /, **kw: None,
         on_event: Callable[[dict[str, Any]], None] = lambda event: None,
+        held: bool = False,
     ):
         self.channel, self.account, self.fetch = channel, account, fetch
+        #: While True no bot is shown an event, restored or new (``visible``,
+        #: ``stops``). The relay feed lifts and sets it (``admit``).
+        self.held = held
         self.allow = {bot: frozenset(users) for bot, users in allow.items()}
         self.state_file = state_file
         self.own = own_user_ids
@@ -97,6 +106,17 @@ class Inbox:
         # A restored message grants what a fresh one does (reply, react, download).
         for event in self.events:
             self.on_event(event)
+
+    def admit(self, ok: bool) -> None:
+        """The gateway's workspace verdict, as the relay feed last read it: show the
+        queue while *ok*, hold it otherwise. Held events are parked, never dropped."""
+        if self.held == (not ok):
+            return
+        self.held = not ok
+        self.log("inbox_held" if self.held else "inbox_released", pending=len(self.events))
+        if ok:
+            self.changed.set()
+            self.changed = anyio.Event()
 
     async def run(self) -> None:
         self.log("inbox_start", fetched=self.fetched, pending=len(self.events))
@@ -223,6 +243,8 @@ class Inbox:
         allowed = self.allow.get(bot, frozenset())
         out: list[dict[str, Any]] = []
         last = after
+        if self.held:
+            return out, last  # nothing looked at: the cursor stays before every event
         for e in self.events:
             c = int(e["cursor"])
             if c <= after:
@@ -241,6 +263,8 @@ class Inbox:
         caller's own cursor). A Stop answers the turn that is running, so it may not
         wait behind a message that waits for that turn to end."""
         allowed = self.allow.get(bot, frozenset())
+        if self.held:
+            return []
         out = [
             e
             for e in self.events

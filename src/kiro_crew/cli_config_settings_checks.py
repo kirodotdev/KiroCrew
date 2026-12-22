@@ -20,12 +20,14 @@ def settings_value_error(key: str, value: object) -> str | None:
     ``timezone`` to its reader's own check, and ``agents.<name>.approval_mode`` to
     the Bot routes' ``MEMBER_APPROVAL_MODES``, and an effort pin
     (:func:`_is_effort_pin`) to a level the loader keeps, and a name in a role map
-    to the roles its loader reads (:func:`_unread_role_error`), and
+    to the roles its loader reads (:func:`_unread_role_error`), and a name in
+    ``decisions.model_route`` to its loader's tiers (:func:`_unread_tier_error`), and
     ``decisions.nudge_wake.provider`` to the names its reader keeps, and the two
     profile slugs (``_PROFILE_SLUG_KEYS``) to the slugs the profile block matches. The loader
     clamps or replaces a number outside the range, falls back to UTC for a zone it
     cannot load, reads an effort level it does not know as unset, reads no pin under a
-    role it does not know and reads a judge provider it does not know as ``auto``, so a
+    role it does not know, drops a route tier it does not know and reads a judge provider
+    it does not know as ``auto``, so a
     write that stores one reads back as a different setting than the one the command
     printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
     as text, and the profile block a session starts with names nothing for it. A rule
@@ -129,7 +131,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
     """:func:`settings_value_error` for a key given one name per part.
 
     An object's names are carried as parts, never split out of a dotted string, so
-    a name that holds a dot (a Bot called ``a.b``) stays one part.
+    a name that holds a dot (a Bot called ``a.b``) stays one part. Below the object
+    walk the number range is looked up by the joined key, which can spell another
+    setting when a part holds a dot, so a number under such a name is not range-checked.
     """
     key = ".".join(parts)
     if len(parts) == 3 and parts[0] == "agents" and parts[2] == "approval_mode":
@@ -143,9 +147,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
         if value in MEMBER_APPROVAL_MODES or value in (None, ""):
             return None
         return "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
-    unread_role = _unread_role_error(parts)
-    if unread_role:
-        return unread_role
+    unread = _unread_role_error(parts) or _unread_tier_error(parts)
+    if unread:
+        return unread
     if _is_effort_pin(parts):
         # The loader reads a level it does not know as unset, so the Bot, the role
         # or the channel runs at the level it inherits. ``coerce_effort`` is the
@@ -208,6 +212,8 @@ def _value_error(parts: list[str], value: object) -> str | None:
                 f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
                 "model id. Pick Auto (decision model) in a chat's model picker instead."
             )
+        return None
+    if any("." in part for part in parts):
         return None
     # Deferred: they load the whole dashboard handlers package, which only a time zone or
     # a number pays for.
@@ -273,3 +279,19 @@ def _unread_role_error(parts: list[str]) -> str | None:
     if parts[2] in roles:
         return None
     return "not a role the loader reads; roles: " + ", ".join(roles)
+
+
+def _unread_tier_error(parts: list[str]) -> str | None:
+    """Why the loader reads no pin for the tier *parts* names, or None.
+
+    ``decisions.model_route`` is read tier by tier from the loader's own list and a
+    name outside it is dropped, so a pin under another name is stored and routes
+    nothing.
+    """
+    if len(parts) != 3 or parts[:2] != ["decisions", "model_route"]:
+        return None
+    from kiro_crew.config.sections import DECISION_MODEL_ROUTE_TIERS
+
+    if parts[2] in DECISION_MODEL_ROUTE_TIERS:
+        return None
+    return "not a tier the loader reads; tiers: " + ", ".join(DECISION_MODEL_ROUTE_TIERS)

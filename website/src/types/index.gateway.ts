@@ -377,6 +377,9 @@ export interface SystemData {
   mcp_processes?: { sandbox: number; kiro_cli: number; builder_mcp: number }
   mcp_total?: number
   ollama_running?: boolean; ollama_pid?: number; ollama_mem_mb?: number; ollama_remote?: boolean
+  /** The host's system battery, 0-100, and whether it runs on it rather than wall
+   *  power: both sent together, both absent with no battery or no readable power source. */
+  battery_pct?: number; on_battery?: boolean
 }
 
 /** One age band of the storage report. The labels come from the server so the

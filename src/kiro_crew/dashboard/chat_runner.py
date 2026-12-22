@@ -322,6 +322,7 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _slash_command_backend,
     _turn_compact_command,
     _turn_slash_gate,
+    compact_command_stop_wait,
 )
 from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
     _has_user_queued_followup,

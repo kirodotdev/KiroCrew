@@ -226,7 +226,7 @@ _CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S = 5.0
 #: The most UTF-8 bytes of envelope ``settings`` that may carry Crew's file ask
 #: rules: the SDK passes ``settings`` to the CLI as ONE argument, and a spawn past
 #: the platform's argument limit fails with ``E2BIG``.
-_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 96_000
+_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 120_000
 
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
@@ -660,7 +660,14 @@ def _project_settings_restrictions_for(
     own limits already ride in its payload. Every other agent carries a sibling
     seed's denies.
     """
-    found = _project_settings_restrictions(path)
+    return _less_crew_rules(client, path, _project_settings_restrictions(path))
+
+
+def _less_crew_rules(
+    client: ClaudeAcpClient, path: Path, found: list[tuple[str, str]] | None
+) -> list[tuple[str, str]] | None:
+    """*found*, the rules read from *path*, as :func:`_project_settings_restrictions_for`
+    counts them."""
     if not found:
         return found
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -734,6 +741,7 @@ def _exclude_foreign_local_settings(
 
     Returns whether the exclusion was taken.
     """
+    self._claude_seed_denies_left_out_pending = frozenset()
     whose = self._foreign_settings_owner(local_settings)
     if self._claude_adapter_below_setting_sources_floor():
         self._log_claude_adapter_below_floor(local_settings, whose)
@@ -780,7 +788,15 @@ def _exclude_foreign_local_settings(
     project_rules: list[tuple[str, str]] = []
     by_hold = False
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
-        found = _project_settings_restrictions_for(self, local_settings.parent / name)
+        path = local_settings.parent / name
+        raw = _project_settings_restrictions(path)
+        found = _less_crew_rules(self, path, raw)
+        if raw and found is not None and name == "settings.local.json":
+            # The deny rules a crewmate worker leaves out beside a verified seed: the
+            # envelope records them (_claude_session_meta) for the pre-prompt re-read.
+            self._claude_seed_denies_left_out_pending = frozenset(
+                rule for kind, rule in set(raw) - set(found) if kind == "deny"
+            )
         if found is None and name == "settings.json":
             # Beside another open Crew session's seed, the folder's hold decides this
             # file as for the first session here (_prepare_claude_project_settings_hold).
@@ -1560,6 +1576,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
+    # The seed denies a crewmate worker left out of this envelope, which its
+    # pre-prompt re-read does not count as gained.
+    self._claude_seed_denies_left_out = getattr(
+        self, "_claude_seed_denies_left_out_pending", frozenset()
+    )
     # The hold that decided ``settings.json`` for this envelope, if one did.
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.

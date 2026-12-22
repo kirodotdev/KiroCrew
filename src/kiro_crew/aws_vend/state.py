@@ -24,11 +24,11 @@ import hmac
 import json
 import secrets
 import threading
-import time
 import weakref
 from dataclasses import dataclass, replace
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.aws_vend import ACCESS_SERVER, ACCESS_TOOL
 from kiro_crew.aws_vend.identity import TASK_MAX_CHARS, IdentityKey
 
@@ -44,8 +44,9 @@ _MAX_CONFIRMS = 4096
 PROFILE_MAX_CHARS = 128
 _MAX_CALL_ID_CHARS = 256
 
-#: The clock every expiry here reads; a test replaces it.
-_now = time.monotonic
+#: The clock every expiry here reads; a test replaces it. It keeps counting while the
+#: host is suspended, so an ask or an approval ends after its length of real time.
+_now = platform_compat.deadline_now
 
 
 @dataclass
@@ -247,8 +248,8 @@ def note_ask(tool_call_id: str, ask: Ask) -> Ask:
     """Record that the hold saw this call, with what the gateway resolved for it."""
     if not tool_call_id or len(tool_call_id) > _MAX_CALL_ID_CHARS:
         return ask
-    now = _now()
     with _lock:
+        now = _now()
         for call_id in [c for c, a in _asks.items() if a.expires_at <= now]:
             _asks.pop(call_id, None)
         if (known := _asks.get(tool_call_id)) and known.args_digest == ask.args_digest:
@@ -268,8 +269,8 @@ def ask_for(tool_call_id: str) -> Ask | None:
 def unresolved(args: Any) -> Ask | None:
     """The latest ask with these arguments when it did not resolve, else ``None``."""
     digest = args_digest(args)
-    now = _now()
     with _lock:
+        now = _now()
         for ask in reversed(list(_asks.values())):
             if ask.expires_at > now and digest is not None and ask.args_digest == digest:
                 return ask if ask.key is None else None
@@ -294,8 +295,8 @@ def note_approval(session_key: str, gate_event: Any, owner: Any = None) -> str:
     digest = args_digest(args) if args is not None else None
     if not call_id or digest is None:
         return ""
-    now = _now()
     with _lock:
+        now = _now()
         ask = _asks.get(call_id)
         if (
             ask is None
@@ -352,8 +353,8 @@ def invalidate_session(session_key: str) -> None:
 def take_approval(session_key: str, args: Any) -> Approval | None:
     """Spend the approval for this session's call with these arguments, if one exists."""
     digest = args_digest(args)
-    now = _now()
     with _lock:
+        now = _now()
         for i, approval in enumerate(_approvals):
             if (
                 approval.expires_at > now

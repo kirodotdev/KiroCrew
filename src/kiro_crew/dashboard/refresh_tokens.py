@@ -28,12 +28,12 @@ import hmac
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Mapping
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import (
     atomic_write,
     fsync_dir,
@@ -108,32 +108,15 @@ COOKIE_JAR_PRUNE_THRESHOLD_BYTES = 6 * 1024
 # treated as theft and the chain is revoked.
 REFRESH_GRACE_SECS = 60
 
-# The second clock a grace entry is aged on, beside the wall clock. It has to be one that
-# setting the wall clock cannot move and that keeps counting while the host is suspended.
-# Chosen once, here, so an entry's stamp and every later check read the same clock. Linux
-# ``CLOCK_MONOTONIC`` (``time.monotonic()``) stops in a suspend and ``CLOCK_BOOTTIME`` does
-# not. On macOS ``CLOCK_MONOTONIC`` counts sleep, while ``time.monotonic()`` (the mach
-# timebase) stops. On Windows ``time.monotonic()`` counts a sleep. ``platform_compat``'s
-# ``boottime_now()`` is not used: on macOS it answers the wall clock, which can step.
-if sys.platform.startswith("linux"):
-    _GRACE_CLOCK_ID: int | None = time.CLOCK_BOOTTIME
-elif sys.platform == "darwin":
-    _GRACE_CLOCK_ID = time.CLOCK_MONOTONIC
-else:
-    _GRACE_CLOCK_ID = None
-
 
 def grace_clock_now() -> float:
     """Seconds on the clock the multi-tab grace window is aged on beside the wall clock.
 
-    ``CLOCK_BOOTTIME`` on Linux, ``CLOCK_MONOTONIC`` on macOS, ``time.monotonic()`` on
-    Windows and any other platform. On Linux, macOS and Windows a wall-clock step cannot
-    move it and a host suspend does not stop it. It never reads the wall clock. Only
+    The platform deadline clock (``platform_compat.deadline_now()``): on Linux, macOS and
+    Windows a wall-clock step cannot move it and a host suspend does not stop it. Only
     differences between two readings in this process mean anything.
     """
-    if _GRACE_CLOCK_ID is None:
-        return time.monotonic()
-    return time.clock_gettime(_GRACE_CLOCK_ID)
+    return platform_compat.deadline_now()
 
 
 # Longest a duplicate refresh waits for the rotation write that is still in flight for its

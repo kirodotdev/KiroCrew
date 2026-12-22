@@ -1922,8 +1922,7 @@ class TestALapsedGrantIsNotTornDownTwice:
     """
 
     def test_a_deny_after_a_natural_lapse_fires_no_second_teardown(self, monkeypatch):
-        import time as _time
-
+        from kiro_crew import platform_compat
         from kiro_crew import safety_override as so
 
         _install_no_policy()
@@ -1938,7 +1937,7 @@ class TestALapsedGrantIsNotTornDownTwice:
         # Force the deadline into the past, then let is_active reconcile it. That is
         # the natural-expiry path: it clears _active and leaves _expires_at set.
         with override._lock:
-            override._expires_at = _time.monotonic() - 1.0
+            override._expires_at = platform_compat.deadline_now() - 1.0
 
         assert override.is_active() is False
         assert seen == ["dashboard"], "the natural lapse fires its own teardown, once"

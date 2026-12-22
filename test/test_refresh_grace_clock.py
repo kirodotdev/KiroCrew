@@ -1,8 +1,9 @@
 """The refresh grace window is aged on the wall clock and on a suspend-counting clock.
 
-The second clock is ``grace_clock_now()``: ``CLOCK_BOOTTIME`` on Linux, which keeps
-counting while the host is suspended. The refresh handler takes both samples when it
-starts on the request, so an await inside the handler does not age the request.
+The second clock is ``grace_clock_now()``, the platform deadline clock
+(``platform_compat.deadline_now()``), which keeps counting while the host is suspended.
+The refresh handler takes both samples when it starts on the request, so an await
+inside the handler does not age the request.
 
 See "Multi-tab grace window" in docs/system-specs/modules/dashboard-token-auth.md.
 """
@@ -12,8 +13,8 @@ from __future__ import annotations
 import json
 import sys
 import time
+import types
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,6 +22,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew import platform_compat, platform_compat_runtime
 from kiro_crew.dashboard import refresh_tokens
 from kiro_crew.dashboard.handlers import auth_refresh
 from kiro_crew.dashboard.refresh_tokens import (
@@ -41,6 +43,22 @@ PHONE_PEER = ForwardedPeer(
 PHONE_TRUST = TailnetTrust(
     trust_identity=True, allowed_logins=("phone@example.com",), pin_scope="node"
 )
+#: A clock id no platform has, selected as the deadline clock so no host clock answers it.
+MADE_UP_CLOCK_ID = 999_999
+
+
+def _time_with(**clocks: Any) -> types.ModuleType:
+    """A copy of the ``time`` module with *clocks* replaced; every other name is the real one."""
+    copy = types.ModuleType("time")
+    vars(copy).update({k: v for k, v in vars(time).items() if not k.startswith("__")})
+    vars(copy).update(clocks)
+    return copy
+
+
+def _install_grace_clocks(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
+    """*clock* as the store's wall clock and as the deadline clock grace entries age on."""
+    clock.install(monkeypatch, refresh_tokens)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
 
 
 def test_grace_window_holds_when_the_wall_clock_steps_back(
@@ -53,7 +71,7 @@ def test_grace_window_holds_when_the_wall_clock_steps_back(
     entry is evicted, while a replay inside the window is still absorbed.
     """
     clock = ManualClock()
-    clock.install(monkeypatch, refresh_tokens)
+    _install_grace_clocks(monkeypatch, clock)
     state = RefreshStateManager(state_path=tmp_path / "refresh_chains.json")
     state.mark_consumed(
         "jti1", chain_id="c1", exp=clock.time() + 30 * 86400, ip="1.2.3.4", replacement="R"
@@ -85,7 +103,7 @@ def test_grace_window_closes_across_a_suspend_that_time_monotonic_does_not_see(
     of the head 91 s later gets no grace, and the entry is evicted after 121 s.
     """
     clock = ManualClock()
-    clock.install(monkeypatch, refresh_tokens)
+    _install_grace_clocks(monkeypatch, clock)
     stopped_at = clock.monotonic()
     monkeypatch.setattr(clock.as_time_module(), "monotonic", lambda: stopped_at)
     state = RefreshStateManager(state_path=tmp_path / "refresh_chains.json")
@@ -101,26 +119,28 @@ def test_grace_window_closes_across_a_suspend_that_time_monotonic_does_not_see(
     assert "c1" not in state._grace_replacements
 
 
-@pytest.mark.skipif(
-    not (sys.platform.startswith("linux") or sys.platform == "darwin"),
-    reason="only Linux and macOS read a clock other than time.monotonic()",
-)
 def test_the_grace_clock_is_the_one_that_counts_a_suspend(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Linux ages the entry on CLOCK_BOOTTIME and macOS on CLOCK_MONOTONIC.
+    """The entry is aged on the platform deadline clock, whichever clock the host picks for it.
 
-    The manual clock answers both ids with one reading, so this pins the choice itself:
-    each clock reads a different number here, and only the suspend-counting one may win.
+    The other tests' manual clock answers every clock with one reading, so this pins the
+    source itself: each clock reads a different number here, and only the deadline clock
+    may win.
     """
-    counts_a_suspend = (
-        time.CLOCK_BOOTTIME if sys.platform.startswith("linux") else time.CLOCK_MONOTONIC
+    # The family's clocks are the real ones, apart from the made-up id, which reads 500.
+    family_time = _time_with(
+        clock_gettime=lambda clk_id: (
+            500.0 if clk_id == MADE_UP_CLOCK_ID else time.clock_gettime(clk_id)
+        )
     )
-    readings = {counts_a_suspend: 500.0}
-    fake_time = SimpleNamespace(
-        clock_gettime=lambda clk_id: readings.get(clk_id, -1.0),
-        monotonic=lambda: -2.0,
-        time=lambda: -3.0,
+    # Every clock the module could read for itself reads another number.
+    own_time = _time_with(
+        clock_gettime=lambda clk_id: -1.0, monotonic=lambda: -2.0, time=lambda: -3.0
     )
-    monkeypatch.setattr(refresh_tokens, "time", fake_time)
+    # Through the facade, which reaches every module of its family that holds ``time``; set
+    # before the made-up id is selected, so a reading between the two still has a clock.
+    monkeypatch.setattr(platform_compat, "time", family_time)
+    monkeypatch.setattr(platform_compat_runtime, "_DEADLINE_CLOCK_ID", MADE_UP_CLOCK_ID)
+    monkeypatch.setattr(refresh_tokens, "time", own_time)
 
     assert refresh_tokens.grace_clock_now() == 500.0
 
@@ -130,7 +150,7 @@ def _clocked_refresh_endpoint(
 ) -> tuple[ManualClock, RefreshStateManager, list[str]]:
     """One manual clock on the store and the handler, a tmp store, and the audit outcomes."""
     clock = ManualClock()
-    clock.install(monkeypatch, refresh_tokens)
+    _install_grace_clocks(monkeypatch, clock)
     clock.install(monkeypatch, auth_refresh)
     state = RefreshStateManager(state_path=tmp_path / "refresh_chains.json")
     monkeypatch.setattr(refresh_tokens, "_state_singleton", state)

@@ -25,6 +25,7 @@ import os
 import platform
 import posixpath
 import re
+import sys
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -911,24 +912,66 @@ def gate_expands_spelling(path_str: str) -> bool:
 
 
 #: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
-#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
-#: the local ``C:\x`` for a member of the local Administrators group. Only loopback
-#: hosts are folded; a share on any other host stays lexical and is never probed.
-#: shortcut: the machine's own name (``\\MYHOST\C$``), other spellings of a loopback
+#: ``\\127.0.0.1\C$\x``, ``\\MYHOST\C$\x`` through one of the machine's own names or
+#: addresses (:func:`_own_share_hosts`), and their ``\\?\UNC\``, ``\\.\UNC\`` and
+#: ``\??\UNC\`` forms open the local ``C:\x`` for a member of the local Administrators
+#: group. Only those hosts are folded; a share on any other host stays lexical and is
+#: never probed.
+#: shortcut: a hosts-file alias or another DNS name of this machine, an address it gains
+#: after the set is read (gateway boot or the first check), other spellings of a loopback
 #: address (``127.1``, ``0-0-0-0-0-0-0-1.ipv6-literal.net``) and ``ADMIN$`` are not
 #: folded; fold them too if a report shows the fence missed one.
-_WIN_LOOPBACK_ADMIN_SHARE_RE = re.compile(
-    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
-    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
-    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
-    re.ASCII | re.IGNORECASE,
-)
+_WIN_LOOPBACK_HOSTS = r"localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net"
+
+
+@functools.cache
+def _admin_share_re(own_hosts: frozenset[str] = frozenset()) -> re.Pattern[str]:
+    """The admin-share prefix on a loopback host or one of *own_hosts*, in any ASCII case."""
+    hosts = "|".join([_WIN_LOOPBACK_HOSTS, *map(re.escape, sorted(own_hosts))])
+    return re.compile(
+        r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+        rf"(?:{hosts})"
+        r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+        re.ASCII | re.IGNORECASE,
+    )
+
+
+@functools.cache
+def _own_share_hosts() -> frozenset[str]:
+    """This machine's own names and addresses, read once per process; empty off Windows.
+
+    The names ``GetComputerNameExW`` reports (NetBIOS, DNS host, DNS fully qualified),
+    and the ``gethostname`` forms and interface addresses the ssh-to-self floor seeds
+    from (``argv_floor_hosts._own_host_seed``), an IPv6 one also as its
+    ``ipv6-literal.net`` name. All are read locally: no DNS lookup, no file read. The
+    gateway fills it at boot in the own-host warm worker (``warm_own_host_names``), so
+    a check on the event loop reads the cached set.
+    """
+    if sys.platform != "win32":
+        return frozenset()
+    from kiro_crew.security.argv_floor_hosts import _own_host_seed
+    from kiro_crew.security.host_addresses import _windows_computer_names
+
+    hosts = set(_own_host_seed()) | _windows_computer_names()
+    hosts |= {host.replace(":", "-") + ".ipv6-literal.net" for host in hosts if ":" in host}
+    return frozenset(host for host in hosts if host)
+
+
+def _local_admin_share(path: str) -> re.Match[str] | None:
+    """The admin-share prefix of *path* when its host is this machine, else ``None``."""
+    return _admin_share_re(_own_share_hosts()).match(path)
+
 
 _DOT_DOT_SEGMENT_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+#: The device-UNC prefixes the admin-share regex accepts (``\\?\UNC\``, ``\\.\UNC\``,
+#: ``\??\UNC\``), read from the path itself, never from its host.
+_UNC_DEVICE_PREFIX_RE = re.compile(
+    r"(?:[\\/]{2}[?.]|\\\?\?)[\\/]UNC[\\/]", re.ASCII | re.IGNORECASE
+)
 
 
 def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
-    """Fold a loopback admin-share prefix to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
+    """Fold an admin-share prefix on this machine to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
 
     With ``apply_dots`` a device form holding ``..`` is normalized first, and a
     non-verbatim one also loses its ``.`` and empty names and a name's trailing dot;
@@ -950,9 +993,9 @@ def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
             elif name not in ("", "."):
                 names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
         normal = "\\\\.\\" + "\\".join(names)
-        looped = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(normal)
+        looped = _local_admin_share(normal)
         return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
-    m = _WIN_LOOPBACK_ADMIN_SHARE_RE.match(path)
+    m = _local_admin_share(path)
     if m is None:
         return path
     rest = path[m.end() :]
@@ -961,7 +1004,7 @@ def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
     # name a file below ``C:\``, where ``C:\..`` would stay on the drive: leave it. A ``..``
     # that only removes a name inside the share is applied here, so
     # ``\\?\UNC\localhost\C$\x\..\y`` is judged as ``C:\y``.
-    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT_RE.search(rest):
+    if _UNC_DEVICE_PREFIX_RE.match(path) and _DOT_DOT_SEGMENT_RE.search(rest):
         kept: list[str] = []
         for name in re.split(r"[\\/]", rest):
             if name == "..":

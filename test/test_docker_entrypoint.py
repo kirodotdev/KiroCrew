@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -69,7 +70,12 @@ def _run_entrypoint(
     returns a scripted exit so posture tests are deterministic on any host.
     ``resolver_python`` overrides the resolver interpreter (e.g.
     ``/usr/bin/false`` to simulate a broken install), and ``verdict_python`` the
-    interpreter of the ``KIRO_API_KEY`` verdict. The ``kirocrew`` shim
+    interpreter of the ``KIRO_API_KEY`` verdict. Those interpreters get this
+    run's ``PYTHONPATH`` and bytecode settings, so they import the tree under
+    test and put their bytecode where this run does, or write none when this
+    run has no bytecode mirror. The script and its interpreters start in
+    ``home``, so ``python3 -c`` imports nothing from the directory pytest was
+    started in. The ``kirocrew`` shim
     dumps its inherited environment to ``$HOME/captured-env`` for
     credential-scrub assertions; the ``tini`` stub mirrors exec-through.
     """
@@ -103,12 +109,18 @@ def _run_entrypoint(
         "ENTRYPOINT_TEST_REAL_PYTHON": resolver_python or sys.executable,
         "ENTRYPOINT_TEST_VERDICT_PYTHON": verdict_python or sys.executable,
     }
+    for name in ("PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    if not env.get("PYTHONPYCACHEPREFIX"):
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
         # "doctor" (any non-gateway arg) exercises the passthrough exec —
         # the seeding/sync logic is command-independent and runs first.
         ["/bin/sh", str(ENTRYPOINT), command, *args],
+        cwd=str(home),
         env=env,
         capture_output=True,
         text=True,
@@ -628,6 +640,61 @@ def test_broken_resolver_falls_back_to_default_home(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "could not resolve the data home" in result.stderr
     assert (tmp_path / ".kiro" / "crew" / "config.json").is_file()
+
+
+def test_product_interpreter_gets_the_tree_under_test_and_bytecode_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interpreters the entrypoint starts are handed this checkout first on
+    their import path, not the venv's installed copy, and this run's bytecode
+    settings."""
+    import kiro_crew
+
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    handed = tmp_path / "handed-env"
+    recorder = tmp_path / "recording-python"
+    _write_stub(recorder, f"#!/bin/sh\nenv > {shlex.quote(str(handed))}\nexit 1\n")
+    result = _run_entrypoint(tmp_path, resolver_python=str(recorder), verdict_python=str(recorder))
+    assert result.returncode == 0, result.stderr
+    env = dict(
+        line.split("=", 1)
+        for line in handed.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    tree = str(Path(kiro_crew.__file__).resolve().parents[1])
+    assert env.get("PYTHONPATH", "").split(os.pathsep)[0] == tree
+    assert env.get("PYTHONPYCACHEPREFIX") == os.environ.get("PYTHONPYCACHEPREFIX")
+    assert env.get("PYTHONDONTWRITEBYTECODE") == "1"
+
+
+def test_product_interpreter_writes_no_bytecode_when_the_run_has_no_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no bytecode mirror in this run, the interpreters the stub starts are
+    told to write no bytecode."""
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    handed = tmp_path / "handed-env"
+    recorder = tmp_path / "recording-python"
+    _write_stub(recorder, f"#!/bin/sh\nenv > {shlex.quote(str(handed))}\nexit 1\n")
+    result = _run_entrypoint(tmp_path, resolver_python=str(recorder), verdict_python=str(recorder))
+    assert result.returncode == 0, result.stderr
+    lines = handed.read_text(encoding="utf-8").splitlines()
+    assert "PYTHONDONTWRITEBYTECODE=1" in lines
+    assert not any(line.startswith("PYTHONPYCACHEPREFIX=") for line in lines)
+
+
+def test_product_interpreter_starts_in_the_test_home(tmp_path: Path) -> None:
+    """The interpreters the entrypoint starts run in the test's home, so ``python3 -c``
+    cannot import a copy of the product from the directory pytest was started in."""
+    recorded = tmp_path / "recorded-cwd"
+    recorder = tmp_path / "recording-python"
+    _write_stub(recorder, f"#!/bin/sh\npwd -P >> {shlex.quote(str(recorded))}\nexit 1\n")
+    result = _run_entrypoint(tmp_path, resolver_python=str(recorder), verdict_python=str(recorder))
+    assert result.returncode == 0, result.stderr
+    lines = recorded.read_text(encoding="utf-8").splitlines()
+    assert lines
+    assert all(os.path.samefile(line, tmp_path) for line in lines), lines
 
 
 # ── Credential env -> .env sync + scrub ─────────────────────────────────

@@ -18,11 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.platform.context import current_context
 from kiro_crew.safety_override_breadcrumb import (
     _breadcrumb_io_lock,
@@ -128,10 +128,10 @@ class SafetyOverride:
         # the next activation instead of only after a restart.
         self._duration_resolver: Optional[Callable[[], tuple[int, bool]]] = None
         # Task-scoped auto-approve grants: scope key -> (activated_at, expires_at)
-        # monotonic. Independent of the global override; each grant is TTL-bounded,
-        # audited on activation, and slide-renewable up to a 24h ceiling from first
-        # activation, so a caller (e.g. the task runner) can hold a narrow, expiring
-        # grant without flipping the session-wide override.
+        # on ``platform_compat.deadline_now()``. Independent of the global override;
+        # each grant is TTL-bounded, audited on activation, and slide-renewable up to
+        # a 24h ceiling from first activation, so a caller (e.g. the task runner) can
+        # hold a narrow, expiring grant without flipping the session-wide override.
         self._scoped: dict[str, tuple[float, float]] = {}
         # Orders breadcrumb publishes against overlapping transitions -- see
         # ``_sync_breadcrumb``. Bumped under ``_lock`` by every transition;
@@ -410,6 +410,7 @@ class SafetyOverride:
         fence: int | None = None,
         age: float = 0.0,
         keep: bool = False,
+        now_mono: float | None = None,
     ) -> ActivationResult:
         """Shared activation commit: audit fail-closed, then install the grant.
 
@@ -417,6 +418,7 @@ class SafetyOverride:
         before the grant is installed, and a record that cannot be saved refuses it.
         A declared grant and a boot restore do not pass it; the declared grant is
         armed again by every boot, and a restore puts back a record already on disk.
+        The wall clock is read first, so a suspend only shortens; a restore passes *now_mono*.
         """
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables YOLO
         # entirely, so arming is refused here BEFORE any commit — this covers the
@@ -442,8 +444,8 @@ class SafetyOverride:
         if cap and (permanent or ttl <= 0 or ttl > left):
             permanent = False
             ttl = left
-        now_mono = time.monotonic()
         now_wall = datetime.now(tz=timezone.utc)
+        now_mono = platform_compat.deadline_now() if now_mono is None else now_mono
         activated_at_iso = now_wall.isoformat()
         ttl_desc = "permanent" if permanent else f"{ttl}s"
 
@@ -521,7 +523,7 @@ class SafetyOverride:
                         return False
                     permanent = False
                     ttl = left
-                if kept and not permanent and now_mono + ttl <= time.monotonic():
+                if kept and not permanent and now_mono + ttl <= platform_compat.deadline_now():
                     # The save outlasted the grant's whole life: nothing to arm.
                     return False
                 self._active = True
@@ -633,7 +635,6 @@ class SafetyOverride:
         Returns:
             RenewResult.renewed=True on success, False otherwise.
         """
-        now_mono = time.monotonic()
         # Resolved BEFORE taking the lock: the resolver reads config from disk,
         # and holding the state lock across that I/O would stall every concurrent
         # is_active() check.
@@ -653,6 +654,7 @@ class SafetyOverride:
             return currently_active, in_grace
 
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             # A permanent grant has nothing to extend and must never be
             # downgraded to a finite deadline by a renew.
             if self._active and self._permanent:
@@ -690,10 +692,10 @@ class SafetyOverride:
         # a concurrent deactivate() during that window must not be undone here,
         # and a concurrent activate() (which re-audits its own grant) must not
         # have its fresh deadline overwritten by this stale renewal.
-        commit_mono = time.monotonic()
         commit_refused = False
         refusal_reason = ""
         with self._lock:
+            commit_mono = platform_compat.deadline_now()
             still_active, still_in_grace = _arms(commit_mono)
             # The commit must hold on the ARM the renewal began on. A renewal
             # that began active may not slide into the grace arm: a grant that
@@ -769,7 +771,7 @@ class SafetyOverride:
         subsequent ``renew()`` — regardless of whether it was live or lapsed
         at the time of the call.
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             self._off_epoch += 1
             nothing = not self._active and self._expires_at <= 0.0
@@ -835,7 +837,6 @@ class SafetyOverride:
         if ttl is None:
             ttl = self._adhoc_ttl
         ttl = _capped(min(ttl, self._MAX_TTL))
-        now_mono = time.monotonic()
         activated_at_iso = datetime.now(tz=timezone.utc).isoformat()
 
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables
@@ -866,6 +867,7 @@ class SafetyOverride:
         # gate and here is filesystem I/O, and a deny installed in that gap would have
         # revoked before this entry existed.
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             committed = _yolo_policy_permitted_now()
             if committed:
                 ttl = _capped(ttl)  # re-read under the lock, as in _commit_activation
@@ -895,7 +897,7 @@ class SafetyOverride:
         actively-progressing run does not lose trust at the base TTL, while the
         absolute 24h hard ceiling from first activation is still honored (an
         abandoned run with no activity simply lapses). No-op / not-renewed if the
-        grant is absent or the ceiling is already reached. Intentionally NOT
+        grant is absent, past its deadline, or the ceiling is already reached. Intentionally NOT
         SEL-logged per call — it extends an already-audited grant within its
         audited ceiling, and per-tool-call logging would flood the SEL.
         """
@@ -914,8 +916,8 @@ class SafetyOverride:
         if ttl is None:
             ttl = self._adhoc_ttl
         ttl = min(ttl, self._MAX_TTL)
-        now_mono = time.monotonic()
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             entry = self._scoped.get(scope)
             if entry is None:
                 return RenewResult(renewed=False, ttl=0, source=source, reason="not_active")
@@ -926,6 +928,10 @@ class SafetyOverride:
             ceiling = activated_at + (min(cap, self._MAX_TTL) if cap else self._MAX_TTL)
             if now_mono >= ceiling:
                 return RenewResult(renewed=False, ttl=0, source=source, reason="ceiling_reached")
+            # A grant past its deadline is over even while no read has removed it yet (the
+            # host slept between a caller's check and this renewal): it is not slid forward.
+            if now_mono >= entry[1]:
+                return RenewResult(renewed=False, ttl=0, source=source, reason="not_active")
             new_expiry = min(now_mono + ttl, ceiling)
             self._scoped[scope] = (activated_at, new_expiry)
             remaining = max(0, int(new_expiry - now_mono))
@@ -955,8 +961,8 @@ class SafetyOverride:
         if not yolo_policy_permits():
             return False
 
-        now_mono = time.monotonic()
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             entry = self._scoped.get(scope)
             if entry is None:
                 return False
@@ -991,7 +997,7 @@ class SafetyOverride:
         enforcement path's job via ``is_scope_active``), so a status/UI poll can
         never emit a ``scope_expired`` event or mutate state.
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             entry = self._scoped.get(scope)
             if entry is None:
@@ -1035,9 +1041,8 @@ class SafetyOverride:
         if not yolo_policy_permits():
             return False
 
-        now_mono = time.monotonic()
-
         with self._lock:
+            now_mono = platform_compat.deadline_now()
             if not self._active:
                 return False
 
@@ -1134,10 +1139,10 @@ class SafetyOverride:
         if cap <= 0:
             return False
         cap = min(cap, self._MAX_TTL)
-        now = time.monotonic()
         moved = False
         past = False
         with self._lock:
+            now = platform_compat.deadline_now()
             if self._active:
                 limit = self._activated_at + cap
                 if self._permanent or self._expires_at > limit:
@@ -1203,7 +1208,7 @@ class SafetyOverride:
     def remaining_secs(self) -> int:
         """Return seconds remaining; 0 if inactive, -1 if it never expires."""
         self.is_active()
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             if not self._active:
                 return 0
@@ -1215,12 +1220,12 @@ class SafetyOverride:
     def status(self) -> OverrideStatus:
         """Return a point-in-time status snapshot.
 
-        Monotonic timestamps are converted to wall-clock ISO 8601 UTC by
-        computing the offset from ``time.monotonic()`` to ``datetime.now()``.
+        Deadline-clock timestamps are converted to wall-clock ISO 8601 UTC by
+        computing the offset from ``platform_compat.deadline_now()`` to ``datetime.now()``.
         """
         self.is_active()
 
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         now_wall = datetime.now(tz=timezone.utc).timestamp()
 
         with self._lock:
@@ -1281,7 +1286,7 @@ class SafetyOverride:
         The I/O itself is handed to a worker thread, because these callers sit on
         the gateway's event loop (found in review).
         """
-        now_mono = time.monotonic()
+        now_mono = platform_compat.deadline_now()
         with self._lock:
             gen = self._breadcrumb_gen
             permanent = self._permanent

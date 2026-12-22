@@ -703,6 +703,34 @@ def test_a_capability_from_a_different_peer_is_refused(tmp_path, monkeypatch):
     assert mgr.calls == []
 
 
+def test_a_capability_is_judged_on_the_clock_read_after_the_peer_read(tmp_path, monkeypatch):
+    # The host slept past the capability's life while its peer was being read: the
+    # same refusal an expired capability gets, though it was live before that await.
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard import instance_pane_relay as store_mod
+    from kiro_crew.dashboard import instance_pane_relay_route as mod
+    from kiro_crew.testing.clock import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
+    _enable(tmp_path, monkeypatch, pane_relay=True)
+    req = _FakeReq(_state_with(_FakeMgr()))
+    cap = store_mod.init_store(req.app).mint(
+        instance_id="cdd2",
+        forward_generation=_GEN,
+        forward_port=_PORT,
+        pane_slot="",
+        peer="ip:127.0.0.1",
+    )
+
+    async def _peer_read_while_the_host_sleeps(_request):
+        clock.advance(store_mod.CAPABILITY_TTL_SECS)
+        return "ip:127.0.0.1"
+
+    monkeypatch.setattr(mod, "_mint_peer_key", _peer_read_while_the_host_sleeps)
+    assert asyncio.run(mod._valid_capability(req, cap)) == (None, "unknown or expired")
+
+
 # ---- real routed requests (true aiohttp decoding, raw_path, access log) -------
 #
 # The sync tests above drive the handler directly; these go through a real

@@ -120,6 +120,7 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}`](owner-bots.md#get-v1crewownerbotsslug) | One Bot's configuration (Owner view) | Available now: owner only | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}`](owner-bots.md#put-v1crewownerbotsslug) | Register a Bot by name, once (Owner view) | Available now: owner only | experimental |
 | [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |

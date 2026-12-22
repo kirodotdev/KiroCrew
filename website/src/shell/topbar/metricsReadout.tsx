@@ -38,6 +38,10 @@ export type SysMetricsFrame = {
   posture?: 'ample' | 'tight' | 'critical' | 'unknown'
   availableGb?: number
   subagentCap?: number
+  /** The host's system battery, 0-100; absent with no battery or no readable power source. */
+  batteryPct?: number
+  /** Whether the host runs on battery rather than wall power; sent with `batteryPct`. */
+  onBattery?: boolean
   /** Which machine the frame describes, proven from the untyped payload by
    *  `machineIdentity`; null when the frame names nothing. */
   identity?: MachineIdentity | null
@@ -56,12 +60,14 @@ export function readMetricsFrame(raw: SysMetricsFrame) {
     cpuValid: isMetricNumber(raw.cpuPct),
     memValid: isMetricNumber(raw.memUsed) && isMetricNumber(raw.memTotal) && raw.memTotal > 0,
     dskValid: isMetricNumber(raw.diskTotal) && isMetricNumber(raw.diskFree) && raw.diskTotal > 0,
+    batteryValid: isMetricNumber(raw.batteryPct) && typeof raw.onBattery === 'boolean',
     m: {
       cpuPct: metricNumber(raw.cpuPct),
       memUsed: metricNumber(raw.memUsed),
       memTotal: metricNumber(raw.memTotal),
       diskTotal: metricNumber(raw.diskTotal),
       diskFree: metricNumber(raw.diskFree),
+      batteryPct: metricNumber(raw.batteryPct),
     },
   }
 }
@@ -123,7 +129,7 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   const metricsCardAnchor = metricsPopoverAnchor ?? metricsHoverAnchor
   const metricsCardOpen = metricsCardAnchor !== null
   const metricsCardId = 'topbar-metrics-card'
-  const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
+  const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, batteryPct: d.battery_pct, onBattery: d.on_battery, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
   // A failing query that never produced a frame refetches through `pending`,
   // which clears `isError` for the length of each retry: the readout and the
   // failure notice would blink on every poll, and the desktop bar re-collapse
@@ -423,11 +429,12 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
         // popover cannot disagree with the inline form about what a partial
         // frame means.
         if (!sysMetrics) return <div className="text-[11px] text-muted">{i18nT('app.metrics_unavailable')}</div>
-        const { cpuValid, memValid, dskValid, m } = readMetricsFrame(sysMetrics)
+        const { cpuValid, memValid, dskValid, batteryValid, m } = readMetricsFrame(sysMetrics)
         const dskUsed = m.diskTotal - m.diskFree
         // An invalid reading renders a dash for its percentage; the detail
         // slot then names the reason, so the row never reads as a bare dash.
-        const rows = [
+        // `tone` overrides the percentage's usage color (the battery row's).
+        const rows: { label: string; valid: boolean; pct: number; detail: string; tone?: string }[] = [
           { label: i18nT('app.cpu'), valid: cpuValid, pct: cpuValid ? m.cpuPct / 100 : NaN, detail: cpuValid ? '' : i18nT('app.cpu_unavailable') },
           // used/total carries the unit ONCE, on the total: fmtUnit localizes
           // the digits and the unit and glues them with a non-breaking space,
@@ -436,6 +443,13 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
           { label: i18nT('app.mem'), valid: memValid, pct: memValid ? m.memUsed / m.memTotal : NaN, detail: memValid ? `${fmtNumber(m.memUsed, { maximumFractionDigits: 1 })}/${fmtUnit(m.memTotal, 'gigabyte', { maximumFractionDigits: 1 })}` : i18nT('app.memory_unavailable') },
           { label: i18nT('app.dsk'), valid: dskValid, pct: dskValid ? dskUsed / m.diskTotal : NaN, detail: dskValid ? `${fmtNumber(dskUsed, { maximumFractionDigits: 0 })}/${fmtUnit(m.diskTotal, 'gigabyte', { maximumFractionDigits: 0 })}` : i18nT('app.disk_unavailable') },
         ]
+        // The host battery has a row only when the frame carries it, so a desktop
+        // or a server shows nothing new. A charge running down warns as a load
+        // running up does, and only while the host is on battery.
+        if (batteryValid) {
+          const pct = m.batteryPct / 100
+          rows.push({ label: i18nT('app.metrics_card_battery'), valid: true, pct, detail: sysMetrics.onBattery ? i18nT('app.metrics_card_on_battery') : i18nT('app.metrics_card_plugged_in'), tone: sysMetrics.onBattery ? metricColor(1 - pct) : 'text-muted' })
+        }
         const id = sysMetrics.identity
         // OS family and core count tell machines apart when the hostname
         // alone does not: a Mac commonly reports a bare serial-like name.
@@ -447,7 +461,7 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
                 <span className="text-muted">{r.label}</span>
                 <span className="flex items-baseline gap-1.5">
                   {r.detail && <span className="text-muted text-[10px]">{r.detail}</span>}
-                  <span className={r.valid ? metricColor(r.pct) : 'text-muted'}>{r.valid ? fmtPercent(r.pct) : '\u2014'}</span>
+                  <span className={r.tone ?? (r.valid ? metricColor(r.pct) : 'text-muted')}>{r.valid ? fmtPercent(r.pct) : '\u2014'}</span>
                 </span>
               </div>
             ))}
