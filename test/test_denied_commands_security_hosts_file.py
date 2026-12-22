@@ -19,6 +19,7 @@ from denied_commands_security_helpers import (
 )
 
 from kiro_crew.security import argv_floor as _argv_floor
+from kiro_crew.security import argv_floor_hosts as _argv_floor_hosts
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
@@ -183,6 +184,8 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", netlink)
         # On Linux an empty read counts a miss; teardown puts the process-wide count back.
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
+        # The lookup path on every OS, with no resolver-config read.
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", False)
 
     def _big_hosts(self, monkeypatch, text, name="hosts"):
         """A hosts file one byte over the in-call parse cap."""

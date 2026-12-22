@@ -19,8 +19,12 @@ from denied_commands_security_helpers import _REAL_RESOLVED_HOST_VERDICT, _denie
 from kiro_crew import security
 from kiro_crew.security import argv_floor as _argv_floor
 from kiro_crew.security import argv_floor_hosts as _argv_floor_hosts
+from kiro_crew.security import host_addresses as _host_addresses
 from kiro_crew.security import ssh_config_route as _ssh_config_route
 from kiro_crew.testing.wait import async_wait_until, wait_until
+
+#: The real candidate read, which the class fixture stubs out.
+_REAL_OWN_FQDN_CANDIDATES = _argv_floor_hosts._own_fqdn_candidates
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -76,6 +80,11 @@ class TestSandboxEscapeSshSelfOwnHost:
         # below re-bind the real function (captured at import as
         # _REAL_RESOLVED_HOST_VERDICT) and stub the resolver socket instead.
         monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", lambda host, **_kw: False)
+        # The resolver tests below drive the lookup path on every OS, and the
+        # local FQDN candidates would read this machine's resolver config; the
+        # off-Linux tests set both back themselves.
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", False)
+        monkeypatch.setattr(_argv_floor_hosts, "_own_fqdn_candidates", frozenset)
 
     def test_floor_spawns_no_dns_resolver_thread(self):
         # With the own-host cache pinned by the autouse fixture, evaluating a
@@ -586,6 +595,131 @@ class TestSandboxEscapeSshSelfOwnHost:
         asyncio.run(_run())
         assert bool(reads_started) is reads
         assert hosts_warmed == ([] if reads else [seed])
+
+    def _boot_off_linux(self, monkeypatch, hostname):
+        """Boot the own-name read as off Linux; return the resolver calls it makes."""
+        calls: "list[tuple[str, str]]" = []
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", True)
+        monkeypatch.setattr(_argv_floor_hosts, "_own_fqdn_candidates", _REAL_OWN_FQDN_CANDIDATES)
+        monkeypatch.setattr(_argv_floor_hosts, "_resolver_search_domains", lambda: {"corp.test"})
+        monkeypatch.setattr(_argv_floor_hosts, "_windows_computer_names", set)
+        monkeypatch.setattr(_argv_floor_hosts, "_warm_hosts_file_cache", lambda own=None: None)
+        seed = frozenset({hostname, hostname.split(".", 1)[0]})
+        monkeypatch.setattr(_argv_floor, "_own_host_seed", lambda: seed)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
+        monkeypatch.setattr(security.socket, "gethostname", lambda: hostname)
+        for name in ("getaddrinfo", "gethostbyaddr", "getfqdn"):
+            monkeypatch.setattr(
+                security.socket, name, lambda host="", *_a, _n=name, **_k: calls.append((_n, host))
+            )
+        _argv_floor.warm_own_host_names()
+        return calls
+
+    @pytest.mark.parametrize("hostname", ["myhost", "myhost.local", "myhost.example.test"])
+    def test_off_linux_boot_read_makes_no_lookup(self, monkeypatch, hostname):
+        # On macOS a lookup of a bare or .local name goes out as mDNS and raises
+        # the Local Network prompt, and a dotted name's reverse lookup can too,
+        # so the boot read publishes what gethostname gave and looks up nothing.
+        assert self._boot_off_linux(monkeypatch, hostname) == []
+
+    def test_off_linux_worker_learns_the_fqdn_but_no_search_candidate_address(self, monkeypatch):
+        # The worker the first host check starts asks getfqdn for the canonical
+        # name and adds its addresses, but never resolves a search-domain
+        # candidate, which may name another machine of the same short name.
+        self._boot_off_linux(monkeypatch, "myhost")
+        answers = {"ip-10-1-2-3.example": "10.1.2.3", "myhost.corp.test": "203.0.113.7"}
+        monkeypatch.setattr(security.socket, "getfqdn", lambda name="": "ip-10-1-2-3.example")
+        monkeypatch.setattr(
+            security.socket,
+            "getaddrinfo",
+            lambda host, *_a, **_k: [(0, 0, 0, "", (answers[host], 0))],
+        )
+        monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        monkeypatch.setattr(_argv_floor, "_note_netlink_result", lambda ok: None)
+        monkeypatch.setattr(_argv_floor, "_own_interface_addresses", set)
+        names, _complete = _argv_floor._resolve_own_host_names()
+        assert names == {"myhost", "myhost.corp.test", "ip-10-1-2-3.example", "10.1.2.3"}
+
+    def test_off_linux_worker_resolves_a_candidate_getfqdn_confirms(self, monkeypatch):
+        # A candidate getfqdn also returns is this machine's canonical name, not
+        # a guess, so its addresses (a NAT-forwarded one, say) are own addresses.
+        self._boot_off_linux(monkeypatch, "myhost")
+        monkeypatch.setattr(security.socket, "getfqdn", lambda name="": "myhost.corp.test")
+        monkeypatch.setattr(
+            security.socket,
+            "getaddrinfo",
+            lambda host, *_a, **_k: [(0, 0, 0, "", ("203.0.113.7", 0))],
+        )
+        monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        monkeypatch.setattr(_argv_floor, "_note_netlink_result", lambda ok: None)
+        monkeypatch.setattr(_argv_floor, "_own_interface_addresses", set)
+        names, _complete = _argv_floor._resolve_own_host_names()
+        assert names == {"myhost", "myhost.corp.test", "203.0.113.7"}
+
+    @pytest.mark.parametrize(
+        ("cmd", "done", "cached", "rule"),
+        [
+            ("git clone far.example.test:x", False, None, "sandbox-escape-git-tar-self"),
+            ("tar -cf far.example.test:a.tar d", False, None, "sandbox-escape-git-tar-self"),
+            ("git clone far.example.test:x", False, False, None),  # resolved: not this host
+            ("git clone 198.51.100.9:x", False, None, None),  # a literal keeps its answer
+            ("git clone far.example.test:x", True, None, None),
+            ("git clone git@github.com:org/repo", True, None, None),
+        ],
+    )
+    def test_off_linux_dotted_remote_waits_for_the_first_own_name_pass(
+        self, monkeypatch, cmd, done, cached, rule
+    ):
+        # Until the first pass learns the canonical name, a dotted git or tar
+        # remote the own set misses goes through the ssh floor's fail-closed
+        # DNS verdict: refused on the loop until resolved, then judged by where
+        # it resolves.  After the pass the literal own-name check answers.
+        self._boot_off_linux(monkeypatch, "myhost")
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", done)
+        monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+        verdicts = {} if cached is None else {"far.example.test": cached}
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", verdicts)
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_STAMP", {"far.example.test": float("inf")})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", set())
+
+        class _NoThread:  # the verdict worker would resolve a real name
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+        monkeypatch.setattr(_argv_floor.threading, "Thread", _NoThread)
+
+        async def _on_loop():
+            return _denied_by(cmd)
+
+        assert asyncio.run(_on_loop()) == rule
+
+    def test_scutil_search_domains_drop_mdns_domains(self):
+        text = "  search domain[0] : Corp.Test\n  search domain[1] : local\n  domain : local\n"
+        assert _host_addresses._parse_scutil_search_domains(text) == {"corp.test"}
+
+    @pytest.mark.parametrize(
+        ("cmd", "rule"),
+        [
+            ("git clone myhost.corp.test:x", "sandbox-escape-git-tar-self"),
+            ("tar -cf myhost.corp.test:a.tar d", "sandbox-escape-git-tar-self"),
+            ("git clone git@github.com:org/repo", None),
+        ],
+    )
+    def test_first_remote_check_after_boot_off_linux_knows_the_own_fqdn(
+        self, monkeypatch, cmd, rule
+    ):
+        # The boot read publishes the hostname under each search domain, so
+        # the first git or tar remote check (no DNS layer) refuses this machine
+        # by that name, and a third-party remote stays allowed.
+        self._boot_off_linux(monkeypatch, "myhost")
+
+        async def _on_loop():
+            return _denied_by(cmd)
+
+        assert asyncio.run(_on_loop()) == rule
 
     def test_repeated_netlink_misses_log_one_warning(self, monkeypatch, caplog):
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
