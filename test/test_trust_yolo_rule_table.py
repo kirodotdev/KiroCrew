@@ -495,6 +495,36 @@ async def test_a_yes_that_saved_an_always_allow_covers_that_one_call(
     assert chat.cards["req-2"][CARD_META_KEY] == "aws ec2"
 
 
+@pytest.mark.asyncio
+async def test_a_yes_keeps_each_service_the_card_named_whatever_another_card_allowed(
+    chat_of, monkeypatch
+):
+    """A sub-agent's card allowed one of them while this one waited."""
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    real = soft_confirm.held_now
+
+    async def _held_now(event: Any, allowed: frozenset[str] = frozenset()) -> Any:
+        if chat.drawn:
+            chat.slot._session_approvals = {*kinds_of(chat.slot), "cloud:aws ec2"}
+        return await real(event, allowed)
+
+    monkeypatch.setattr(soft_confirm, "held_now", _held_now)
+    await chat.turn(shell(1, f"{S3_ONE} && {EC2_ONE}"), answers={"req-1": "approved"})
+    assert chat.approved == ["req-1"]
+    assert kinds_of(chat.slot) == {"cloud:aws ec2", "cloud:aws s3"}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_no_mode_answers_for_still_says_what_cannot_be_undone(chat_of):
+    """The session's earlier yes does not count there, so the card says why it asks."""
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    chat.slot._session_approvals = {"cloud:aws ec2"}
+    await chat.turn(shell(1, EC2_ONE), _card_origin=True)
+    card = chat.cards["req-1"]
+    assert card["soft_confirm"] and card["soft_confirm_why"]
+    assert CARD_META_KEY not in card
+
+
 # ── Row 3: a command an unlocked deny rule refuses ──
 
 

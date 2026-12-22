@@ -50,12 +50,13 @@ def deny_kind(key: str) -> str:
     its family never answers its card.
     """
     from kiro_crew.dashboard.deny_override import deny_key_family
-    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules import _RULES_BY_ID, _rule_id_for_pattern
 
     if not key or deny_scope.held_for_a_person(key):
         return ""
     rule_id = _rule_id_for_pattern(key) or key
-    family = deny_key_family(key)
+    # An owner's own pattern has no family, whatever it is spelled like.
+    family = deny_key_family(rule_id) if rule_id in _RULES_BY_ID else ""
     if not family or deny_scope.policy_min_stop(rule_id) == deny_scope.STOP_YOLO:
         return f"deny-rule:{rule_id}"
     return f"deny:{family}"

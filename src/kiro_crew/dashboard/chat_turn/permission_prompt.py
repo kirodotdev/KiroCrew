@@ -426,9 +426,9 @@ async def _on_permission_prompt(
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
-    from kiro_crew.dashboard.session_approvals import cloud_services, deny_kind
+    from kiro_crew.dashboard.session_approvals import deny_kind
 
-    _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, cloud_services(slot))
+    _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, turn._session_allowed)
     # A deny-rules refusal the person may override (tool_approval): the card
     # names the rule and offers no standing grant.
     if _override_offer is not None:
@@ -458,7 +458,7 @@ async def _on_permission_prompt(
             perm_meta["soft_confirm_always"] = "1"
             from kiro_crew.security import soft_confirm as _soft_confirm
 
-            _tiers = await _soft_confirm.tier_labels(event, cloud_services(slot))
+            _tiers = await _soft_confirm.tier_labels(event, turn._session_allowed)
             if _tiers.pop("soft_confirm", "") != perm_meta["soft_confirm"]:
                 # The owner's choices moved between the two reads: no tier names
                 # a row other than the one this card holds.

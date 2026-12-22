@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew.dashboard.session_approvals import LIMIT_MARK, card_value, held_kinds
+from kiro_crew.dashboard.session_approvals import LIMIT_MARK, card_value, deny_kind, held_kinds
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 _LIMIT = "its rule to ask before a build"
@@ -27,6 +27,13 @@ _LIMIT = "its rule to ask before a build"
 )
 def test_each_scope_has_its_own_line(kinds, value):
     assert card_value(kinds) == value
+
+
+@pytest.mark.parametrize("pattern", ["sql-migrate down", "aws-destructive-nuke", "chmod-all"])
+def test_an_owners_own_pattern_is_a_kind_of_its_own_however_it_is_spelled(pattern):
+    """A yes to a built-in rule's family never answers it (and the reverse)."""
+    assert deny_kind(pattern) == f"deny-rule:{pattern}"
+    assert deny_kind("sql-drop-table") == "deny:database"
 
 
 def test_a_limits_text_is_redacted_on_one_line_and_cut_short():

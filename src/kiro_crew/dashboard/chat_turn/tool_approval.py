@@ -721,9 +721,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # which a mode answers; or a cloud command that cannot be undone
     # (``security.soft_confirm``), outside YOLO and a service allowed for the session. An
     # app's unattended slot runs that one as before, audited.
-    _allowed = session_approvals.cloud_services(slot) if _recall else frozenset()
+    turn._session_allowed = session_approvals.cloud_services(slot) if _recall else frozenset()
     _term = await person_ask.needs_person(
-        event, soft_confirm=not slot.unattended and turn._grant != "yolo", allowed=_allowed
+        event,
+        soft_confirm=not slot.unattended and turn._grant != "yolo",
+        allowed=turn._session_allowed,
     )
     person_ask.answered_by_mode(event, _mode)
     turn._web_ask = person_ask.term_past_mode(_term, _mode)

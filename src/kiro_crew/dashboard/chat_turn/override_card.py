@@ -110,8 +110,7 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
     if turn_requester(turn.slot):
         return
     if term:
-        allowed = session_approvals.cloud_services(turn.slot)
-        turn._session_hits = await soft_confirm.held_now(event, allowed)
+        turn._session_hits = await soft_confirm.held_now(event, turn._session_allowed)
     services = soft_confirm.services_of(turn._session_hits)
     turn._session_kinds = session_approvals.held_kinds(services, held)
 
@@ -171,9 +170,10 @@ async def _keep_session_answer(
 
     slot = turn.slot
     if offer is None:
+        # Read past what the card was drawn past: a yes to one of its services on another
+        # card meanwhile is no Always allow.
         hits = turn._session_hits
-        allowed = session_approvals.cloud_services(slot)
-        if not hits or await soft_confirm.held_now(event, allowed) == hits:
+        if not hits or await soft_confirm.held_now(event, turn._session_allowed) == hits:
             session_approvals.remember(slot, turn._session_kinds)
         return
     if offer.scope != "session":

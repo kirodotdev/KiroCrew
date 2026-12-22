@@ -213,8 +213,10 @@ class _ChatTurn:
     _no_auto_approve: "bool"
     # The mode answering this request's turn (``grant_answers.turn_grant``), and the
     # kinds a person's yes to its card covers for the session with the cloud commands
-    # that made it ask (``override_card``); all three set with ``_web_ask``.
+    # that made it ask (``override_card``); all set with ``_web_ask``, as are the cloud
+    # services the session already allows this turn: none on one that follows no mode.
     _grant: "str"
+    _session_allowed: "frozenset[str]"
     _session_kinds: "tuple[str, ...]"
     _session_hits: "tuple[Any, ...]"
     # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
