@@ -8113,10 +8113,10 @@ When `session/new` (or the restore) advertises the mode AND the setting is on
 hold the setting was not read), both drivers write that value
 (`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`, `permission_value_for`). Otherwise the
 session gets `mode=read-only`, the required floor; a session that offers neither is
-refused. There is no fallback to full access. The setting is read again for each session,
-so a chat that joins a shared process after it went off gets `read-only`, without
-terminals. A chat that joins a process started while it was off also gets `read-only`,
-and the notice below. So the setting stays out of the shared-process key.
+refused. There is no fallback to full access. The setting is in the shared-process key
+(`codex_external_sandbox`), so a new chat never joins a process that started with the
+other value. It is also read again for each session: once it is off, a new session on a
+running process gets `read-only`, without terminals.
 Codex has no `ACP_BACKEND_FORBIDDEN_MODES` row, so none of the checks that call
 `session_config_drift_issue` (the read-back after Crew's write, the mid-session
 tripwire and the check before each prompt) reads its `mode`. A backend that gets a

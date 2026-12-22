@@ -67,18 +67,17 @@ Codex chats.
 
 To fix it on macOS and Linux:
 
-1. Update codex-acp to 2.17.0 or later: `npm i -g @agentclientprotocol/codex-acp@2`.
-2. Run `kirocrew config get agent.codex_external_sandbox`. If it says `false`, run
+1. Run `kirocrew doctor` where the gateway runs (under WSL, in Ubuntu). Its `codex-acp:`
+   row shows the copy that Crew uses. Crew checks `CODEX_ACP_BIN`, project-local
+   `node_modules`, mise, then `PATH`. `command -v codex-acp` checks only `PATH` and can
+   report a different copy.
+2. Update that copy to 2.17.0 or later. For a global npm copy, run
+   `npm i -g @agentclientprotocol/codex-acp@2`.
+3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `false`, run
    `kirocrew config set agent.codex_external_sandbox true`.
-3. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
+4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
    you set them.
-4. Start a new chat.
-
-If the notice is still there, Crew may run another copy of codex-acp. Run
-`kirocrew doctor` where the gateway runs (under WSL, in Ubuntu). Check
-the `codex-acp:` row for the adapter Crew actually finds. Crew checks
-`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
-`command -v codex-acp` checks only `PATH` and can report a different copy.
+5. Start a new chat.
 
 Under WSL, if the row points under `/mnt/c/`, Crew may be picking up the Windows npm
 installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then

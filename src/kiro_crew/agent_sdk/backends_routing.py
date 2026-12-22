@@ -1003,8 +1003,10 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
             "lets the command run, and the command still runs inside Kiro Crew's "
             "sandbox. A command that runs can read every file Codex reads, "
             "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
-            "To avoid the failed first try on macOS and Linux, update codex-acp "
-            "(npm i -g @agentclientprotocol/codex-acp@2), turn on "
+            "To avoid the failed first try on macOS and Linux, run kirocrew doctor. Its "
+            "codex-acp: line shows the copy that Kiro Crew uses. Update that copy to "
+            "2.17.0 or later. For a global npm copy, run "
+            "npm i -g @agentclientprotocol/codex-acp@2. Then turn on "
             "agent.codex_external_sandbox, leave CODEX_CONFIG and CODEX_PATH unset, and "
             "start a new chat."
         ),

@@ -52,7 +52,13 @@ def _install(root: Path, version: object, name: str = "@agentclientprotocol/code
 
 
 async def _spawn_env(
-    monkeypatch, adapter: str, env: dict[str, str], *, enabled: bool = True, windows: bool = False
+    monkeypatch,
+    adapter: str,
+    env: dict[str, str],
+    *,
+    enabled: bool = True,
+    windows: bool = False,
+    keyed: bool | None = None,
 ) -> dict[str, str]:
     """The child's environment for one spawn of the codex-acp at *adapter*."""
 
@@ -77,6 +83,7 @@ async def _spawn_env(
         environ={},
         home=Path(adapter).parent,
         sandbox_mode="auto",
+        codex_external_sandbox=keyed,
     )
     await harness.resolve_spawn(ctx)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
@@ -117,6 +124,16 @@ class TestTheOfferAndTheTerminalSwitch:
         env = await _spawn_env(monkeypatch, _install(tmp_path, "2.17.0"), {_FLAG: "true"}, **why)
         assert _FLAG not in env
         assert "features" not in json.loads(env["CODEX_CONFIG"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keyed", [True, False])
+    async def test_a_shared_process_starts_with_the_value_it_is_keyed_on(
+        self, tmp_path, monkeypatch, keyed
+    ):
+        adapter = _install(tmp_path, "2.17.0")
+        env = await _spawn_env(monkeypatch, adapter, {}, enabled=not keyed, keyed=keyed)
+        assert (_FLAG in env) is keyed
+        assert ("features" in json.loads(env["CODEX_CONFIG"])) is keyed
 
     @pytest.mark.asyncio
     async def test_an_operators_own_codex_config_keeps_read_only(self, tmp_path, monkeypatch):

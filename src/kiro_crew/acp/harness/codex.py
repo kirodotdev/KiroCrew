@@ -1042,6 +1042,9 @@ class CodexHarness(MembershipHarness):
     #: (:func:`_has_external_sandbox`).
     _has_external_sandbox: bool = False
 
+    #: That plan's ``SpawnContext.codex_external_sandbox``.
+    _keyed_external_sandbox: bool | None = None
+
     # ── Seam 1: spawn ──
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
@@ -1097,6 +1100,7 @@ class CodexHarness(MembershipHarness):
             ctx, list(argv), hidden=hidden, expose=expose
         )
         self._has_external_sandbox = await asyncio.to_thread(_has_external_sandbox, list(argv))
+        self._keyed_external_sandbox = ctx.codex_external_sandbox
         wrapper_generations = await asyncio.to_thread(
             _sandbox_wrapper_generations, ctx.sandbox_mode
         )
@@ -1286,7 +1290,11 @@ class CodexHarness(MembershipHarness):
             and not operator_config
             and not own_codex
             and not platform_compat.IS_WINDOWS
-            and codex_external_sandbox_enabled()
+            and (
+                codex_external_sandbox_enabled()
+                if self._keyed_external_sandbox is None
+                else self._keyed_external_sandbox
+            )
         ):
             env[_EXTERNAL_SANDBOX_ENV] = "true"
             config.update(CODEX_NO_TERMINAL_CONFIG)

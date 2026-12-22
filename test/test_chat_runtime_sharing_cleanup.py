@@ -518,9 +518,11 @@ class TestReviewFindingsOnTheSharedPath:
         assert dict(p.key.agent_env) == {"HTTPS_PROXY": "http://a:1"}
         start_src = inspect.getsource(start_mod)
         assert "agent_env=share.spawn_agent_env()," in start_src
+        assert "codex_external_sandbox=share.spawn_codex_external_sandbox()," in start_src
         launch_src = inspect.getsource(launch_mod)
         assert 'self._spawn_agent_env = getattr(self, "_agent_env_override", None)' in launch_src
         assert 'override = getattr(self, "_agent_env_override", None)' in launch_src
+        assert 'getattr(self, "_codex_external_sandbox_override", None)' in launch_src
 
     def test_the_runtime_keeps_the_frozen_agent_env(self):
         from kiro_crew.acp.runtime import AcpRuntime
@@ -529,6 +531,9 @@ class TestReviewFindingsOnTheSharedPath:
         assert frozen._agent_env_override == {"A": "1"}
         assert AcpRuntime(work_dir="/w", kas_telemetry=False)._kas_telemetry_override is False
         assert AcpRuntime(work_dir="/w")._agent_env_override is None
+        off = AcpRuntime(work_dir="/w", codex_external_sandbox=False)
+        assert off._codex_external_sandbox_override is False
+        assert AcpRuntime(work_dir="/w")._codex_external_sandbox_override is None
 
 
 class TestASharedCodexProcessClosesOnADeparture:
@@ -1912,6 +1917,8 @@ class TestTheCodexEraIsCodexsOwnCredential:
         import kiro_crew.sandbox as sandbox_mod
 
         pending = list(codex_eras)
+        # These cases are about the sign-in: the sandbox setting holds still.
+        monkeypatch.setattr(share_mod, "_codex_external_sandbox_for", lambda backend: False)
         monkeypatch.setattr(
             share_mod,
             "codex_spawn_identity",

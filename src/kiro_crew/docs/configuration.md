@@ -253,7 +253,8 @@ A command you approve in a Codex chat runs with Codex's own access: it can read
 every file Codex reads, including Codex's sign-in file `~/.codex/auth.json`.
 Avoid Trust mode in Codex chats, since it approves every such command without
 asking you. `agent.codex_external_sandbox` does not change what an approved
-command can read.
+command can read. That setting works only when the codex-acp copy that Kiro Crew
+uses is 2.17.0 or later; the `codex-acp:` row of `kirocrew doctor` shows that copy.
 
 - Keep static keys in `~/.aws/credentials`. Do not write them into `~/.aws/config`.
 - Do not make `~/.aws/config` a symlink. On Linux the sandbox copies whatever

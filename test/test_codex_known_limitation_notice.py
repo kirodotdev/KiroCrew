@@ -48,7 +48,8 @@ def test_an_adapter_without_external_sandbox_gets_the_notice():
     issue = known_limitation_issue(CODEX, _mode("read-only", "agent"))
     assert "outside its own sandbox" in issue
     assert "inside Kiro Crew's sandbox" in issue
-    assert "npm i -g @agentclientprotocol/codex-acp@2" in issue
+    # Which copy runs comes first: the global update does nothing for another one.
+    assert issue.index("kirocrew doctor") < issue.index("npm i -g @agentclientprotocol/codex-acp@2")
     assert "~/.codex/auth.json" in issue
     assert "avoid Trust mode" in issue
 

@@ -1884,9 +1884,7 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     between two chats that share a key.
 
     ``DISABLE_MCP_CONFIG_FILTERING`` is a constant. ``CODEX_ACP_EXTERNAL_SANDBOX``, with
-    the terminal switch in ``CODEX_CONFIG``, follows a setting that each session reads
-    again before it uses the mode, so a process started under the other value is safe to
-    join.
+    the terminal switch in ``CODEX_CONFIG``, follows a setting that is a field of the key.
     ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
     ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
