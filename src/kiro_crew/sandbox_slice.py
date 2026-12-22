@@ -107,7 +107,7 @@ def _default_slice_memory_high_mb() -> int:
         mb = int(total_bytes * _SLICE_MEMORY_HIGH_FRACTION) // (1024 * 1024)
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        if runtime_fabric_on():
+        if runtime_fabric_on() and not os.environ.get("KIROCREW_POD"):
             # Below the slice's memory.max where a small host lowers that line
             # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
             share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
@@ -128,11 +128,12 @@ def _desired_slice_memory_high() -> str:
     agent scope together once their sum passes it: 50 chats on a 32 GB host reached
     23.1 GB, the kernel throttled every KAS engine, and their ``initialize`` timed
     out at 90 s. The hard ``MemoryMax`` stays, so the slice is still OOM-killed
-    before the host and the gateway outside it are.
+    before the host and the gateway outside it are. A pod writes the line it writes with
+    the fabric off: the slice is the host gateway's, and its own ceiling is on a child.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if runtime_fabric_on():
+    if runtime_fabric_on() and not os.environ.get("KIROCREW_POD"):
         from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
         if limits_off.lifted(limits_off.HOST_MEMORY):
