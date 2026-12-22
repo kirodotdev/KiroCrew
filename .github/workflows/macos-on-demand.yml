@@ -479,8 +479,9 @@ jobs:
   platform-tests:
     name: macOS Tests
     needs: [decide]
-    # BENCH ONLY: the advisory macOS lane is kept off the benchmark branch, as on ~95% of PRs.
-    if: needs.decide.outputs.run == 'true' && github.head_ref != 'crew/kirocrew-v2-test/ci-speed-bench'
+    # BENCH ONLY: the advisory macOS lane runs on the benchmark branch only when asked
+    # for with the ci:macos label, as it is off on ~95% of PRs.
+    if: needs.decide.outputs.run == 'true' && (github.head_ref != 'crew/kirocrew-v2-test/ci-speed-bench' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     permissions:
       contents: read
     uses: ./.github/workflows/platform-tests.yml

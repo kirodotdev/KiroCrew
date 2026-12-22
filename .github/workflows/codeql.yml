@@ -106,7 +106,7 @@ jobs:
       contents: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
-      # BENCH ONLY: toggles from .github/ci-bench.env.
+      # BENCH ONLY: toggles from the BENCH_* repository variables, read only on the bench branch.
       bench_codeql_size: ${{ steps.bench.outputs.BENCH_CODEQL_XL == '1' && 'xlarge' || 'large' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,11 +115,12 @@ jobs:
           sparse-checkout: .github
       - name: Read the bench toggles (BENCH ONLY)
         id: bench
+        # A repository variable, read only on the benchmark branch; '0' everywhere else.
+        env:
+          BENCH_CODEQL_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_CODEQL_XL || '0' }}
         run: |
-          for k in BENCH_CODEQL_XL; do
-            v=$(grep -E "^$k=" .github/ci-bench.env 2>/dev/null | cut -d= -f2 | tr -dc '01' | head -c1)
-            echo "$k=${v:-0}" | tee -a "$GITHUB_OUTPUT"
-          done
+          v="$BENCH_CODEQL_XL"; [ "$v" = 1 ] || v=0
+          echo "BENCH_CODEQL_XL=$v" | tee -a "$GITHUB_OUTPUT"
       - id: scope
         uses: ./.github/actions/docs-only-scope
         with:

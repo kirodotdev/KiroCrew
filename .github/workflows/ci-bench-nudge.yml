@@ -27,11 +27,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github
-      - id: read
-        run: echo "on=$(grep -E '^BENCH_READINESS_NUDGE=' .github/ci-bench.env | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+          sparse-checkout: .github/scripts
       - name: Wait for the readiness lanes, then dispatch PR Readiness
-        if: steps.read.outputs.on == '1'
+        # A repository variable, read only on the benchmark branch.
+        if: github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && vars.BENCH_READINESS_NUDGE == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
