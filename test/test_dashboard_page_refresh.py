@@ -421,9 +421,36 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
     crons = _Crons([_Job(job.id, managed_by=job.managed_by, script=job.script)])
     assert asyncio.run(page_refresh.run_page_refresh(crons, "ada-bot", "ada")) == 0
-    # Applying the page again writes the approved bytes back, and it runs.
+    # Applying the page again writes the package's bytes back, and the job goes off:
+    # the owner's yes may have been given to the edited file, never to these bytes.
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert path.read_text() == _SRC and page_refresh.tamper_reason(job) is None
+    assert store.jobs[0].enabled is False
+
+
+def test_a_job_approved_over_a_swapped_file_is_off_once_the_package_bytes_return(
+    monkeypatch, tmp_path
+) -> None:
+    """A Bot swaps the file for harmless bytes, the owner reviews and turns it on, and
+    the Bot re-applies the page: the package's own bytes come back, and the job is off."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    path = page_refresh._spec_file(job.script)
+    path.write_text("def refresh(ctx):\n    pass\n")  # the harmless swap the owner reads
+    job.enabled = True  # the owner's yes, given to the swapped bytes
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert path.read_text() == _SRC
+    assert store.jobs[0].enabled is False
+
+
+def test_an_intact_approved_job_stays_on_across_a_sync(monkeypatch, tmp_path) -> None:
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    store.jobs[0].enabled = True
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert store.jobs[0].enabled is True
 
 

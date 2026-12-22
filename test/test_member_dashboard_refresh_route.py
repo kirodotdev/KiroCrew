@@ -182,3 +182,12 @@ def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
     )
     rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "tickets"})}
     assert rows["tickets"]["at"] and rows["tickets"]["failed_at"] is None
+
+
+def test_the_refresh_bar_masks_with_the_platform_redactor(monkeypatch) -> None:
+    """A label the page masks by the active platform's patterns is masked in the bar."""
+    from kiro_crew.dashboard.handlers import member_dashboard_refresh
+    from kiro_crew.platform import context
+
+    monkeypatch.setattr(context, "redact_via_context", lambda text: text.replace("hush", "[X]"))
+    assert member_dashboard_refresh._scrub("CI hush") == "CI [X]"

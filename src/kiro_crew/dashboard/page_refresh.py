@@ -379,17 +379,23 @@ def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
     return record_version, [dict(e) for e in entries if isinstance(e, Mapping)]
 
 
-def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
+def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> set[str]:
     """Write each entry's source to its file, and again over a file that does not
-    hold it, so applying the page restores an edited script. Blocking IO."""
+    hold it, so applying the page restores an edited script. Returns the specs of the
+    files written over a different file. Blocking IO."""
+    rewritten: set[str] = set()
     if not entries:
-        return
+        return rewritten
     with _pinned_scripts_dir(slug, create=True) as pin:
         for entry in entries:
             path = script_path(slug, entry["script"])
             if not script_intact(f"{path}:refresh"):
+                existed = path.exists()
                 # Bytes, so no newline translation changes what the name hashes.
                 _write_into(pin, path.name, entry["script"].encode("utf-8"))
+                if existed:
+                    rewritten.add(script_spec(slug, entry["script"]))
+    return rewritten
 
 
 def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
@@ -456,7 +462,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     if crons is None:
         return counts
     _version, entries = await asyncio.to_thread(applied_refresh, slug)
-    await asyncio.to_thread(_write_scripts, slug, entries)
+    rewritten = await asyncio.to_thread(_write_scripts, slug, entries)
     wanted = {
         e["type"]: (
             script_spec(slug, e["script"]),
@@ -481,6 +487,11 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
                 # meanwhile is not kept: it is added again below.
                 if await crons.update_job_async(job.id, every_secs=want[1]) is None:
                     continue
+            if want[0] in rewritten and getattr(job, "enabled", False):
+                # The file held other bytes, and the owner may have said yes while it
+                # did: the bytes just written back were never shown to them. Off again,
+                # so they approve what will run.
+                await crons.enable_job_async(job.id, False)
             kept.add(type_name)
             counts["kept"] += 1
             continue

@@ -59,10 +59,12 @@ def _wait_s(presses: dict[str, float], slug: str, now: float) -> int:
 
 
 def _scrub(text: str) -> str:
-    """*text* with credentials and exfiltration URLs masked."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    """*text* with credentials and exfiltration URLs masked, by the active platform's
+    redactor, the one the page itself uses, so the bar shows nothing the page masks."""
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.security import redact_exfiltration_urls
 
-    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+    return redact_via_context(redact_exfiltration_urls(text)[0])
 
 
 def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:

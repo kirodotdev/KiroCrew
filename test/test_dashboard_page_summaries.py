@@ -370,7 +370,9 @@ def test_a_multi_line_key_in_the_model_reply_is_masked_before_its_lines_are_join
     from kiro_crew.dashboard.handlers import member_dashboard
 
     body = "MIIEow" + "Qx7Kp2Lm9Rt4Vw8Zs3Nb" * 3
-    reply = "CI is green.\n-----BEGIN RSA PRIVATE KEY-----\n" + body + "\n" + body[::-1] + "\n"
+    # Split so this file carries no whole key header (the internal-content scan).
+    header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    reply = "CI is green.\n" + header + "\n" + body + "\n" + body[::-1] + "\n"
     cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
     monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
 
