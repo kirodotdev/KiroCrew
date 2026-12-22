@@ -34,6 +34,12 @@ NOT_PARENT_CODE = "not_the_runs_parent"
 NEXT_LOAD = "They apply when this session next loads; this run continues without them"
 
 
+#: The runs a continue is adding servers to now, by the run's key: from before its write
+#: until its run holds the conversation or the write is taken back (:func:`finished`). A
+#: second one that read the first one's names as held would lose them to that take-back.
+_ADDING: set[str] = set()
+
+
 def _grant(conv_key: str, conv_id: str, names: tuple[str, ...], parent: str) -> Any:
     """The record write for the run, on the backend it ran on. Blocking."""
     from kiro_crew import mcp_grant_record
@@ -84,10 +90,10 @@ async def grant_for_continue(
     """``(grant, reply_keys, refusal)`` for a continue naming *raw* ``mcp_servers``.
 
     ``(None, {}, None)`` when *raw* is ``None``, or with the runtime fabric off, where
-    main reads no ``mcp_servers`` on a continue: the continue is today's.
+    main reads no ``mcp_servers`` on a continue: the continue is today's. A grant answered
+    here holds the run in :data:`_ADDING` until the route calls :func:`finished`.
     """
     from kiro_crew import worker_mcp_selection as sel
-    from kiro_crew.agent import DerivedSpecStale
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if raw is None or not runtime_fabric_on():
@@ -97,7 +103,7 @@ async def grant_for_continue(
     except sel.SelectionRefused as exc:
         return None, {}, web.json_response({"error": str(exc), "code": exc.code}, status=400)
     conv_key = f"subagent:{conv_id}"
-    if state.subagents._conversation_busy(conv_key) is not None:
+    if conv_key in _ADDING or state.subagents._conversation_busy(conv_key) is not None:
         return (
             None,
             {},
@@ -109,10 +115,33 @@ async def grant_for_continue(
                 status=409,
             ),
         )
+    _ADDING.add(conv_key)
+    done: Any = None
+    try:
+        done, keys, refusal = await _write_grant(state, conv_key, conv_id, names or (), parent)
+        return done, keys, refusal
+    finally:
+        if done is None:  # nothing written that the route still has to settle
+            _ADDING.discard(conv_key)
+
+
+def finished(conv_key: str, done: Any) -> None:
+    """The route settled *done*, what :func:`grant_for_continue` gave it (``None``: nothing)."""
+    if done is not None:
+        _ADDING.discard(conv_key)
+
+
+async def _write_grant(
+    state: Any, conv_key: str, conv_id: str, names: tuple[str, ...], parent: str
+) -> tuple[Any, dict[str, Any], web.Response | None]:
+    """:func:`grant_for_continue` past its checks: the write and what it answers."""
+    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.agent import DerivedSpecStale
+
     landed: list[Any] = []
 
     def write() -> tuple[Any, str]:
-        out: tuple[Any, str] = _grant(conv_key, conv_id, names or (), parent)
+        out: tuple[Any, str] = _grant(conv_key, conv_id, names, parent)
         landed.append(out[0])
         return out
 

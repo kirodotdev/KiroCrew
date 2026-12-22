@@ -1427,6 +1427,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     mcp_done: Any = None
     mcp_keys: dict[str, Any] = {}
     if fabric:
+        mcp_unknown: web.Response | None = None
         # ``mcp_servers``: servers the run reported missing, fenced by this parent's
         # own set, written after the busy and gone checks and undone if the dispatch
         # fails.
@@ -1438,36 +1439,47 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
         if mcp_refusal is not None:
             await child_admission.abandon()
             return mcp_refusal
+        # The run stays closed to a second ``mcp_servers`` continue until this one's
+        # grant is settled: its run started, or the grant was taken back.
         try:
-            with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
-                info = await _continue_on_loop(
-                    state,
-                    conv_id,
-                    task,
-                    silent=silent,
-                    parent_session_key=parent_session,
-                    agent=agent,
-                    model=model or None,
-                    max_turns=max_turns,
-                    cwd=resumed_cwd,
-                    _memory_mode=admitted_mode,
-                    **({"_preassigned_id": run_id} if run_id else {}),
+            try:
+                with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
+                    info = await _continue_on_loop(
+                        state,
+                        conv_id,
+                        task,
+                        silent=silent,
+                        parent_session_key=parent_session,
+                        agent=agent,
+                        model=model or None,
+                        max_turns=max_turns,
+                        cwd=resumed_cwd,
+                        _memory_mode=admitted_mode,
+                        **({"_preassigned_id": run_id} if run_id else {}),
+                    )
+            except asyncio.CancelledError:  # a gateway stop: taken back as a raise is
+                await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+                raise
+            except Exception:
+                # The run may have started: spawn_async awaits more after a start. The
+                # grant is taken back (least scope, never silently wider). The admitted
+                # child is left as the new-run route leaves it on a raise: abandoning it
+                # here would end a live child's admission.
+                continue_mcp_grant.logger.warning(
+                    "continue of %s raised in its dispatch", conv_id, exc_info=True
                 )
-        except asyncio.CancelledError:  # a gateway stop: taken back as a raise is
-            await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-            raise
-        except Exception:
-            # The run may have started: spawn_async awaits more after a start. The
-            # grant is taken back (least scope, never silently wider). The admitted
-            # child is left as the new-run route leaves it on a raise: abandoning it
-            # here would end a live child's admission.
-            continue_mcp_grant.logger.warning(
-                "continue of %s raised in its dispatch", conv_id, exc_info=True
-            )
-            unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-            if unknown is not None:
-                return unknown
-            return continue_mcp_grant.dispatch_raised(mcp_done is not None)
+                unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+                if unknown is not None:
+                    return unknown
+                return continue_mcp_grant.dispatch_raised(mcp_done is not None)
+            if not info or (info.done and info.error):
+                mcp_unknown = await continue_mcp_grant.abandon_and_undo(
+                    child_admission, f"subagent:{conv_id}", mcp_done
+                )
+            elif stopped_before_start(info):
+                mcp_unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+        finally:
+            continue_mcp_grant.finished(f"subagent:{conv_id}", mcp_done)
     else:
         with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
             info = await _continue_on_loop(
@@ -1486,14 +1498,8 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     if not info or (info.done and info.error):
         if not fabric:
             await child_admission.abandon()
-        else:
-            from kiro_crew.dashboard import continue_mcp_grant
-
-            unknown = await continue_mcp_grant.abandon_and_undo(
-                child_admission, f"subagent:{conv_id}", mcp_done
-            )
-            if unknown is not None:
-                return unknown
+        elif mcp_unknown is not None:
+            return mcp_unknown
     else:
         # A continuation runs on its conversation's session key
         # (``subagent:<original-id>``), so that is the key its nested spawns name.
@@ -1526,10 +1532,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     if stopped is not None:
         if not fabric:
             return stopped
-        from kiro_crew.dashboard import continue_mcp_grant
-
-        unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-        return unknown if unknown is not None else stopped
+        return mcp_unknown if mcp_unknown is not None else stopped
     return web.json_response(
         {"id": info.id, "conversation": conv_id, "status": "spawned", **mcp_keys}
     )

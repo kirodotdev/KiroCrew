@@ -399,3 +399,27 @@ def test_a_stop_during_the_write_takes_the_grant_back(world, monkeypatch):
 
     asyncio.run(run())
     assert world.writes == 2 and world.records[KEY].mcp_granted == ()
+
+
+def test_a_second_continue_waits_out_the_first_ones_grant(world):
+    """Read as held, the first one's servers would leave the second when they are put back."""
+    first, _keys, refusal = _go(world, ["slack"])
+    assert refusal is None
+
+    done, keys, refusal = _go(world, ["slack"])
+
+    assert (done, keys) == (None, {}) and refusal.status == 409
+    assert json.loads(refusal.text)["code"] == "conversation_busy"
+    assert _go(world, None) == (None, {}, None)  # one naming no servers is main's
+    asyncio.run(route.undo(KEY, first))
+    route.finished(KEY, first)
+    again, _keys, refusal = _go(world, ["slack"])
+    assert refusal is None and again.added == ("slack",)
+    assert world.records[KEY].mcp_granted == ("slack",)
+
+
+def test_a_refused_grant_leaves_the_run_open_to_the_next(world):
+    _done, _keys, refusal = _go(world, ["nosuch"])
+    assert refusal is not None
+
+    assert _go(world, ["slack"])[2] is None

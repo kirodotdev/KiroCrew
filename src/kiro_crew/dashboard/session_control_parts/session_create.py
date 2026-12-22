@@ -1640,7 +1640,7 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
-                    if runtime_fabric_on():  # no record withdraws an edge that landed
+                    if runtime_fabric_on():  # the creating edge was written first
                         from kiro_crew import fabric_session_create as fab
 
                         fab.withdrawn(slot)

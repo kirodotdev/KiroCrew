@@ -856,3 +856,18 @@ def test_with_the_fabric_off_each_worker_lists_its_own_units(monkeypatch):
 
 def test_a_workers_read_hands_every_worker_one_listing(monkeypatch, runtime_fabric_on):
     assert _workers_read_calls(monkeypatch) == [("c1", ("listing",)), ("c2", ("listing",))]
+
+
+def _withdrawn(child: str) -> tuple[str, dict[str, Any]]:
+    return ("session/spawned", {"child": {"slot": child}, "withdrawn": True})
+
+
+def test_a_worker_whose_create_was_withdrawn_is_no_row(runtime_fabric_on):
+    mate = _unit(MATE, [_spawned("w-gone"), _spawned("w-kept"), _withdrawn("w-gone")])
+    value = _fold([mate])
+    assert [r["slot"] for r in value["items"]] == ["w-kept"]
+    assert value["total"] == 1 and value["omitted"] == 0
+
+
+def test_a_withdrawal_with_no_create_before_it_makes_no_row(runtime_fabric_on):
+    assert _fold([_unit(MATE, [_withdrawn("w-gone")])])["items"] == []

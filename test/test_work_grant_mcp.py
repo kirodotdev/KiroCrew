@@ -1598,3 +1598,23 @@ async def test_a_close_whose_clear_fails_still_lands_and_is_audited_once(
     assert records.by_key[WORKER_KEY].mcp_granted == ("slack",)
     row = (WORKER_KEY, grant.OPERATION, "error", f"grants_not_dropped {WORKER_KEY}", {})
     assert [a for a in audits if a[2] == "error"] == [row], audits
+
+
+@pytest.mark.parametrize("losses", [1, 2])
+async def test_a_revive_whose_drop_lost_to_another_write_reads_again_once(
+    records, monkeypatch, losses
+):
+    """Another writer moved the record between the read and the write; the resume goes on."""
+    _plant(records, HIST)
+    left = [losses]
+
+    def bind(key, execution, **kw):
+        if left[0]:
+            left[0] -= 1
+            raise ValueError("session changed during admission")
+        records.bind(key, execution, **kw)
+
+    monkeypatch.setattr(execution_context, "bind_session_execution", bind)
+
+    assert grant.drop_closed_grant(WORKER_KEY, HIST) is (losses == 1)
+    assert records.by_key[HIST].mcp_granted == (() if losses == 1 else ("slack",))

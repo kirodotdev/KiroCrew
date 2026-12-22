@@ -350,3 +350,38 @@ def test_a_failed_continue_puts_the_grant_back_when_abandon_raises(grants, monke
 
     assert resp.status == 400
     assert grants["undone"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["started", "failed", "stopped", "raised", "attach_raised"])
+def test_the_run_is_open_to_the_next_grant_once_this_one_is_settled(grants, monkeypatch, outcome):
+    """Settled whichever way the route ends: held longer, no later continue could add one."""
+    settled: list[tuple[str, int]] = []
+    real = continue_mcp_grant.finished
+
+    def finished(conv_key, done):
+        settled.append((conv_key, grants["undone"]))
+        real(conv_key, done)
+
+    monkeypatch.setattr(continue_mcp_grant, "finished", finished)
+    mgr = _mgr()
+    if outcome == "raised":
+        mgr.continue_conversation.side_effect = RuntimeError("dispatch broke")
+    else:
+        mgr.continue_conversation.return_value = {
+            "failed": _info(done=True, error="resume_failed"),
+            "stopped": _info(queued=True, done=True, user_stopped=True),
+        }.get(outcome, _info())
+    if outcome == "attach_raised":
+        from kiro_crew.shared_crew import admission_gate
+
+        async def boom(*_a, **_kw):
+            raise RuntimeError("attach broke")
+
+        monkeypatch.setattr(admission_gate.Admission, "attach_child", boom)
+        with pytest.raises(RuntimeError):
+            _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
+    else:
+        _continue(mgr, {"task": "x", "mcp_servers": ["slack"]})
+    # After the take-back, where there was one.
+    undone = 0 if outcome in ("started", "attach_raised") else 1
+    assert settled == [("subagent:conv1", undone)]

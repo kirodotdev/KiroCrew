@@ -181,6 +181,26 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
 
 
+@pytest.mark.asyncio
+async def test_a_join_in_the_critical_band_still_ends_the_idle_pre_warms():
+    """A joiner takes no place, but the band's zero allowance keeps no idle process."""
+    gate = asyncio.Event()
+    gate.set()
+    sessions = _sessions(gate, _shared_provider)
+    chat_runner._armed_prefetches["dashboard:idle"] = 1.0
+    [(slot, state)] = _slots(1, sessions)
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(chat_runner, "_prewarm_allowance", lambda: 0),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 0),
+        patch.object(ro.table(), "join_place_free", return_value=True),
+    ):
+        await asyncio.wait_for(_eager_spawn(state, slot), _BOUND_SECS)
+    assert [c.args[0] for c in sessions.remove_if_unclaimed.await_args_list] == ["dashboard:idle"]
+    assert sessions.started and "dashboard:idle" not in chat_runner._armed_prefetches
+
+
 # -- the ownership table's answer --
 
 

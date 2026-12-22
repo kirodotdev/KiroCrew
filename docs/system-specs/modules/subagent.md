@@ -1971,7 +1971,9 @@ execution record is derived and before the manager counts the submission:
   `not_the_runs_parent` (403); a name must be one the run's own spec gives, narrowed
   by the parent's own selection without its grants (`starter_scope`), on a backend
   that narrows a session. A continue that names no servers is unchanged. The
-  busy and gone checks run before the write; every refusal writes nothing; a
+  busy and gone checks run before the write; every refusal writes nothing; a second
+  continue naming servers is `conversation_busy` (409) until the first one's grant is
+  settled, its run started or the grant put back (`continue_mcp_grant.finished`); a
   dispatch that fails, raises or is stopped before its claim after the write puts
   the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
   (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
