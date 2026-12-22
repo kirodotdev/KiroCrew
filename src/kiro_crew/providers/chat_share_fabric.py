@@ -73,6 +73,24 @@ async def _settle_release(lease: str) -> AcpRuntime | None:
     return cast("AcpRuntime | None", task.result())
 
 
+def _in_instance_slice(
+    spawn: Callable[[], Awaitable[AcpRuntime]],
+) -> Callable[[], Awaitable[AcpRuntime]]:
+    """*spawn* for an engine other chats may join: started in the instance slice.
+
+    A process sits in one cgroup, and with Shared Crew's fair admission a start runs in
+    its person's slice: that person's ``MemoryMax`` would then end every tenant's turn.
+    """
+
+    async def found() -> AcpRuntime:
+        from kiro_crew.shared_crew.containment import principal_scope
+
+        with principal_scope(None):
+            return await spawn()
+
+    return found
+
+
 class ChatSharePlacement(main.ChatSharePlacement):
     """Main's placement with the fabric's key and start path; every other method is main's."""
 
@@ -251,7 +269,11 @@ class ChatSharePlacement(main.ChatSharePlacement):
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
-                self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
+                self.key,
+                self.session_key,
+                _in_instance_slice(spawn),
+                cap=self.cap,
+                clock=self._clock,
             )
             turn_timing.lap("place", "acquire")
             try:
@@ -365,7 +387,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
     async def _place_alone(
         self, spawn: Callable[[], Awaitable[AcpRuntime]], why: str
     ) -> AcpRuntime:
-        """Found this session a process under a key nothing can match."""
+        """Found this session a process under a key nothing can match.
+
+        One session's own, so it starts in the slice the start runs in, as on main.
+        """
         # A unique spec generation and principal: a KAS key leaves the spec
         # generation out, so only a unique scope makes that key unmatchable.
         self._spec_generation = f"unsettled-{uuid.uuid4().hex}"

@@ -1845,6 +1845,14 @@ racing the release lands in the instance slice. A shared session's runtime is on
 stays in the slice of the initiator whose turn started it; later turns by others are
 bounded by admission counts, not that slice.
 
+With the runtime fabric on, an engine several chats may join starts in the instance
+slice instead, whoever opens it first (`providers.chat_share_fabric`, `principal_scope(None)`
+around its launch): one person's `principal_memory_max_mb` must not end the turns of
+everyone else on it. A process sits in one cgroup, so a person's slice then bounds only
+the engines that serve their chats alone; the instance slice keeps every ceiling it has,
+and admission still counts turns per person. The work record still names the person's
+slice as `containment_unit`.
+
 The guarantee is `best_effort` and is reported that way: the kernel enforces the
 CPU, memory and pids ceilings for cooperative or buggy work, but every runtime runs as
 the gateway's uid, which can reach the user bus and the delegated subtree, so
@@ -2834,6 +2842,8 @@ Principal slices are runtime-only systemd units and disappear with the user sess
 
 Known limits. Containment is `best_effort`: runtimes share the gateway's uid. IO is not
 limited, and disk is accounting of accepted request bytes, not a filesystem quota. A
-shared session's runtime stays in its first initiator's slice. Channel senders are
+shared session's runtime stays in its first initiator's slice; with the runtime fabric on,
+a person's CPU, memory and task ceilings do not reach turns on a shared engine, which
+runs in the instance slice (Containment, above). Channel senders are
 Unknown. The internal one-shot helpers and the CLI's own processes in the table in
 section 1 bypass fair admission.

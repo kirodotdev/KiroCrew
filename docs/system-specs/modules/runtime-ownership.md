@@ -297,6 +297,13 @@ Nothing splits the pool by person or by app. A stored
 `agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
 error, is kept on save as main keeps any unknown key, and nothing reads it.
 
+With Shared Crew's fair admission a start runs in its person's cgroup slice. An engine
+other chats may join is launched in the gateway's instance slice instead, whoever founds
+it (`chat_share_fabric._in_instance_slice`), so one person's memory ceiling never ends a
+neighbour's turn. An engine under a key nothing can match (`_place_alone`) and one started
+after a refusal serve one session and keep the person's slice, as on main
+([shared-crew](shared-crew.md), "Containment").
+
 **The session verdict.** `fabric_session_verdict` (fabric-only)
 holds one placement's facts in `SessionFacts` and answers three questions from them:
 `join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
