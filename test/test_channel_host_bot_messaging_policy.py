@@ -51,12 +51,22 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ("policy", "warned"),
     [
         (ALLOW_SLACK, False),
-        (DENY_ALL, False),
+        (DENY_ALL, True),
+        (_policy({"mode": "deny", "deny": ["bot-*"]}), True),
+        (_policy({"mode": "deny", "deny": ["telegram", "slack-*"]}), False),
         (DENY_BOT_MESSAGING, True),
         (_policy({"mode": "allow", "allow": ["slack", "Bot-Messaging"]}), True),
         (_policy({"mode": "allow", "allow": ["slack"], "deny": ["bot-messaging"]}), True),
     ],
-    ids=["allow-slack", "deny-all", "deny-it", "allow-it", "deny-it-beside-an-allow"],
+    ids=[
+        "allow-slack",
+        "deny-all",
+        "deny-bot-star",
+        "deny-others",
+        "deny-it",
+        "allow-it",
+        "deny-it-beside-an-allow",
+    ],
 )
 async def test_no_channels_rule_holds_the_start(
     monkeypatch: pytest.MonkeyPatch,
@@ -79,9 +89,12 @@ def test_the_warning_reads_both_halves_of_a_composed_ruleset() -> None:
     inner = SimpleNamespace(allow=(), deny=("bot-messaging",))
     composed = SimpleNamespace(outer=SimpleNamespace(allow=("slack",), deny=()), inner=inner)
     assert bot_messaging_boot._names(composed, bot_messaging.SERVER) is True
-    # A pattern is not a name: deny-all leaves nothing to warn about.
-    wildcard = SimpleNamespace(allow=(), deny=("*",))
-    assert bot_messaging_boot._names(wildcard, bot_messaging.SERVER) is False
+    # Matched as the channels policy matches a member: a pattern counts, in either list.
+    for allow, deny in ((("*",), ()), ((), ("*",)), (("bot-*",), ()), ((), ("bot-*",))):
+        ruleset = SimpleNamespace(allow=allow, deny=deny)
+        assert bot_messaging_boot._names(ruleset, bot_messaging.SERVER) is True
+    others = SimpleNamespace(allow=("slack",), deny=("slack-*", "teams"))
+    assert bot_messaging_boot._names(others, bot_messaging.SERVER) is False
 
 
 @pytest.mark.asyncio

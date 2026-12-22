@@ -34,27 +34,36 @@ HOME_RELOAD_NOTICE = (
 #: from it.
 started_with_preview = False
 
-#: Logged at start when a policy names bot messaging under ``channels``.
+#: Logged at start when a ``channels`` entry matches bot messaging.
 CHANNELS_RULE_IGNORED = (
-    "bot messaging: the channels policy names %r, which has no effect: bot messaging "
+    "bot messaging: a channels policy entry matches %r, which has no effect: bot messaging "
     "is a built-in feature, turned on and off by the bot_messaging Feature Preview"
 )
 
 
 def _names(ruleset: Any, member: str) -> bool:
-    """Whether *ruleset*, or either half of a composed one, lists *member*."""
+    """Whether an entry of *ruleset*, or of either half of a composed one, matches
+    *member* the way the ``channels`` policy matches it (``*``, ``bot-*``, any case),
+    in its allow list or its deny list."""
     if ruleset is None:
         return False
     if hasattr(ruleset, "outer"):
         return _names(ruleset.outer, member) or _names(ruleset.inner, member)
-    listed = tuple(getattr(ruleset, "allow", ())) + tuple(getattr(ruleset, "deny", ()))
-    return any(str(pattern).strip().lower() == member for pattern in listed)
+    from kiro_crew.platform.governance import MODE_ALLOW, MODE_DENY, ScopedRuleset
+
+    matcher = getattr(ruleset, "matcher", "identifier")
+    allow = tuple(getattr(ruleset, "allow", ()))
+    deny = tuple(getattr(ruleset, "deny", ()))
+    allowed = ScopedRuleset(mode=MODE_ALLOW, allow=allow, matcher=matcher).permits(member)
+    denied = ScopedRuleset(mode=MODE_DENY, deny=deny, matcher=matcher).permits(member)
+    return allowed.permitted or not denied.permitted
 
 
 def warn_if_channels_names_it() -> bool:
     """Log a warning when the policy (enterprise or local) or the host profile
-    names ``bot-messaging`` in its ``channels`` members: the rule does not do
-    anything. Returns whether it warned. Never raises."""
+    has a ``channels`` members entry that matches ``bot-messaging`` (by name or by
+    a pattern such as ``*``): the entry does not do anything for it. Returns whether it warned. Never raises.
+    """
     from kiro_crew.channel_host import bot_messaging
 
     try:

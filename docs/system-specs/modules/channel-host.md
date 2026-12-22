@@ -295,9 +295,10 @@ longer its parent.
   the facade's `connect._serve` under `--builtin`) ask no `channels` rule. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off), and
   each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
-  A policy (enterprise or local) or the host profile that names `bot-messaging`
-  under `channels.members` has no effect, and the start logs one warning saying so
-  (`bot_messaging_boot.warn_if_channels_names_it`). A `channel_servers` entry is
+  A `channels.members` entry in a policy (enterprise or local) or the host profile
+  that matches `bot-messaging` the way the policy matches a member (its name, `*`,
+  `bot-*`, in the allow or the deny list) has no effect, and the start logs one
+  warning saying so (`bot_messaging_boot.warn_if_channels_names_it`). A `channel_servers` entry is
   an outside chat app whatever it is named, so one whose name or `channel_type` is
   `bot-messaging` is still held by an allowlist that leaves it out.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed

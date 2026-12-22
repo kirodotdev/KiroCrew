@@ -2456,8 +2456,8 @@ disposition:
   the gateway's built-in chat server for Bots, is a feature rather than a
   transport, so it never asks this gate or any other `channels` rule; its Feature
   Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
-  and a policy naming `bot-messaging` under `channels` only logs a warning at
-  start ([channel-host](channel-host.md), decision
+  and a `channels` entry that matches `bot-messaging` (by name or pattern) only
+  logs a warning at start ([channel-host](channel-host.md), decision
   [2026-12-22](../../decisions/2026-12-22-bot-messaging-is-a-feature-not-a-channel.md)).
   This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
