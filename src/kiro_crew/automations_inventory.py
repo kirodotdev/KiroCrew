@@ -154,34 +154,23 @@ def _cron_owner(job: Any) -> str:
     return created or getattr(job, "member_id", "") or "user"
 
 
-def _reminder_target(job: Any) -> str:
-    """Where a reminder goes, leg by leg, as ``cron_delivery._deliver_cron_reminder``
-    sends it: the dashboard bell, then the Slack channel it names, else the
-    conversation it was scheduled from (its saved origin or a channel pin). It runs
-    no agent, so it never uses an agent chat target."""
-    legs = ["notification"]
-    channel = getattr(job, "channel", "") or ""
-    if channel:
-        thread = getattr(job, "thread_ts", "") or ""
-        legs.append(f"{channel}:{thread}" if thread else channel)
-    elif getattr(job, "channel_type", "") and getattr(job, "target_id", ""):
-        legs.append(f"{job.channel_type}:{job.target_id}")
-    elif (getattr(job, "session_key", "") or "") and not str(job.session_key).startswith(
-        ("dashboard:", "cron")
-    ):
-        legs.append(str(job.session_key))
-    return ", ".join(legs)
-
-
 def _cron_target(job: Any) -> str:
-    if getattr(job, "notify_only", False):
-        return _reminder_target(job)
+    """The destination the saved job itself names: a chat session, a Slack
+    channel (and thread), or a channel pin; empty when it names none.
+
+    shortcut: no inference of where an unnamed job delivers. That is decided at
+    fire time from the job's kind, the gateway's channels and its owner
+    (``cron_delivery``), so a guess here would misstate it; show the dispatch
+    destination once the scheduler records one per run.
+    """
     if getattr(job, "target_session_key", ""):
         return job.target_session_key
     if getattr(job, "channel", ""):
         thread = getattr(job, "thread_ts", "") or ""
         return f"{job.channel}:{thread}" if thread else job.channel
-    return f"cron-{job.id}"
+    if getattr(job, "channel_type", "") and getattr(job, "target_id", ""):
+        return f"{job.channel_type}:{job.target_id}"
+    return ""
 
 
 def _cron_state(job: Any) -> str:

@@ -75,6 +75,9 @@ const OPEN_BY_DEFAULT: Record<GroupId, boolean> = { time: true, watches: false, 
 
 const OPEN_GROUPS_KEY = 'kc-automations-open-groups'
 
+/** How often the open tab reads the stores again. */
+const REFRESH_MS = 30_000
+
 /** The groups this browser opened or closed, as the Schedule page keeps its
  *  folders' collapse (`kc-cron-folders-collapsed`). */
 function loadOpenGroups(): Partial<Record<GroupId, boolean>> {
@@ -148,7 +151,7 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
                   </TableCell>
                   <TableCell>{row.kind}</TableCell>
                   <TableCell><span className="block max-w-[200px] truncate" title={row.owner}>{row.owner}</span></TableCell>
-                  <TableCell><span className="block max-w-[200px] truncate" title={row.target}>{row.target}</span></TableCell>
+                  <TableCell><span className="block max-w-[200px] truncate" title={row.target}>{row.target || '—'}</span></TableCell>
                   <TableCell>{when(row.next_fire)}</TableCell>
                   <TableCell>{when(row.last_fire)}</TableCell>
                   <TableCell>{row.state}</TableCell>
@@ -222,9 +225,12 @@ export default function AutomationsTab() {
   const { data, error } = useQuery({
     queryKey: ['automations'],
     queryFn: () => api.automations(),
-    // Each row is controlled on another page; read again on every visit so a
-    // change made there shows on return (the app default never goes stale).
+    // Each row is controlled on another page, and the scheduler changes stores
+    // on its own (a one-shot job removes itself after it runs). Read again on
+    // every visit and every half minute while the tab is open; the app default
+    // never goes stale.
     refetchOnMount: 'always',
+    refetchInterval: REFRESH_MS,
   })
   const [chosen, setChosen] = useState(loadOpenGroups)
   const isOpen = (id: GroupId) => chosen[id] ?? OPEN_BY_DEFAULT[id]

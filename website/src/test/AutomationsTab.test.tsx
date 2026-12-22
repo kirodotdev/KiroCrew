@@ -140,6 +140,20 @@ describe('AutomationsTab', () => {
     }
   })
 
+  it('reads again every half minute while it is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { api } = await import('../api/client')
+      renderWithProviders(<AutomationsTab />)
+      await screen.findByTestId('automations-total')
+      expect(api.automations).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(api.automations).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a failed read shows one notice', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).automations.mockRejectedValue(new Error('boom'))
