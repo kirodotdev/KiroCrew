@@ -533,6 +533,10 @@ class TestWindowsRecycledDescendantAgeDisproof:
         assert closed == [9002]
 
     @pytest.mark.skipif(not pc.IS_WINDOWS, reason="Win32 handle-rights premise")
+    @pytest.mark.skipif(
+        pc.IS_WINDOWS and not ctypes.windll.shell32.IsUserAnAdmin(),
+        reason="an unelevated caller is refused even a query-only handle on the System process",
+    )
     def test_a_protected_process_refuses_termination_but_answers_its_creation(self):
         """Prove on a real kernel the premise every faked case above assumes.
 
@@ -544,9 +548,9 @@ class TestWindowsRecycledDescendantAgeDisproof:
 
         The System process is the stable instance of that shape: terminating it
         is denied to every caller, while ``PROCESS_QUERY_LIMITED_INFORMATION``
-        exists precisely so an unprivileged reader can still identify it. A
-        positive instant here also proves the read validated its own handle,
-        since an identity naming another PID is reported as unknown.
+        still lets an elevated caller identify it. A positive instant here also
+        proves the read validated its own handle, since an identity naming
+        another PID is reported as unknown.
         """
 
         system_pid = 4
