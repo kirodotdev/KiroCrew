@@ -763,6 +763,8 @@ class CronService:
     _unack_job_locked = _job_writes._unack_job_locked
     record_continued_run_async = _job_writes.record_continued_run_async
     _record_continued_run_locked = _job_writes._record_continued_run_locked
+    record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
+    _record_crew_api_stop_locked = _job_writes._record_crew_api_stop_locked
     # Removing jobs: ``kiro_crew.cron_service.service.job_removal``.
     remove_job = _job_removal.remove_job
     remove_job_async = _job_removal.remove_job_async
