@@ -15213,13 +15213,16 @@ per-key read still refuses them. `bind_transcript` propagates cached source floo
 newly linked keys without IO, including a link landing during admission. Every start
 still reads the target and its live slots' own/adopted transcript records off-loop;
 restore also persists a stricter source on the target. Companion and sub-agent starts
-inherit the parent floor; `subagent:` cache entries remain memory-only. A parent
+inherit the parent floor live through a memory-only key chain, including later root
+raises for nested runs. A parent
 process below its chat's floor hosts no new shared session. After session creation,
 stale-session replacement and the bounded MCP wait, each sub-agent start checks the
 returned process against the parent's current floor. A shared session below it is
-closed and created again. A dedicated start inherits the raised floor again, releases
-its claim and reclaims through the allocator, which replaces the looser process.
-Each replacement repeats the MCP wait and floor check.
+closed and created again. A dedicated start releases its claim and reclaims through
+the allocator, which replaces the looser process.
+Each replacement repeats the MCP wait and floor check. Teardown removes unowned
+sub-agent entries and links; surviving children keep the removed parent's floor and
+follow its parent so later root raises still reach them.
 
 `open` refuses retryably during a delete window. Its pending reservation covers the
 write; the identity check and mint then run without yielding.

@@ -6458,8 +6458,9 @@ Decision + lifecycle:
   and `_create_shared_session()` runs once more, which opens it on the companion
   runtime or the parent's new one. After stale-session replacement and the bounded MCP
   wait, every returned process is checked against the parent's current sandbox floor.
-  A shared session below it is shut down and created again. A dedicated start, including
-  a shared-start fallback, inherits the raised floor again and releases and reclaims
+  Inheritance is live and memory-only through the parent chain, including later root
+  raises for nested runs. A shared session below the floor is shut down and created
+  again. A dedicated start, including a shared-start fallback, releases and reclaims
   its session so the allocator replaces the looser process. The replacement repeats
   the MCP wait and floor check.
   `SubagentInfo._session_sharing` / `_shared_provider`

@@ -26,6 +26,7 @@ UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
 
 _FLOORS: dict[str, str] = {}
+_PARENTS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _OPENING: Counter[str] = Counter()
 _WRITE_LOCK = threading.RLock()
@@ -169,8 +170,14 @@ def note_floor(session_key: str, floor: str) -> None:
 
 
 def floor_for(session_key: str | None) -> str:
-    """The floor already noted for a session key, without IO."""
-    return _FLOORS.get(_key(session_key), "") if session_key else ""
+    """The strictest floor on the live inheritance chain, without IO."""
+    key, floor = _key(session_key) if session_key else "", ""
+    seen: set[str] = set()
+    while key and key not in seen:
+        seen.add(key)
+        floor = strictest(floor, _FLOORS.get(key, ""))
+        key = _PARENTS.get(key, "")
+    return floor
 
 
 def _slot_keys(slot: Any) -> tuple[str, ...]:
@@ -240,8 +247,12 @@ async def restore_saved_floor(session_key: str) -> None:
 
 
 def inherit_floor(child_key: str, parent_key: str | None) -> None:
-    """Give a sub-agent's process its parent's floor, in memory only."""
+    """Keep a parent's floor and follow its later raises, in memory only."""
     note_floor(child_key, floor_for(parent_key))
+    if child_key.startswith("subagent:") and parent_key:
+        child, parent = _key(child_key), _key(parent_key)
+        if child != parent:
+            _PARENTS[child] = parent
 
 
 def session_tier(mode: str, session_key: str | None) -> str:
@@ -271,6 +282,13 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
     """Drop only an unowned sub-agent's in-memory inheritance."""
     key = _key(session_key)
     if session_key.startswith("subagent:") and all(_key(live) != key for live in live_keys):
+        floor = floor_for(key)
+        parent = _PARENTS.pop(key, "")
+        for child, source in tuple(_PARENTS.items()):
+            if source == key:
+                # A surviving child keeps the floor and follows later ancestor raises.
+                note_floor(child, floor)
+                _PARENTS[child] = parent
         _FLOORS.pop(key, None)
 
 

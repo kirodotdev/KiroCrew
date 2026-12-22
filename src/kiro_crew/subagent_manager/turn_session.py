@@ -605,9 +605,8 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
-    # A dedicated process starts at the chat's sandbox floor too; a shared session
-    # already runs in the parent's process, at its tier. Every start inherits again:
-    # the run's teardown retires both entries noted here (``_run_impl``).
+    # Inheritance stays live through the first prompt, without IO.
+    # The run's teardown retires both sub-agent entries and links noted here.
     root_key = getattr(info, "root_session_key", "") or ""
     for chat_key in (info.parent_session_key or "", root_key):
         await restore_saved_floor(chat_key)
@@ -789,7 +788,6 @@ async def _start_session(
             await client.shutdown()
             client = await self._manager._create_shared_session(info, session_key, agent)
         else:
-            inherit_floor(session_key, info.parent_session_key)
             self._manager._sessions.release(session_key)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
                 self._manager._sessions, session_key, agent, await claim(), claim

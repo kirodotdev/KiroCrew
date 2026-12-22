@@ -285,8 +285,11 @@ async def test_shared_start_rechecks_the_parent_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("waiting_at", ["create", "mcp"])
-async def test_companion_start_rechecks_a_floor_raised_while_waiting(monkeypatch, waiting_at):
+async def test_companion_start_rechecks_a_floor_raised_while_waiting(
+    monkeypatch, waiting_at, nested
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -294,8 +297,9 @@ async def test_companion_start_rechecks_a_floor_raised_while_waiting(monkeypatch
     from kiro_crew.subagent import SubagentInfo
     from kiro_crew.subagent_manager import turn_session
 
-    parent, child = "dashboard:companion-parent", "subagent:a1b2c3d4"
-    await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "cc")
+    root, child = "dashboard:companion-parent", "subagent:a1b2c3d4"
+    parent = "subagent:b1b2c3d4" if nested else root
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, root, "cc")
     entered, release = asyncio.Event(), asyncio.Event()
     providers, runtimes, prompted, ready = [], [], [], []
     manager, sessions = _sub_agents(monkeypatch), session_manager()
@@ -347,6 +351,7 @@ async def test_companion_start_rechecks_a_floor_raised_while_waiting(monkeypatch
     monkeypatch.setattr(manager, "_bind_shared_handle", bind)
     monkeypatch.setattr(turn_session, "wait_for_declared_mcp", mcp)
     info = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=parent)
+    info.root_session_key = root
     task = asyncio.create_task(
         turn_session._start_session(
             manager._run_events,
@@ -360,7 +365,7 @@ async def test_companion_start_rechecks_a_floor_raised_while_waiting(monkeypatch
     )
     try:
         await await_until(entered)
-        await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "strict")
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, root, "strict")
     finally:
         release.set()
         client, *_ = await await_until(task)
@@ -445,6 +450,27 @@ async def test_dedicated_start_reinherits_a_floor_raised_while_waiting(
     shutdown = claimed[0].shutdown
     assert isinstance(shutdown, AsyncMock)
     shutdown.assert_awaited_once()
+
+
+def test_live_inheritance_survives_parent_teardown():
+    root, parent, child = "dashboard:root", "subagent:parent", "subagent:child"
+    chat_sandbox_floor.inherit_floor(parent, root)
+    chat_sandbox_floor.inherit_floor(child, parent)
+    chat_sandbox_floor.note_floor(root, "cc")
+    assert chat_sandbox_floor.floor_for(child) == "cc"
+
+    chat_sandbox_floor.forget_floor(parent, live_keys=[parent])
+    assert chat_sandbox_floor.floor_for(parent) == "cc"
+    chat_sandbox_floor.forget_floor(parent, live_keys=[])
+    assert chat_sandbox_floor.floor_for(parent) == ""
+    assert chat_sandbox_floor.floor_for(child) == "cc"
+    chat_sandbox_floor.note_floor(root, "strict")
+    assert chat_sandbox_floor.session_tier("auto", child) == "strict"
+
+    chat_sandbox_floor.forget_floor(child, live_keys=[])
+    assert chat_sandbox_floor.floor_for(child) == ""
+    assert chat_sandbox_floor._PARENTS == {}
+    assert chat_sandbox_floor._FLOORS == {"dashboard_root": "strict"}
 
 
 @pytest.mark.asyncio
