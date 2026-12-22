@@ -8728,6 +8728,7 @@
     },
     "externalOpenFailed": {
       "title": "No se pudo abrir el navegador",
+      "editor_title": "No se pudo abrir tu editor",
       "copy": "Copiar enlace",
       "copied": "Copiado"
     },
@@ -21164,6 +21165,7 @@
       "bot_channels_restart_note": "Los chats abiertos se desconectan un momento. Si hay trabajo en curso, {{productName}} pregunta antes de detenerlo.",
       "bot_channels_status_connected": "Conectado",
       "bot_channels_status_restart": "Reinicia {{productName}} para conectar",
+      "bot_channels_status_needs_tokens": "Necesita un token de bot y un token de app para Socket Mode",
       "bot_channels_status_denied": "Desactivado por la política de canales de tu organización",
       "bot_channels_status_hand": "Configurado en config.json",
       "bot_channels_load_error": "No se pudieron cargar los canales de este Bot.",
@@ -21177,6 +21179,7 @@
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot de Slack que pongas aquí puede ejecutar herramientas sin preguntarte, como una persona que pongas. * deja que todas las personas de los canales y mensajes directos de grupo de abajo hagan lo mismo, nunca un bot ni un mensaje directo entre dos.",
       "bot_channels_conversations": "En qué canales escucha",
       "bot_channels_conversations_hint": "Vacío significa todos los canales donde está la app; los mensajes directos individuales siempre llegan. Invita antes la app: escribe /invite @ y su nombre en el canal. Para copiar un ID de canal, haz clic en su nombre y baja en About.",
+      "bot_channels_relay_conversations_hint": "Indica al menos un ID de canal: el Bot solo escucha en esos canales, nunca en mensajes directos.",
       "bot_channels_preview_off": "Actívalo en {{place}} para conectar una app de chat",
       "bot_channels_sender_owner": "Propietario",
       "bot_channels_sender_not_shared": "Invitado: no está en Compartir acceso a Slack",
@@ -21201,6 +21204,7 @@
       "bot_channels_err_everyone": "Para usar *, agrega al menos un canal en En qué canales escucha.",
       "bot_channels_err_conversations": "Un ID de canal de Slack se parece a C0123ABC.",
       "bot_channels_err_owner": "Un ID de miembro de Slack se parece a U0123ABC.",
+      "bot_channels_err_relay_channel": "Con el Kiro relay, añade al menos un ID de canal, como C0123ABC. Los mensajes directos no cuentan.",
       "bot_channels_err_generic": "Algo salió mal. Inténtalo de nuevo.",
       "drawer_delegated_working": "Tareas delegadas en curso",
       "details": "Detalles",

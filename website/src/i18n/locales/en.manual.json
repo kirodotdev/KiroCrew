@@ -4934,6 +4934,7 @@
     },
     "externalOpenFailed": {
       "title": "Couldn't open your browser",
+      "editor_title": "Couldn't open your editor",
       "copy": "Copy link",
       "copied": "Copied"
     },
@@ -11819,6 +11820,7 @@
       "bot_channels_restart_note": "Open chats briefly disconnect. If work is running, {{productName}} asks before stopping it.",
       "bot_channels_status_connected": "Connected",
       "bot_channels_status_restart": "Restart {{productName}} to connect",
+      "bot_channels_status_needs_tokens": "Needs a bot token and an app token for Socket Mode",
       "bot_channels_status_denied": "Turned off by your organization's channels policy",
       "bot_channels_status_hand": "Set up in config.json",
       "bot_channels_load_error": "Couldn't load this Bot's channels.",
@@ -11832,6 +11834,7 @@
       "bot_channels_senders_trust_hint": "On {{trust}}, a Slack bot you list here can run tools without asking, like a person you list. * lets everyone in the channels and group DMs below do the same, never a bot or a one-to-one DM.",
       "bot_channels_conversations": "Which channels it listens in",
       "bot_channels_conversations_hint": "Empty means every channel the app is in; one-to-one DMs always get through. Invite the app first: type /invite @ and its name in the channel. To copy a channel ID, click its name and scroll down in About.",
+      "bot_channels_relay_conversations_hint": "List at least one channel ID: the Bot hears only those channels, never direct messages.",
       "bot_channels_preview_off": "Turn on in {{place}} to connect a chat app",
       "bot_channels_sender_owner": "Owner",
       "bot_channels_sender_not_shared": "Guest: not on Share Slack access",
@@ -11856,6 +11859,7 @@
       "bot_channels_err_everyone": "To use *, add at least one channel under Which channels it listens in.",
       "bot_channels_err_conversations": "A Slack channel ID looks like C0123ABC.",
       "bot_channels_err_owner": "A Slack member ID looks like U0123ABC.",
+      "bot_channels_err_relay_channel": "Over the Kiro relay, add at least one channel ID, like C0123ABC. Direct messages do not count.",
       "bot_channels_err_generic": "Something went wrong. Try again.",
       "drawer_delegated_working": "Delegated work running",
       "recap_last_task": "Last task given",

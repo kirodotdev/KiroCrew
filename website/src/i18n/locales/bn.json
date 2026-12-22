@@ -8564,6 +8564,7 @@
       "open_settings": "সেটিংস খোলো"
     },
     "externalOpenFailed": {
+      "editor_title": "তোমার এডিটর খোলা যায়নি",
       "title": "ব্রাউজার খোলা গেল না",
       "copy": "লিঙ্ক কপি করো",
       "copied": "কপি হয়েছে"
@@ -20685,6 +20686,7 @@
       "bot_channels_restart_note": "খোলা চ্যাট কিছুক্ষণের জন্য সংযোগ হারায়। কোনো কাজ চললে {{productName}} সেটি থামানোর আগে জিজ্ঞেস করে।",
       "bot_channels_status_connected": "যুক্ত",
       "bot_channels_status_restart": "যুক্ত করতে {{productName}} আবার চালু করো",
+      "bot_channels_status_needs_tokens": "Socket Mode-এর জন্য বট টোকেন আর অ্যাপ টোকেন লাগবে",
       "bot_channels_status_denied": "তোমার প্রতিষ্ঠানের চ্যানেল নীতিতে বন্ধ",
       "bot_channels_status_hand": "config.json-এ সেট করা",
       "bot_channels_load_error": "এই Bot-এর চ্যানেল লোড করা যায়নি।",
@@ -20698,6 +20700,7 @@
       "bot_channels_senders_trust_hint": "{{trust}}-এ, এখানে তালিকায় রাখা Slack বট তোমাকে না জিজ্ঞেস করেই টুল চালাতে পারে, তালিকায় রাখা একজন মানুষের মতোই। * থাকলে নিচে লেখা চ্যানেল আর গ্রুপ DM-এর সবাই একই কাজ করতে পারে, কিন্তু কখনো কোনো বট বা দুজনের DM নয়।",
       "bot_channels_conversations": "এটি কোন চ্যানেলগুলোতে শোনে",
       "bot_channels_conversations_hint": "খালি রাখলে অ্যাপ যে চ্যানেলে আছে সবগুলোতেই শোনে; একান্ত ডাইরেক্ট মেসেজ সবসময় পৌঁছায়। আগে অ্যাপকে আমন্ত্রণ জানাও: চ্যানেলে /invite @ আর অ্যাপের নাম লেখো। চ্যানেল ID কপি করতে নামে ক্লিক করে About-এ নিচে যাও।",
+      "bot_channels_relay_conversations_hint": "অন্তত একটি চ্যানেল ID লেখো: Bot শুধু ওই চ্যানেলগুলোতেই শোনে, ডাইরেক্ট মেসেজ কখনো না।",
       "bot_channels_preview_off": "চ্যাট অ্যাপ যুক্ত করতে {{place}}-এ চালু করো",
       "bot_channels_sender_owner": "মালিক",
       "bot_channels_sender_not_shared": "অতিথি: Slack অ্যাক্সেস শেয়ার করার তালিকায় নেই",
@@ -20722,6 +20725,7 @@
       "bot_channels_err_everyone": "* ব্যবহার করতে, এটি কোন চ্যানেলগুলোতে শোনে অংশে অন্তত একটি চ্যানেল যোগ করো।",
       "bot_channels_err_conversations": "Slack চ্যানেল ID দেখতে এমন: C0123ABC।",
       "bot_channels_err_owner": "Slack মেম্বার ID দেখতে এমন: U0123ABC।",
+      "bot_channels_err_relay_channel": "Kiro relay দিয়ে চালালে অন্তত একটি চ্যানেল ID যোগ করো, যেমন C0123ABC। ডাইরেক্ট মেসেজ গোনা হয় না।",
       "bot_channels_err_generic": "কিছু ভুল হয়েছে। আবার চেষ্টা করো।",
       "drawer_delegated_working": "অর্পিত কাজ চলছে",
       "details": "বিস্তারিত",
