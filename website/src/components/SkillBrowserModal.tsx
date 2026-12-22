@@ -10,7 +10,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Check, ExternalLink, Loader2, RefreshCw, FileText, AlertTriangle, ArrowLeft } from 'lucide-react'
 import { api, ApiError } from '../api/client'
-import { apiErrorCode } from '../api/apiError'
+import { apiErrorCode, apiErrorField } from '../api/apiError'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
@@ -178,7 +178,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
       // An installed skill is a new live skill for the overlap audit.
       queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
-    onError: async (err, { skill }) => {
+    onError: async (err, { skill, overwrite }) => {
       const key = skillKey(skill)
       if (apiErrorCode(err) === 'bundle_changed') {
         // Open the refused skill and read its preview again.
@@ -186,6 +186,13 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
         setMobileDetail(true)
         await queryClient.refetchQueries({ queryKey: ['skill-preview', skill.provider, skill.id] })
         setPhase(key, { step: 'error', message: err instanceof Error ? err.message : String(err) })
+      } else if (overwrite && apiErrorCode(err) === 'exists') {
+        // The folder is not recorded as this skill, so a second overwrite is refused too:
+        // name the folder to move instead of offering Overwrite again.
+        setPhase(key, {
+          step: 'error',
+          message: i18nT('components.skillBrowserModal.overwrite_refused', { key: apiErrorField(err, 'key') }),
+        })
       } else if (err instanceof ApiError && err.status === 409) {
         setPhase(key, { step: 'conflict', key })
       } else {

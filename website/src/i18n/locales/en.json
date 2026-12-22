@@ -2775,6 +2775,7 @@
       "license": "License:",
       "loading_preview": "Loading preview...",
       "overwrite": "Overwrite",
+      "overwrite_refused": "Not replaced. The folder {{key}} holds another skill, or one from an install that kept no record. Rename or remove that folder, then install again.",
       "reinstall": "Reinstall",
       "reinstall_hint": "Reinstall replaces your local copy with the latest from {{provider}}, including any edits you made.",
       "earlier_copy_kept": "Installed as a new copy. The folder {{key}} from an earlier install is still there. Check what it holds before you delete it.",

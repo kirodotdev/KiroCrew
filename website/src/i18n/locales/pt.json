@@ -6024,6 +6024,7 @@
       "popular_skills": "Habilidades populares",
       "search_failed": "Não foi possível carregar as habilidades. Tente novamente.",
       "overwrite": "Substituir",
+      "overwrite_refused": "Não substituída. A pasta {{key}} contém outra habilidade, ou uma de uma instalação que não deixou registro. Renomeie ou remova essa pasta e instale de novo.",
       "reinstall": "Reinstalar",
       "reinstall_hint": "Reinstalar substitui sua cópia local pela versão mais recente de {{provider}}, incluindo as alterações que você fez.",
       "earlier_copy_kept": "Nova cópia instalada. A pasta {{key}} de uma instalação anterior continua lá. Confira o que ela contém antes de excluí-la.",

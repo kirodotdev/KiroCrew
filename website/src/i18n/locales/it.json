@@ -6024,6 +6024,7 @@
       "popular_skills": "Skill popolari",
       "search_failed": "Impossibile caricare le skill. Riprova.",
       "overwrite": "Sovrascrivi",
+      "overwrite_refused": "Non sostituita. La cartella {{key}} contiene un’altra skill, o una di un’installazione senza registrazione. Rinomina o rimuovi quella cartella, poi installa di nuovo.",
       "reinstall": "Reinstalla",
       "reinstall_hint": "Reinstalla sostituisce la tua copia locale con l'ultima versione di {{provider}}, incluse le modifiche che hai fatto.",
       "earlier_copy_kept": "Nuova copia installata. La cartella {{key}} di un’installazione precedente è ancora lì. Controlla cosa contiene prima di eliminarla.",

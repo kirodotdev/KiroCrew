@@ -71,6 +71,10 @@ export const isNotFoundError = (e: unknown): boolean =>
 export const apiErrorCode = (e: unknown): string =>
   e instanceof ApiError ? errorBodyCode(e.body) : ''
 
+/** A string field besides `code` that a refusal body carries, or `''` (see {@link apiErrorCode}). */
+export const apiErrorField = (e: unknown, field: string): string =>
+  e instanceof ApiError ? errorBodyField(e.body, field) : ''
+
 /**
  * True for the gateway's refusal of a call to an app that is switched off: the
  * `app_not_enabled` code the app reverse proxy answers with. Keyed on the code,
@@ -109,12 +113,14 @@ export const isPermissionRefusal = (e: unknown): boolean => {
  * {@link apiErrorCode}, for readers that run before an ApiError exists --
  * `friendlyErrText` builds the ApiError's message from the raw body.
  */
-const errorBodyCode = (body: string): string => {
+const errorBodyCode = (body: string): string => errorBodyField(body, 'code')
+
+const errorBodyField = (body: string, field: string): string => {
   try {
     const parsed = JSON.parse(body) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
-    const code = (parsed as { code?: unknown }).code
-    return typeof code === 'string' ? code : ''
+    const value = (parsed as Record<string, unknown>)[field]
+    return typeof value === 'string' ? value : ''
   } catch {
     return ''
   }

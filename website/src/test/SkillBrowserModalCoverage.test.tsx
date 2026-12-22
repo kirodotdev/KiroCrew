@@ -529,6 +529,50 @@ describe('SkillBrowserModal', () => {
     expect(await within(row).findByText('Installed')).toBeInTheDocument()
   })
 
+  describe('an overwrite the gateway refuses', () => {
+    const folder = 'skillsh/widget-wrangler-0123456789ab'
+    const refusal = 'Not replaced. The folder skillsh/widget-wrangler-0123456789ab holds another skill, '
+      + 'or one from an install that kept no record. Rename or remove that folder, then install again.'
+    const exists = () => {
+      const error = `Skill '${folder}' is already installed`
+      return new RealApiError(409, error, JSON.stringify({ error, code: 'exists', key: folder }))
+    }
+
+    it('names the folder after Reinstall and offers no Overwrite', async () => {
+      mockApi.discoverSkills.mockResolvedValue({ results: [aSkill({ installed: true })], providers: ['skillsh'] })
+      mockApi.installDiscoveredSkill.mockRejectedValue(exists())
+      renderModal()
+      await search('widget')
+      const row = await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS })
+      fireEvent.click(row)
+      fireEvent.click(await screen.findByRole('button', { name: 'Reinstall' }))
+
+      expect(await within(row).findByRole('alert', undefined, { timeout: ANSWER_MS })).toHaveTextContent(refusal)
+      // In the row and in the pane; the same button works again once the folder is moved.
+      expect(screen.getAllByText(refusal)).toHaveLength(2)
+      expect(screen.queryByRole('button', { name: 'Overwrite' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Reinstall' })).toBeInTheDocument()
+    })
+
+    it('names the folder when the Overwrite a plain install offered is refused', async () => {
+      mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
+      mockApi.installDiscoveredSkill.mockRejectedValueOnce(new MockApiError(409, 'already exists'))
+      renderModal()
+      await search('widget')
+      const row = await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS })
+      fireEvent.click(within(row).getByRole('button', { name: 'Install' }))
+      const overwrite = await within(row).findByRole('button', { name: 'Overwrite' }, { timeout: ANSWER_MS })
+      mockApi.installDiscoveredSkill.mockRejectedValueOnce(exists())
+      fireEvent.click(overwrite)
+
+      expect(await within(row).findByRole('alert', undefined, { timeout: ANSWER_MS })).toHaveTextContent(refusal)
+      expect(mockApi.installDiscoveredSkill)
+        .toHaveBeenLastCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: true })
+      expect(screen.queryByRole('button', { name: 'Overwrite' })).not.toBeInTheDocument()
+      expect(within(row).getByRole('button', { name: 'Install' })).toBeInTheDocument()
+    })
+  })
+
   it('surfaces a non-409 install failure on the row', async () => {
     mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
     mockApi.installDiscoveredSkill.mockRejectedValue(new MockApiError(503, 'provider unavailable'))

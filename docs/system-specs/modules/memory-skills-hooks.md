@@ -9867,7 +9867,9 @@ below); the preview and `file_count` do not include it. The optional
 `skillsh` compares the whole record with the one it writes for the lowercased id. A
 missing, linked, unreadable, non-JSON or non-object record, one the provider does not recognise,
 or a hook that raises, gets the same 409 `exists` as an install without overwrite,
-audited as `overwrite_of_another_skill`. The handler asks before the download and again
+audited as `overwrite_of_another_skill`. A second overwrite would be refused too, so the
+Add Skill dialog then names the folder to rename or remove and offers no Overwrite; it
+offers one only for the 409 of an install without overwrite. The handler asks before the download and again
 at the publish, under one lock every bundle install's publish holds, so a folder another
 install published at the key during the download is not replaced either. A publish that
 fails puts the old install back before the lock is released. A skills.sh bundle with a

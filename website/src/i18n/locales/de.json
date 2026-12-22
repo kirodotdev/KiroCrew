@@ -5913,6 +5913,7 @@
       "popular_skills": "Beliebte Skills",
       "search_failed": "Skills konnten nicht geladen werden. Versuch es noch einmal.",
       "overwrite": "Überschreiben",
+      "overwrite_refused": "Nicht ersetzt. Der Ordner {{key}} enthält einen anderen Skill oder einen aus einer Installation ohne Eintrag. Benenne den Ordner um oder entferne ihn und installiere dann erneut.",
       "reinstall": "Neu installieren",
       "reinstall_hint": "Neu installieren ersetzt deine lokale Kopie durch die neueste Version von {{provider}}, samt deiner eigenen Änderungen.",
       "earlier_copy_kept": "Als neue Kopie installiert. Der Ordner {{key}} aus einer früheren Installation ist noch da. Sieh nach, was er enthält, bevor du ihn löschst.",

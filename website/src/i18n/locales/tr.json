@@ -7644,6 +7644,7 @@
       "loading_preview": "Önizleme yükleniyor…",
       "no_preview_available": "Önizleme yok.",
       "overwrite": "Üzerine yaz",
+      "overwrite_refused": "Değiştirilmedi. {{key}} klasöründe başka bir beceri ya da kaydı tutulmamış bir kurulumun becerisi var. Klasörü yeniden adlandırın veya kaldırın, sonra tekrar kurun.",
       "popular_skills": "Popüler beceriler",
       "reinstall": "Yeniden kur",
       "reinstall_hint": "Yeniden kurma, yaptığınız düzenlemeler dâhil yerel kopyanızı {{provider}} kaynağındaki en son sürümle değiştirir.",
