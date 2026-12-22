@@ -836,10 +836,13 @@ class AcpWorker(Worker):
         self._protected_pid: Optional[int] = None
         # Set when a reset in place fails, so this worker goes back to restarts.
         self._in_place_failed = False
+        # Bumped by shutdown(); a start that began before a bump spawns nothing.
+        self._shutdowns = 0
 
     async def start(self) -> None:
         if AcpClient is None:
             raise RuntimeError("AcpClient not available (kiro_crew.acp.client not installed)")
+        epoch = self._shutdowns
         # Drop any prior client before respawning. send_message re-runs start()
         # when the client is not ready (e.g. a stalled handshake left _session_id
         # None); without this the previous subprocess would be orphaned.
@@ -878,7 +881,9 @@ class AcpWorker(Worker):
             AGENT_NAME,
             _label(acp_backend),
         )
-        self._client, authored_before_spawn = await self._spawn_client(acp_backend, sandbox_mode)
+        self._client, authored_before_spawn = await self._spawn_client(
+            acp_backend, sandbox_mode, epoch
+        )
         # A zero-tool spec must be CONFIRMED, not assumed. A backend that is not
         # routed through Routing.AGENT_SPEC relies on the session's consumed
         # projection (spec_zero_tools: the mirror's, or pi's mirror-less parse). If the spec was missing, malformed, or
@@ -933,7 +938,7 @@ class AcpWorker(Worker):
                 logger.debug("AcpWorker: viewless client shutdown failed", exc_info=True)
             self._client = None
             self._client, authored_before_spawn = await self._spawn_client(
-                acp_backend, sandbox_mode
+                acp_backend, sandbox_mode, epoch
             )
             confirmed = await asyncio.to_thread(
                 self._client.effective_spec_declares_zero_tools,
@@ -989,7 +994,9 @@ class AcpWorker(Worker):
         assert self._client is not None
         return bool(self._client.authored_spec_declares_zero_tools())
 
-    async def _spawn_client(self, acp_backend: str, sandbox_mode: str) -> tuple[AcpClient, bool]:
+    async def _spawn_client(
+        self, acp_backend: str, sandbox_mode: str, epoch: Optional[int] = None
+    ) -> tuple[AcpClient, bool]:
         """Build the client for *acp_backend*, bring it up, and return it with the pre-spawn read.
 
         The installed spec is repaired from its template first
@@ -1033,6 +1040,8 @@ class AcpWorker(Worker):
                 audit_source="subagent",
                 model=await asyncio.to_thread(_extraction_pick.worker_model, self._backend_key),
             )
+        if epoch is not None and self._shutdowns != epoch:
+            raise RuntimeError("AcpWorker: shut down while starting; nothing spawned")
         self._client = client
         self._effective_effort = None
         authored_before_spawn = False
@@ -1046,6 +1055,16 @@ class AcpWorker(Worker):
             if acp_backend == ACP_BACKEND_KIRO and await _kiro_cli_signed_out(exc):
                 raise KnowledgeKiroCliSignedOut() from exc
             raise
+        if epoch is not None and self._shutdowns != epoch:
+            # shutdown() ran while ensure_ready() spawned the child: it had no process
+            # to stop, so this start closes the client it just brought up.
+            if self._client is client:
+                self._client = None
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.debug("AcpWorker: shut-down-while-starting client failed", exc_info=True)
+            raise RuntimeError("AcpWorker: shut down while starting; nothing left running")
         return client, authored_before_spawn
 
     async def _apply_effort(self) -> None:
@@ -1104,6 +1123,7 @@ class AcpWorker(Worker):
             raise
 
     async def shutdown(self) -> None:
+        self._shutdowns += 1
         if self._protected_pid is not None:
             try:
                 unregister_protected_pid(self._protected_pid)
