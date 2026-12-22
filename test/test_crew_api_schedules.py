@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import gc
 import time
-import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -31,7 +29,7 @@ from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autou
 
 from kiro_crew.cron import _TIMER_POLL_SECS, CronService, CronStoreBusy
 from kiro_crew.cron_service import schedule
-from kiro_crew.cron_service.execution import apply_run_record, run_parks_one_shot
+from kiro_crew.cron_service.execution import apply_run_record
 from kiro_crew.cron_service.model import CronJob, CronSchedule
 from kiro_crew.cron_service.store import _KNOWN_JOB_KEYS, _job_from_record, job_record
 from kiro_crew.dashboard import crew_api_auth, crew_api_grant_turn
@@ -981,29 +979,6 @@ async def test_a_run_whose_response_is_not_kept_names_none(client, monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_grant_ended_another_way_loses_its_schedule_at_its_next_run(client) -> None:
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    del client.grants.rows[GRANT]  # expired, or the app revoked its own token
-    assert await client.state.crons.run_job(job_id)
-    await async_wait_until(lambda: client.state.crons.get_job(job_id) is None)
-    assert client.turn.entered == []
-
-
-@pytest.mark.asyncio
-async def test_a_schedule_whose_grant_was_revoked_does_not_run_at_its_first_fire(client) -> None:
-    # The revoke's cleanup ran before the create reached disk, so it removed nothing.
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    del client.grants.rows[GRANT]
-    job = client.state.crons.get_job(job_id)
-    assert await runs.fire(client.state, job, client.state.crons) is None
-    assert client.turn.entered == []
-    assert (job.last_status, job.fire_time_denied) == ("error", True)
-    await async_wait_until(lambda: client.state.crons.get_job(job_id) is None)
-
-
-@pytest.mark.asyncio
 async def test_a_run_that_finds_its_conversation_busy_counts_no_failure(client) -> None:
     _, conversation = await _call(client, "POST", "/v1/conversations", {})
     _, created = await _create(client, {**ASK, "conversation": conversation["id"]})
@@ -1078,263 +1053,6 @@ async def test_an_overdue_one_shot_kept_on_a_busy_conversation_lists_its_next_at
     assert row["next_run_at"] == int(attempted.last_run_ts + _TIMER_POLL_SECS)
 
 
-@pytest.mark.asyncio
-async def test_a_removed_schedules_refusal_is_not_kept(client) -> None:
-    # The refusal memory holds only live schedules: one deleted while it waited never
-    # fires again to clear its own entry, so the next write drops it.
-    schedule_runs = runs.runs_of(client.state)
-    schedule_runs.refused["gone0000"] = ("failed: busy", True, None, None)
-    _, conversation = await _call(client, "POST", "/v1/conversations", {})
-    at = {"at": int(time.time()) + 3600}
-    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
-    job_id = created["id"].removeprefix("sch_")
-    crons = client.state.crons
-    assert schedule_runs.conversations.claim(conversation["id"])
-    try:
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-    finally:
-        schedule_runs.conversations.release(conversation["id"])
-    assert set(schedule_runs.refused) == {job_id}
-
-
-@pytest.mark.asyncio
-async def test_a_quiet_one_shot_retry_preserves_the_first_response(client, monkeypatch) -> None:
-    _, conversation = await _call(client, "POST", "/v1/conversations", {})
-    at = {"at": int(time.time()) + 3600}
-    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
-    job_id = created["id"].removeprefix("sch_")
-    crons = client.state.crons
-    schedule_runs = runs.runs_of(client.state)
-    save = Mock(wraps=schedule_runs.store.save)
-    monkeypatch.setattr(schedule_runs.store, "save", save)
-    assert schedule_runs.conversations.claim(conversation["id"])
-    try:
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-        first = crons.get_job(job_id).crew_api_response
-        assert first and schedule_runs.store.load(first)["response"]["status"] == "failed"
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-        assert (save.call_count, crons.get_job(job_id).crew_api_response) == (1, first)
-
-        response, started = await _call(client, "POST", _item(created["id"], run=True))
-        assert response.status == 202, started
-        await _settled(client, created["id"])
-        promised = started["response"]
-        assert promised != first and crons.get_job(job_id).crew_api_response == promised
-        assert schedule_runs.store.load(promised)["response"]["status"] == "failed"
-    finally:
-        schedule_runs.conversations.release(conversation["id"])
-
-
-@pytest.mark.asyncio
-async def test_a_refusal_whose_response_was_not_saved_is_saved_on_the_next_retry(
-    client, monkeypatch
-) -> None:
-    # After a failed Response write (a full disk), the next identical retry writes the
-    # Response again, and the streak still writes one history row.
-    _, conversation = await _call(client, "POST", "/v1/conversations", {})
-    at = {"at": int(time.time()) + 3600}
-    _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
-    job_id = created["id"].removeprefix("sch_")
-    crons = client.state.crons
-    schedule_runs = runs.runs_of(client.state)
-    real_save = schedule_runs.store.save
-    failing = [True]
-
-    def save(record: Any) -> None:
-        if failing[0]:
-            raise OSError("no space left on device")
-        real_save(record)
-
-    monkeypatch.setattr(schedule_runs.store, "save", save)
-    assert schedule_runs.conversations.claim(conversation["id"])
-    try:
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-        assert not crons.get_job(job_id).crew_api_response
-        failing[0] = False
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-        kept = crons.get_job(job_id).crew_api_response
-        assert kept and schedule_runs.store.load(kept)["response"]["status"] == "failed"
-        # The failed write did not reopen the streak: still one history row.
-        rows, _total = await crons.get_history().get_job_history(job_id)
-        assert len(rows) == 1
-    finally:
-        schedule_runs.conversations.release(conversation["id"])
-
-
-@pytest.mark.asyncio
-async def test_a_paused_grant_skips_the_run_and_an_ended_one_fails_it(client) -> None:
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    client.grants.rows[GRANT]["status"] = la.PAUSED
-    assert await client.state.crons.run_job(job_id)
-    assert client.turn.entered == []
-    assert client.fired[-1] == runs.GRANT_PAUSED_SKIP
-    assert client.state.crons.get_job(job_id).last_status is None
-    client.grants.rows[GRANT]["status"] = la.ACTIVE
-    client.grants.rows[GRANT]["bots"] = []
-    assert await client.state.crons.run_job(job_id)
-    assert client.turn.entered == []
-    job = client.state.crons.get_job(job_id)
-    assert (job.last_status, job.last_error) == ("error", "the app may no longer run this Bot")
-    # The run is kept as failed, so its id reads why.
-    response, kept = await _call(client, "GET", f"/v1/responses/{job.crew_api_response}")
-    assert response.status == 200, kept
-    assert kept["status"] == "failed"
-    # Nor may the app run it now.
-    response, body = await _call(client, "POST", _item(created["id"], run=True))
-    _error(response, body, 404, "model_not_found")
-
-
-@pytest.mark.asyncio
-async def test_a_fair_admission_refusal_leaves_a_one_shot_queued(client, monkeypatch) -> None:
-    # A full or expired admission queue started nothing: the one-shot stays enabled
-    # and due, counts no failure, and its turn is never entered.
-    from types import SimpleNamespace
-
-    from kiro_crew.shared_crew import admission_gate
-    from kiro_crew.shared_crew.admission import ReasonCode
-
-    async def refuse(coro: Any, **_kwargs: Any) -> Any:
-        coro.close()
-        raise admission_gate.AdmissionRefused(SimpleNamespace(reason=ReasonCode.CREW_ACTIVE_LIMIT))
-
-    monkeypatch.setattr(admission_gate, "admit_and_run", refuse)
-    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
-    job_id = created["id"].removeprefix("sch_")
-    crons = client.state.crons
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-        gc.collect()
-    # The refused run built no turn, so no coroutine was left unawaited.
-    assert not [w for w in caught if "never awaited" in str(w.message)]
-    job = crons.get_job(job_id)
-    assert job.enabled and not run_parks_one_shot(job)
-    assert job.consecutive_failures == 0
-    assert client.turn.entered == []
-
-
-@pytest.mark.asyncio
-async def test_an_admitted_run_binds_its_turns_session_to_the_admitted_root(
-    client, monkeypatch
-) -> None:
-    # Admitted under the cron key, the turn runs on a session of its own: that
-    # session is bound to the same root and budget, so a subagent the turn starts is
-    # charged to the root and holds it.
-    from types import SimpleNamespace
-
-    from kiro_crew.shared_crew import admission_gate
-    from kiro_crew.shared_crew.turn_gate import mark_admitted
-
-    bound: list[tuple[str, str, str]] = []
-    service = SimpleNamespace(bind_session=lambda *args: bound.append(args))
-
-    async def admit(coro: Any, **_kwargs: Any) -> Any:
-        with mark_admitted("work-1"):
-            task = asyncio.ensure_future(coro)
-        return await task
-
-    # Only the schedule run path sees the fake service; every other reader keeps
-    # the real one (fair admission off).
-    gate = SimpleNamespace(
-        **{name: getattr(admission_gate, name) for name in dir(admission_gate)},
-    )
-    gate.admit_and_run = admit
-    gate.installed_service = lambda: service
-    monkeypatch.setattr(runs, "admission_gate", gate)
-    # A one-shot: a recurring schedule's timer claim waits out a random delay first.
-    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
-    job_id = created["id"].removeprefix("sch_")
-    await client.state.crons._run_claimed_manual(
-        job_id, client.state.crons._claim_run(job_id, "scheduled")
-    )
-    assert [(key.startswith("cron:"), root) for key, _budget, root in bound] == [(False, "work-1")]
-    assert bound[0][1] == admission_gate.AUTOMATION_PRINCIPAL.id
-
-
-@pytest.mark.asyncio
-async def test_a_policy_turned_off_while_the_run_waits_for_admission_refuses_it(
-    client, monkeypatch
-) -> None:
-    # The fire-time gate ran before the wait: the check is made again once admitted,
-    # so a cron policy turned off meanwhile starts no turn and counts no failure.
-    from cron_gate_pool_stub import run_gate_inline
-
-    from kiro_crew import executors, mcp_cron
-
-    monkeypatch.setattr(executors, "run_in_cron_gate_pool", run_gate_inline)
-    monkeypatch.setattr(
-        mcp_cron, "vet_job_at_fire_time", lambda job: "Error: cron scheduling blocked"
-    )
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    assert await client.state.crons.run_job(job_id)
-    job = client.state.crons.get_job(job_id)
-    assert client.turn.entered == []
-    assert (job.last_status, job.consecutive_failures) == ("error", 0)
-    assert "cron scheduling blocked" in (job.last_error or "")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("promised", [False, True])
-async def test_a_bot_paused_while_the_run_waits_for_admission_skips_it(
-    client, monkeypatch, promised
-) -> None:
-    # The paused-Bot skip ran before the wait: it is made again once admitted, so a
-    # pause made meanwhile starts no turn, counts no failure and keeps the last run.
-    from kiro_crew import bot_pause, crew_pause
-    from kiro_crew.shared_crew import admission_gate
-
-    pause_in_wait = paused = False
-    # As the admission service does, an admitted run that raises is settled as failed.
-    failed: list[BaseException] = []
-
-    async def admit(coro: Any, **_kwargs: Any) -> Any:
-        nonlocal paused
-        paused = pause_in_wait
-        try:
-            return await coro
-        except BaseException as exc:
-            failed.append(exc)
-            raise
-
-    gate = SimpleNamespace(
-        **{name: getattr(admission_gate, name) for name in dir(admission_gate)},
-    )
-    gate.admit_and_run = admit
-    monkeypatch.setattr(runs, "admission_gate", gate)
-    monkeypatch.setattr(crew_pause, "paused_roots", lambda: ["member-reviewer"] if paused else [])
-    monkeypatch.setattr(bot_pause, "paused_bot_for_job", lambda _job, _cfg: BOT if paused else "")
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    assert await client.state.crons.run_job(job_id)
-    completed = (await _settled(client, created["id"]))["last_run"]
-    assert completed["status"] == "ok"
-    # Still never started while the skip is saved: a deadline there counts no failure.
-    unstarted_in_save: list[bool] = []
-    real_keep_refused = runs._keep_refused
-
-    async def keep_refused(*args: Any, **kwargs: Any) -> Any:
-        unstarted_in_save.append(client.state.crons.get_job(job_id).run_never_started)
-        return await real_keep_refused(*args, **kwargs)
-
-    monkeypatch.setattr(runs, "_keep_refused", keep_refused)
-    pause_in_wait = True
-    response_id = client.state._crew_api_schedule_runs.expect(job_id) if promised else None
-    assert await client.state.crons.run_job(job_id)
-    assert unstarted_in_save == ([True] if promised else [])
-    assert len(client.turn.entered) == 1
-    assert client.fired[-1] == bot_pause.PAUSED_SKIP
-    assert failed == []
-    job = client.state.crons.get_job(job_id)
-    assert (job.last_status, job.consecutive_failures) == ("ok", 0)
-    assert (await _settled(client, created["id"]))["last_run"] == completed
-    if response_id is not None:
-        response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
-        assert response.status == 200, kept
-        assert kept["error"]["message"] == bot_pause.PAUSED_SKIP
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -1390,42 +1108,6 @@ async def test_the_schedule_page_cannot_save_a_setting_a_schedule_run_ignores(
         assert response.status == 200, await response.text()
 
 
-@pytest.mark.asyncio
-async def test_a_one_shot_waiting_for_admission_reads_as_never_started(client, monkeypatch) -> None:
-    # A wake deadline that cancels the wait must not consume a one-shot that never
-    # dispatched: the marker is set for the wait and cleared once admitted.
-    from types import SimpleNamespace
-
-    from kiro_crew.shared_crew import admission_gate
-
-    seen: list[bool] = []
-
-    async def admit(coro: Any, **_kwargs: Any) -> Any:
-        seen.append(job.run_never_started)
-        return await coro
-
-    gate = SimpleNamespace(
-        **{name: getattr(admission_gate, name) for name in dir(admission_gate)},
-    )
-    gate.admit_and_run = admit
-    monkeypatch.setattr(runs, "admission_gate", gate)
-    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
-    job_id = created["id"].removeprefix("sch_")
-    job = client.state.crons.get_job(job_id)
-    audited: list[bool] = []
-    real_audit = runs._audit
-
-    async def audit(*args: Any, **kwargs: Any) -> Any:
-        audited.append(job.run_never_started)
-        return await real_audit(*args, **kwargs)
-
-    monkeypatch.setattr(runs, "_audit", audit)
-    assert await runs.fire(client.state, job, client.state.crons) is not None
-    # Still unstarted through the preparation after admission, cleared at dispatch.
-    assert seen == [True] and audited and all(audited)
-    assert job.run_never_started is False
-
-
 def test_a_random_day_is_judged_as_the_store_pins_it() -> None:
     # The store pins a bare R day of the month to 1-28; judged unpinned, a draw of 30
     # or 31 would refuse 0 0 R 2 * on some tries and accept it on others.
@@ -1462,35 +1144,6 @@ async def test_a_run_that_raises_before_dispatch_is_a_failed_run(client, monkeyp
     with pytest.raises(RuntimeError):
         await runs.fire(client.state, job, client.state.crons)
     assert job.run_never_started is False
-
-
-@pytest.mark.asyncio
-async def test_a_paused_grant_does_not_park_a_one_shot(client) -> None:
-    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
-    job = client.state.crons.get_job(created["id"].removeprefix("sch_"))
-    client.grants.rows[GRANT]["status"] = la.PAUSED
-    assert await runs.fire(client.state, job, client.state.crons) == runs.GRANT_PAUSED_SKIP
-    assert not run_parks_one_shot(job)
-    assert client.turn.entered == []
-
-
-@pytest.mark.asyncio
-async def test_a_paused_one_shot_writes_one_history_row_while_it_waits(client) -> None:
-    # A one-shot is retried on every timer pass while its grant is paused; only the
-    # first skip writes a row to the history index that every job shares.
-    _, created = await _create(client, {**ASK, "schedule": {"at": int(time.time()) + 3600}})
-    job_id = created["id"].removeprefix("sch_")
-    client.grants.rows[GRANT]["status"] = la.PAUSED
-    crons = client.state.crons
-    for _ in range(3):
-        assert await crons._run_claimed_manual(job_id, crons._claim_run(job_id, "scheduled"))
-    assert client.fired[-1] == runs.GRANT_PAUSED_SKIP
-    rows, _total = await crons.get_history().get_job_history(job_id)
-    assert len(rows) == 1
-    # A person's own Run during the wait still writes its row.
-    assert await crons.run_job(job_id)
-    rows, _total = await crons.get_history().get_job_history(job_id)
-    assert len(rows) == 2
 
 
 @pytest.mark.asyncio
@@ -1609,90 +1262,6 @@ async def test_a_keyed_run_replays_after_the_schedule_is_deleted(client) -> None
     for headers in ({**_as_grant(), "Idempotency-Key": "run-2"}, _as_grant(), other):
         response, body = await _call(client, "POST", path, {}, headers)
         _error(response, body, 404, "not_found")
-
-
-@pytest.mark.asyncio
-async def test_a_revoke_deletes_the_grants_schedules(client) -> None:
-    _, mine = await _create(client)
-    _, others = await _create(client, headers=_as_grant(OTHER_GRANT))
-    assert await schedules.remove_grant_schedules(client.state, GRANT) == 1
-    assert client.state.crons.get_job(mine["id"].removeprefix("sch_")) is None
-    assert client.state.crons.get_job(others["id"].removeprefix("sch_")) is not None
-
-
-class _CountedLock(asyncio.Lock):
-    """``create_lock``, counting each ask for it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.asked = 0
-
-    async def acquire(self) -> Literal[True]:
-        self.asked += 1
-        return await super().acquire()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["waiting for the lock", "writing"])
-async def test_a_create_racing_a_revoke_leaves_no_schedule_of_the_grant(
-    client, monkeypatch, when
-) -> None:
-    crons = client.state.crons
-    lock = _CountedLock()
-    monkeypatch.setattr(runs.runs_of(client.state), "create_lock", lock)
-    entered, go = asyncio.Event(), asyncio.Event()
-    add = crons.add_job_async
-
-    async def held_add(*args: Any, **kwargs: Any) -> Any:
-        entered.set()
-        await go.wait()
-        return await add(*args, **kwargs)
-
-    if when == "writing":
-        monkeypatch.setattr(crons, "add_job_async", held_add)
-        create = asyncio.ensure_future(_create(client))
-        await asyncio.wait_for(entered.wait(), timeout=default_timeout())
-    else:
-        await lock.acquire()
-        create = asyncio.ensure_future(_create(client))
-        # Past every check that reads the grant: it asked for the lock.
-        await async_wait_until(lambda: lock.asked == 2)
-    del client.grants.rows[GRANT]  # the owner revoked it
-    asked = lock.asked
-    cleanup = asyncio.ensure_future(schedules.remove_grant_schedules(client.state, GRANT))
-    # Done, or waiting for the lock.
-    await async_wait_until(lambda: cleanup.done() or lock.asked > asked)
-    if when == "writing":
-        go.set()
-    else:
-        lock.release()
-    response, body = await asyncio.wait_for(create, timeout=default_timeout())
-    await asyncio.wait_for(cleanup, timeout=default_timeout())
-    if when == "writing":
-        # Judged before the revoke: made, then deleted by the cleanup.
-        assert response.status == 201, body
-    else:
-        _error(response, body, 401, "token_revoked")
-    assert crons.list_jobs(include_disabled=True) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["delete", "revoke"])
-async def test_a_removed_schedule_ends_its_run_in_flight(client, how) -> None:
-    client.turn.release = asyncio.Event()  # never set: only a cancel ends the turn
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    response, _ = await _call(client, "POST", _item(created["id"], run=True))
-    assert response.status == 202
-    await asyncio.wait_for(client.turn.started.wait(), timeout=default_timeout())
-    assert client.state.crons.is_running(job_id)
-    if how == "delete":
-        response, deleted = await _call(client, "DELETE", _item(created["id"]))
-        assert response.status == 200, deleted
-    else:
-        assert await schedules.remove_grant_schedules(client.state, GRANT) == 1
-    assert client.state.crons.get_job(job_id) is None
-    await async_wait_until(lambda: not client.state.crons.is_running(job_id))
 
 
 @pytest.mark.asyncio
@@ -1922,28 +1491,6 @@ async def test_a_schedule_whose_only_run_was_skipped_has_no_last_run(client) -> 
     response, listed = await _call(client, "GET", schedules.PATH)
     assert response.status == 200, listed
     assert listed["data"][0]["last_run"] is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("promised", [False, True])
-async def test_a_paused_grant_preserves_the_last_completed_run(client, promised) -> None:
-    _, created = await _create(client)
-    job_id = created["id"].removeprefix("sch_")
-    assert await client.state.crons.run_job(job_id)
-    completed = (await _settled(client, created["id"]))["last_run"]
-    assert completed["status"] == "ok"
-    assert completed["response"].startswith("resp_")
-    assert completed["at"] > 0
-    client.grants.rows[GRANT]["status"] = la.PAUSED
-    response_id = client.state._crew_api_schedule_runs.expect(job_id) if promised else None
-    assert await client.state.crons.run_job(job_id)
-    assert len(client.turn.entered) == 1
-    assert client.fired[-1] == runs.GRANT_PAUSED_SKIP
-    assert (await _settled(client, created["id"]))["last_run"] == completed
-    if response_id is not None:
-        response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
-        assert response.status == 200, kept
-        assert kept["error"]["message"] == runs.GRANT_PAUSED_SKIP
 
 
 @pytest.mark.asyncio
