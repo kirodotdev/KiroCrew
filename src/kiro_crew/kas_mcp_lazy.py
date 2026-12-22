@@ -27,8 +27,9 @@ handshake, and then lets the server go while nothing depends on its process:
 When the process may go (``--mode session``, the one mode): the server may keep
 state between calls (a browser, a thought history, a memo). Before the first such
 request the process holds nothing but the handshake, so it is stopped once the
-session has been quiet for ``--idle`` seconds. After the first such request it
-stays until the session ends, exactly as before. ``--mode shared``, which a
+session has been quiet for ``--idle`` seconds, once: a server started again after that
+stop stays, or one that indexes its workspace on start would do it over and over. After
+the first such request it stays until the session ends too, exactly as before. ``--mode shared``, which a
 declaration an engine already holds may still name, runs as ``session``.
 
 With ``--cache DIR --key KEY`` (the launch module passes both, KEY a digest of the
@@ -78,6 +79,7 @@ import importlib
 import json
 import os
 import queue
+import selectors
 import shutil
 import signal
 import socket
@@ -108,8 +110,9 @@ _STATELESS_REQUESTS = LIST_METHODS | {
 }
 #: The requests that open a server for a client: replayed to a restarted process.
 _HANDSHAKES = frozenset({"initialize", "server/discover"})
-#: How often a running server is asked its lists again (``--recheck``, seconds), and a
-#: change announced to the sessions it serves. A new session does not wait for this:
+#: How often a running server is asked again for the lists it did not declare
+#: ``listChanged`` for (``--recheck``, seconds), and a change announced to the sessions
+#: it serves. A new session does not wait for this:
 #: its start asks a running launcher on its socket (:class:`_AskSocket`). A recheck
 #: every second costs a list request per running server per second, and still leaves
 #: the first chat after a change on the old list.
@@ -122,8 +125,6 @@ LIVE_KEY_CHARS = 16
 _SOCKET_PATH_MAX = 100
 #: How long an ask waits for the server's list answers.
 _ASK_ANSWER_SECS = 5.0
-#: How often the socket's accept loop looks whether it was closed.
-_ACCEPT_POLL_SECS = 1.0
 
 
 def _names_unknown_tool(msg: dict[str, Any]) -> bool:
@@ -376,6 +377,9 @@ class _AskSocket:
     def __init__(self, directory: str | None, key: str | None) -> None:
         self.path: str | None = None
         self.sock: socket.socket | None = None
+        #: Closed with the socket: its other end wakes the accept loop, which otherwise
+        #: sleeps until a session start connects.
+        self.closing: socket.socket | None = None
         if not directory or not key or not key.isalnum() or os.name == "nt":
             return
         if not hasattr(socket, "AF_UNIX"):
@@ -397,22 +401,27 @@ class _AskSocket:
                 pass
             sock.bind(self.path)
             sock.listen(16)
-            sock.settimeout(_ACCEPT_POLL_SECS)
+            sock.setblocking(False)
+            self.closing, closed = socket.socketpair()
         except OSError:
             sock.close()
             return
         self.sock = sock
-        threading.Thread(target=self._accept, args=(sock, on_ask), daemon=True).start()
+        threading.Thread(target=self._accept, args=(sock, closed, on_ask), daemon=True).start()
 
-    def _accept(self, sock: socket.socket, on_ask: Any) -> None:
-        while self.sock is sock:
-            try:
-                conn, _ = sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
+    def _accept(self, sock: socket.socket, closed: socket.socket, on_ask: Any) -> None:
+        """Answer connections until the other end of *closed* is; then close both."""
+        with sock, closed, selectors.DefaultSelector() as ready:
+            ready.register(sock, selectors.EVENT_READ)
+            ready.register(closed, selectors.EVENT_READ)
+            while closed not in [key.fileobj for key, _ in ready.select()]:
+                try:
+                    conn, _ = sock.accept()
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    return
+                threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
 
     @staticmethod
     def _answer(conn: socket.socket, on_ask: Any) -> None:
@@ -425,13 +434,15 @@ class _AskSocket:
 
     def close(self) -> None:
         sock, self.sock = self.sock, None
+        closing, self.closing = self.closing, None
         if sock is None or self.path is None:
             return
         try:
             os.unlink(self.path)
         except OSError:
             pass
-        sock.close()
+        if closing is not None:
+            closing.close()
 
 
 class _StartSlots:
@@ -759,7 +770,9 @@ class LazyServer:
         recheck_secs: float = LIST_RECHECK_SECS,
         asker: _AskSocket | None = None,
         taskkill: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.clock = clock
         self.cache = cache or _DiskCache(None, None)
         #: Windows' ``taskkill`` by full path (``--taskkill``), for each server run.
         self.taskkill = taskkill
@@ -771,8 +784,12 @@ class LazyServer:
         #: server that changes its own tools without ``list_changed`` would
         #: otherwise keep the old list for every session KAS serves through it.
         self.recheck_secs = recheck_secs
-        #: When the server's lists were last asked or answered (monotonic).
-        self.lists_checked_at = time.monotonic()
+        #: When the server's lists were last asked or answered (:attr:`clock`).
+        self.lists_checked_at = clock()
+        #: The capabilities the server declared in its handshake answer.
+        self.capabilities: dict[str, Any] = {}
+        #: Whether an idle stop has ended a run: the next one is not stopped early.
+        self.stopped_once = False
         #: The ``_meta`` of the session's latest request: a stateless-protocol server
         #: needs that envelope on every request, a re-asked list included.
         self.last_meta: Any = None
@@ -801,9 +818,13 @@ class LazyServer:
         self.pinned = False
         #: The client's open ``subscriptions/listen`` request (its line and id key).
         self.listen: tuple[bytes, str] | None = None
-        self.last_activity = time.monotonic()
+        self.last_activity = clock()
         self.exit_code: int | None = None
         self.done = threading.Event()
+        #: Set to have :meth:`watch_idle` read its next deadline again.
+        self.wake = threading.Event()
+        #: The deadline :meth:`watch_idle` sleeps until; ``None``: until woken.
+        self.watching: float | None = None
         self._shim_seq = 0
 
     # -- output ---------------------------------------------------------------
@@ -900,15 +921,33 @@ class LazyServer:
         # for, so that request stays the first the server sees.
         self.recheck_due = True
 
-    def _recheck_lists(self, backend: _Backend) -> None:
-        """Ask the running server every list it answered, again. Holds the lock."""
-        self.lists_checked_at = time.monotonic()
-        if not self.lists:
-            return
-        stateless = (
-            self.init_request is None or self.init_request.get("method") == "server/discover"
+    def _stateless(self) -> bool:
+        return self.init_request is None or self.init_request.get("method") == "server/discover"
+
+    def _unannounced_lists(self) -> list[str]:
+        """The recorded lists the server did not say it announces changes of.
+
+        Only these are asked again on a timer. A stateless server's announcements come
+        on the session's ``subscriptions/listen`` stream, so without one none do.
+        """
+        if self._stateless() and self.listen is None:
+            return sorted(self.lists)
+        return sorted(
+            key
+            for key in self.lists
+            if not isinstance(declared := self.capabilities.get(key.split("/", 1)[0]), dict)
+            or declared.get("listChanged") is not True
         )
-        self._refresh_lists(backend, sorted(self.lists), self.last_meta if stateless else None)
+
+    def _recheck_lists(self, backend: _Backend, list_keys: list[str] | None = None) -> None:
+        """Ask the running server *list_keys*, or every list it answered, again.
+
+        Holds the lock.
+        """
+        self.lists_checked_at = self.clock()
+        list_keys = sorted(self.lists) if list_keys is None else list_keys
+        if list_keys:
+            self._refresh_lists(backend, list_keys, self.last_meta if self._stateless() else None)
 
     def _refresh_lists(self, backend: _Backend, list_keys: list[str], meta: Any) -> None:
         """Ask the server again for each of *list_keys*. Holds the lock.
@@ -931,6 +970,8 @@ class LazyServer:
     def _record(self, list_key: str | None, result: Any) -> None:
         """Keep the handshake (``None``) or a list answer in the file. Holds the lock."""
         if list_key is None:
+            declared = result.get("capabilities") if isinstance(result, dict) else None
+            self.capabilities = declared if isinstance(declared, dict) else {}
             if not self.init_key:
                 return
             self.disk, same = with_handshake(self.disk, self.init_key, result)
@@ -999,10 +1040,12 @@ class LazyServer:
                     self._mark_ready(backend, "result" in msg)
                     return
                 if purpose == "\0quiet":
+                    self._watch_sooner()
                     return
                 if purpose and purpose.startswith("\0refresh\0"):
                     self._refreshed(purpose[len("\0refresh\0") :], msg)
                     self._wake_asks()
+                    self._watch_sooner()
                     return
                 if purpose == "\0init":
                     if "result" in msg:
@@ -1015,13 +1058,14 @@ class LazyServer:
                     # The session called a tool the server does not have: its list
                     # is stale, so it is asked again and a change announced.
                     self._recheck_lists(backend)
-                self.last_activity = time.monotonic()
+                self.last_activity = self.clock()
             elif method is not None and has_id:
                 self.asked.add(_key(msg.get("id")))
             elif method in _LIST_CHANGED:
                 stale = _LIST_CHANGED[method]
                 for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
                     self.lists.pop(list_key, None)
+            self._watch_sooner()
         self.send_raw(line)
 
     def _refreshed(self, list_key: str, msg: dict[str, Any]) -> None:
@@ -1029,7 +1073,7 @@ class LazyServer:
         if "result" not in msg:
             return
         result = msg["result"]
-        self.lists_checked_at = time.monotonic()
+        self.lists_checked_at = self.clock()
         self._record(list_key, result)
         if self.lists.get(list_key) == result:
             return
@@ -1044,6 +1088,7 @@ class LazyServer:
         backend.mark_ready(ok)
         if ok and self.backend is backend:
             self.asker.open(self.answer_ask)
+        self._watch_sooner()
 
     def _wake_asks(self) -> None:
         """Answer the asks once no list asked again is still owed. Holds the lock."""
@@ -1077,7 +1122,7 @@ class LazyServer:
         except ValueError:
             msg = None
         with self.lock:
-            self.last_activity = time.monotonic()
+            self.last_activity = self.clock()
             if not isinstance(msg, dict):
                 if self.backend is not None:
                     self.backend.write(line)
@@ -1089,6 +1134,7 @@ class LazyServer:
                 self._client_notification(method, line)
             else:
                 self._client_request(msg, method, line)
+            self._watch_sooner()
 
     def _client_answer(self, msg: dict[str, Any], line: bytes) -> None:
         answered = _key(msg.get("id"))
@@ -1155,13 +1201,10 @@ class LazyServer:
         list_key = _list_key(method, params) if method in LIST_METHODS else ""
         if list_key and (self.backend is None or starting) and list_key in self.lists:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": self.lists[list_key]})
-            if (
-                self.backend is None
-                and time.monotonic() - self.lists_checked_at >= self.recheck_secs
-            ):
+            if self.backend is None and self.clock() - self.lists_checked_at >= self.recheck_secs:
                 # Answered from memory while nothing runs: start the server behind it,
                 # whose replayed handshake asks every list again (``_after_handshake``).
-                self.lists_checked_at = time.monotonic()
+                self.lists_checked_at = self.clock()
                 threading.Thread(target=self._warm, daemon=True).start()
             return
         if method not in _STATELESS_REQUESTS:
@@ -1183,45 +1226,81 @@ class LazyServer:
         with self.lock:
             if self.owed.pop(_key(req_id), None) is None:
                 return
+            self._watch_sooner()
         self._error(req_id, "the MCP server is not accepting requests")
 
     # -- stopping -------------------------------------------------------------
+    def _may_idle_stop(self, backend: _Backend) -> bool:
+        """Whether *backend* may be stopped once the session has been quiet long enough."""
+        return not (self.pinned or self.stopped_once or self.owed or self.asked) and (
+            backend.ready.is_set() and backend.ready_ok
+        )
+
     def idle_stop_due(self, now: float) -> bool:
         backend = self.backend
         return (
             backend is not None
-            and not self.pinned
-            and backend.ready.is_set()
-            and backend.ready_ok
-            and not self.owed
-            and not self.asked
-            and now - self.last_activity >= self.idle_secs
+            and self._may_idle_stop(backend)
+            and now >= self.last_activity + self.idle_secs
         )
 
+    def next_deadline(self) -> float | None:
+        """When the running server next needs something of :meth:`watch_idle`.
+
+        ``None``: nothing until the session or the server does something. Holds the lock.
+        """
+        backend = self.backend
+        if backend is None or not (backend.ready.is_set() and backend.ready_ok):
+            return None
+        due = [self.last_activity + self.idle_secs] if self._may_idle_stop(backend) else []
+        if self._unannounced_lists():
+            due.append(self.lists_checked_at + self.recheck_secs)
+        return min(due, default=None)
+
+    def _watch_sooner(self) -> None:
+        """Wake :meth:`watch_idle` if it sleeps past the next deadline. Holds the lock.
+
+        A deadline that moved later wakes nobody: it is read again at the old one.
+        """
+        due = self.next_deadline()
+        if due is not None and (self.watching is None or due < self.watching):
+            self.watching = due
+            self.wake.set()
+
+    def watch_step(self) -> float | None:
+        """Do what is due now; how long :meth:`watch_idle` may sleep then (``None``: until woken)."""
+        with self.lock:
+            now = self.clock()
+            backend = self.backend
+            # An idle stop wins: a recheck in flight would otherwise keep the
+            # server from ever going idle.
+            if backend is None or not self.idle_stop_due(now):
+                if (
+                    backend is not None
+                    and backend.ready.is_set()
+                    and backend.ready_ok
+                    and now >= self.lists_checked_at + self.recheck_secs
+                    and (unannounced := self._unannounced_lists())
+                ):
+                    self._recheck_lists(backend, unannounced)
+                self.watching = self.next_deadline()
+                return None if self.watching is None else max(0.0, self.watching - now)
+            self.backend = None
+            self.stopped_once = True
+            self.watching = None
+            self._no_server()
+            backend.stopping = True
+        # Outside the lock: a request arriving meanwhile starts a new process.
+        backend.stop()
+        return 0.0
+
     def watch_idle(self) -> None:
-        tick = max(0.05, min(1.0, self.idle_secs / 4))
-        while not self.done.wait(tick):
-            with self.lock:
-                now = time.monotonic()
-                running = self.backend
-                # An idle stop wins: a recheck in flight would otherwise keep the
-                # server from ever going idle.
-                if not self.idle_stop_due(now):
-                    if (
-                        running is not None
-                        and running.ready.is_set()
-                        and running.ready_ok
-                        and now - self.lists_checked_at >= self.recheck_secs
-                    ):
-                        self._recheck_lists(running)
-                    continue
-                backend = self.backend
-                assert backend is not None
-                self.backend = None
-                self._no_server()
-                backend.stopping = True
-            # Outside the lock: a request arriving meanwhile starts a new process.
-            backend.stop()
+        """Sleep from one deadline to the next; an idle launcher wakes for nothing."""
+        while True:
+            self.wake.clear()  # first, so a wake for what is read below is not lost
+            if self.done.is_set():
+                return
+            self.wake.wait(self.watch_step())
 
     def finish(self, code: int) -> None:
         with self.lock:
@@ -1233,6 +1312,7 @@ class LazyServer:
         if backend is not None:
             backend.stop()
         self.done.set()
+        self.wake.set()
 
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()

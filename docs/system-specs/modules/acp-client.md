@@ -3709,7 +3709,12 @@ scope, every user stdio element is wrapped in the lazy launcher
 (`acp.kas_mcp_lazy_launch`, which KAS runs as `python -I -S kas_mcp_lazy.py --mode
 session|shared -- <command>`). It relays the handshake (`initialize`, or
 `server/discover` for the stateless protocol), records it, and stops the server
-once the session has been quiet for the idle window with nothing in flight. A list
+once the session has been quiet for the idle window with nothing in flight. It does so
+once: a server started again after that stop stays until the session ends, used or not, so
+one that indexes its workspace on start does not do it on every start. Between two
+deadlines (the idle stop, the next list recheck) the launcher sleeps, and with none it
+sleeps until the session or the server does something (`LazyServer.next_deadline`,
+`test_kas_mcp_lazy_deadlines.py`). A list
 request (`tools/list`, `prompts/list`, `resources/list`,
 `resources/templates/list`) is then answered from the server's own last answer
 until it sends the matching `list_changed`; `ping` and `logging/setLevel` are
@@ -3788,8 +3793,10 @@ handshake (the stateless protocol) gets the session's own request first, with it
 `_meta` envelope, and every list asked again after it carries the same envelope: the
 2026 SDK fixes a connection's protocol era on its first request, and a bare list ahead
 of the call made it refuse the call's 2026-07-28 envelope ("this connection serves the
-handshake protocol era"). A running server is asked its lists again every `--recheck` seconds
-(`LIST_RECHECK_SECS`, 30), a restarted one after the request it was started for, and
+handshake protocol era"). A running server is asked again every `--recheck` seconds
+(`LIST_RECHECK_SECS`, 30) for the lists its handshake did not declare `listChanged` for (a
+stateless server's declaration counts only while the session's `subscriptions/listen`
+stream is open), a restarted one after the request it was started for, and
 one whose answer names an unknown tool at once; a changed list is announced with its
 `list_changed`. A list served from memory while nothing runs starts the server behind
 the answer once the window has passed. KAS keeps one connection, and one tool list,
