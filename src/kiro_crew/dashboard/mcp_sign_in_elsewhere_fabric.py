@@ -184,10 +184,11 @@ def _in_line(
 def _ended(state: DashboardState, slot: _ChatSlot, server: str, success: bool, error: str) -> None:
     """The sign-in whose card *slot* shows ended: close the card now. A running turn that
     reads the same end later finds it closed."""
-    from kiro_crew.dashboard.chat_turn.mcp_session import _mark_mcp_oauth_completed
+    from kiro_crew.dashboard import chat_runner
 
+    runner: Any = chat_runner  # its owners' names are bound at import, where mypy sees none
     if state._slots.get(slot.key) is slot:
-        _mark_mcp_oauth_completed(state, slot, server, success=success, error=error)
+        runner._mark_mcp_oauth_completed(state, slot, server, success=success, error=error)
 
 
 async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server: str) -> None:
@@ -277,23 +278,24 @@ async def _tell_worker_needs(state: DashboardState, slot: _ChatSlot, servers: li
 def _say_how(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
     """Main's "needs you to sign in" row in the worker chat its conductor now points to, when
     main held it back because another chat named the server."""
-    from kiro_crew.dashboard.chat_turn import mcp_session
+    from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.state import append_and_surface
     from kiro_crew.security import redact
 
-    kind = mcp_session.MCP_SIGN_IN_NEEDED_KIND
+    runner: Any = chat_runner
+    kind = runner.MCP_SIGN_IN_NEEDED_KIND
     if slot._mcp_sign_in_notice_shown or any(
         (row.get("meta") or {}).get("kind") == kind for row in slot.messages
     ):
         return
     slot._mcp_sign_in_notice_shown = True
-    shown = [redact(server) for server in servers[: mcp_session._MCP_SIGN_IN_NOTICE_NAMES]]
+    shown = [redact(server) for server in servers[: runner._MCP_SIGN_IN_NOTICE_NAMES]]
     more = len(servers) - len(shown)
     append_and_surface(
         state,
         slot,
         "notice",
-        mcp_session._mcp_sign_in_needed_notice(shown, more),
+        runner._mcp_sign_in_needed_notice(shown, more),
         "msg msg-warn",
         meta={"kind": kind, "servers": shown, "more": more},
     )
