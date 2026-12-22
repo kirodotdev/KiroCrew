@@ -1,0 +1,153 @@
+"""An engine's reader does not keep the class of the work that opened the engine.
+
+A pre-warm opens an engine as background work and people's chats join it later. A task
+copies its creator's context, so the reader stayed marked background for the engine's
+life, and every call it made for a joined chat (``_kiro/secret/get``, six in a row on
+one ``session/load``) waited out ``cpu_lane.THREAD_HOLD_MAX_SECS`` behind that chat's
+own turn: 13 s more to the first token.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import kiro_crew.acp.client as client_mod
+import kiro_crew.acp.runtime as runtime_mod
+from kiro_crew import cpu_lane
+from kiro_crew.acp.runtime import AcpRuntime
+from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
+from kiro_crew.start_priority import StartPriority
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
+
+
+class _StopSpawn(Exception):
+    """Ends the start at the handshake: the reader has started by then."""
+
+
+@pytest.fixture
+def _fake_engine(tmp_path, monkeypatch):
+    """A start whose process is a fake, stopped at the handshake."""
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.acp import managed_agent_shadow, project_agent_commands, skill_projection
+    from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
+
+    async def create(factory):
+        return await factory()
+
+    async def resolve_bin(*, environ=None, home=None) -> str:
+        return "/usr/bin/kiro-cli"
+
+    proc = MagicMock(pid=UNALLOCATABLE_PID, returncode=None, stderr=None, stdout=None)
+
+    async def fake_spawn(*_a, **_kw):
+        return proc
+
+    monkeypatch.setattr(
+        "kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: SPEC_PERMISSIONS_MIN_VERSION
+    )
+    monkeypatch.setattr(
+        "kiro_crew.platform_compat.get_process_start_id",
+        lambda pid: 1.0 if pid == proc.pid else None,
+    )
+    monkeypatch.setattr(client_mod.platform_compat, "create_windows_cleanup_owned_process", create)
+    monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", resolve_bin)
+    monkeypatch.setattr(
+        skill_projection,
+        "prepare_native_skill_projection",
+        lambda work_dir, **_kw: skill_projection.NativeSkillProjection({"kirocrew": "view-test"}),
+    )
+    monkeypatch.setattr(managed_agent_shadow, "managed_agent_shadow_refusal", lambda *_a: None)
+    monkeypatch.setattr(project_agent_commands, "project_agent_command_refusal", lambda *_a: None)
+    monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+    monkeypatch.setattr(runtime_mod, "wrap_argv", lambda argv, mode, **kw: (list(argv), None))
+    monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: list(argv))
+    monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
+    monkeypatch.setattr(runtime_mod, "inject_xdist_auto_cap", lambda env: None)
+    monkeypatch.setattr(runtime_mod, "finish_suspended_spawn", lambda *a, **kw: None)
+    scratch = SimpleNamespace(
+        allocate_scratch=lambda _: None, drop_inherited_scratch_env=lambda env: ()
+    )
+    monkeypatch.setattr(runtime_mod, "agent_scratch", scratch)
+    monkeypatch.setattr(runtime_mod, "register_protected_pid", lambda pid: None)
+    monkeypatch.setattr(runtime_mod, "_track_pid", lambda pid: None)
+    monkeypatch.setattr(runtime_mod, "_track_session_pid", lambda pid, token=None: None)
+    monkeypatch.setattr(AcpRuntime, "_send_and_await", AsyncMock(side_effect=_StopSpawn()))
+    monkeypatch.setattr(AcpRuntime, "kill", AsyncMock())
+    return AcpRuntime(work_dir=tmp_path / "workspace")
+
+
+async def _classes_of_a_background_start(runtime, monkeypatch) -> tuple[bool, bool]:
+    """Open *runtime* as background work; (the reader's, the opener's) background class."""
+    seen: list[bool] = []
+
+    async def reader(_self) -> None:
+        seen.append(cpu_lane.THREAD_GATE.background_now())
+
+    monkeypatch.setattr(AcpRuntime, "_reader_loop", reader)
+
+    async def prewarm() -> bool:
+        cpu_lane.set_priority(StartPriority.BACKGROUND)
+        with pytest.raises(_StopSpawn):
+            await runtime.spawn()
+        await finished(runtime._reader_task, "the reader")
+        return cpu_lane.THREAD_GATE.background_now()
+
+    opener = await asyncio.create_task(prewarm(), context=contextvars.copy_context())
+    assert len(seen) == 1
+    return seen[0], opener
+
+
+@pytest.mark.asyncio
+async def test_a_reader_opened_by_background_work_is_not_background(
+    _fake_engine, runtime_fabric_on, monkeypatch
+):
+    reader, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
+    assert reader is False
+    assert opener is True  # the work that opened it still yields to a person
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_reader_starts_as_on_main(_fake_engine, monkeypatch):
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    monkeypatch.setattr(
+        cpu_lane, "outliving_task", lambda _c: pytest.fail("off never asks for the fabric's task")
+    )
+    reader, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
+    assert reader is opener is True  # the creator's context, whole
+
+
+@pytest.mark.asyncio
+async def test_a_persons_turn_does_not_hold_the_calls_an_outliving_task_makes(
+    runtime_fabric_on, monkeypatch
+):
+    monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)
+    gate = cpu_lane.ThreadGate()
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=2, thread_name_prefix="t-rd", gate=gate)
+    loop = asyncio.get_running_loop()
+
+    async def ask() -> str:
+        return await loop.run_in_executor(pool, lambda: "secret")
+
+    async def prewarm() -> tuple[asyncio.Task[str], asyncio.Task[str]]:
+        cpu_lane.set_priority(StartPriority.BACKGROUND)
+        return cpu_lane.outliving_task(ask()), asyncio.create_task(ask())
+
+    gate.person_started()
+    try:
+        reader, own = await asyncio.create_task(prewarm(), context=contextvars.copy_context())
+        assert await finished(reader, "the engine's answer") == "secret"
+        await async_wait_until(lambda: len(gate._held) == 1)  # the pre-warm's own call waits
+        assert not own.done()
+        gate.person_ended()
+        assert await finished(own, "the pre-warm's call") == "secret"
+    finally:
+        gate.people = 0
+        gate.release_all()
+        pool.shutdown(wait=True)

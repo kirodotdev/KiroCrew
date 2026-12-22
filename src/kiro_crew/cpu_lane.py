@@ -25,7 +25,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from typing import Any, Callable, Deque, Iterator, Literal, TypeVar
+from typing import Any, Callable, Coroutine, Deque, Iterator, Literal, TypeVar
 
 from kiro_crew.start_priority import StartPriority
 
@@ -113,6 +113,21 @@ def set_priority(priority: StartPriority) -> None:
     """Mark the running task's work as *priority* for the rest of the task."""
     PRIORITY.set(priority)
     _MARKED.set(True)
+
+
+def outliving_task(coro: Coroutine[Any, Any, _T]) -> "asyncio.Task[_T]":
+    """Start *coro* as a task that outlives the work starting it and serves others: the
+    context is the caller's, with no class marked (:data:`_MARKED`).
+
+    A task copies its creator's context, so an engine's reader started by a pre-warm
+    stayed marked background for the engine's life. Every call it made for the chats
+    that joined later then waited :data:`THREAD_HOLD_MAX_SECS` at :class:`ThreadGate`
+    for the very person's turn it was serving: six secret-store reads, 13 s in one
+    ``session/load``. The caller keeps its own mark.
+    """
+    context = contextvars.copy_context()
+    context.run(_MARKED.set, False)
+    return asyncio.get_running_loop().create_task(coro, context=context)
 
 
 def embed_priority() -> int:
