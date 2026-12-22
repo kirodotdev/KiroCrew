@@ -302,8 +302,10 @@ longer its parent.
   before, with "bot messaging is blocked by the channels policy". A
   `channel_servers` entry is always asked the plain way, so one whose name or
   `channel_type` is `bot-messaging` is held by an allowlist that leaves it out.
-  Every post on the built-in path writes an `allowed` `channels` SEL record for
-  the Bot's session (`_audit_builtin_allow`): the evaluator's reason for a permit,
+  Every real Bot tool call on the built-in path (the facade, `connect._serve`)
+  writes an `allowed` `channels` SEL record for the Bot's session
+  (`_audit_builtin_allow`); the host's periodic posting recheck
+  (`boot.bot_permitted`, `audit=False`) writes none: the evaluator's reason for a permit,
   the built-in reason past an allowlist that leaves it out. When a policy or
   profile governs `channels` it is written `critical`, and a record that cannot be
   written refuses the post; with nothing governing it, it is best-effort. The

@@ -144,7 +144,11 @@ async def bot_permitted(session: str, member: str, *, builtin: bool = False) -> 
     def ask() -> bool:
         return (
             _vet_messaging_governance(session, "channel_server") is None
-            and _vet_channel_governance(session, member, "channel_server", builtin=builtin) is None
+            # A recheck, not a post: the facade audits each real tool call.
+            and _vet_channel_governance(
+                session, member, "channel_server", builtin=builtin, audit=False
+            )
+            is None
         )
 
     return await asyncio.to_thread(ask)

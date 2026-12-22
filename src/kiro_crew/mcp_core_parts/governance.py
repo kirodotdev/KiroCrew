@@ -265,7 +265,12 @@ def channels_refuses(decision: object, *, builtin: bool = False) -> bool:
 
 
 def _vet_channel_governance(
-    caller_session: str, transport: str, tool_name: str = "send_message", *, builtin: bool = False
+    caller_session: str,
+    transport: str,
+    tool_name: str = "send_message",
+    *,
+    builtin: bool = False,
+    audit: bool = True,
 ) -> str | None:
     """Return a denial reason if governance forbids messaging *via transport*.
 
@@ -283,7 +288,8 @@ def _vet_channel_governance(
     ``update_message``, and the persisted audit trail must name the real caller.
 
     *builtin*: the caller is Kiro bot messaging's own posting gate
-    (:func:`channels_refuses`).
+    (:func:`channels_refuses`). Its grant is audited (:func:`_audit_builtin_allow`)
+    only for a real tool call; the host's periodic recheck passes ``audit=False``.
 
     Same stdio-silent, fail-closed-CPP discipline as
     :func:`_vet_messaging_governance`.
@@ -304,8 +310,12 @@ def _vet_channel_governance(
         if channels_refuses(decision, builtin=builtin):
             _audit_governance_deny(caller_session, f"{tool_name}:{transport}", "channels", decision)
             return f"messaging via transport {transport!r} blocked by governance policy"
-        if builtin and not _audit_builtin_allow(
-            caller_session, f"{tool_name}:{transport}", transport, decision
+        if (
+            builtin
+            and audit
+            and not _audit_builtin_allow(
+                caller_session, f"{tool_name}:{transport}", transport, decision
+            )
         ):
             # A governed built-in grant is never unaudited.
             return f"messaging via transport {transport!r} could not be audited"

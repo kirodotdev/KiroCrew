@@ -216,3 +216,23 @@ def test_every_built_in_post_is_audited(monkeypatch: pytest.MonkeyPatch) -> None
     assert row["outcome"] == "allowed" and row["critical"] is False
     monkeypatch.setattr(sel_mod, "sel", lambda: _Sel(fail=True))
     assert _posting(bot_messaging.SERVER, builtin=True) is None
+
+
+@pytest.mark.asyncio
+async def test_the_hosts_posting_recheck_writes_no_audit_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The host asks every 30 s whether each Bot may post; that is not a post, so
+    # only the facade's real tool calls are recorded.
+    import kiro_crew.sel as sel_mod
+
+    _install(ALLOW_SLACK)
+    written = _Sel()
+    monkeypatch.setattr(sel_mod, "sel", lambda: written)
+    monkeypatch.setattr(
+        "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k: None
+    )
+    assert await boot.bot_permitted("cli_chat", bot_messaging.SERVER, builtin=True) is True
+    assert written.rows == []
+    assert _posting(bot_messaging.SERVER, builtin=True) is None
+    assert len(written.rows) == 1
