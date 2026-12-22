@@ -105,7 +105,7 @@ def _refuse_stale_wake_arm(
                 "Monitor NOT changed: the loop that delivered this wake is no longer "
                 "this session's monitor; a new user request is required."
             )
-    if row is not None and wake_loop_id and not require_current and watches.watches_on():
+    if row is not None and wake_loop_id and not require_current and watches.watches_on(svc):
         # Per-watch identity on: the wake's loop must still be the current row of its
         # own watch, so a stale wake of a stopped or replaced watch cannot revive it.
         binding = _binding(session_key)

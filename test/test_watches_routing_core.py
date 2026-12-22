@@ -177,8 +177,8 @@ async def test_the_runtime_loop_drives_query_is_per_watch_aware_under_on(
     """``watch_queries.AutoNudgeLoopDrives`` (what ``routing_boot`` hands the Runtime)
     and the controller itself both satisfy ``LoopDrivesQuery``. Under ``on`` a held
     patrol does not hide the prompt loop beside it; off the slot holds one loop."""
-    await svc.start()
     _set_mode(monkeypatch, core)
+    await svc.start()
     patrol = await _patrol(svc)
     patrol.waiting_on_person = True
     query = AutoNudgeLoopDrives(lambda: svc, mode=lambda: routing_core.mode("watches"))
@@ -445,8 +445,8 @@ async def test_off_keeps_one_loop_per_slot_and_writes_no_watches_list(
 
 @pytest.mark.asyncio
 async def test_shadow_acts_like_off_and_counts_the_arm_beside(svc, monkeypatch) -> None:
-    await svc.start()
     _set_mode(monkeypatch, "shadow")
+    await svc.start()
     await _pr_watch(svc)
     with pytest.raises(MonitorUpdateConflict):
         await _prompt(svc)

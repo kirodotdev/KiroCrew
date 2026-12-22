@@ -451,7 +451,7 @@ def _loop_on(state: Any, conductor_key: str) -> tuple[Any, Any, str | None]:
     if svc is None or slot is None:
         return svc, None, slot
     try:
-        if watches.watches_on():
+        if watches.watches_on(svc):
             return svc, _ledger_watch(svc, watches.find_all(svc, slot)), slot
         return svc, svc.get_by_slot(slot), slot
     except Exception:  # noqa: BLE001 - a store read must not fail the caller

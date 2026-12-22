@@ -458,6 +458,9 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
+    if self._watches_mode is None:
+        self._watches_mode = watches.mode()
+
     def read_once() -> tuple[Any, ValueError | RecursionError | None]:
         with _locked_file(self._path, "r") as fh:
             try:
@@ -564,7 +567,7 @@ def _load(self: AutoNudgeService) -> None:
     # legacy watch only while the ``watches`` routing part is ``on``; otherwise held
     # verbatim and re-emitted by every write, never armed.
     watch_rows = _rows_or_empty(data.get("watches"))
-    if watch_rows and not watches.arms_stored_watches():
+    if watch_rows and not watches.arms_stored_watches(self):
         self._store.held_watches = deepcopy(watch_rows)
         watches.warn_held(watch_rows, redact_store_value)
         watch_rows = []

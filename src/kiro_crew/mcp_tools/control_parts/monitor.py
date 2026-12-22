@@ -398,7 +398,11 @@ def _arming_preflight_refusal(
     if not isinstance(reading, dict) or reading.get("error"):
         return ""
     hosting_refusal = reading.get("hosting_refusal")
-    selected = _preflight_watch_reading(reading, watch_id) if watches.watches_on() else reading
+    selected = (
+        _preflight_watch_reading(reading, watch_id)
+        if reading.get("watches_on") is True
+        else reading
+    )
     if selected is None and tool_name == "monitor_update":
         return ""
     if selected is not None:

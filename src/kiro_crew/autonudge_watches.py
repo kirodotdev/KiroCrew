@@ -1,8 +1,8 @@
 """Per-watch identity: several watches on one session slot (``routing.core`` part ``watches``).
 
-Owner-approved behaviour change, active only while ``routing_core.mode("watches")`` is
-``on``. Off (and with the part in ``routing.fallback``) every caller takes today's path
-unchanged: one loop per slot, create-only 409s and default-patrol displacement exactly as
+Owner-approved behaviour change, active when ``routing_core.mode("watches")`` is
+``on`` at service startup/load. Mode changes apply at the next start. Off (and with
+this part in ``routing.fallback``) every caller takes today's path unchanged: one loop per slot, create-only 409s and default-patrol displacement exactly as
 before. Shadow runs today's path and only records what the per-watch arm would have done.
 
 A **watch** is one ``NudgeLoop`` row. Its identity (:func:`watch_identity`) is stable so a
@@ -60,18 +60,19 @@ _PR_KIND = "github_pull_request"
 _WORK_LEDGER_KIND = "work-ledger"
 
 
-def mode() -> str:
-    """This part's mode, read live (``routing_core.mode``)."""
-    return routing_core.mode(PART)
+def mode(svc: Any = None) -> str:
+    """The service's restart-bound mode; before load, read the configured mode."""
+    captured = getattr(svc, "_watches_mode", None)
+    return captured if isinstance(captured, str) else routing_core.mode(PART)
 
 
-def watches_on() -> bool:
-    return mode() == "on"
+def watches_on(svc: Any) -> bool:
+    return mode(svc) == "on"
 
 
-def arms_stored_watches() -> bool:
+def arms_stored_watches(svc: Any) -> bool:
     """Whether a load arms the store's ``"watches"`` rows (else they are held)."""
-    return watches_on()
+    return watches_on(svc)
 
 
 def shadow_stats(svc: Any) -> dict[str, int]:
@@ -293,7 +294,7 @@ def slot_rows(svc: Any, slot_key: str) -> list[Any]:
     Off answers exactly ``[get_by_slot(slot_key)]`` (or ``[]``), so a plural reader keeps
     today's reading byte for byte. Lookup errors propagate, as they did.
     """
-    if watches_on() and controller_of(svc) is not None:
+    if watches_on(svc) and controller_of(svc) is not None:
         return find_all(svc, slot_key)
     getter = getattr(svc, "get_by_slot", None)
     one = getter(slot_key) if callable(getter) else None
@@ -313,7 +314,7 @@ def current_row(svc: Any, binding: str, *, loop_id: str = "", watch: str = "") -
     is judged against its watch and never against a sibling. With neither, the slot's
     legacy watch, as today. A wake whose row is gone has no current row.
     """
-    if not watches_on():
+    if not watches_on(svc):
         return svc.get_by_slot(binding)
     rows = find_all(svc, binding)
 
@@ -340,14 +341,21 @@ def resolve_target(
     """The row a stop or update addresses, and a refusal text when it cannot be chosen.
 
     A named watch must match in every mode. Off, an unnamed request uses ``get_by_slot``.
-    On: with none named, a wake addresses its own
-    watch, one watch is the target as today, and several are refused by name -- a stop
+    On: a wake addresses only its own watch, even with an explicit name.
+    One watch is the target as today, and several are refused by name -- a stop
     never ends every watch silently.
     """
-    if not watches_on() and not watch_id:
+    if not watches_on(svc) and not watch_id:
         return svc.get_by_slot(binding), ""
     rows = slot_rows(svc, binding)
     ids = ", ".join(watch_identity(lp) for lp in rows)
+    if wake_loop_id:
+        own = next((lp for lp in rows if lp.id == wake_loop_id), None)
+        if own is None:
+            return None, "The watch that delivered this wake is no longer on this session."
+        if watch_id and not (same_watch(watch_identity(own), watch_id) or own.id == watch_id):
+            return None, "A wake may change only its own watch; nothing was changed."
+        return own, ""
     if watch_id:
         for lp in rows:
             if same_watch(watch_identity(lp), watch_id) or lp.id == watch_id:
@@ -355,10 +363,6 @@ def resolve_target(
         if not rows:
             return None, ""
         return None, f"No watch {watch_id!r} on this session; its watches are: {ids}."
-    if wake_loop_id:
-        for lp in rows:
-            if lp.id == wake_loop_id:
-                return lp, ""
     if len(rows) <= 1:
         return (rows[0] if rows else None), ""
     return None, (
@@ -446,7 +450,7 @@ def legacy_or_watch(
     slot's one loop. Shadow also records what the per-watch arm would have done;
     *displaces* answers the default-patrol displacement for a candidate row.
     """
-    current = mode()
+    current = mode(svc)
     if current == "on":
         return arm_existing(svc, slot_key, watch_id, replace_existing=replace_existing)
     legacy = svc._find_by_slot(slot_key)
@@ -492,7 +496,7 @@ def admit_turn(svc: Any, loop: Any) -> tuple[bool, str]:
     and a blocking lock would queue watches behind it. Off admits everything and claims
     nothing; shadow claims a shadow set and only counts what would have been refused.
     """
-    current = mode()
+    current = mode(svc)
     controller = controller_of(svc)
     if current == "off" or controller is None:
         return True, ""

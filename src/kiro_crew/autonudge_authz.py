@@ -1399,7 +1399,7 @@ async def authorize_and_add_nudge(
         from kiro_crew import autonudge_watches as watches
 
         get_by_slot = getattr(svc, "get_by_slot", None)
-        if watches.watches_on():
+        if watches.watches_on(svc):
             # Per-watch identity: the row this arm meets (its own watch's, or the one
             # an explicit replace ends).
             wid = watches.prompt_watch_id(watch, default_patrol)

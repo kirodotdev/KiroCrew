@@ -17,7 +17,7 @@ class AutoNudgeLoopDrives:
     The work ledger's own judgement (``ledger_wake.worker_loop_will_fire``): an
     unreadable service reads as no loop, so the caller runs as it would without.
 
-    Per-watch aware: with the ``watches`` routing part ``on`` (*mode*, injected at boot)
+    Per-watch aware: with the service's restart-bound ``watches`` mode ``on``,
     the service's watch controller answers for every watch on each spelling of *key*
     (``autonudge_watches.WatchController.drives``), so a held patrol does not hide a
     PR watch or a prompt loop beside it. Any other mode keeps today's one-loop reading.
@@ -35,7 +35,7 @@ class AutoNudgeLoopDrives:
         try:
             svc = self._service()
             controller = autonudge_watches.controller_of(svc)
-            if self._mode() == "on" and controller is not None:
+            if controller is not None and autonudge_watches.watches_on(svc):
                 return any(controller.drives(key) for key in ledger_wake._loop_keys(session_key))
             return bool(ledger_wake.worker_loop_will_fire(svc, session_key))
         except Exception:

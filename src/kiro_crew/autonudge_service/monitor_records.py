@@ -968,7 +968,7 @@ async def _update_monitor_admitted(
             state = loop.monitor if loop is not None else None
             if loop is None or state is None or state.outcome is not None:
                 return None
-            if watches.watches_on() and target is not None and target != state.target:
+            if watches.watches_on(self) and target is not None and target != state.target:
                 sibling = watches.find_watch(
                     self, loop.slot_key, watches.monitor_watch_id(state.kind, target)
                 )

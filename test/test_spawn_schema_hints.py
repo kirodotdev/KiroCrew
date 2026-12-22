@@ -119,7 +119,9 @@ def _served_core_schemas() -> list[ToolSchema]:
 def test_a_core_tool_lists_exactly_the_fields_it_serves(schema) -> None:
     """An unknown-field refusal names what the tool list serves, no more and no less."""
     advertised = {f.name for f in schema.fields if f.advertised}
-    assert advertised == set(_served_props(schema.tool_name))
+    # ``watch_id`` is served only while ``routing.core`` part ``watches`` is on, so it
+    # stays unadvertised and an off-mode refusal names today's fields.
+    assert advertised == set(_served_props(schema.tool_name)) - {"watch_id"}
 
 
 @pytest.mark.parametrize(

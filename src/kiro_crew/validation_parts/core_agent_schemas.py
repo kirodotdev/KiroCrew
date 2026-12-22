@@ -481,8 +481,9 @@ AUTONUDGE_STOP_SCHEMA = ToolSchema(
         # the stop. Rejecting would cost the stop AND fire the consumer's
         # lost-marker WARNING.
         FieldSpec("reason", str, max_len=MAX_SHORT_STRING, clamp_to_max=True),
-        # Optional: which watch of a session holding several (``autonudge_watches``).
-        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING),
+        # Optional: which watch of a session holding several (``autonudge_watches``);
+        # served only while that part is on, so unadvertised.
+        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING, advertised=False),
     ],
 )
 
@@ -558,8 +559,9 @@ MONITOR_STOP_SCHEMA = ToolSchema(
     # the two stop tools would leave the other to be rediscovered.
     fields=[
         FieldSpec("reason", str, max_len=MAX_MONITOR_STOP_REASON_CHARS, clamp_to_max=True),
-        # Optional: which watch of a session holding several (``autonudge_watches``).
-        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING),
+        # Optional: which watch of a session holding several (``autonudge_watches``);
+        # served only while that part is on, so unadvertised.
+        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING, advertised=False),
     ],
 )
 
@@ -701,8 +703,9 @@ MONITOR_UPDATE_SCHEMA = ToolSchema(
     tool_name="monitor_update",
     custom_validator=_validate_monitor_runtime,
     fields=[
-        # Optional: which watch of a session holding several (``autonudge_watches``).
-        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING),
+        # Optional: which watch of a session holding several (``autonudge_watches``);
+        # served only while that part is on, so unadvertised.
+        FieldSpec("watch_id", str, max_len=MAX_SHORT_STRING, advertised=False),
         FieldSpec("message", str, max_len=8000),
         FieldSpec("interval_secs", int, min_val=15, max_val=86400),
         FieldSpec("max_cycles", int, min_val=1, max_val=1000),

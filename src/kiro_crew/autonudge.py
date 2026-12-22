@@ -534,12 +534,13 @@ class AutoNudgeService:
         self._loops: dict[str, NudgeLoop] = {}
         #: Per-watch identity (``autonudge_watches``): the slot -> watches view of
         #: ``_loops``, with its collaborators injected here, once.
+        self._watches_mode: str | None = None
         self._watches = _watches.WatchController(
             rows=lambda: self._loops.values(),
             is_channel_key=is_channel_key,
             fold=_fold_slot_key,
             will_fire=_will_fire,
-            mode=_watches.mode,
+            mode=lambda: _watches.mode(self),
         )
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
@@ -979,6 +980,7 @@ class AutoNudgeService:
         # Routing part ``scheduler``, read once per start, before any timer is armed:
         # a flip applies at the next start.
         self._clock_mode = mode_at_start(self.deadline_clock, "autonudge")
+        self._watches_mode = _watches.mode()
         # A restart after shutdown() opens a NEW generation, so a lease captured
         # before the previous closure cannot write into this one.
         if not self._accepting_mutations:
@@ -1323,7 +1325,7 @@ class AutoNudgeService:
         several watches; this answers the slot's legacy watch (its first), and
         ``autonudge_watches.find_all`` answers all of them.
         """
-        if _watches.watches_on():
+        if _watches.watches_on(self):
             rows = self._watches.find_all(slot_key)
             return rows[0] if rows else None
         for lp in self._loops.values():

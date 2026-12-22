@@ -770,7 +770,7 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
         "enabled": True,
         "loop": _serialize_for_legacy_reader(loop) if loop is not None else None,
     }
-    rows = watches.find_all(svc, slot_key) if watches.watches_on() else []
+    rows = watches.find_all(svc, slot_key) if watches.watches_on(svc) else []
     if len(rows) > 1:
         # Additive, and only when the slot holds several watches (per-watch identity
         # on): ``loop`` stays the legacy watch, and a one-watch reading keeps its exact
@@ -829,13 +829,16 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
             hosting_refusal = loop_hosting_refusal(slot)
 
     def _reading(payload: dict[str, Any]) -> web.Response:
+        if watches.watches_on(svc):
+            # Additive and on-only: the MCP preflight reads the gateway's mode from
+            # here, and an off reading keeps today's exact shape.
+            payload["watches_on"] = True
         if hosting_refusal:
             payload["hosting_refusal"] = hosting_refusal
-        rows = watches.find_all(svc, binding) if watches.watches_on() else []
+        rows = watches.find_all(svc, binding) if watches.watches_on(svc) else []
         if len(rows) > 1:
             # Additive, and only when the session holds several watches (per-watch
-            # identity on): the top-level reading stays the legacy watch, and a
-            # one-watch reading keeps its exact shape.
+            # identity on): the top-level reading stays the legacy watch.
             payload["watches"] = [_watch_reading(lp) for lp in rows]
         return web.json_response(payload)
 
@@ -1772,7 +1775,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     # would find the loop still paused and the press would do nothing. Unarmed,
     # because fire_now arms the tick itself.
     try:
-        if watches.watches_on() and existing.watch_id:
+        if watches.watches_on(svc) and existing.watch_id:
             # Per-watch identity on, a watch beside the legacy one: release the watch
             # fired, not the slot's legacy one.
             from kiro_crew.autonudge_service.timers import release_watch_hold

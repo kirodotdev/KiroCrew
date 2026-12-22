@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew import routing_core
 from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
@@ -145,6 +146,25 @@ def _also_wake_on_property(lead: str) -> dict[str, Any]:
     }
 
 
+def _watch_id_property() -> dict[str, Any]:
+    """The ``watch_id`` input, advertised only while per-watch identity is ``on``.
+
+    With ``routing.core`` off (or ``watches`` in ``routing.fallback``) a session holds
+    one watch, so the three addressing tools keep today's schema byte for byte.
+    """
+    if routing_core.mode("watches") != "on":
+        return {}
+    return {
+        "watch_id": {
+            "type": "string",
+            "description": (
+                "Optional: which watch on this session to address when it holds several "
+                "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
+            ),
+        }
+    }
+
+
 def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     """Descriptors for the control tools.
 
@@ -169,6 +189,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             runtime_ceiling = runtime_ceiling_secs()
         except Exception:
             logger.debug("monitor runtime descriptor unavailable; using default", exc_info=True)
+    watch_id_property = _watch_id_property()
     return [
         {
             "name": "task_run",
@@ -351,13 +372,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Why the loop is being stopped (logged for audit)",
                     },
-                    "watch_id": {
-                        "type": "string",
-                        "description": (
-                            "Optional: which watch on this session to address when it holds several "
-                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
-                        ),
-                    },
+                    **watch_id_property,
                 },
             },
         },
@@ -575,13 +590,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "reason": {"type": "string"},
-                    "watch_id": {
-                        "type": "string",
-                        "description": (
-                            "Optional: which watch on this session to address when it holds several "
-                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
-                        ),
-                    },
+                    **watch_id_property,
                 },
             },
         },
@@ -862,13 +871,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "watch_id": {
-                        "type": "string",
-                        "description": (
-                            "Optional: which watch on this session to address when it holds several "
-                            "(e.g. work-ledger, pr:owner/repo#12, prompt). Omit when it holds one."
-                        ),
-                    },
+                    **watch_id_property,
                     "message": {
                         "type": "string",
                         "description": (

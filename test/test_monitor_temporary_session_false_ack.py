@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge_authz, mcp_core, session_directive
 from kiro_crew.dashboard.handlers import autonudge as handlers
@@ -271,6 +272,7 @@ class TestTheReadingCarriesTheRefusal:
         assert reading.get("hosting_refusal") == error
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("watches_part_off")
     async def test_a_persistent_slot_keeps_the_reading_shape(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

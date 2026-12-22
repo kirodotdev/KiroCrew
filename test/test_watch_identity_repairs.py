@@ -1,9 +1,11 @@
 """Named operations and preflight readings must address the same watch."""
 
 import asyncio
+import json
 from copy import deepcopy
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from autonudge_helpers import _enable  # noqa: F401
 
 from kiro_crew import autonudge
@@ -12,9 +14,11 @@ from kiro_crew import mcp_core, routing_core
 from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict
 from kiro_crew.config.service_sections import RoutingConfig
 from kiro_crew.dashboard import session_directive_apply_monitor as apply_monitor
+from kiro_crew.dashboard.handlers import autonudge as handlers
 from kiro_crew.dashboard.handlers.autonudge import _watch_reading
 from kiro_crew.mcp_tools.control_parts import monitor
 from kiro_crew.monitoring.models import MONITOR_STOP_USER, MonitorBudgets
+from kiro_crew.watch_queries import AutoNudgeLoopDrives
 
 SLOT = "chat-1-123"
 PR_A = "https://github.com/acme/widgets/pull/1"
@@ -113,7 +117,10 @@ def preflight(monkeypatch):
         mcp_core, "_resolve_session_key_strict", lambda *a, **kw: f"dashboard:{SLOT}"
     )
     monkeypatch.setattr(monitor, "_emit_directive", lambda *a, **kw: "requested")
+    # An MCP subprocess has no gateway config. Only its HTTP reading carries mode.
+    _mode(monkeypatch, "off")
     reading = {
+        "watches_on": True,
         "enabled": True,
         "active": False,
         "monitor_id": "first",
@@ -134,7 +141,8 @@ def preflight(monkeypatch):
 def test_arm_preflight_checks_only_its_own_retained_record(
     monkeypatch, preflight, core, same_target
 ):
-    _mode(monkeypatch, core)
+    _mode(monkeypatch, "off" if core == "on" else "on")
+    preflight["watches_on"] = core == "on"
     result = monitor.monitor_watch(
         "monitor_watch",
         {
@@ -151,7 +159,8 @@ def test_arm_preflight_checks_only_its_own_retained_record(
 def test_named_update_preflight_does_not_judge_a_sibling_kind(
     monkeypatch, preflight, core, matched
 ):
-    _mode(monkeypatch, core)
+    _mode(monkeypatch, "off" if core == "on" else "on")
+    preflight["watches_on"] = core == "on"
     preflight.update(monitor=None, autonudge_loop={"id": "first", "active": True})
     preflight["watches"] = [dict(preflight, watch_id="prompt")]
     if matched:
@@ -172,7 +181,7 @@ def test_named_update_preflight_does_not_judge_a_sibling_kind(
 
 @pytest.mark.parametrize("named", [False, True])
 def test_matched_secondary_retained_stop_is_still_refused(monkeypatch, preflight, named):
-    _mode(monkeypatch, "on")
+    _mode(monkeypatch, "off")
     stopped = dict(preflight, watch_id=f"pr:{PR_A}")
     preflight.update(active=True, monitor=None, autonudge_loop={"id": "primary", "active": True})
     preflight["watches"] = [dict(preflight, watch_id="prompt"), stopped]
@@ -313,3 +322,137 @@ def test_a_pr_watch_is_named_by_either_spelling(stored: str, asked: str) -> None
 
     assert same_watch(stored, asked)
     assert not same_watch(stored, "pr:o/r#13")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["_monitor_stop", "_autonudge_stop", "_monitor_update"])
+@pytest.mark.parametrize("by_loop_id", [False, True])
+async def test_automated_wake_cannot_name_a_sibling(svc, monkeypatch, action, by_loop_id):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    own = await _arm(svc, PR_A)
+    sibling = await _arm(svc, PR_B)
+    before = deepcopy(svc.list_all())
+    with pytest.raises(apply_monitor._DirectiveDenied, match="only its own watch"):
+        await getattr(apply_monitor, action)(
+            None,
+            f"dashboard:{SLOT}",
+            {
+                "watch_id": sibling.id if by_loop_id else f"pr:{PR_B}",
+                "patch": {"cadence_secs": 120},
+            },
+            wake_loop_id=own.id,
+        )
+    assert svc.list_all() == before
+    # Human requests keep named lookup; a wake can name its own row either way.
+    assert watches.resolve_target(svc, SLOT, sibling.id) == (sibling, "")
+    for name in ("", own.id, "pr:acme/widgets#1", f"pr:{PR_A}"):
+        assert watches.resolve_target(svc, SLOT, name, wake_loop_id=own.id) == (own, "")
+    for name in ("", sibling.id):
+        row, refusal = watches.resolve_target(svc, SLOT, name, wake_loop_id="removed")
+        assert row is None and "no longer" in refusal
+
+
+@pytest.mark.parametrize("flag", [False, None])
+def test_preflight_without_gateway_on_flag_keeps_legacy_answers(monkeypatch, preflight, flag):
+    _mode(monkeypatch, "on")
+    if flag is None:
+        preflight.pop("watches_on")
+    else:
+        preflight["watches_on"] = flag
+    result = monitor._arming_preflight_refusal(
+        "monitor_watch", f"dashboard:{SLOT}", watch_id=f"pr:{PR_B}"
+    )
+    assert "NOT applied" in result and "STOPPED monitor" in result
+
+
+async def _session_reading(monkeypatch, service):
+    monkeypatch.setattr(handlers, "_autonudge_get", lambda: service)
+    request = make_mocked_request(
+        "GET", "/api/autonudge/session-monitor", headers={"X-Session-Key": f"dashboard:{SLOT}"}
+    )
+    request["internal_auth"] = True
+    response = await handlers.api_session_monitor_get(request)
+    assert response.status == 200
+    return json.loads(response.body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core", ["off", "on"])
+@pytest.mark.parametrize("armed", [False, True])
+async def test_session_reading_carries_gateway_mode_only_when_on(svc, monkeypatch, core, armed):
+    _mode(monkeypatch, core)
+    await svc.start()
+    if armed:
+        await _arm(svc, PR_A)
+    reading = await _session_reading(monkeypatch, svc)
+    assert reading.get("watches_on") is (True if core == "on" else None)
+    assert "watches" not in reading
+    assert "watches_on" not in await _session_reading(monkeypatch, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("core,fallback", [("off", ()), ("shadow", ()), ("on", ("watches",))])
+async def test_live_watch_rollback_waits_for_restart(svc, monkeypatch, tmp_path, core, fallback):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    primary = await _arm(svc, PR_A)
+    secondary = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    query = AutoNudgeLoopDrives(lambda: svc, mode=lambda: routing_core.mode("watches"))
+    primary.waiting_on_person = True
+    _mode(monkeypatch, core, fallback)
+    assert watches.watches_on(svc)
+    assert watches.slot_rows(svc, SLOT) == [primary, secondary]
+    assert watches.resolve_target(svc, SLOT, "prompt") == (secondary, "")
+    assert secondary.id in svc._timers
+    assert query.drives(SLOT)
+    reading = await _session_reading(monkeypatch, svc)
+    assert reading["watches_on"] is True
+    assert {row["monitor_id"] for row in reading["watches"]} == {primary.id, secondary.id}
+    # Arming and lifecycle hooks still operate on the same set as the timers.
+    with pytest.raises(MonitorUpdateConflict):
+        await svc.add(slot_key=SLOT, message="same", idle_secs=1800, replace_existing=False)
+    svc.notify_approval_stalled(SLOT)
+    await asyncio.wait_for(asyncio.gather(*svc._inflight_adds), timeout=30)
+    assert primary.approval_stalled and secondary.approval_stalled
+    svc.stop()
+    restarted = AutoNudgeService(base_dir=tmp_path)
+    try:
+        await restarted.start()
+        assert not watches.watches_on(restarted)
+        assert [row.id for row in watches.slot_rows(restarted, SLOT)] == [primary.id]
+        assert restarted.get_by_id(secondary.id) is None
+        assert secondary.id not in restarted._timers
+        assert [row["id"] for row in restarted._store.held_watches] == [secondary.id]
+        reading = await _session_reading(monkeypatch, restarted)
+        assert "watches_on" not in reading and "watches" not in reading
+    finally:
+        restarted.stop()
+
+
+@pytest.mark.asyncio
+async def test_live_enable_does_not_change_running_off_service(svc, monkeypatch):
+    _mode(monkeypatch, "off")
+    await svc.start()
+    primary = await _arm(svc, PR_A)
+    _mode(monkeypatch, "on")
+    assert not watches.watches_on(svc)
+    with pytest.raises(MonitorUpdateConflict):
+        await _arm(svc, PR_B)
+    assert watches.slot_rows(svc, SLOT) == [primary]
+
+
+@pytest.mark.parametrize(
+    "core,fallback,advertised",
+    [("off", (), False), ("shadow", (), False), ("on", ("watches",), False), ("on", (), True)],
+)
+def test_watch_id_is_advertised_only_while_watches_is_on(monkeypatch, core, fallback, advertised):
+    from kiro_crew.mcp_tools.control_parts.schemas import schemas
+
+    _mode(monkeypatch, core, fallback)
+    by_name = {tool["name"]: tool for tool in schemas()}
+    for name in ("autonudge_stop", "monitor_stop", "monitor_update"):
+        properties = by_name[name]["inputSchema"]["properties"]
+        assert ("watch_id" in properties) is advertised, name

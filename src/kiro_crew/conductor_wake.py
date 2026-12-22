@@ -984,7 +984,7 @@ def work_ledger_loop_id(svc: Any, conductor_slot_key: str) -> str:
         # Per-watch identity on: the slot's ``work-ledger`` watch, beside any other.
         loop = (
             watches.find_watch(svc, conductor_slot_key, watches.WORK_LEDGER_WATCH)
-            if watches.watches_on()
+            if watches.watches_on(svc)
             else getter(conductor_slot_key)
         )
     except Exception:  # pragma: no cover - a loop-table read must not fail a trigger

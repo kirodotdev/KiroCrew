@@ -398,6 +398,8 @@ async def apply_session_directive_outcome(
                 producer_is_channel=producer_is_channel,
             )
         elif kind == "monitor_update":
+            from kiro_crew.autonudge import get_instance
+
             result = await _monitor_update(
                 state,
                 session_key,
@@ -408,7 +410,7 @@ async def apply_session_directive_outcome(
                 # Per-watch identity on: a wake's revision addresses its own watch.
                 **(
                     {"wake_loop_id": producer_wake_loop_id if producer_is_self_wake else ""}
-                    if watches.watches_on()
+                    if watches.watches_on(get_instance())
                     else {}
                 ),
             )

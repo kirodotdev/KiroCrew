@@ -2027,8 +2027,12 @@ pieces hold today's behaviour in place. Neither changes what runs.
 
 ## Per-watch identity: several watches on one session (`routing.core` part `watches`)
 
-Owner-approved behaviour change, active only while `routing_core.mode("watches")` is
-`on`. Off, and with the part listed in `routing.fallback`, everything above holds
+Owner-approved behaviour change, active when `routing_core.mode("watches")` is
+`on` at AutoNudge startup/load. The service captures the mode once and uses it for
+lookups, inspection, arming, turn admission and timers until the next start. A live
+core or fallback change applies only after restart; a running secondary watch stays
+visible and addressable for as long as its timer can fire.
+Off, and with the part listed in `routing.fallback` at startup, everything above holds
 unchanged: one loop per slot, the create-only 409, the default-patrol displacement
 and `active-other-watch` on a bind. Shadow runs today's code and only records, per
 arm, what the per-watch arm would have done (`"<today>-><per-watch>"`, for example
@@ -2074,7 +2078,8 @@ never records a held row's digest as committed: it keeps only a digest the recor
 already held for that row (`LoopStore.write_state`), so a gateway-committed watch still
 verifies after an off/on round trip, while a row planted in `"watches"` while held loads
 stopped `unverified_row` under `on` like any unverified `"loops"` row
-(`test_a_row_planted_while_watches_are_held_is_not_trusted_by_a_save`). This is the rollback path (core off, shadow, or `watches` in `routing.fallback`): the
+(`test_a_row_planted_while_watches_are_held_is_not_trusted_by_a_save`). This is the rollback path: set core off, shadow, or add `watches` to
+`routing.fallback`, then restart AutoNudge. The change does not apply live. After restart the
 slot's legacy watch in `"loops"` is armed and runs exactly as on main, and every held
 watch logs one WARNING per load, `autonudge: watch <loop id> (<watch id>) on <slot key>
 is held: the routing core is off; it will not run until routing.core is on`
@@ -2101,24 +2106,32 @@ arms beside a PR watch), `conductor_wake.work_ledger_loop_id`, `ledger_wake`
 every active watch is held). `GET /api/autonudge/slot/{slot}` and
 `/api/autonudge/session-monitor` keep `loop` / `monitor` as the legacy watch and add
 `watches: [...]` only when the session holds several watches, so a one-watch reading
-keeps its exact shape. Each entry of the un-gated slot route is the same projection
+keeps its exact row shape. Every successful session-monitor reading additionally carries
+`watches_on: true` when the gateway service's captured mode is `on` (including empty
+and single-row readings); off, the key is absent and the reading keeps today's shape. Each entry of the un-gated slot route is the same projection
 `loop` gets; a structured watch's id names its target, which that route withholds, so
 there it carries no `watch_id` and is addressed by its loop `id`. `monitor_stop`, `autonudge_stop` and `monitor_update` take an
-optional `watch_id`: absent with one watch is today; absent with several is refused,
+optional `watch_id`, advertised in their tool schemas only while `watches` is `on` (off,
+the schemas and unknown-field refusals are today's; a passed `watch_id` is still accepted): absent with one watch is today; absent with several is refused,
 naming the ids (a wake addresses its own watch). In every mode a named request must
 match the addressed row's identity or loop id; off, an unnamed request keeps the legacy
 slot lookup, and a name cannot address a held secondary watch through the primary.
 Arming preflight checks row-specific kind and retained-stop rules only after matching
 the requested watch (or the new arm's derived identity); an unknown match defers to the
-gateway. With the part off, preflight retains the legacy reading and decisions.
+gateway. Preflight uses only the gateway's explicit `watches_on: true`, never the
+MCP subprocess's local routing config. With that flag false or absent, preflight
+retains the legacy reading and decisions.
 `monitor_inspect` includes a compact status for each supplied `watches` entry: identity,
 kind/subject, active/stopped state and next check, without adding owner-only fields.
-Single-watch responses keep their existing shape.
+Compact single-watch tool responses keep their existing shape.
 
 **Stale wakes.** Every stale-wake check compares the wake's loop id with the current
 row of the wake's OWN watch (`current_row`), never with a sibling, and an arm from a
 wake whose loop is no longer its watch's current row is refused, so a late wake of a
-stopped watch cannot revive it.
+stopped watch cannot revive it. A wake-delivered stop or update resolves the wake's
+own row first and refuses an explicit watch id or loop id naming any sibling.
+A missing wake row never falls back to another row. Person-originated named requests
+retain their ordinary lookup.
 
 **Runtime port.** The watch controller (`WatchController`, built by the service with
 its collaborators injected: the loop table, the slot-key fold, the fire predicate and

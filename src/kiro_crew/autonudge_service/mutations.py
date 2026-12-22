@@ -1487,7 +1487,7 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
             # Per-watch identity on: the session's every watch retires with it.
             rows = (
                 watches.find_all(self, slot_key)
-                if watches.watches_on()
+                if watches.watches_on(self)
                 else [self._find_by_slot(slot_key)]
             )
             loop = rows[0] if rows else None

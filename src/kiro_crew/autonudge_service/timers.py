@@ -374,7 +374,7 @@ def _held_tick_rearms(loop: NudgeLoop) -> bool:
 def _hook_rows(svc: AutoNudgeService, slot_key: str) -> list[NudgeLoop]:
     """The rows a turn-lifecycle hook acts on: every watch on the slot under ``watches``
     ``on``, else the slot's one loop (today)."""
-    if watches.watches_on():
+    if watches.watches_on(svc):
         return watches.find_all(svc, slot_key)
     one = svc._find_by_slot(slot_key)
     return [one] if one is not None else []
@@ -411,7 +411,7 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
     With per-watch identity on, every watch on the slot holds: the evidence is that
     the session cannot act unattended, which no watch of it can then.
     """
-    if watches.watches_on():
+    if watches.watches_on(self):
         for row in _hook_rows(self, slot_key):
             _notify_approval_stalled_one(self, slot_key, row, row.id)
         return
@@ -727,7 +727,7 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     """
     if not slot_key:
         return
-    if watches.watches_on():
+    if watches.watches_on(svc):
         # A person back in the session releases every watch it holds.
         for row in _hook_rows(svc, slot_key):
             _schedule_release_one(svc, slot_key, row, why=why, arm=arm, loop_id=row.id)
@@ -807,7 +807,7 @@ def notify_cycle_start_failed(self: AutoNudgeService, slot_key: str) -> None:
     With per-watch identity on, the failed cycle is charged to the watch that fired
     last (``watches.busiest_watch``), not to every watch on the slot.
     """
-    if watches.watches_on():
+    if watches.watches_on(self):
         loop = watches.busiest_watch([lp for lp in _hook_rows(self, slot_key) if lp.active])
     else:
         loop = self._find_by_slot(slot_key)
@@ -955,7 +955,7 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
 
     With per-watch identity on, a landed turn clears every watch on the slot.
     """
-    if watches.watches_on():
+    if watches.watches_on(self):
         for row in _hook_rows(self, slot_key):
             _notify_cycle_landed_one(self, row)
         return
@@ -1006,7 +1006,7 @@ def notify_turn_complete(
     With per-watch identity on, every watch on the slot resumes its countdown, and
     *nudge_turn* labels only the watch whose turn this was (``watches.busiest_watch``).
     """
-    if watches.watches_on():
+    if watches.watches_on(self):
         rows = [lp for lp in _hook_rows(self, slot_key) if lp.active]
         owner = watches.busiest_watch(rows)
         for row in rows:
@@ -1149,7 +1149,7 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
     """
     if human:
         _schedule_release(self, slot_key, why="a person sent a message", arm=False)
-    if watches.watches_on():
+    if watches.watches_on(self):
         # The user wins over every watch on the slot.
         for row in _hook_rows(self, slot_key):
             _notify_user_input_one(self, row)
