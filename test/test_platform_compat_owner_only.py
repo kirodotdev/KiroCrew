@@ -795,6 +795,16 @@ class TestOwnerOnlyDaclIsIdempotent:
         assert len(written) == 1, written
         assert written[0]["inherit"] is True
 
+    def test_force_writes_even_when_the_dacl_already_matches(self, tmp_path, monkeypatch):
+        # A caller whose propagation may have been cut short must be able to run it
+        # again: the probe sees only the directory's own DACL, not its children.
+        _probed, written = self._capture(monkeypatch, matches=True)
+        d = tmp_path / "home"
+        d.mkdir()
+        pc.restrict_dir_to_owner(d, force=True)
+        assert len(written) == 1, written
+        assert written[0]["inherit"] is True
+
     def test_a_probe_that_raises_is_treated_as_a_mismatch(self, tmp_path, monkeypatch):
         # Fail-safe direction: an unanswerable probe costs a redundant write,
         # never a skipped lockdown.

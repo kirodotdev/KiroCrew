@@ -705,6 +705,43 @@ the folder it saves the same way. A root that already exists keeps its access li
 and the folders created in it inherit that list. The folders above the root, a root
 under the profile and every POSIX root are created as before.
 
+On Windows, the gateway boot locks a workspace root outside the user profile
+owner-only, new or existing (`config/workspace_root_lock.py`). It runs once per
+gateway process in a worker thread, at the end of `wait_for_saved_workspace`
+(`workspace_boot_wait.lock_workspace_root_off_loop`), which the boot awaits right
+before the task runner is built. POSIX returns before starting the thread.
+`workspace_root()` itself makes no ACL call: it runs on the event loop, and the owner
+check's descriptor read can block on a domain SID lookup.
+
+The first lock of a root propagates over every object under it (0.238 ms each,
+about 60 s for 250,000), and the boot waits for it on purpose: until it ends, a
+file already under the root keeps its old grants, and the task runner and the
+outbox read those files. That cost is paid once per root, with one log line at its
+start and one at its end; a later boot pays one DACL read. A finished lock is
+recorded in the data home under `run/workspace-root-locks/`, keyed by the resolved
+root. Each lock removes the record before it writes and writes it again only after
+the lock returns. Without a record the lock writes in full even when the root's own
+DACL already matches, so a lock the process did not live to finish (a kill, a
+crash, a logoff), a first one or a later rewrite, runs again at the next boot. The
+lock gives each file's owner full control through the `OWNER RIGHTS` entry, so a
+file another account created under the root before the lock stays theirs. The lock
+replaces the root's inherited entries, SYSTEM and Administrators included;
+`icacls <root> /reset /T` restores them.
+
+The lock takes the relocated scratch root's first two steps:
+`scratch_root_owner_refusal`, then `restrict_dir_to_owner` (an inheritable
+owner-only DACL, so the session folders and `outbox` created under it carry no
+foreign grant). The scratch root's ancestor writer check is not run: it refuses
+every root nested under a user-made folder on a secondary drive. A root that cannot
+be locked safely is left as it is and named in a warning with the reason: a drive
+root or Windows system folder (`paths._is_unsafe_home`), a root this account does
+not own or whose owner cannot be read (a share, FAT/exFAT), and a lock that fails.
+Nothing is refused, and the root resolves as before. The default under the profile
+and every POSIX root are left as they are. A session folder that already carries an
+explicit foreign grant keeps it; the lock rewrites only inherited entries. A
+standalone `kirocrew chat` or `kirocrew run` with no gateway does not lock the root,
+and a root saved while the gateway runs is locked at the next boot.
+
 ## Project Directory Resolution
 
 `KIROCREW_PROJECT_DIR` env var controls where agent config and skills are loaded from:

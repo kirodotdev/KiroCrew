@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 
 from kiro_crew.config import loader_locations
+from kiro_crew.config.workspace_root_lock import lock_relocated_workspace_root
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +33,39 @@ _RECHECK_SECS = 1.0
 
 
 async def wait_for_saved_workspace() -> None:
-    """Return once the saved workspace root is there, or is not worth waiting for."""
+    """Return once the saved workspace root is there, or is not worth waiting for.
+
+    Then lock the root owner-only on Windows (:func:`lock_workspace_root_off_loop`).
+    """
+    await _wait_for_pending_root()
+    await lock_workspace_root_off_loop()
+
+
+def _resolve_and_lock() -> None:
+    lock_relocated_workspace_root(loader_locations.workspace_root())
+
+
+async def lock_workspace_root_off_loop() -> None:
+    """Resolve the workspace root and lock it (:mod:`.config.workspace_root_lock`).
+
+    In a worker thread: the owner check can block on a domain SID lookup, and the
+    first lock of a root propagates over every file under it. The boot waits for it
+    on purpose: until the lock ends, a file already under the root keeps its old
+    grants, and the task runner and the dashboard's outbox read those files. The
+    worst case is that first lock of a root that already holds files, at 0.238 ms
+    per object (about 60 s for 250,000), paid once per root; a later boot pays one
+    DACL read. A root that cannot be resolved is left to the task runner's resolve
+    after this, which reports it. POSIX returns at once.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        await asyncio.to_thread(_resolve_and_lock)
+    except (OSError, RuntimeError):
+        logger.debug("workspace root lock skipped", exc_info=True)
+
+
+async def _wait_for_pending_root() -> None:
     try:
         pending = await asyncio.to_thread(loader_locations.pending_saved_workspace_root)
         if pending is None:

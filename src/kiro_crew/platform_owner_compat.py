@@ -649,7 +649,7 @@ def restrict_to_owner(path: str | os.PathLike) -> None:
     _apply_owner_only_dacl(path, inherit=False)
 
 
-def restrict_dir_to_owner(path: str | os.PathLike) -> None:
+def restrict_dir_to_owner(path: str | os.PathLike, *, force: bool = False) -> None:
     """Fail-loud owner-only lockdown of a DIRECTORY, inherited by its children.
 
     The directory twin of :func:`restrict_to_owner`, and separate from it
@@ -695,6 +695,11 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
     propagation and was never healed by it. Repairing either is a non-goal here:
     it would cost the propagation on every launch, and a repair path that can
     afford it belongs with the caller that needs one.
+
+    ``force=True`` takes the Windows write even when the directory's own DACL
+    already matches. It is that caller's path: one that keeps its own record of a
+    finished propagation passes it until the record exists, so a propagation
+    interrupted part way is run again in full. POSIX ignores it.
     """
     from kiro_crew.platform_compat import IS_POSIX
 
@@ -719,10 +724,10 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
         # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501
         os.chmod(path, 0o700)
         return
-    _apply_owner_only_dacl(path, inherit=True)
+    _apply_owner_only_dacl(path, inherit=True, force=force)
 
 
-def _apply_owner_only_dacl(path: str | os.PathLike, *, inherit: bool) -> None:
+def _apply_owner_only_dacl(path: str | os.PathLike, *, inherit: bool, force: bool = False) -> None:
     """Apply an owner-only DACL to *path* in-process. Windows-only.
 
     Shared by :func:`restrict_to_owner` (``inherit=False``, file shape) and
@@ -808,7 +813,9 @@ def _apply_owner_only_dacl(path: str | os.PathLike, *, inherit: bool) -> None:
         # "write", and a probe that somehow raises must not be able to turn a
         # lockdown into an exception on a path that would otherwise be fixed.
         try:
-            already_locked = windows_acl.owner_only_dacl_matches(path, inherit=inherit, sids=sids)
+            already_locked = not force and windows_acl.owner_only_dacl_matches(
+                path, inherit=inherit, sids=sids
+            )
         except Exception:
             already_locked = False
         if already_locked:
