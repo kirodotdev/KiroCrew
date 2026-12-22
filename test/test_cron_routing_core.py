@@ -269,3 +269,39 @@ async def test_run_now_and_the_timer_never_start_two_runs(tmp_path, monkeypatch,
             assert stream.await_count == 1
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_run_now_on_the_real_service_goes_through_the_router(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Boot wiring plus the service's own Run Now: with the core on, the claimed run is
+    dispatched by the router (an attempt with the manual trigger), and the boot logs
+    the router's mode and bindings."""
+    import logging
+
+    _set_mode(monkeypatch, "on")
+    gw = _make_gw_for_llm()
+    caplog.set_level(logging.INFO)
+    service = await _service(tmp_path, [])
+    try:
+        async with _gateway_callback(gw, trigger="manual") as (on_job, stream, _):
+            service._on_job = on_job
+            gw.cron_svc = service
+            monkeypatch.setattr(cron_mod, "admission_check", lambda *a, **k: _ADMITTED)
+            job = await service.add_job_async("check", "check it", every_secs=600)
+            assert await service.run_job(job.id) is True
+            claim = service._claims.get(job.id)
+            if claim is not None and claim.task is not None:
+                await await_until(claim.task, what="the manual run")
+            assert stream.await_count == 1
+    finally:
+        await service.stop()
+    records = [r.getMessage() for r in caplog.records]
+    (attempt,) = gw._cron_router.attempts()
+    assert (attempt.event_id, attempt.trigger, attempt.binding) == (job.id, "manual", "automation")
+    assert attempt.outcome == OUTCOME_COMPLETED
+    assert any(
+        m.startswith("routing.core=on: cron router bound 4 handlers") for m in records
+    ), records
+    assert any(m.startswith("cron router: manual") and "-> completed" in m for m in records)

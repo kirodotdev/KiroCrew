@@ -560,6 +560,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     )
     # For inspection (attempts, shadow counts); the callback reads its own binding.
     self._cron_router = _cron_router
+    logger.info(
+        "routing.core=%s: cron router bound %d handlers (%s)",
+        routing_core.gateway_mode(self, cron_handlers.SOURCE),
+        len(_cron_registry),
+        ", ".join(_cron_registry.names()),
+    )
     self.cron_svc = await CronService.create(
         base_dir=data_home(), on_job=_cron_fire, quarantine_unreadable=True
     )

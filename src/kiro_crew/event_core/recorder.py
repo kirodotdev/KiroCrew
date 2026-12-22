@@ -27,10 +27,14 @@ class MemoryRecorder:
 
 
 class LogRecorder:
-    """Each attempt as one debug log line."""
+    """Each attempt as one info log line.
+
+    Only a dispatch writes one, and only ``routing.core`` on dispatches, so a
+    gateway with the core off logs nothing new.
+    """
 
     def record(self, attempt: Any) -> None:
-        logger.debug(
+        logger.info(
             "%s router: %s %s via %s -> %s %s",
             getattr(attempt, "source", "?"),
             getattr(attempt, "trigger", "") or "event",
