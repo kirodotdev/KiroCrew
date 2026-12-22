@@ -1,7 +1,9 @@
 # Chart CI (helm-chart-ci.yml): the workload identity and the relay on, with a
 # SPIRE agent in kind standing in for the EKS Pod Identity agent. The profile
 # ARN is a placeholder: the test checks the pod, the JWT-SVID and the seed
-# config, never a Kiro sign-in.
+# config, never a Kiro sign-in. relay.leaseUrl points the relay at loopback,
+# so the gateway never sends the test cluster's JWT-SVID to a real Kiro lease
+# service; the credential path under test is unchanged.
 seccompProfile:
   install: true
 workloadIdentity:
@@ -11,5 +13,6 @@ workloadIdentity:
     agentAddress: /spiffe-workload-api/spire-agent.sock
 relay:
   enabled: true
+  leaseUrl: https://localhost
   credential:
     source: workloadIdentity
