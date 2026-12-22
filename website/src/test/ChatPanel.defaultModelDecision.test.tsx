@@ -2,7 +2,7 @@
 // same lightweight mock the other ChatPanel suites use makes options real nodes.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -45,12 +45,17 @@ import { createTestStore } from './helpers'
 
 const ENTRY = 'Auto (decision model)'
 
+function LocationProbe() {
+  const { pathname, search } = useLocation()
+  return <span data-testid="location">{pathname + search}</span>
+}
+
 function wrap() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <MemoryRouter initialEntries={['/settings?tab=chat&sub=models']}>
       <Provider store={createTestStore()}>
-        <QueryClientProvider client={qc}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider>
+        <QueryClientProvider client={qc}><UIModeProvider><ChatPanel /><LocationProbe /></UIModeProvider></QueryClientProvider>
       </Provider>
     </MemoryRouter>,
   )
@@ -96,7 +101,7 @@ describe('ChatPanel — Default Model offers Auto (decision model)', () => {
     consentMock.mockImplementation(() => Promise.resolve({ enabled: true, permits: false, withdrawn: true }))
     wrap()
     expect(await screen.findByTestId('default-model-decision-note')).toHaveTextContent(
-      'your organisation does not allow decision models',
+      'Your organisation does not allow decision models.',
     )
     expect(screen.queryByRole('link', { name: 'Open Decisions settings' })).not.toBeInTheDocument()
     expect(await defaultModelOptions()).not.toContain(ENTRY)
@@ -106,7 +111,7 @@ describe('ChatPanel — Default Model offers Auto (decision model)', () => {
     dashboardConfigMock.mockImplementation(() => Promise.resolve({ decisions_enabled: false }))
     wrap()
     expect(await screen.findByTestId('default-model-decision-note')).toHaveTextContent(
-      'your organisation does not allow decision models',
+      'Your organisation does not allow decision models.',
     )
     expect(await defaultModelOptions()).not.toContain(ENTRY)
   })
@@ -136,7 +141,7 @@ describe('ChatPanel — Default Model offers Auto (decision model)', () => {
     dashboardConfigMock.mockImplementation(() => Promise.resolve({ decisions_enabled: false }))
     wrap()
     expect(await screen.findByTestId('default-model-decision-note')).toHaveTextContent(
-      'your organisation does not allow decision models',
+      'Your organisation does not allow decision models.',
     )
   })
 
@@ -148,7 +153,38 @@ describe('ChatPanel — Default Model offers Auto (decision model)', () => {
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Default Model' })).toHaveTextContent(ENTRY))
     const note = await screen.findByTestId('default-model-decision-note')
-    expect(note).toHaveTextContent(/^It is saved as the default, so new chats start on Auto instead\. Open Decisions settings$/)
+    expect(note).toHaveTextContent(/^Set up Decisions to route new chats\. Until then they start on Auto\. Open Decisions settings$/)
     expect(screen.getByRole('link', { name: 'Open Decisions settings' })).toBeInTheDocument()
+  })
+
+  it('says the same for a saved entry whose consent names another address', async () => {
+    kirocrewConfigMock.mockImplementation(() =>
+      Promise.resolve({ agent: { model: 'auto', model_jev_route: true, reasoning_effort: '' } }))
+    consentMock.mockImplementation(() => Promise.resolve({ enabled: true, permits: false }))
+    wrap()
+    const note = await screen.findByTestId('default-model-decision-note')
+    expect(note).toHaveTextContent(/^Set up Decisions to route new chats\. Until then they start on Auto\. Open Decisions settings$/)
+    expect(screen.getByRole('link', { name: 'Open Decisions settings' })).toBeInTheDocument()
+  })
+
+  it('shows a saved entry the policy refuses with the reason and no link', async () => {
+    kirocrewConfigMock.mockImplementation(() =>
+      Promise.resolve({ agent: { model: 'auto', model_jev_route: true, reasoning_effort: '' } }))
+    dashboardConfigMock.mockImplementation(() => Promise.resolve({ decisions_enabled: false }))
+    wrap()
+    const note = await screen.findByTestId('default-model-decision-note')
+    expect(note).toHaveTextContent(/^Your organisation does not allow decision models\. New chats start on Auto instead\.$/)
+    expect(screen.queryByRole('link', { name: 'Open Decisions settings' })).not.toBeInTheDocument()
+  })
+
+  it('opens the Decisions card on a plain click and leaves a modified click to the browser', async () => {
+    consentMock.mockImplementation(() => Promise.resolve({ enabled: true, permits: false }))
+    wrap()
+    const link = await screen.findByRole('link', { name: 'Open Decisions settings' })
+    expect(fireEvent.click(link, { button: 0, ctrlKey: true })).toBe(true)
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings?tab=chat&sub=models')
+    fireEvent.click(link, { button: 0 })
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent('/settings/developer/feature-previews?highlight=developer.decisions'))
   })
 })
