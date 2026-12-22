@@ -72,6 +72,8 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.per_chat_record", "_SIZES"),
     ("kiro_crew.proc_walk_shared", "_RECENT"),
     ("kiro_crew.providers.chat_share_fabric", "_FRESH_MCP_FAILURES"),
+    ("kiro_crew.session_scratch_fabric", "_FOLDERS"),
+    ("kiro_crew.session_scratch_fabric", "_PARENTS"),
     ("kiro_crew.turn_timing_probe", "_samples"),
 )
 

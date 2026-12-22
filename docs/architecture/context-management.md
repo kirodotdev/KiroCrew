@@ -860,7 +860,9 @@ second private window into the masked scratch root and names as the child's
 `KIROCREW_SCRATCH` (`scratch_env(own, shared=…)`). So a brief staged under
 `$KIROCREW_SCRATCH` is readable by every child, however it was placed, and a
 `_bg` runtime recycled for age or RSS hands the sessions it takes over the same
-directory (its replacement inherits and adopts it). Reclamation is keyed on
+directory (its replacement inherits and adopts it). With the runtime fabric on, a chat
+on a shared Kiro engine works in a folder of its own inside that directory, and its
+children with it (`session_scratch_fabric`). Reclamation is keyed on
 process liveness rather than on file age — a directory is removed only once every
 process group recorded in its `.owner` marker is dead **and** the whole tree has
 been idle past a grace window, and an ownerless directory is never deleted in place: after a

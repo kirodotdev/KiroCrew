@@ -1210,7 +1210,8 @@ class AcpEvent:
     #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
     session_cwd: str = ""
     #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
-    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
+    #: process (``work_scratch_dir``; with the runtime fabric on, the chat's own folder
+    #: in it, ``session_scratch_fabric.binding``), stamped by the host, never by the agent. ``""``
     #: when it has none or another process runs the call (``runs_in_session_shell``),
     #: and the self-kill floor then reads the variable as on main.
     scratch_binding: str = ""

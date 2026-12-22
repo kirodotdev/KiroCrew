@@ -506,6 +506,13 @@ async def acquire_session(
     failed with (``_timed_out_start_sample``), or 0, so the controller counts that start
     and the run's failure as one timeout.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import follow_parent
+
+        # On either kind of process the run works in its parent's scratch folder.
+        follow_parent(session_key, info.parent_session_key)
     try:
         return await _start_session(
             self,

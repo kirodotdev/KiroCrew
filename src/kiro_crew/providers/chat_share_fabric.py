@@ -4,7 +4,8 @@ Loaded only with the ``runtime_fabric`` preview on: :func:`kiro_crew.providers.c
 reads the switch first and hands the start here. With it off that module runs main's
 ``chat_runtime_sharing`` preview exactly. What differs here: the key carries the
 gateway's one sharing pool (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.share_principal_of`)
-instead of its session tree, a KAS start records its readiness, a lease-table wait is
+instead of its session tree (a session with masks keeps the tree beside it,
+``fabric_session_verdict.mask_tree``), a KAS start records its readiness, a lease-table wait is
 timed as queue time, a joiner whose MCP init failed closes a poisoned engine to joins,
 and a KAS engine at the native sub-agent floor lets such a chat share. Every unchanged
 method of main's placement is inherited from :mod:`kiro_crew.providers.chat_share`, and
@@ -25,7 +26,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import runtime_ownership, turn_timing
+from kiro_crew import fabric_session_verdict, runtime_ownership, turn_timing
 from kiro_crew.acp import chat_runtime_sharing_fabric
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
@@ -42,6 +43,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.providers import chat_share as main
 from kiro_crew.providers.chat_share import _PLACEMENT_ATTEMPTS, _UNIQUE_GENERATION_PREFIXES
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
@@ -69,6 +71,24 @@ async def _settle_release(lease: str) -> AcpRuntime | None:
         except asyncio.CancelledError:
             continue
     return cast("AcpRuntime | None", task.result())
+
+
+def _in_instance_slice(
+    spawn: Callable[[], Awaitable[AcpRuntime]],
+) -> Callable[[], Awaitable[AcpRuntime]]:
+    """*spawn* for an engine other chats may join: started in the instance slice.
+
+    A process sits in one cgroup, and with Shared Crew's fair admission a start runs in
+    its person's slice: that person's ``MemoryMax`` would then end every tenant's turn.
+    """
+
+    async def found() -> AcpRuntime:
+        from kiro_crew.shared_crew.containment import principal_scope
+
+        with principal_scope(None):
+            return await spawn()
+
+    return found
 
 
 class ChatSharePlacement(main.ChatSharePlacement):
@@ -199,6 +219,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
             tool_surface_pinned=self._tool_surface_pinned,
             project_seal=self._project_seal,
             kas_code_intelligence=self._kas_code_intelligence,
+            mask_tree=fabric_session_verdict.mask_tree(_facts_of(p), self.session_key),
         )
 
     async def place(
@@ -248,7 +269,11 @@ class ChatSharePlacement(main.ChatSharePlacement):
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
-                self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
+                self.key,
+                self.session_key,
+                _in_instance_slice(spawn),
+                cap=self.cap,
+                clock=self._clock,
             )
             turn_timing.lap("place", "acquire")
             try:
@@ -259,6 +284,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
+                facts = await _read_facts(self.session_key, remote_workspace=False)
+                turn_timing.lap("place", "_read_facts")
             except BaseException:
                 await main._kill_stranded(
                     await _settle_release(placed.lease),
@@ -275,35 +302,45 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 self._spec_generation.startswith(_UNIQUE_GENERATION_PREFIXES)
                 or generation == self._spec_generation
             )
+            unreadable = facts.masks is Tri.UNKNOWN
+            refused = fabric_session_verdict.join_refusal(facts)
+            # Masks that appeared or went are another key; the tree itself does not move.
+            masks_hold = unreadable or bool(self.key.mask_tree) is (facts.masks is Tri.YES)
+            _keep_facts(self._provider, facts)
             if (
                 generation_holds
+                and masks_hold
                 and era_holds
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
             ):
-                if native:
+                if native or refused:
                     # The spec changed after the admission read in a way that
-                    # fixes the process (native subagents, tool surface), so this
-                    # session takes a process nothing else can join.
+                    # fixes the process (native subagents, tool surface), or a fact
+                    # read now refuses a shared one (masks unreadable, hard mode
+                    # turned on), so this session takes a process nothing else can join.
+                    why = "spec changed" if native else refused
                     await main._kill_stranded(
                         await _settle_release(placed.lease),
-                        "chat runtime sharing: spec changed during placement",
+                        f"chat runtime sharing: {why} during placement",
                     )
                     turn_timing.lap("place", "_kill_stranded")
-                    return await self._place_alone(spawn, "spec changed during placement")
+                    return await self._place_alone(spawn, f"{why} during placement")
                 if placed.joined:
                     await self._admit_joiner(placed)
                     turn_timing.lap("place", "_admit_joiner")
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s); retrying on the fresh key",
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s masks=%s); "
+                "retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
+                not masks_hold,
             )
             await main._kill_stranded(
                 await _settle_release(placed.lease),
@@ -351,7 +388,10 @@ class ChatSharePlacement(main.ChatSharePlacement):
     async def _place_alone(
         self, spawn: Callable[[], Awaitable[AcpRuntime]], why: str
     ) -> AcpRuntime:
-        """Found this session a process under a key nothing can match."""
+        """Found this session a process under a key nothing can match.
+
+        One session's own, so it starts in the slice the start runs in, as on main.
+        """
         # A unique spec generation and principal: a KAS key leaves the spec
         # generation out, so only a unique scope makes that key unmatchable.
         self._spec_generation = f"unsettled-{uuid.uuid4().hex}"
@@ -639,6 +679,29 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
 
 
+async def _read_facts(session_key: str, *, remote_workspace: bool) -> SessionFacts:
+    """This placement's facts (``fabric_session_verdict``), read off the event loop."""
+    return await asyncio.to_thread(
+        fabric_session_verdict.facts_at_placement, session_key, remote_workspace=remote_workspace
+    )
+
+
+def _keep_facts(provider: AcpProvider, facts: SessionFacts | None) -> None:
+    """Keep *facts* on *provider* for this placement; the next one reads them again."""
+    setattr(provider, "_session_facts", facts)
+
+
+def _facts_of(provider: AcpProvider) -> SessionFacts | None:
+    facts = getattr(provider, "_session_facts", None)
+    return facts if isinstance(facts, SessionFacts) else None
+
+
+def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
+    """Hand *runtime*, a start's own process, the refusal that kept it from sharing, so
+    its launch is judged by main's limits (``acp.launch_fabric``, ``limits_off.arriving``)."""
+    setattr(runtime, "_join_refusal", getattr(provider, "_join_refusal", ""))
+
+
 async def resolve_chat_share(
     provider: AcpProvider,
     *,
@@ -654,12 +717,15 @@ async def resolve_chat_share(
 ) -> ChatSharePlacement | None:
     """This start's placement, or ``None`` to spawn its own process as before.
 
+    A refusal is also kept on *provider* for its launch (:func:`carry_refusal`).
     ``None`` whenever the preview is off (one config read, nothing else), and for
     every start the eligibility rules refuse; a refusal is logged at WARNING only
     while the preview is on, naming the rule. Only an eligible start makes the
     placement reads (KAS engine readiness, spec generation, sandbox tier,
     forwarding consent), in one hop off the event loop.
     """
+    setattr(provider, "_join_refusal", "")
+    _keep_facts(provider, None)
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
@@ -707,6 +773,7 @@ async def resolve_chat_share(
             session_key,
         )
         main.record_refused(refusal, backend=backend)
+        setattr(provider, "_join_refusal", refusal)
         return None
     principal = share_principal_of(session_key)
     kas_ready = False
@@ -733,6 +800,10 @@ async def resolve_chat_share(
         refusal = "auto_permission_mode"
     if not refusal and await _refuses_native_subagents(provider, work_dir, agent, backend):
         refusal = "native_subagents"
+    if not refusal:
+        facts = await _read_facts(session_key, remote_workspace=remote_workspace)
+        _keep_facts(provider, facts)
+        refusal = fabric_session_verdict.join_refusal(facts)
     if refusal:
         logger.warning(
             "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",
@@ -741,6 +812,7 @@ async def resolve_chat_share(
             session_key,
         )
         main.record_refused(refusal, backend=backend)
+        setattr(provider, "_join_refusal", refusal)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
     from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
@@ -841,4 +913,4 @@ async def _refuses_native_subagents(
     return await asyncio.to_thread(main.agent_spawns_native_subagents, work_dir, agent, backend)
 
 
-__all__ = ["ChatSharePlacement", "resolve_chat_share"]
+__all__ = ["ChatSharePlacement", "carry_refusal", "resolve_chat_share"]

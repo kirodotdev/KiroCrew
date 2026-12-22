@@ -757,6 +757,10 @@ async def load_session(
         )
         if before_send is not None and not await before_send(mcp_fingerprint):
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
+
+        load_params = await with_session_scratch(self, load_params, session_key or "")
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
     _merge_start_phases(phases, compose_steps)
