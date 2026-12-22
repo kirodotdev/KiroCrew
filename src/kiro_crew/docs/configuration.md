@@ -1297,6 +1297,7 @@ See [Task Runner](task-runner.md) for how a step is verified.
 | Key | Description | Default |
 |-----|-------------|---------|
 | `cron.sign_in_notice` | Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. A change applies without a restart, the next time a job starts waiting; it does not change a wait that has already started. Only an edition whose tools sign in with the host's credential holds a run. | `true` |
+| `cron.max_workers` | How many script and command crons run at the same time; more wait in line. From 1 to 32: a value out of range is held to the nearest end, and anything that is not a whole number reads as the default. Agent crons are not counted here. Takes effect at the next gateway start. | `4` |
 
 ### Cron history
 

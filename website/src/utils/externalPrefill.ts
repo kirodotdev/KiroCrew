@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
- * Sessions whose composer text came from an external `/chat?new=1&prefill=` link.
+ * Sessions whose composer text came from an external `/chat?new=1&prefill=` or
+ * `/chat?sid=<key>&prefill=` link.
  *
  * Whoever opened the link chose that text, so sending it asks the person to
  * review it first. The mark belongs to the session and its draft: it survives

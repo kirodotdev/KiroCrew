@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew.instances import run_marker
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture
@@ -97,7 +98,7 @@ class TestDelegatedWorkspaceExposesAgentsDir:
         inner.mkdir()
         for target in (agents_dir, inner, agents_dir.parent):
             link = tmp_path / f"ws-{target.name}"
-            link.symlink_to(target, target_is_directory=True)
+            make_dir_link(link, target)
             reason = sandbox_mod.delegated_workspace_exposes_sealed_target(link)
             assert reason is not None, link
             assert str(link) in reason
@@ -108,7 +109,7 @@ class TestDelegatedWorkspaceExposesAgentsDir:
         monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
         monkeypatch.setattr(sandbox_mod, "kiro_internal_sandbox_enabled", lambda: True)
         alias = tmp_path / "agents-alias"
-        alias.symlink_to(agents_dir, target_is_directory=True)
+        make_dir_link(alias, agents_dir)
         monkeypatch.setattr(sandbox_mod, "_resolved_kiro_agents_targets", lambda: [str(alias)])
         inside = agents_dir / "spec-dir"
         inside.mkdir()
@@ -147,7 +148,7 @@ class TestDelegatedWorkspaceExposesAgentsDir:
         monkeypatch.setattr(sandbox_mod.sys, "platform", "win32")
         monkeypatch.setattr(sandbox_mod.os.path, "normcase", lambda p: os.fspath(p).lower())
         link = tmp_path / "WS-Link"
-        link.symlink_to(agents_dir, target_is_directory=True)
+        make_dir_link(link, agents_dir)
         assert sandbox_mod.delegated_workspace_exposes_sealed_target(link) is not None
 
 
