@@ -422,6 +422,8 @@ async def test_a_held_peer_message_stays_saved_until_the_open_call_is_proven_and
         deferred_steer.schedule_flush(state, slot)
         await async_wait_until(slot._deferred_flush_task.done)
         assert len(steered) == 1 and TEXT in steered[0] and saved() == 0
+        # Else the turn can read its end first, and the message is queued once more.
+        await async_wait_until(lambda: chat._steers_proven)
         said = {"type": "text", "text": "Rebased."}
         _feed(stdout, _on("s-a", {"sessionUpdate": "agent_message_chunk", "content": said}))
         _feed(stdout, {"jsonrpc": "2.0", "id": 101, "result": {"stopReason": "end_turn"}})
