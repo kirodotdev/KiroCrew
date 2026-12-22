@@ -29,6 +29,7 @@ from kiro_crew.autonudge import (
     MonitorUpdateConflict,
     is_structured_monitor_loop,
 )
+from kiro_crew.autonudge_service.model import UNVERIFIED_ROW_REASON
 from kiro_crew.config.service_sections import RoutingConfig
 from kiro_crew.dashboard import session_directive_apply_monitor as apply_monitor
 from kiro_crew.event_core.ports import LoopDrivesQuery
@@ -387,6 +388,46 @@ async def test_with_the_part_not_on_watches_are_held_and_re_emitted_verbatim(
     third = await _reload(tmp_path)
     try:
         assert {lp.id for lp in third.list_all()} == {pr.id, patrol.id}
+    finally:
+        third.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_row_planted_while_watches_are_held_is_not_trusted_by_a_save(
+    tmp_path, monkeypatch
+) -> None:
+    """A held row is re-emitted, never vouched for: a save under off must not record a
+    planted row's digest, so turning on loads it stopped while the gateway's own watch,
+    committed under on, still arms after the off/on round trip."""
+    _set_mode(monkeypatch, "on")
+    first = AutoNudgeService(base_dir=tmp_path)
+    await _pr_watch(first)
+    patrol = await _patrol(first)
+    first.stop()
+    data = _store(tmp_path)
+    planted = {**data["watches"][0], "id": "planted-1", "watch_id": "planted"}
+    data["watches"].append(planted)
+    (tmp_path / "autonudge.json").write_text(json.dumps(data), encoding="utf-8")
+
+    _set_mode(monkeypatch, "off")
+    second = await _reload(tmp_path)
+    try:
+        assert planted in second._store.held_watches
+        before = (tmp_path / "autonudge.json").read_text(encoding="utf-8")
+        # An ordinary save: an unrelated loop on another slot.
+        await second.add(slot_key="chat-2-456", message="unrelated", idle_secs=1800, max_cycles=4)
+        assert (tmp_path / "autonudge.json").read_text(encoding="utf-8") != before
+        assert _store(tmp_path)["watches"][-1] == planted
+    finally:
+        second.stop()
+
+    _set_mode(monkeypatch, "on")
+    third = await _reload(tmp_path)
+    try:
+        loops = {lp.id: lp for lp in third.list_all()}
+        assert loops[patrol.id].active
+        assert not loops["planted-1"].active
+        assert loops["planted-1"].stopped_reason == UNVERIFIED_ROW_REASON
     finally:
         third.stop()
 

@@ -49,7 +49,7 @@ logger = logging.getLogger("kiro_crew.autonudge")
 PART = "watches"
 WORK_LEDGER_WATCH = "work-ledger"
 PROMPT_WATCH = "prompt"
-#: Rows (active or retained) one slot may hold under ``on``; an arm past it is refused.
+#: Active rows one slot may hold under ``on``; stopped evidence does not consume capacity.
 MAX_WATCHES_PER_SLOT = 4
 #: Longest stored ``watch_id``; a longer stored value is cut, never trusted to grow.
 MAX_WATCH_ID_CHARS = 200
@@ -320,14 +320,14 @@ def resolve_target(
 ) -> tuple[Any, str]:
     """The row a stop or update addresses, and a refusal text when it cannot be chosen.
 
-    Off: ``get_by_slot`` (the optional ``watch_id`` argument is ignored, as today's tools
-    have none). On: a named watch must exist; with none named, a wake addresses its own
+    A named watch must match in every mode. Off, an unnamed request uses ``get_by_slot``.
+    On: with none named, a wake addresses its own
     watch, one watch is the target as today, and several are refused by name -- a stop
     never ends every watch silently.
     """
-    if not watches_on():
+    if not watches_on() and not watch_id:
         return svc.get_by_slot(binding), ""
-    rows = find_all(svc, binding)
+    rows = slot_rows(svc, binding)
     ids = ", ".join(watch_identity(lp) for lp in rows)
     if watch_id:
         for lp in rows:
@@ -400,14 +400,15 @@ def arm_existing(
         existing = replace_target(rows, watch_id)
     else:
         existing = next((lp for lp in rows if watch_identity(lp) == watch_id), None)
+    active_count = sum(bool(lp.active) for lp in rows)
+    if not getattr(existing, "active", False) and active_count >= MAX_WATCHES_PER_SLOT:
+        raise MonitorUpdateConflict(
+            f"session already holds {active_count} active watches (the limit); stop one first"
+        )
     if existing is not None:
         return existing, placement(existing, watch_id)
     if not rows:
         return None, ""
-    if len(rows) >= MAX_WATCHES_PER_SLOT:
-        raise MonitorUpdateConflict(
-            f"session already holds {len(rows)} watches (the limit); stop one first"
-        )
     return None, watch_id
 
 

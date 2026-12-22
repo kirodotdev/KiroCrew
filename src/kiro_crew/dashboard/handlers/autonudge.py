@@ -1772,7 +1772,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     # would find the loop still paused and the press would do nothing. Unarmed,
     # because fire_now arms the tick itself.
     try:
-        if watches.watches_on() and getattr(existing, "watch_id", ""):
+        if watches.watches_on() and existing.watch_id:
             # Per-watch identity on, a watch beside the legacy one: release the watch
             # fired, not the slot's legacy one.
             from kiro_crew.autonudge_service.timers import release_watch_hold

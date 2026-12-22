@@ -807,6 +807,7 @@ class TestTheToolPreflight:
         assert session_directive.decode(out, "monitor_update") is None
         assert "stopped its own monitor" in out and "monitor_watch" in out
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_user_stop_then_another_target_is_refused_naming_who_clears_it(
         self, bound: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

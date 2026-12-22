@@ -187,6 +187,7 @@ class TestTheRefusalIsCertain:
 class TestTheToolRefusesInBandInsteadOfAcknowledging:
     """The symptom: a success-shaped ack for an arm that cannot land."""
 
+    @pytest.mark.usefixtures("watches_part_off")
     def test_monitor_watch_does_not_acknowledge_an_arm_it_cannot_apply(
         self, bound: str, retained_user_stop: list[str]
     ) -> None:
@@ -209,6 +210,7 @@ class TestTheToolRefusesInBandInsteadOfAcknowledging:
             f"so the agent can act on it instead of retrying blindly: {out!r}"
         )
 
+    @pytest.mark.usefixtures("watches_part_off")
     def test_monitor_start_does_not_acknowledge_an_arm_it_cannot_apply(
         self, bound: str, retained_user_stop: list[str]
     ) -> None:
@@ -242,6 +244,7 @@ class TestTheToolRefusesInBandInsteadOfAcknowledging:
         )
         assert _names_the_blocker(out), out
 
+    @pytest.mark.usefixtures("watches_part_off")
     def test_the_ack_is_computed_from_the_retained_state(
         self, bound: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -313,6 +316,7 @@ def _legacy_loop_reading(stopped_reason: str) -> dict[str, Any]:
 class TestAHeldLegacyLoopIsRefusedInBand:
     """A plain loop the gateway loaded held (``unverified_row``) is not replaced by a re-arm."""
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.parametrize("tool", ["monitor_start", "monitor_watch"])
     def test_the_arm_tools_name_the_hold_and_its_buttons(
         self, bound: str, monkeypatch: pytest.MonkeyPatch, tool: str
@@ -339,6 +343,7 @@ class TestAHeldLegacyLoopIsRefusedInBand:
 
         assert _emitted(_watch())
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.parametrize("outcome", [None, *MonitorOutcome])
     def test_a_held_gated_loop_is_refused_exactly_when_the_turn_boundary_refuses_it(
         self, bound: str, monkeypatch: pytest.MonkeyPatch, outcome: MonitorOutcome | None
@@ -435,6 +440,7 @@ class TestThePreflightDoesNotOverRefuse:
 
         assert _emitted(_watch())
 
+    @pytest.mark.usefixtures("watches_part_off")
     def test_a_quarantined_record_blocks_even_though_its_outcome_is_blocked(
         self, bound: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -471,6 +477,7 @@ class TestTheWireContractTheRefusalDependsOn:
         assert "outcome" in MONITOR_PUBLIC_FIELDS
         assert "stopped_reason" in MONITOR_PUBLIC_FIELDS
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_real_user_stopped_record_reaches_the_tool_as_a_refusal(
         self, bound: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any

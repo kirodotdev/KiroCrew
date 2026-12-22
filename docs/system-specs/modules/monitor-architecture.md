@@ -2046,7 +2046,10 @@ A legacy row (empty `watch_id`) answers to the id derived from it, and the patro
 lookup also accepts the service's own work-ledger predicate. Tests that pin today's
 refusal or displacement of a different watch run with the part off
 (`test/watches_part.py`); their `on` siblings are `test/test_watches_on_siblings.py`.
-A slot holds at most `MAX_WATCHES_PER_SLOT` (4) rows; past that the arm is refused.
+A slot holds at most `MAX_WATCHES_PER_SLOT` (4) active rows; past that the arm is
+refused, including a re-arm of a stopped row. Retained stopped records do not consume
+capacity and remain as evidence. Under the service mutation lock, a retarget is refused
+if another watch on the slot already owns its derived identity, even if stopped.
 That is the create-only arm (`monitor_watch`, `monitor_start`, the patrol). An explicit
 replace (`replace_existing=True`: the dashboard create and any person's own replace) is
 not part of the change and keeps today's experience (`autonudge_watches.replace_target`):
@@ -2066,7 +2069,12 @@ armed beside it carries `watch_id` and is moved, at the store's one write sink
 (`store.split_watch_rows`), into a top-level `"watches"` list of the same
 `autonudge.json`: same atomic write, same row digests, same quarantine. With the part
 not `on` at load, `"watches"` rows are held verbatim (`LoopStore.held_watches`) and
-re-emitted by every write, never armed; a later load under `on` arms them. This is the rollback path (core off, shadow, or `watches` in `routing.fallback`): the
+re-emitted by every write, never armed; a later load under `on` arms them. A write
+never records a held row's digest as committed: it keeps only a digest the record
+already held for that row (`LoopStore.write_state`), so a gateway-committed watch still
+verifies after an off/on round trip, while a row planted in `"watches"` while held loads
+stopped `unverified_row` under `on` like any unverified `"loops"` row
+(`test_a_row_planted_while_watches_are_held_is_not_trusted_by_a_save`). This is the rollback path (core off, shadow, or `watches` in `routing.fallback`): the
 slot's legacy watch in `"loops"` is armed and runs exactly as on main, and every held
 watch logs one WARNING per load, `autonudge: watch <loop id> (<watch id>) on <slot key>
 is held: the routing core is off; it will not run until routing.core is on`
@@ -2097,7 +2105,15 @@ keeps its exact shape. Each entry of the un-gated slot route is the same project
 `loop` gets; a structured watch's id names its target, which that route withholds, so
 there it carries no `watch_id` and is addressed by its loop `id`. `monitor_stop`, `autonudge_stop` and `monitor_update` take an
 optional `watch_id`: absent with one watch is today; absent with several is refused,
-naming the ids (a wake addresses its own watch); off the argument is ignored.
+naming the ids (a wake addresses its own watch). In every mode a named request must
+match the addressed row's identity or loop id; off, an unnamed request keeps the legacy
+slot lookup, and a name cannot address a held secondary watch through the primary.
+Arming preflight checks row-specific kind and retained-stop rules only after matching
+the requested watch (or the new arm's derived identity); an unknown match defers to the
+gateway. With the part off, preflight retains the legacy reading and decisions.
+`monitor_inspect` includes a compact status for each supplied `watches` entry: identity,
+kind/subject, active/stopped state and next check, without adding owner-only fields.
+Single-watch responses keep their existing shape.
 
 **Stale wakes.** Every stale-wake check compares the wake's loop id with the current
 row of the wake's OWN watch (`current_row`), never with a sibling, and an arm from a

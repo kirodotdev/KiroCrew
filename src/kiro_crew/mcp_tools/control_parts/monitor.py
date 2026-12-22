@@ -18,7 +18,9 @@ import json
 import time
 from typing import Any
 
-from kiro_crew import autonudge, mcp_core
+from kiro_crew import autonudge
+from kiro_crew import autonudge_watches as watches
+from kiro_crew import mcp_core
 from kiro_crew.automation_writes import routed
 from kiro_crew.autonudge_judge import screen_phrase
 from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
@@ -214,7 +216,9 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # Before the payload is built, so the emitted dict is byte-identical to what
     # it was (its shape is asserted by exact equality in the contract test) and a
     # certain refusal is reported instead of acknowledged.
-    preflight_refusal = _arming_preflight_refusal("monitor_start", sk)
+    preflight_refusal = _arming_preflight_refusal(
+        "monitor_start", sk, watch_id=watches.prompt_watch_id(watch, False)
+    )
     if preflight_refusal:
         return preflight_refusal
     payload: dict[str, Any] = {
@@ -312,8 +316,35 @@ def _monitor_context_refusal(
     return f"Error: {message}"
 
 
+def _preflight_watch_reading(reading: dict[str, Any], watch_id: str) -> dict[str, Any] | None:
+    """Select only a row whose identity the reading establishes; unknown defers to the gateway."""
+    rows = reading.get("watches")
+    if not isinstance(rows, list):
+        rows = [reading]
+    if not watch_id:
+        return rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity = row.get("watch_id")
+        loop = row.get("autonudge_loop")
+        state = row.get("monitor")
+        if not identity:
+            if isinstance(state, dict) and state.get("kind") and state.get("target"):
+                identity = watches.monitor_watch_id(state["kind"], state["target"])
+            elif isinstance(loop, dict):
+                subject = loop.get("watch") or {}
+                if isinstance(subject, dict):
+                    identity = watches.prompt_watch_id(subject.get("kind", ""), False)
+        if watch_id in (identity, row.get("monitor_id")) or (
+            isinstance(loop, dict) and watch_id == loop.get("id")
+        ):
+            return row
+    return None
+
+
 def _arming_preflight_refusal(
-    tool_name: str, session_key: str, *, also_wake_on: bool = False
+    tool_name: str, session_key: str, *, also_wake_on: bool = False, watch_id: str = ""
 ) -> str:
     """Refuse IN BAND when the turn boundary is certain to refuse this call.
 
@@ -367,6 +398,11 @@ def _arming_preflight_refusal(
     if not isinstance(reading, dict) or reading.get("error"):
         return ""
     hosting_refusal = reading.get("hosting_refusal")
+    selected = _preflight_watch_reading(reading, watch_id) if watches.watches_on() else reading
+    if selected is None and tool_name == "monitor_update":
+        return ""
+    if selected is not None:
+        reading = selected
     # A legacy timer loop is updated through ``authorize_and_update_nudge``,
     # which applies no memory-mode rule (it also carries pause), so an update to
     # one is not refused at the turn boundary and must not be refused here. A
@@ -385,6 +421,8 @@ def _arming_preflight_refusal(
             f"time. Tell the user in this turn that {not_done}, and do NOT report "
             "monitoring as started or changed. A persistent session can host the loop."
         )
+    if selected is None:
+        return ""
     if also_wake_on:
         monitor_kind = (reading.get("monitor") or {}).get("kind")
         if isinstance(reading.get("autonudge_loop"), dict):
@@ -396,11 +434,6 @@ def _arming_preflight_refusal(
         if isinstance(monitor_kind, str) and monitor_kind not in ALSO_WAKE_KINDS:
             return f"monitor_update: NOT applied — {ALSO_WAKE_KIND_REFUSAL}."
     if reading.get("active"):
-        return ""
-    if isinstance(reading.get("watches"), list) and len(reading["watches"]) > 1:
-        # Per-watch identity on and several watches: the legacy row this reading
-        # judges may not be the watch this call addresses, so the turn boundary,
-        # which resolves the watch, decides alone (fail open, as above).
         return ""
     loop = reading.get("autonudge_loop")
     gate_state = (loop.get("watch") if isinstance(loop, dict) else None) or {}
@@ -560,7 +593,9 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
     # AFTER target validation so a malformed target keeps its own specific error,
     # and before the directive is emitted so the model is never handed a
     # success-shaped ack for an arm a retained stop guarantees will be refused.
-    preflight_refusal = _arming_preflight_refusal("monitor_watch", sk)
+    preflight_refusal = _arming_preflight_refusal(
+        "monitor_watch", sk, watch_id=watches.monitor_watch_id(args["kind"], target)
+    )
     if preflight_refusal:
         return preflight_refusal
     payload = {
@@ -657,6 +692,23 @@ def _compact_monitor_inspection(result: dict[str, Any]) -> dict[str, Any]:
     # predate the field, and None when no loop is armed.
     if "autonudge_loop" in result:
         compact["autonudge_loop"] = result.get("autonudge_loop")
+    if isinstance(result.get("watches"), list):
+        compact_watches: list[dict[str, Any]] = []
+        compact["watches"] = compact_watches
+        for row in result["watches"]:
+            if not isinstance(row, dict):
+                continue
+            loop = row.get("autonudge_loop") or {}
+            state = row.get("monitor") or loop.get("watch") or {}
+            compact_watches.append(
+                {
+                    **{key: row[key] for key in ("watch_id", "monitor_id", "active") if key in row},
+                    "kind": state.get("kind") or ("prompt" if loop else None),
+                    **({"target": state["target"]} if "target" in state else {}),
+                    "stopped_reason": loop.get("stopped_reason") or state.get("stopped_reason"),
+                    "next_check": loop.get("next_due_ts") if loop else state.get("next_probe_at"),
+                }
+            )
     raw = result.get("monitor")
     if not isinstance(raw, dict):
         compact["monitor"] = None
@@ -867,7 +919,10 @@ def monitor_update(name: str, args: dict[str, Any]) -> str:
     # directives a refused monitor_update gets no transcript notice at all — so
     # without this the retarget failure is invisible to both the model and the user.
     preflight_refusal = _arming_preflight_refusal(
-        "monitor_update", sk, also_wake_on="also_wake_on" in patch
+        "monitor_update",
+        sk,
+        also_wake_on="also_wake_on" in patch,
+        watch_id=str(args.get("watch_id") or "").strip(),
     )
     if preflight_refusal:
         return preflight_refusal

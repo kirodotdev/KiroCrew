@@ -267,8 +267,14 @@ class LoopStore:
         text = json.dumps(payload, indent=2)
         # Digested from the text this write commits, read back as ``_load`` will read it.
         committed = json.loads(text)
-        rows = _rows_or_empty(committed.get("loops")) + _rows_or_empty(committed.get("watches"))
+        watch_list = _rows_or_empty(committed.get("watches"))
+        # The held rows are the TAIL of ``watches`` (``split_watch_rows``). This gateway
+        # never vetted them, so this write must not vouch for one: a row planted while
+        # they are held would otherwise arm, trusted, once the part turns on.
+        live_watches = len(watch_list) - len(self.held_watches) if watch_list else 0
+        rows = _rows_or_empty(committed.get("loops")) + watch_list[:live_watches]
         digests = frozenset(row_digest(row) for row in rows)
+        held_digests = frozenset(row_digest(row) for row in watch_list[live_watches:])
         fd, tmp_path = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -282,7 +288,11 @@ class LoopStore:
                 # Also BEFORE the rename, and as a superset, so a crash leaves a record that
                 # verifies either store. A record that cannot be written refuses the save:
                 # a committed row without a digest would load stopped at the next start.
-                superset = (self.read_row_digests() or frozenset()) | digests
+                prior = self.read_row_digests() or frozenset()
+                superset = prior | digests
+                # A held row keeps only the digest the record already gave it, so one the
+                # gateway committed still verifies when it is next armed.
+                keep = digests | (held_digests & prior)
                 self._write_row_digests(superset)
                 seams.replace_with_retry(tmp_path, self.path)
                 self._commits += 1
@@ -318,8 +328,8 @@ class LoopStore:
         # Non-fatal too: a record left a superset still verifies every committed row.
         try:
             with self.commit_lock:
-                if commit == self._commits and superset != digests:
-                    self._write_row_digests(digests)
+                if commit == self._commits and superset != keep:
+                    self._write_row_digests(keep)
         except Exception:
             logger.warning(
                 "autonudge: could not compact the row digest record after a committed "
