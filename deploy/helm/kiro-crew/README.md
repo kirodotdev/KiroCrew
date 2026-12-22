@@ -107,16 +107,23 @@ image before `0.17.0` downloads the KAS engine at every start (see
 
 ### Upgrading
 
+Start from every override the release has now, including any given with
+`--set`, then upgrade with that whole file:
+
 ```bash
+helm get values <release> --namespace <namespace> -o yaml > <release>-values.yaml
+# Edit <release>-values.yaml: keep your overrides, drop image.digest,
+# image.tag and kiroCliBin unless you mean to keep them.
 helm upgrade <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
-  --namespace <namespace> -f <your-values.yaml>
+  --namespace <namespace> --reset-values -f <release>-values.yaml
 ```
 
-- Pass your values file again with `-f`. `--reuse-values` also keeps the
-  previous chart's defaults, so an upgrade from `0.1.0` would keep its
-  `0.14.0` image digest and its `kiroCliBin`.
-- A values file that sets `image.digest` keeps that image on every chart
-  version: remove the key to take the chart's default.
+- An override missing from that file takes the new chart's default. A
+  dropped `--set seccompProfile.operator=true`, for example, points crew-hub
+  at a profile file the nodes may not have, and the new pod cannot start.
+- `--reuse-values` also keeps the previous chart's defaults, so an upgrade
+  from `0.1.0` would keep its `0.14.0` image digest and its `kiroCliBin`.
+- An `image.digest` you keep pins that image on every chart version.
 - `kiroCliBin` is gone in `0.3.0`; a values file that still sets it is
   ignored.
 - The Deployment uses the `Recreate` strategy, so the Crew is down while the
