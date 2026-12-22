@@ -991,6 +991,14 @@ async def _cron_run_sequence(
             )
             return None
         logger.exception("Cron job '%s' failed", job.name)
+        _seq_auth_exc = exc if _seq_exc_for_auth is None else _seq_exc_for_auth
+        if (
+            getattr(_seq_auth_exc, "install_removed", False) is True
+            and not (_seq_steps_ran or _seq_dispatched)
+            and job.schedule.kind == "at"
+        ):
+            # No step could start on the removed install: kept for the restart, as above.
+            job.run_never_started = True
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _seq_failing_provider)
         await self._cron_single_failure(
             job,
@@ -999,9 +1007,7 @@ async def _cron_run_sequence(
             _seq_gate_counted,
             _job_owns_failure,
             _hand_over_streak,
-            _auth_expiry=_cron_auth_expiry(
-                job, exc if _seq_exc_for_auth is None else _seq_exc_for_auth
-            ),
+            _auth_expiry=_cron_auth_expiry(job, _seq_auth_exc),
             _rerun_exc=_seq_rerun_exc,
         )
         raise

@@ -657,7 +657,9 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
 
     launch = step_launch(session_key, state)
     if launch is not None:
-        return bool(launch.mode()) if launch.from_chat else _gateway_yolo(state)
+        if launch.from_chat:
+            return bool(launch.mode())
+        return not launch.from_channel and _gateway_yolo(state)
     slot = _person_slot(state, session_key)
     if slot is None or _arrived_taking_no_grant(request):
         return False

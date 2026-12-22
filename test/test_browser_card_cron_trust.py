@@ -1,6 +1,6 @@
 """A scheduled job's run on Trust runs js, cdp, http_get and upload with no card.
 
-From PR #56921 by buluoray, on the run's own note (``cron_service.run_mode``): a job
+Written by buluoray. Read on the run's own note (``cron_service.run_mode``): a job
 switched off Trust mid-run, a Normal or Reads job and another job's key are refused with
 the scheduled job's own text, and a file the strict sandbox hides is still refused.
 """

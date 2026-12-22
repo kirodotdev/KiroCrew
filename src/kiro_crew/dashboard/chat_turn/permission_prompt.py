@@ -1187,6 +1187,10 @@ async def _on_permission_prompt(
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False
+        from kiro_crew.dashboard import mode_scope
+
+        # On disk before the approved call runs; a refused write raises the not-saved notice.
+        await mode_scope.record_or_notify(state)
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The answer approves this one request and no other held
         # call, the chat's own or a step's.

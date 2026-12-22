@@ -710,12 +710,13 @@ def asking_for_run(info: Any) -> contextlib.AbstractContextManager[None]:
 def mode_root(info: Any, state: Any = None) -> str:
     """The session whose mode the sub-agent run *info* follows: the one its spawn tree
     started from, and for a tree a workflow's step started, the one that started the
-    workflow run (``workflow_step_mode``)."""
+    workflow run (``workflow_step_mode``). The step's own key where that run is unknown or a
+    channel's: neither lends its steps a mode."""
     from kiro_crew.dashboard.workflow_step_mode import step_launch
 
     root = getattr(info, "root_session_key", "") or getattr(info, "parent_session_key", "") or ""
     launch = step_launch(root, state)
-    return root if launch is None else launch.session_key
+    return root if launch is None or launch.from_channel else launch.session_key
 
 
 def live_dashboard_state(state: Any = None) -> Any:
@@ -795,12 +796,16 @@ def run_takes_mode(root_session_key: str, info: Any) -> bool:
     Under a chat, only a run whose spawn tree started from a turn that follows the chat's
     mode (``info._deny_follows_chat_mode``): never one a card's, an app's, a channel's or a
     teammate's turn started. Never a run an app started itself; one under a scheduled job
-    follows the job, whoever made it. Nor one under a workflow run this process does not
-    know (:func:`mode_root`).
+    follows the job, whoever made it. Nor one a non-owner's channel turn reached
+    (``messaging.owner_grants``), nor one under a workflow run whose starter lends no mode
+    (:func:`mode_root`).
     """
     from kiro_crew.apps.app_workflows import is_step_session_key
+    from kiro_crew.messaging import owner_grants
 
-    if getattr(info, "app", "") or is_step_session_key(root_session_key):
+    if getattr(info, "app", "") or owner_grants.withheld_of(info):
+        return False
+    if is_step_session_key(root_session_key):
         return False
     if not root_session_key.startswith("dashboard:"):
         return True

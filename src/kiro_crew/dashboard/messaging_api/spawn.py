@@ -537,7 +537,7 @@ def _app_token_spawn_refusal(
 
 
 def _granted_approval_mode(
-    request: web.Request, state: Any, parent_session: str, asked: str
+    request: web.Request, state: Any, parent_session: str, asked: str, withheld: bool = False
 ) -> str:
     """The approval mode the run is admitted with: *asked*, or ``""`` when it would
     approve more than the caller's own session already does.
@@ -546,12 +546,14 @@ def _granted_approval_mode(
     already chosen: the owner's own dashboard request, an app token (its run is held
     to the app's own agents, as for the App Kit SDK), a parent session that is
     trusted, a scheduled job set to auto (the mode its ``spawn_run`` forwards), or a
-    sub-agent that itself runs auto. The internal secret shows only that the caller
-    runs on this machine, so an internal caller with no session keeps nothing; the
-    manager still applies the global ``agent.approval_mode`` to a run with no parent.
-    The parent named here was matched to the caller's own session by
-    ``internal_memory_scope`` before this runs. ``""`` never approves more than the
-    session, so it is the safe answer when a check cannot be read.
+    sub-agent that itself runs auto. A caller *withheld* the owner's grants (a
+    non-owner's channel turn, ``messaging.owner_grants``) keeps none of the last three.
+    The internal secret shows only that the caller runs on this machine, so an
+    internal caller with no session keeps nothing; the manager still applies the
+    global ``agent.approval_mode`` to a run with no parent. The parent named here was
+    matched to the caller's own session by ``internal_memory_scope`` before this runs.
+    ``""`` never approves more than the session, so it is the safe answer when a check
+    cannot be read.
     """
     if asked != "auto":
         return asked
@@ -565,17 +567,18 @@ def _granted_approval_mode(
 
     manager = state.subagents
     try:
-        if parent_session and approval_policy_of(manager, parent_session) == "auto":
-            return asked
-        job_id = cron_job_id_from_session_key(parent_session)
-        get_job = getattr(getattr(state, "crons", None), "get_job", None)
-        job = get_job(job_id) if job_id and callable(get_job) else None
-        if job is not None and effective_job_approval_mode(job.approval_mode) == "auto":
-            return asked
-        if parent_session.startswith("subagent:"):
-            run = manager.get(parent_session.removeprefix("subagent:"))
-            if run is not None and not run.done and run.approval_mode == "auto":
+        if not withheld:
+            if parent_session and approval_policy_of(manager, parent_session) == "auto":
                 return asked
+            job_id = cron_job_id_from_session_key(parent_session)
+            get_job = getattr(getattr(state, "crons", None), "get_job", None)
+            job = get_job(job_id) if job_id and callable(get_job) else None
+            if job is not None and effective_job_approval_mode(job.approval_mode) == "auto":
+                return asked
+            if parent_session.startswith("subagent:"):
+                run = manager.get(parent_session.removeprefix("subagent:"))
+                if run is not None and not run.done and run.approval_mode == "auto":
+                    return asked
     except Exception:  # noqa: BLE001 - an unreadable grant keeps the session's own mode
         pass
     _record_isolation_denial(
@@ -615,6 +618,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard.handlers._shared import _run_of_key
+    from kiro_crew.messaging import owner_grants
 
     # The attempt holding the caller's own session when this request arrived, read
     # before the handler awaits anything (the body, the attestation read, the
@@ -625,6 +630,9 @@ async def api_spawn(request: web.Request) -> web.Response:
     arrived_under = _session_turn_holding(request, state, caller_session or None)
     # Whether the issuing turn follows its chat's mode, read here for the same reason.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    # Whether the issuing turn's sender is denied the owner's grants, read here for
+    # the same reason. The header only ever takes grants away.
+    arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     try:
         body = await request.json()
     except Exception:
@@ -727,7 +735,9 @@ async def api_spawn(request: web.Request) -> web.Response:
     approval_mode = body.get("approval_mode", "")
     if approval_mode not in ("", "auto"):
         return web.json_response({"error": "approval_mode must be '' or 'auto'"}, status=400)
-    approval_mode = _granted_approval_mode(request, state, parent_session, approval_mode)
+    approval_mode = _granted_approval_mode(
+        request, state, parent_session, approval_mode, arrived_withheld
+    )
     silent = body.get("silent", False)
     if not isinstance(silent, bool):
         silent = str(silent).lower() in ("true", "1", "yes")
@@ -987,7 +997,11 @@ async def api_spawn(request: web.Request) -> web.Response:
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
     _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
-    with admitted_scope(child_admission), deny_override.spawn_mode(state, _follows):
+    with (
+        admitted_scope(child_admission),
+        deny_override.spawn_mode(state, _follows),
+        owner_grants.dispatching(arrived_withheld),
+    ):
         info = await _spawn_on_loop(
             state,
             task,
@@ -1287,12 +1301,17 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     chat's mode when the turn that asks does, whichever turn started the conversation.
     """
     from kiro_crew.dashboard import deny_override
-    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+    from kiro_crew.dashboard.handlers._shared import (
+        _run_of_key,
+        require_owner_for_dashboard_caller,
+    )
+    from kiro_crew.messaging import owner_grants
 
     state: DashboardState = request.app["state"]
     caller_session = request.headers.get("X-Session-Key", "")
-    # Read before the handler awaits anything, as the spawn route reads it.
+    # Both read before the handler awaits anything, as the spawn route reads them.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
     if owner_denied is not None:
         return owner_denied
@@ -1361,7 +1380,11 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
     _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
-    with admitted_scope(child_admission), deny_override.spawn_mode(state, _follows):
+    with (
+        admitted_scope(child_admission),
+        deny_override.spawn_mode(state, _follows),
+        owner_grants.dispatching(arrived_withheld),
+    ):
         info = await _continue_on_loop(
             state,
             conv_id,

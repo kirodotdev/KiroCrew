@@ -56,6 +56,13 @@ class RunLaunch:
 
         return self.session_key.startswith(("dashboard:", "subagent:", *STEP_SESSION_PREFIXES))
 
+    @property
+    def from_channel(self) -> bool:
+        """Whether a messaging channel's conversation started the run: no mode answers it."""
+        from kiro_crew.messaging.link import is_channel_session_key
+
+        return is_channel_session_key(self.session_key)
+
     def mode(self) -> str:
         """The followed chat's mode now: ``"yolo"``, ``"trust"`` or ``""``. A memory read."""
         from kiro_crew.dashboard.deny_override import run_mode

@@ -94,9 +94,18 @@ class Origin:
     #: the steer it makes, in memory, so the wake mark can tell the chat's verified
     #: creator (``background_tasks.creator_vouches``); never a queue entry.
     caller_key: str = ""
-    #: The text is a chat app sender's whose live message takes the chat's tool grants
-    #: and nothing more (``channel_host.deliver``): its turn answers no override card.
-    listed_sender: bool = False
+    #: The text came through a channel from someone the gateway did not prove to be the
+    #: owner (``channel_host.deliver``: a listed sender, a crew teammate, the host's note
+    #: of such a post): it takes the chat's tool grants and nothing more, so its turn, and
+    #: the running turn it steers, answers no override card.
+    outside_text: bool = False
+    #: The host owner's own words, verified by the gateway that posted them for the
+    #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
+    #: turn it starts now, or the running turn it steers, carries the owner's
+    #: provenance, as text the owner types into the chat does, so it follows the
+    #: chat's own approval mode. A queue entry carries no such mark, so its drain
+    #: runs it as any peer's.
+    owner: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -114,7 +123,8 @@ def peer(
     untrusted: bool = False,
     start_only: bool = False,
     caller_key: str = "",
-    listed_sender: bool = False,
+    outside_text: bool = False,
+    owner: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -127,7 +137,8 @@ def peer(
     *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
-    *listed_sender* marks a channel server's proven-live sender (:attr:`Origin.listed_sender`).
+    *outside_text* marks a channel's text that is not the owner's (:attr:`Origin.outside_text`).
+    *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -140,7 +151,8 @@ def peer(
         untrusted=untrusted,
         start_only=start_only,
         caller_key=caller_key,
-        listed_sender=listed_sender,
+        outside_text=outside_text,
+        owner=owner,
     )
 
 
@@ -512,12 +524,19 @@ async def _deliver_peer(
             steer_into_running_turn,
         )
 
+        if origin.outside_text:
+            from kiro_crew.dashboard.deny_override import note_steer
+
+            # Before the steer's own first wait, as it marks the other texts it takes.
+            note_steer(slot, loop_wake=False, state=state, outside_text=True)
         outcome = await steer_into_running_turn(
             state,
             slot,
             text,
-            user_origin=False,
-            automation_origin=True,
+            # The owner's own words keep the owner's running turn as typed text does.
+            user_origin=origin.owner,
+            owner_origin=origin.owner,
+            automation_origin=not origin.owner,
             admission=admission,
             relay_meta=relay_meta,
             author=author,
@@ -540,6 +559,15 @@ async def _deliver_peer(
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
         if origin.untrusted:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+        elif origin.owner:
+            # The owner's own words: a turn of the chat's mode, as a typed send's.
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _directive_user_origin=True,
+                _directive_owner_origin=True,
+            )
         else:
             # Only this run arm hands the sender on: a queued entry is drained without
             # it, so a creator's queued send marks the chat as anyone's does.
@@ -549,7 +577,7 @@ async def _deliver_peer(
                 prompt,
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
-                _outside_text=origin.listed_sender,
+                _outside_text=origin.outside_text,
             )
 
     if origin.start_only:
@@ -570,7 +598,7 @@ async def _deliver_peer(
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
                 **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
-                **({OUTSIDE_TEXT_META_KEY: True} if origin.listed_sender else {}),
+                **({OUTSIDE_TEXT_META_KEY: True} if origin.outside_text else {}),
             },
             relay_meta=relay_meta,
             author=author,

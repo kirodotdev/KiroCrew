@@ -128,13 +128,15 @@ if TYPE_CHECKING:
         slack_publication_withheld,
     )
     from kiro_crew.dashboard.chat_turn.session_events import _hold_notice_row
+    from kiro_crew.dashboard.chat_turn.spec_hook_notices import (
+        _spec_confirm_hooks_notice,
+        _spec_hooks_run_nowhere_notice,
+        _spec_withheld_hooks_notice,
+    )
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _project_hook_files_unreadable_block,
-        _spec_confirm_hooks_notice,
-        _spec_hooks_run_nowhere_notice,
         _spec_keys_notice,
-        _spec_withheld_hooks_notice,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery

@@ -56,6 +56,7 @@ from kiro_crew.dashboard.handlers import browser_card_ask
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
 from kiro_crew.dashboard.session_approvals import CARD_META_KEY, kinds_of
 from kiro_crew.execution_context import execution_for_store
+from kiro_crew.messaging import owner_grants
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.testing.wait import async_wait_until, await_until
 from kiro_crew.tool_permission import Ask, Settled, settle
@@ -139,7 +140,7 @@ async def test_on_no_mode_a_second_rule_still_refuses_the_command(two_rules):
 async def test_a_steer_from_outside_between_two_cards_keeps_and_grants_nothing(
     two_rules, monkeypatch
 ):
-    """The first yes is read again before it is kept, with the run no longer following."""
+    """The first yes is read again before it is kept, and the run has stopped following."""
     run = two_rules("trust")
     judge = run.policy.gate.judge
     seen: list[int] = []
@@ -234,6 +235,24 @@ async def test_no_mode_answers_for_a_run_an_app_started(run_under, root, mode): 
         assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", op) is False
     refused = await _call(run, shell(1, CHMOD, **_ROUTED))
     assert refused.rung == "hook_deny" and not refused.approved
+    asked = await _call(run, _low_fidelity_event(identity_verified=False), "rejected")
+    assert not asked.approved and len(run.cards) == 1
+
+
+@pytest.mark.parametrize("root", [harness.CHAT, harness.CRON])
+@both_modes
+@pytest.mark.asyncio
+async def test_no_mode_answers_for_a_run_a_non_owners_channel_turn_reached(
+    run_under, root, mode  # noqa: F811
+):
+    """A steer from such a turn marks a running run, so its next call asks the owner."""
+    run = run_under(root, mode)
+    owner_grants.withhold_run(run.info)
+    for op in sorted(browser_card_ask.OPS):
+        assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", op) is False
+    refused = await _call(run, shell(1, CHMOD, **_ROUTED))
+    assert refused.rung == "hook_deny" and not refused.approved
+    run.info._auto_rests_on_owner_grant = True
     asked = await _call(run, _low_fidelity_event(identity_verified=False), "rejected")
     assert not asked.approved and len(run.cards) == 1
 

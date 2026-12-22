@@ -1054,6 +1054,7 @@ class RunEventCoordinator(ManagerComponent):
             spawned_child_deny_pass,
         )
         from kiro_crew.dashboard.session_approvals import kinds_of
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
@@ -1063,6 +1064,8 @@ class RunEventCoordinator(ManagerComponent):
         from .turn_session import parent_trust_revoked, yolo_session_of
 
         manager = self._manager
+        # A non-owner's steer ends an "auto" that rests on the owner's grants.
+        parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
         # Copied from the spawn's context; a queued member's was carried.
         _state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
         _root = mode_root(info, _state)
@@ -1094,11 +1097,16 @@ class RunEventCoordinator(ManagerComponent):
                 "Callable[[SubagentInfo], Callable[[LLMEvent], Awaitable[bool]]]",
                 manager._on_tool_approval_factory,
             )
-            return factory(info)
+            approve = factory(info)
+            return lambda event: owner_grants.asked_about(
+                owner_grants.withheld_of(info), approve(event)
+            )
 
         async def _ask_parent(event: LLMEvent) -> object:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            with asking_for_run(info):
+            # The approver reads this run's marks (``deny_override.RUN_TAKES_MODE``,
+            # ``owner_grants.asking_run_withheld``).
+            with asking_for_run(info), owner_grants.asking_for(owner_grants.withheld_of(info)):
                 return await approve(event, ask_key)
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:

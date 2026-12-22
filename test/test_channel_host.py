@@ -902,7 +902,7 @@ class TestFileGate:
 
 
 class TestFacadeBridge:
-    def _bridge(self, permitted: bool) -> tuple[Any, list[bytes], list[Any]]:
+    def _bridge(self, permitted: bool, only: str = "") -> tuple[Any, list[bytes], list[Any]]:
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
         sent: list[bytes] = []
@@ -915,9 +915,33 @@ class TestFacadeBridge:
             err=io.StringIO(),
             permitted=lambda: permitted,
             redact=lambda text: text.replace("SECRET", "[redacted]"),
+            only_conversation=only,
         )
         bridge._fail = lambda ids, reason: failed.append((ids, reason))  # type: ignore[method-assign]
         return bridge, sent, failed
+
+    def test_a_one_conversation_facade_relays_that_conversation_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.kas_http_bridge import Bridge
+
+        bridge, sent, failed = self._bridge(True, only="home-momo")
+        monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
+
+        def call(n: int, arguments: dict[str, Any], name: str = "read_history") -> bytes:
+            body = {"name": name, "arguments": arguments}
+            return json.dumps(
+                {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": body}
+            ).encode()
+
+        bridge.send(call(1, {"conversation": "home-momo"}))
+        bridge.send(call(2, {"conversation": "secret"}))
+        bridge.send(call(3, {}))
+        # The server lists the scoped conversation alone, named in every request.
+        bridge.send(call(4, {}, name="list_conversations"))
+        assert [json.loads(line)["id"] for line in sent] == [1, 4]
+        assert [ids for ids, _reason in failed] == [[2], [3]]
+        assert bridge._headers["X-Bot-Messaging-Only"] == "home-momo"
 
     def test_a_tool_call_s_text_is_scrubbed_before_it_is_relayed(
         self, monkeypatch: pytest.MonkeyPatch

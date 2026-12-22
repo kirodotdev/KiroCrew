@@ -689,6 +689,7 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/bots/{bot}/home
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}

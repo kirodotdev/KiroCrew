@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from dashboard_approval_helpers import _make_slot
+from session_control_helpers import _busy
 from test_trust_yolo_rule_table import (
     _AS_TYPED,
     _ROUTED,
@@ -29,7 +31,9 @@ from test_trust_yolo_rule_table import (
     shell,
 )
 
+from kiro_crew.dashboard import chat_delivery, session_deliver
 from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
+from kiro_crew.dashboard.chat_turn.steer_queue import _requeue_unconsumed_steers
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_SESSION,
     OUTSIDE_TEXT_META_KEY,
@@ -103,6 +107,36 @@ def test_steered_text_ends_the_turns_chat_mode_only_when_it_is_not_the_crews(mon
     note_turn_opener(slot, "user", True)
     note_steer(slot, loop_wake=False, outside_text=outside)
     assert turn_follows_chat_mode(slot) is not outside
+
+
+@pytest.mark.parametrize("owner", [True, False], ids=["owner", "teammate"])
+@pytest.mark.asyncio
+async def test_a_channel_post_steered_into_a_turn_keeps_its_mode_only_when_it_is_the_owners(
+    monkeypatch, owner
+):
+    """A post the turn did not read opens its own turn, marked as the one it steered."""
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    slot = _busy(_make_slot("chat-1"))
+    note_turn_opener(slot, "user", True)
+    follows_at_the_steer: list[bool] = []
+
+    async def _steer(_state: Any, _slot: Any, text: str, **marks: Any) -> str:
+        follows_at_the_steer.append(turn_follows_chat_mode(slot))
+        slot._pending_steers.append(text)
+        slot._steer_user_origin[text] = marks["user_origin"]
+        slot._steer_owner_origin[text] = marks["owner_origin"]
+        return chat_delivery.STEER_REQUEUED
+
+    monkeypatch.setattr(chat_delivery, "steer_into_running_turn", _steer)
+    state = MagicMock()
+    origin = session_deliver.peer(steer=True, owner=owner, outside_text=not owner)
+    outcome = await session_deliver.deliver(state, slot, "from a channel", origin)
+    assert outcome == session_deliver.DELIVERED_REQUEUED
+    assert follows_at_the_steer == [owner]
+    _requeue_unconsumed_steers(state, slot)
+    entry = next(item for item in slot._queue if item["content"] == "from a channel")
+    marks = entry.get("meta") or {}
+    assert (marks.get(OUTSIDE_TEXT_META_KEY) is True) is not owner
 
 
 @pytest.mark.parametrize(

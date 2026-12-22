@@ -235,6 +235,7 @@ def _interactive_approval(
             on_trust,
         )
         from kiro_crew.dashboard.workflow_step_mode import step_launch
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 
         # The limits it is held under, without the phrases a mode answers (a plan
@@ -274,7 +275,12 @@ def _interactive_approval(
         # spawn tree started from a turn outside the chat's mode or from an app
         # (``deny_override.run_takes_mode``). Such a call keeps those asks, and takes the
         # gateway's YOLO and the slot's Trust as an ordinary request alone.
-        _follows = source != "app" and (source != "subagent" or RUN_TAKES_MODE.get())
+        # Nor for a run a non-owner's channel turn reached, which takes neither of those
+        # two either (``messaging.owner_grants``).
+        _withheld = owner_grants.asking_run_withheld()
+        _follows = (
+            source != "app" and not _withheld and (source != "subagent" or RUN_TAKES_MODE.get())
+        )
         # The chat whose person answers for this call: its own YOLO reaches its
         # sub-agents, and its session keeps what the person said yes to.
         _mode_slot = _launch = None
@@ -291,11 +297,8 @@ def _interactive_approval(
         def _chat_yolo() -> bool:
             return not is_background and _mode_slot is not None and chat_yolo_reaches(_mode_slot)
 
-        _yolo_live = (
-            safety_override().is_active()
-            or _channel_yolo
-            or self._approval_mode == "yolo"
-            or _chat_yolo()
+        _yolo_live = self._approval_mode == "yolo" or (
+            not _withheld and (safety_override().is_active() or _channel_yolo or _chat_yolo())
         )
         if _yolo_live and _follows:
             _held_limits = mate_held_rules.past_yolo(_held_limits)
@@ -369,6 +372,9 @@ def _interactive_approval(
         _scope_answers = (
             _vouched and not _held_call and not person_ask.term_past_mode(_person_term, "")
         )
+        # Nor is it for a run a non-owner's channel turn reached: only the owner's press.
+        if _withheld:
+            _person_only.setdefault("person_only", True)
         _held_call = _held_call or bool(_person_term)
         # Trust and YOLO read nothing of the request, so they answer a low-fidelity
         # child's too, where a mode may answer; an app turn's ``auto`` does not.
@@ -465,6 +471,8 @@ def _interactive_approval(
         )
         if _launch is not None:
             _ps = _mode_slot
+        elif _withheld:
+            _ps = None  # a slot's Trust is the owner's grant too
         _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
         _ps_answers = _ps_trusted and (_mode_eligible if on_trust(_ps) else _scope_answers)
 
@@ -615,7 +623,7 @@ def _interactive_approval(
 
             _safe_title = redact(event.title)
 
-            _parent_slot_key = approval_slot or None
+            _parent_slot_key = None if _withheld else approval_slot or None
             if _launch is not None:
                 _parent_slot_key = getattr(_ps, "key", None)
 

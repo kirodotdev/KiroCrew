@@ -1571,6 +1571,10 @@ class ContinuationCoordinator(ManagerComponent):
         # sleep between busy attempts settles with the last refusal, which releases the
         # claim, so a later retry of the followed-up run is not refused for nothing.
         raised = False
+        from kiro_crew.messaging import owner_grants
+
+        # A follow-up a non-owner's turn steered in keeps the run's mark.
+        withheld = owner_grants.DISPATCH_WITHHELD.set(owner_grants.withheld_of(info))
         try:
             # Finalization may hold the conversation for a beat after the task is
             # popped (shielded report); retry a bounded number of times.
@@ -1603,6 +1607,7 @@ class ContinuationCoordinator(ManagerComponent):
                     break
                 await asyncio.sleep(self._manager._FOLLOWUP_BUSY_RETRY_SECS)
         finally:
+            owner_grants.DISPATCH_WITHHELD.reset(withheld)
             if followed is not None:
                 # Held only when the claim above was granted; a refused claim is its holder's.
                 self._manager._settle_continuation(info.id, followed, child, raised=raised)

@@ -340,6 +340,7 @@ def spawn(
     _card_turn: bool = False,
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
+    _owner_grants_withheld: bool = False,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -396,6 +397,7 @@ def spawn(
         _card_turn=_card_turn,
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
+        _owner_grants_withheld=_owner_grants_withheld,
     )
     assert not isinstance(result, PreparedSpawn)
     if isinstance(result, SubagentInfo):
@@ -1032,8 +1034,10 @@ async def _spawn_with_approval(
     self: SubagentManager, info: SubagentInfo, held: tuple[str, ...] = ()
 ) -> None:
     from kiro_crew.dashboard.deny_override import asking_for_run
+    from kiro_crew.messaging import owner_grants
 
-    with asking_for_run(info):
+    # The approver reads the run it asks about.
+    with asking_for_run(info), owner_grants.asking_for(owner_grants.withheld_of(info)):
         return await self._admission._spawn_with_approval_impl(info, held)
 
 

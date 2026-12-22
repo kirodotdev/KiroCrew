@@ -339,6 +339,79 @@ longer its parent.
   (`kirocrew_channel_bot_messaging/posture.py`) about the conversation each Bot
   tool call names and refuses one the posture's `allowed_channel_ids` does not
   allow, and `list_conversations` shows only the allowed ones.
+- **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
+  channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
+  one too) is an ordinary channel made by `open_home` with one Bot,
+  `channel.created`'s `home_of` naming it, and the people who reach the Bot's
+  chat; the Bot page shows it as the Bot's chat. Its presets, set by `home_of`
+  alone so a later policy can split on it: the Bot hears every message (no listen
+  mode, `set_listen_mode` refuses), no member is added the channel way
+  (`add_member` refuses), every person sees its whole history, and read marks and
+  unread counts are per person as in any channel. A channel is
+  a home channel by its stored `home_of`, never by its name: an ordinary channel
+  made with the prefix before home channels stays the owner's channel, routed as
+  any channel (`BotMessaging.home_of`, the Crew API's `_join_home`). Its events
+  carry `home_of` (read once per channel, for events a Bot sees: `Feed._home_of`), and routing sends them to the **Bot's own chat**
+  (`open_home_session`), never a session of their own: no `session_create`, no
+  `settle_channel_seat`, the chat's approval mode untouched, and `route_of` answers
+  no route for that chat, so it keeps its own prompt and essentials. A chat whose
+  key changed (a Fresh start) takes the queue the way a closed channel session's
+  replacement does. Each post the gateway made for a person is proven for that
+  person (`expect_owner_post(..., person=, author=)`, `proven_post`), and its turn is
+  that person's, as their message typed into the Bot's chat is: the row carries
+  their author stamp, so the prompt gets today's `[from: name (login)]` line
+  (`attribution.sender_line`), the turn is charged to their fair-admission budget
+  (`deliver_to_session(initiator=)`, `turn_gate.initiated_by`) and follows the chat's
+  approval mode (`trusted=True`): the owner's post runs, or steers, with the owner's
+  provenance (`deliver_to_session(owner=True)`, `session_deliver.Origin.owner`, the
+  `user_origin`/`owner_origin` a typed send carries), so the chat's own Trust and YOLO
+  answer it exactly as for text typed there, never under the launch flag; a
+  teammate's is a `peer` turn, never the owner's own. It is led by
+  `bot_messaging.HOME_LEAD` naming the owner or a crew teammate and telling the Bot
+  to answer with `send_message` in that conversation; the sender's text follows on
+  its own lines, every one indented, its first too, so no line of it can pass for
+  that lead or a host note. Every proven post steers a
+  running turn (`deliver_to_session(steer=True)`), as a message typed into the Bot's
+  chat does; a steer the turn only holds as pending (`DELIVERED_REQUEUED`, which no
+  save writes) stays in the host's queue until the turn has handed it on and the
+  next save holds it (`_steer_settled`), and is never sent twice: a teammate's steer carries their author and `peer` origin, never the
+  owner's turn mark or approvals. A proven post or a host note is `verified`: it is
+  never held for a grant while Kiro Workflows can run (it is no outside input, as a
+  message typed into the chat is not), and under `gateway --approval yolo` it still
+  runs untrusted, taking no launch grant. A
+  person's post the gateway cannot prove it made (queued across a restart, or its
+  proof expired) reaches the chat as the host's note with its ids only
+  (`home_unverified_text`), never its text; the host's skipped-messages note is told
+  again in the host's own words (`home_skipped_text`); a reaction or a Bot's row is
+  taken with no turn. No channel text ever starts an untrusted turn there: the
+  Bot's own chat may be on Trust, where such a turn is held, and a held event at
+  the head of the queue would stop every later post. `open_home` puts a
+  Bot that left (deleted, then made again under its slug) back on an open, never on
+  a join, and the Crew API never takes a home channel's members out. The Bot's own chat
+  holds the chat's facade while bot messaging runs with the Bot among its bots
+  (`bot_messaging_session.home_chat_spec`, from `bot_grant.bot_chat_spec`), from
+  the chat's start, so a home opened later needs no reload. Each start records
+  whether it mounted the facade (`BotMessaging.mounted`); a home post or host note
+  for a chat whose live agent started without it (a Bot made after this gateway
+  started) waits in the host while the chat reloads once (`crewmate_worker_reload.reload_if_idle`,
+  now or at its turn end, `BotMessaging.reloaded`), so no post reaches a turn that
+  cannot answer it. A chat on a harness that carries the per-session spec
+  (`mate_worker_kit_supported`) but with no record (it started before bot messaging
+  ran) reloads once too (`BotMessaging.unrecorded`). A chat on a harness that carries
+  no per-session spec, one still unrecorded after that reload, or one that reload
+  did not give the facade, takes the post as it is, so nothing loops on a reload.
+  The facade rides the same seam as a Bot chat's app servers
+  (`bot_chat_app_tools.carries_app_tools`), so a Bot whose chat runs another agent
+  than the shared conductor gets neither. The
+  facade serves that home channel
+  alone (`connect --only-conversation home-<slug>`: the facade's `ChannelBridge`
+  refuses any tool call naming another conversation, or none but
+  `list_conversations`, and names the conversation in every request's
+  `X-Bot-Messaging-Only` header; the server's `Guard` answers that request only for
+  a channel whose stored `home_of` is the calling Bot, so a channel that only
+  carries the name is refused, and `list_conversations` lists that channel alone), so a
+  turn there never reads or posts in the Bot's other channels, which stay with their
+  own channel sessions.
 - **A channel session's approval mode.** A new channel session is put on `normal`
   (`bot_messaging.settle_channel_seat`, through `tighten_slot_approval`, which
   lowers that session alone and leaves the dashboard's YOLO on), never the Bot's own mode: the crewmate
@@ -389,7 +462,19 @@ longer its parent.
   inputs), since it imports `kiro_crew` and boots the same ceiling. When the Bot's own chat was never opened, the
   host opens it as the Bots page does (`members_thread.open_member_thread`).
 - **Crew API.** `/v1/crew/bot-messaging/*` (`dashboard/crew_api_bot_messaging.py`), owner only,
-  in the Bot page adapter's shapes. The dashboard registers them from
+  in the Bot page adapter's shapes, except a Bot's home channel: everyone the owner
+  gate admits reaches it, as they reach the Bot's chat (`POST /api/members/{slug}/thread`,
+  which on main admits every Shared Crew teammate, `teammate_access.teammate_passes_owner_gate`).
+  `PUT bots/{bot}/home` opens it (made on first use), and its messages, read mark and
+  reactions, `GET users` and `GET conversations` (a teammate sees the home channels
+  only) take teammates, each acting as themselves: the owner as `owner`, a teammate
+  as `p-<digest of their principal>` with their name, joined the first time they
+  reach it (`open_home(create=False)` on every home route, which writes nothing once
+  they are in and makes no channel). A home `Conversation` adds `homeOf`, `names`
+  (its people's labels; `GET users` lists only the people an ordinary channel's
+  pickers may take) and `working` (the Bot's own chat runs a turn). The ordinary
+  Channels list leaves a home channel out, and its details show no member or listen
+  controls. The dashboard registers them from
   `crew_api_bot_messaging_routes.py`, paths and stubs only: the implementation is
   imported by the first request that finds the preview on, never at start.
   An open channel is marked read only through the newest message its scroll pane
@@ -608,7 +693,7 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the turn reads the chat's mode at each tool call, as a turn the owner typed
   does. The turn takes plain tool approval from the grant and nothing more: a
   deny-rule override card, a confirm-only ask and Approve-for-me are not
-  answered on it, the owner's own Slack message included (`Origin.listed_sender`,
+  answered on it, the owner's own Slack message included (`Origin.outside_text`,
   the turn's `_outside_text`, which a queued delivery and a retry keep:
   `deny_override.note_turn_opener` records such a turn as one that does not follow
   the chat's mode). The owner is told
@@ -1279,7 +1364,11 @@ removed bot refused, `set_posting`, a second process on one store),
 `test/test_channel_host_bot_messaging.py` (the previews, routing and queues, the channel
 session's tools and prompt, a never-opened Bot, the routes),
 `test/test_channel_host_bot_messaging_delivery.py` (the line a Bot reads, the owner
-lead, a membership change) and
+lead, a membership change),
+`test/test_channel_host_bot_messaging_home.py` (a home channel's sender, trust and
+steer, its route, the Bot chat's tools),
+`test/test_channel_host_bot_messaging_home_routes.py` (who reaches a home channel's
+routes and as whom, threads, a prefix-only channel) and
 `test/test_channel_host_bot_messaging_gateway.py`, which starts the real server from
 boot with no config entry. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.

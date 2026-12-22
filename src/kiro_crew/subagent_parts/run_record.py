@@ -836,6 +836,13 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # Whether a non-owner's channel turn started, continued or steered this run or one
+    # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
+    # spawn auto-approve hook do not reach it. Carried on its queued row.
+    _owner_grants_withheld: bool = False
+    # Whether the "auto" this run inherited rests on the parent's stored policy or YOLO
+    # (``turn_session.resolve_parent_policy``), which the mark above takes away.
+    _auto_rests_on_owner_grant: bool = False
     # Set only on the synthetic marker `_conversation_busy` returns for a
     # conversation held by an abandoned state writer, so the two
     # retention callers can say "still settling a state write" instead of
