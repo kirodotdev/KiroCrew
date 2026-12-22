@@ -654,6 +654,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # turn. A hook process is not an audience: nothing is emitted to a reader here.
         "cron_service/turn_hooks.py",
         "cli_chat_spec_hooks.py",
+        # A sequence step's run-trace line is scrubbed before it is written to the
+        # run history, so a raw reply never rests on disk. It serves nothing: the
+        # history routes redact ``trace`` again before a run reaches a reader.
+        "cron_history.py",
         # ``autonudge_service/store_loader.py``'s ``_load`` credential-scrubs a persisted
         # ``banner`` in memory and attempts to persist the masked value back, so a banner
         # written to the store out-of-band (a hand-edited file, or a direct
