@@ -371,10 +371,10 @@ def test_the_stock_answer_does_not_depend_on_the_first_import(
     fake = MagicMock(side_effect=lambda pid: pid * 10)
     with monkeypatch.context() as patched:
         if first_import_under_a_patch:
-            for owner in (platform_compat, identity):
-                patched.setattr(owner, "get_process_start_id", fake)
-            patched.setattr(identity, "get_process_start_identity", fake)
-            patched.setattr(identity, "read_proc_stat", fake)
+            # Through the facade, whose mirror carries each patch to every owner.
+            for name in ("get_process_start_id", "get_process_start_identity", "read_proc_stat"):
+                patched.setattr(platform_compat, name, fake)
+            assert identity.read_proc_stat is fake
         fresh = load_private_copy(lean_mod.__name__, "_lean_first_import", patched)
         assert not fresh._stock_linux_start_id(fake)
     assert fresh._stock_linux_start_id(stock)
