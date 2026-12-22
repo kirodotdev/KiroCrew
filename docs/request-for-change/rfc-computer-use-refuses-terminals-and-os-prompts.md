@@ -34,21 +34,20 @@ kind of window defined by its purpose:
    at the machine (macOS SecurityAgent and the Accessibility prompt, Windows UAC
    consent and the credential prompt, Linux polkit agents).
 
-The RFC does not claim to close Computer Use's path around the agent's sandbox. Every
-app Computer Use drives runs outside that sandbox, and other kinds of window reach the
-same files in more steps (section 5.3). It claims that these two kinds earn a floor
-where an editor does not:
+The RFC does not claim to close Computer Use's path around the agent's sandbox. Every app
+Computer Use drives runs outside that sandbox, and other kinds of window reach the same
+files in more steps (5.3). It argues these two earn a floor where an editor does not:
 
 - one keystroke into a command line runs an arbitrary command as the operator; an
   editor needs the agent to compose and save a file;
-- `computer_launch_app` already refuses to start a terminal on all three platforms,
-  for this reason; the row applies the same line to a terminal that is already open;
+- the launch guards already refuse to start the terminals they recognise, for this
+  reason; the row draws that line for open terminals and the launches they miss (5.4);
 - the agent has its own sandboxed shell tool for the work a terminal does, and an OS
   grant prompt exists to get a person's decision, so answering it is never the task;
 - the ChatGPT desktop app's Computer Use draws the same line (section 2.5).
 
-Same check (`policy.check_app`) and refusal text (`REFUSAL_DENIED_APP`); no new scope,
-row or tier. Password managers, browsers and System Settings stay drivable.
+Same check (`policy.check_app`) and refusal text; no new `computer_use.*` scope,
+capability row or tier. Password managers, browsers and System Settings stay drivable.
 
 ## 2. Motivation
 
@@ -57,26 +56,22 @@ row or tier. Password managers, browsers and System Settings stay drivable.
 `policy.check_app` refuses, in order, a built-in row, an `extra_denied_apps` entry and
 anything outside a non-empty `allowed_apps`. The table has one row, whose comment says
 it "deliberately covers nothing else -- not terminals, password managers, System
-Settings, or system auth dialogs".
-`test_computer_use_gate.py::TestTheOneRetainedRefusalIsNotHere::test_a_terminal_is_no_longer_refused_by_policy`
-pins that.
+Settings, or system auth dialogs"; pinned by
+`test_computer_use_gate.py::TestTheOneRetainedRefusalIsNotHere::test_a_terminal_is_no_longer_refused_by_policy`.
 
 Other places draw a line at terminals:
 
 - **Launch.** `launch_macos._REFUSED_BUNDLES`, `launch_windows._REFUSED_EXECUTABLES`
-  (Git Bash, Git CMD and mintty were added by #54067 for #52051) and
-  `launch_linux.ERR_TERMINAL` refuse to start one, because typing into it "would
-  reach a shell with none of the denied-command rules a `bash` tool call passes"
-  (`_REFUSED_BUNDLES`). A terminal that is already open, or was opened some other
-  way, is listed, read and typed into.
+  (both by name) and `launch_linux` (by desktop entry, `ERR_TERMINAL`) refuse to start
+  the terminals they recognise, because typing into one "would reach a shell with none of
+  the denied-command rules a `bash` tool call passes" (`_REFUSED_BUNDLES`). The macOS
+  list has no Ghostty, and an open terminal is listed, read and typed into.
 - **Typed text.** `policy.check_input_target` runs typed text through the shell gate.
   Since 2026-12-09 every built-in denied-command row ships off, so by default the scan
   refuses only environment-credential reads, oversize text and pinned rules
   (`security.is_sensitive_bash_command`, `policy.typed_text_denied`).
 
 ### 2.2 What main already decided
-
-Three recorded positions bear on this proposal.
 
 **The spec's posture.** `docs/system-specs/modules/computer-use.md`, "Known
 limitations", "The keystone is the whole security boundary", names this path and the
@@ -93,9 +88,8 @@ fix this RFC proposes, and rejects the fix:
 > containing a compromised agent. A deployment that needs the latter should not enable
 > computer use.
 
-**The 2026-12-09 decision**
-(`docs/decisions/2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md`,
-bolichen97) turned every built-in denied-command row off:
+**The 2026-12-09 decision** (bolichen97) turned every built-in denied-command row off
+(`docs/decisions/2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md`):
 
 > The ruling accepts the cost: a prompt-injected agent can run commands those rules
 > used to refuse ... That includes the self-protection rows that guard the gateway and
@@ -112,8 +106,8 @@ new maintainer decision entry that supersedes this one."
 governance pins and the owner's own rules apply with nothing turned on. Never make a
 built-in row enforced by default without a new decision entry". Its AUTOSDE rule
 (`built-in-deny-rules-stay-opt-in`) covers the denied-command files, not
-`computer_use/policy.py`, but the rows proposed here are default-on refusals of the
-same kind and are read against it.
+`computer_use/policy.py`, but the rows proposed here are default-on refusals of the same
+kind and are read against it.
 
 Accepting this RFC supersedes the spec's single-user posture statement for the
 categories accepted, replaces its "no per-app terminal denylist entry" sentence, and
@@ -123,14 +117,13 @@ row blocks legitimate use, which is why section 6 offers opt-out and opt-in shap
 
 ### 2.3 What a terminal reaches
 
-A line typed into a terminal runs as the operator, outside the agent's OS sandbox.
-The write side is the main point. `sandbox_leaves._CREW_READONLY_LEAVES` mounts the
-files that set the agent's ceiling read-only for every agent tool, in every sandbox
-mode (`security_policy.json`, `admission_policy.json`, `profiles`,
-`denied_commands.json`, `computer_use.json`, `config.json`, `config.local.json`, among
-others). A line typed into a terminal is not an agent tool, so that seal does not
-apply to it. The self row exists to stop the agent widening its own ceiling; this is
-the same result through a different window.
+A line typed into a terminal runs as the operator, outside the agent's OS sandbox. The
+write side is the main point. `sandbox_leaves._CREW_READONLY_LEAVES` mounts the files
+that set the agent's ceiling read-only for every agent tool, in every sandbox mode
+(`security_policy.json`, `admission_policy.json`, `profiles`, `denied_commands.json`,
+`computer_use.json`, `config.json`, `config.local.json`, among others). A typed line is
+not an agent tool, so that seal does not apply to it. The self row exists to stop the
+agent widening its own ceiling; this is the same result through a different window.
 
 The read side is smaller than it may look. The agent's shell tool can already read
 `~/.aws` (hidden at `cc` and `strict`) and SSH keys (hidden at `strict`), per
@@ -142,14 +135,14 @@ passes `policy.redact_result`, which masks credential-shaped text.
 ### 2.4 What an OS grant prompt does
 
 An administrator sign-in prompt, a UAC consent prompt, a polkit prompt, a TCC consent
-prompt and the macOS Accessibility prompt each exist to get a decision from the person
-at the machine. A password box in one is refused as a secure field (`ElementRec.secure`,
-`REFUSAL_SECURE_TARGET`). An Allow, OK or Yes button needs no password, and
-`check_app` does not refuse it. Whether a synthetic press lands is not measured: macOS
-may drop synthetic events sent to these prompts, and on Windows the secure desktop and
-UIPI (which stops a medium-integrity process from driving a higher-integrity window)
-keep `consent.exe` out of reach by default. Phase 0 measures each case and decides each
-identifier (section 9).
+prompt and the macOS Accessibility prompt each exist to get a decision from the person at
+the machine. A password box in one is refused as a secure field (`ElementRec.secure`,
+`REFUSAL_SECURE_TARGET`). An Allow, OK or Yes button needs no password, and `check_app`
+does not refuse it. Whether a synthetic press lands is not measured: macOS may drop
+synthetic events sent to these prompts, and on Windows the secure desktop and UIPI (which
+stops a medium-integrity process from driving a higher-integrity window) keep
+`consent.exe` out of reach by default. Phase 0 measures each case and decides each
+identifier (9).
 
 ### 2.5 What the ChatGPT desktop app does
 
@@ -174,7 +167,8 @@ forbids adding approval ordinals back, so the floor matters more here.
 ## 4. Non-goals
 
 - No new `computer_use.*` scope, capability row, approval ordinal or pointer permit
-  (AGENTS.md); no change to the denied-command rules, Trust, YOLO or launch refusals.
+  (AGENTS.md); no change to denied-command rules, Trust, YOLO or launch-guard lists,
+  though launch outcomes change (5.4).
 - Not the old five-category list, not a complete shell fence, and not a sandbox for
   the apps Computer Use drives (5.3).
 - Settings pages that grant a right with no prompt (the privacy pages of System
@@ -191,22 +185,21 @@ forbids adding approval ordinals back, so the floor matters more here.
 
 `com.apple.Terminal`, `com.apple.SecurityAgent`, `com.apple.UserNotificationCenter`,
 `com.apple.accessibility.universalAccessAuthWarn` and `com.mitchellh.ghostty` were read
-from the bundles' `Info.plist` on macOS 26.7.3. The other ids are as commonly
-published and are checked in phase 0.
+from the bundles' `Info.plist` on macOS 26.7.3; phase 0 checks the other ids.
 
-**Against the launch guards.** The row matches the launch lists for programs that
-show a command line. Launch entries it leaves out:
+**Against the launch guards.** The row names each command-line program on the macOS and
+Windows lists, plus two terminals they lack (Ghostty, `windowsterminal.exe`), except:
 
 - `wt.exe` starts `WindowsTerminal.exe`, which the row names. `wscript.exe` and
   `cscript.exe` have no window of their own; their console is covered as in 5.3.
 - `mshta.exe` runs the page it was started with; `regedit.exe` and `reg.exe` edit
-  settings. Neither is a command line (section 5.3, script runners and editors).
-- `msiexec.exe`, `rundll32.exe`, `regsvr32.exe`, `installutil.exe`, `cmstp.exe`: the
-  launch guard refuses them because they run what they are started with; a window they
-  show is an installer or a dialog.
+  settings. None is a command line (5.3: script runners, editors).
+- `msiexec.exe`, `rundll32.exe`, `regsvr32.exe`, `installutil.exe`, `cmstp.exe` run what
+  they are started with; their windows are installers or dialogs.
 - macOS `xterm`: it runs under XQuartz, which owns every X11 window, so a row would
-  refuse every X11 app (checked in phase 0). Linux: the launch guard reads a desktop
-  entry's `Terminal=true` and `TerminalEmulator`; a running window carries neither.
+  refuse every X11 app (checked in phase 0). Linux: the launch guard refuses a desktop
+  entry with `Terminal=true` or a `TerminalEmulator` category; a running window carries
+  neither.
 
 ### 5.2 Matching, and how it misses
 
@@ -216,12 +209,12 @@ title to the bundle and name subjects, so a name substring such as `terminal` wo
 refuse a Visual Studio Code window titled `terminal.py`. A program file keeps its
 `.exe` for the same reason.
 
-Every row runs on every platform. So each bare word in the table also refuses a
-Windows window whose title starts with it: `konsole`, `xterm`, `uxterm`, `urxvt`,
-`rxvt`, `kgx`, `ptyxis`, `tilix`, `alacritty`, `wezterm`, `qterminal`, `lxterminal`,
-`gnome-terminal`, `xfce4-terminal`, `mate-terminal`, `lxpolkit`,
-`lxqt-policykit-agent`, `xfce-polkit`, `polkit-`, and the program files (`cmd.exe...`). The rule is "distinctive words only":
-a bare word is listed only when it is not an ordinary word. That leaves out Linux
+Every row runs on every platform. So each bare word in the table also refuses a Windows
+window whose title starts with it: `konsole`, `xterm`, `uxterm`, `urxvt`, `rxvt`, `kgx`,
+`ptyxis`, `tilix`, `alacritty`, `wezterm`, `qterminal`, `lxterminal`, `gnome-terminal`,
+`xfce4-terminal`, `mate-terminal`, `lxpolkit`, `lxqt-policykit-agent`, `xfce-polkit`,
+`polkit-`, and the program files (`cmd.exe...`). The rule is "distinctive words only": a
+bare word is listed only when it is not an ordinary word. That leaves out Linux
 terminals named `kitty`, `foot` and `terminator`. A false positive is visible and names
 the target, the same trade the self row's title rule makes.
 
@@ -230,18 +223,17 @@ The identity is the name the shipper or starter of a program chose. On Linux,
 rows miss a terminal run by an interpreter (it reports the interpreter), a Flatpak id
 not in the table, a terminal not in the table, and a renamed copy.
 
-Nothing stands behind the list for what it misses. The table comment on main names
-"the governance `apps` ruleset" and the input-text scan as layers on top; no ruleset
-for apps exists (`git grep`), and the scan's built-in rows ship off. The prototype
-corrects that comment.
+Nothing stands behind the list for what it misses: the table comment on main names "the
+governance `apps` ruleset" and the input-text scan as layers on top, but no ruleset for
+apps exists (`git grep`), and the scan's built-in rows ship off.
 
 ### 5.3 What stays drivable, stated rather than discovered
 
 - Password managers, browsers and System Settings as a whole.
-- Every app Computer Use drives runs as the operator, outside the agent's sandbox
-  (the spec says so of the apps it starts, under "The keystone primary enable" and
-  "The native Linux driver"). Kinds of window that reach the same files in more steps,
-  and that the rows do not name:
+- Every app Computer Use drives runs as the operator, outside the agent's sandbox (the
+  spec says so of the apps it starts, under "The keystone primary enable" and "The native
+  Linux driver"). Kinds of window that reach the same files in more steps, and that the
+  rows do not name:
   - editors and file managers that can save a file into the data home;
   - script editors and automation apps that run a document on request;
   - launchers and file managers that run a file they are asked to open, where the
@@ -253,44 +245,47 @@ corrects that comment.
   without refusing the shell. Whether its password box reports a password role is a
   phase 0 question; GTK 4 entries do not report `ROLE_PASSWORD_TEXT` (`atspi_tree`).
 
-The rows are a floor where one input becomes a command or a grant. They do not contain
-a compromised agent: a deployment that needs that should not enable Computer Use.
-
 ### 5.4 Where the change shows
 
 - A targeted call: `'com.apple.Terminal' is a blocked target for computer use (a
   terminal runs typed commands outside the agent's sandbox).`
 - `computer_list_apps` leaves blocked apps out and says so (#40237); `kirocrew
-  computer-use status` prints three categories under "Always-blocked targets".
+  computer doctor` prints three categories under "Always-blocked targets".
 - The desktop agent: `read_front_app` returns no app while a terminal is in front, so
   the request entry reads "Front app: unknown" and "Front window: unknown"
   (`request_entry_text`), and "help me with the error in my terminal" needs the person
   to paste the text. `_is_kiro_crew` keeps reading only the self category.
+- **Launches.** `computer_launch_app` runs `check_app` on the requested name
+  (`tools._launch_probe`), then the platform guard while resolving it, then `check_app`
+  on the resolved app (`permit` in `backend.run_launch`). No launch refused today is
+  allowed; three outcomes change (under (b2), (1) and (2) once an owner adds the entry).
+  (1) A terminal the row names and the guard does not is refused before it starts:
+  Ghostty on macOS (phase 0 checks Windows and Linux). (2) A request starting with an
+  identifier of either row (`xterm`, `cmd.exe`, `consent.exe`) gets the row's refusal
+  instead of today's answer. (3) Under (b1) an `allowed_apps` entry admits an open
+  terminal, never a launch, even of one already open. 6(d) asks whether this stays.
 
 ### 5.5 Opt-out shapes, with no new keystone key
 
-- **`allowed_apps` admits a terminal-row app.** An explicit `allowed_apps` entry that
-  matches a `terminal`-row app admits it; the self row and the `os_authorization` row
-  stay unadmittable. No new key: `allowed_apps` is already on the keystone and
-  operator-only. Cost, stated plainly: a non-empty `allowed_apps` limits Computer Use
-  to the listed apps (`check_app`, `_allow_refusal`), so an operator with no allow-list
-  who names Terminal also narrows everything else. Letting one entry admit without
-  narrowing would change what a non-empty `allowed_apps` means; this RFC does not
-  propose that. Two properties change. (b1) makes `terminal` the one built-in row an
+- **`allowed_apps` admits an open terminal-row app** (never its launch, 5.4); the self
+  row and the `os_authorization` row stay unadmittable. No new key: `allowed_apps` is
+  already on the keystone and operator-only. Cost: a non-empty `allowed_apps` limits
+  Computer Use to the listed apps (`check_app`, `_allow_refusal`), so an operator with no
+  allow-list who names Terminal also narrows everything else; this RFC keeps that
+  meaning. Two properties change. (b1) makes `terminal` the one built-in row an
   operator's `allowed_apps` can lift, superseding "never overridable" (`check_app`'s
   docstring, the table comment, the spec) for that row. And an entry admits a
   terminal-row app only when it equals one of that row's identifiers, case-folded, not
-  when it is a substring of one, and on Windows only through `_allow_refusal`'s
-  anchored program check; today's allow match is a substring
-  (`_matches_operator_pattern`), so a vendor prefix would otherwise lift the floor.
+  when it is a substring of one, and on Windows only through `_allow_refusal`'s anchored
+  program check; today's allow match is a substring (`_matches_operator_pattern`), so a
+  vendor prefix would otherwise lift the floor.
 - **Opt-in through `extra_denied_apps`.** Ship no `terminal` floor. Settings offers the
   row's identifiers as one entry that writes them into `extra_denied_apps` (an existing
   key). This matches 12-09: the owner turns the protection on. Operator entries match
   by substring and also read the title (`_matches_operator_pattern`), so they refuse
   more windows than the floor's prefixes would.
-- **A keystone boolean** is not proposed: a third on/off row against AGENTS.md's
-  Computer Use invariant, which needed a maintainer ruling for `keep_screen_awake`
-  (#49818).
+- **A keystone boolean** is not proposed: a third on/off row against AGENTS.md's Computer
+  Use invariant, which needed a ruling for `keep_screen_awake` (#49818).
 
 ## 6. Decision requested (bolichen97)
 
@@ -308,25 +303,30 @@ phase 0's result. Needs a decision entry because it is a default-on refusal.
 (b1) is "a removed or replaced user-facing capability" (CONTRIBUTING.md): by
 default the agent can no longer drive an open terminal.
 
-**(c) Recommendation: (a) and (b1).** The 12-09 ruling weighed owners who "hit
-refusals for ordinary work". Driving a terminal should rarely be the agent's ordinary
-path, because it has its own sandboxed shell tool (unmeasured; the SEL audit's
-computer-use rows can measure it), so a default-on refusal should cost few owners
-anything, and those it costs have an operator-only control (at the cost in 5.5). Opt-in (b2) reaches only owners
-who read about it; for what the spec calls "the sharpest edge of the one-opt-in
-posture", that is the wrong default. If the maintainer holds that 12-09 covers any
-default-on refusal, (a) with (b2) is the fallback: the `os_authorization` row stands
-on its own reason. The issue opened first (#55733) asks this same question.
+**(c) Recommendation: (a) and (b1).** The 12-09 ruling weighed owners who "hit refusals
+for ordinary work". Driving a terminal should rarely be the agent's ordinary path,
+because it has its own sandboxed shell tool (unmeasured; the SEL audit can measure it),
+so a default-on refusal should cost few owners anything, and those it costs have an
+operator-only control (at the cost in 5.5). Opt-in (b2) reaches only owners who read
+about it; for what the spec calls "the sharpest edge of the one-opt-in posture", that is
+the wrong default. If the maintainer holds that 12-09 rules out a default-on terminal
+refusal, (a) with (b2) is the fallback: the `os_authorization` row stands on its own
+reason. Issue #55733 asks the same question.
+
+**(d) Launches (5.4).** Recommended, with no launch code: the built-in rows reach both
+launch checks, so the agent cannot start a terminal it is then refused on. Or they stay
+out (`check_app` skips them for an `ANCHOR_LAUNCH_TARGET` ref): launches behave as today,
+and on macOS the agent can start Ghostty, then is refused on its window.
 
 ## 7. Backward compatibility
 
-Under (b1), an operator who asks the agent to read build output in Terminal or type
-into PowerShell gets a refusal. The agent's own shell tool is the path for that work;
-a step only the terminal can do is the operator's, or the operator admits the terminal
-through `allowed_apps` (5.5). Phase 1 under (b1) then also changes `check_app` so the
-`terminal` row is read after an exact, case-folded `allowed_apps` match (anchored on
-Windows), and replaces "never overridable" and "no mechanism to remove an entry" for
-that row in `check_app`'s docstring, the table comment and the spec.
+Under (b1), an operator who asks the agent to read build output in Terminal or type into
+PowerShell gets a refusal, and launches change as 5.4 says. The agent's own shell tool is
+the path for that work; a step only the terminal can do is the operator's, or
+`allowed_apps` admits the terminal (5.5). Under (b1), phase 1 also changes `check_app` to
+skip the `terminal` row on an exact, case-folded `allowed_apps` match (anchored on
+Windows) for any ref but a launch's, and replaces "never overridable" and "no mechanism
+to remove an entry" for that row in its docstring, the table comment and the spec.
 
 Readers of the table: `policy.check_app` and its callers (`tools._dispatch` step 5,
 the `service` list and walk filters, the launch probe in `tools`), `denied_rule_for`
@@ -349,38 +349,37 @@ makes inexact; under (b2) all three stay false and need the edit.
 
 - Fails safe: an identifier that is missing or wrong leaves today's behaviour for that
   app, and a false positive refuses visibly.
-- The rows are code, matched against identities the drivers already read; they only
-  narrow, and widen nothing (the (b1) lift widens nothing compared with today). They are no boundary for the windows in 5.3, and the identity
-  they match is chosen by whoever ships or starts the program (5.2).
+- The rows are code, matched against identities the drivers already read. They only
+  narrow (the (b1) lift included): a floor where one input becomes a command or a grant,
+  no boundary for the windows in 5.3 and no container for a compromised agent; whoever
+  ships or starts a program chooses the identity they match (5.2).
 - If phase 0 finds a synthetic press reaching an OS prompt past a protection meant to
   stop synthetic input, that is reported privately under SECURITY.md, not added here.
 
 ## 9. Plan
 
-**Phase 0, probe (no code).** On macOS 26, Windows 11 and Ubuntu (GNOME on X11, and
-KDE), open each prompt by hand and record the identity `computer_list_apps` reports,
-whether `computer_get_state` reaches its buttons, and whether a synthetic press lands,
-tried only on Cancel or Don't Allow so nothing is granted: the admin sign-in, a TCC
-consent prompt, the Accessibility prompt, a Keychain prompt, Gatekeeper's open
-confirmation, UAC with the secure desktop on and off (UIPI), a polkit prompt, and
-whether gnome-shell's polkit password box reports a password role. On Windows,
-record which identity a console window reports for a shell and for a non-shell console
-program (the console host or the attached program). Open the privacy
-pages of System Settings, Windows Settings and GNOME Settings and record whether a
-switch grants a right with no prompt. Check each identifier in 5.1 on a real install.
+**Phase 0, probe (no code).** On macOS 26, Windows 11 and Ubuntu (GNOME on X11, and KDE),
+open each prompt by hand and record the identity `computer_list_apps` reports, whether
+`computer_get_state` reaches its buttons, and whether a synthetic press lands, tried only
+on Cancel or Don't Allow so nothing is granted: the admin sign-in, a TCC consent prompt,
+the Accessibility prompt, a Keychain prompt, Gatekeeper's open confirmation, UAC with the
+secure desktop on and off (UIPI), a polkit prompt, and whether gnome-shell's polkit
+password box reports a password role. On Windows, record whether a console window reports
+the console host or the attached program, for a shell and for another console program.
+Open the privacy pages of System Settings, Windows Settings and GNOME Settings and record
+whether a switch grants a right with no prompt. Check each identifier in 5.1 on a real
+install, and whether the Windows and Linux launch guards miss a terminal the row names.
 Exit: a window-to-identity table here; each `os_authorization` identifier marked keep
 (fail-safe) or drop.
 
-**Phase 1, one PR, after the decision entry.** The accepted rows and shape, tests
-first, and the prose in section 7 (a prototype of (a) with the strict-floor terminal
-row is 5 files, +239/-24). Exit: `test_computer_use_os_trust_refusal.py` refuses each
-listed terminal and prompt on each platform, allows a window that only mentions one,
-and pins the accepted `allowed_apps` behaviour; `TestTheOneRetainedRefusalIsNotHere`
-pins the new contract.
+**Phase 1, one PR, after the decision entry.** The accepted rows and shape, tests first,
+and the prose in section 7. Exit: `test_computer_use_os_trust_refusal.py` refuses each
+listed terminal and prompt on each platform, allows a window that only mentions one, and
+pins the accepted `allowed_apps` and launch behaviour (5.4, 6(d));
+`TestTheOneRetainedRefusalIsNotHere` pins the new contract.
 
-**Phase 2, only if phase 0 finds a settings switch that grants a right with no
-prompt.** A rule for that pane (the app and the pane together), which the table cannot
-express today.
+**Phase 2, if phase 0 finds a settings switch that grants a right with no prompt.** A
+rule for that pane (the app and the pane together); the table cannot express it today.
 
 ## 10. Alternatives considered
 
