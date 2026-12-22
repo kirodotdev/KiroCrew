@@ -166,6 +166,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE

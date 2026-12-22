@@ -122,7 +122,7 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     The live plan host and ``sandbox_exec_argv`` make ``/tmp/kirocrew-<uid>`` on every
     namespace and Seatbelt spawn, so a test or a collection probe that builds a launcher
     or a Seatbelt argv would make it on the real host. It starts and ends with the
-    process not yet warned about the directory.
+    process not yet warned about the directory and with no spare directory picked.
     """
     try:
         import kiro_crew.sandbox_tmux as sandbox_tmux
@@ -132,11 +132,13 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     real = sandbox_tmux._tmux_socket_dir
     sandbox_tmux._tmux_socket_dir = lambda uid, base="/tmp": ""
     sandbox_tmux._tmux_socket_dir_warned = False
+    sandbox_tmux._tmux_spare_dir = ""
     try:
         yield
     finally:
         sandbox_tmux._tmux_socket_dir = real
         sandbox_tmux._tmux_socket_dir_warned = False
+        sandbox_tmux._tmux_spare_dir = ""
 
 
 @per_test_guard

@@ -6155,20 +6155,15 @@ live switch: a running worker keeps conducting, or stays plain, until its next
 start, and a save that changes the switch brings that start by reloading the
 Bot's workers (`agent_admin/crew_update.py` through
 `crewmate_worker_reload.schedule_reload_workers`: an idle one at once, a busy one
-at its turn end, the conversation kept). While the switch is on, `Workers at
-once` always applies: with none set (`max_workers` 0) the Bot is held to
-`BOT_MAX_WORKERS_CONDUCTING` (4) sessions at once, counted as the owner's limit
-counts them (its workers and every other session a session-control verb opened as
-the Bot, [session-control](session-control.md) "A Bot's own worker cap"), and a
-conducting worker still running from before a
-switch-off keeps that bound for its own creates until it restarts.
+at its turn end, the conversation kept). The switch sets no limit of its own:
 `session_create`, `session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal`, which calls
-`bot_worker_cap.bot_worker_cap_refusal` under that bound and is
-`bot_worker_cap.worker_cap_refusal` in every other case, so a limit the owner set
-is used as is. With the switch off nothing changes once the workers have
-restarted: the worker's projected spec,
-its session array and the Bot's worker limit are what they are today
+`bot_worker_cap.worker_cap_refusal` whether it is on or off, so `Workers at once`
+0 sets no limit and a limit the owner set is used as is
+([session-control](session-control.md) "A Bot's own worker cap";
+[decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
+With the switch off nothing changes once the workers have
+restarted: the worker's projected spec and
+its session array are what they are today
 (`test/test_mate_worker_conducts.py`, `test/test_worker_conducts_mount.py`,
 `test/test_worker_conducts_mark.py`, `test/test_crew_worker_conducts_setting.py`,
 `test/test_worker_conducts_cap.py`; the hand-off and the exemption in
