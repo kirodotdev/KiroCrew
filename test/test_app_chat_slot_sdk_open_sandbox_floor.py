@@ -199,6 +199,114 @@ async def test_cancelled_open_finishes_floor_and_slot(tmp_path, monkeypatch, exi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "plain",
+        "restored",
+        "prior-disk",
+        "prior-cache",
+        "confirmed",
+        "confirmed-unfloored",
+        "raised",
+        "linked-disk",
+        "linked-cache",
+        "unlink-fails",
+        "winner-deleted",
+    ],
+)
+async def test_refused_open_removes_only_its_unshared_floor(tmp_path, monkeypatch, caplog, case):
+    from pathlib import Path
+
+    from kiro_crew.apps import chat_slot_sdk
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    if case == "prior-disk":
+        _record()
+    elif case == "prior-cache":
+        chat_sandbox_floor.note_floor(SESSION, "strict")
+    entered, removing = asyncio.Event(), asyncio.Event()
+    release, unlink_release = threading.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    write, unlink = chat_sandbox_floor.save_floor, Path.unlink
+    requested = "cc" if case == "raised" else "strict"
+    first_write = True
+
+    def parked(*args, **kwargs):
+        nonlocal first_write
+        if first_write:
+            first_write = False
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(30), "floor write never released"
+        return write(*args, **kwargs)
+
+    first_result = True
+
+    async def hop(fn, *args, **kwargs):
+        nonlocal first_result
+        result = await asyncio.to_thread(fn, *args, **kwargs)
+        if fn.__name__ == "save_floor" and first_result:
+            first_result = False
+            if case == "restored":
+                await chat_sandbox_floor.restore_saved_floor(SESSION)
+            elif case in {"confirmed", "confirmed-unfloored", "raised"}:
+                # A second registry lets the other open finish before this one's
+                # ownership recheck, without changing the person's winning slot.
+                other = _make_state(tmp_path / "other")
+                tier = None if case == "confirmed-unfloored" else "strict"
+                await ChatSlotSDK(APP).open(other, KEY, sandbox=tier)
+        return result
+
+    def fail_unlink(path, *args, **kwargs):
+        if path == _path() and case in {"unlink-fails", "winner-deleted"}:
+            loop.call_soon_threadsafe(removing.set)
+            assert unlink_release.wait(30), "floor removal never released"
+            raise OSError("floor removal failed")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
+    monkeypatch.setattr(
+        chat_slot_sdk, "asyncio", SimpleNamespace(**{**vars(asyncio), "to_thread": hop})
+    )
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, sandbox=requested))
+    try:
+        await await_until(entered)
+        winner = state.get_or_create_slot(name=KEY)
+        if case.startswith("linked-"):
+            linked = "cron:winner-floor"
+            if case == "linked-disk":
+                _record(linked)
+            else:
+                chat_sandbox_floor.note_floor(linked, "strict")
+            winner.linked_session_key = linked
+        release.set()
+        if case in {"unlink-fails", "winner-deleted"}:
+            await await_until(removing)
+            if case == "winner-deleted":
+                state._slots.pop(KEY)
+            unlink_release.set()
+        with pytest.raises(ChatSlotRefused):
+            await await_until(task)
+    finally:
+        release.set()
+        unlink_release.set()
+        await await_until(asyncio.gather(task, return_exceptions=True))
+    assert state.get_slot(KEY) is (None if case == "winner-deleted" else winner)
+    kept = case not in {"plain", "restored"}
+    assert _path().exists() is kept
+    assert chat_sandbox_floor.floor_for(SESSION) == ("strict" if kept else "")
+    assert await started_tier(SESSION) == ("strict" if kept else "auto")
+    if case.startswith("linked-"):
+        assert chat_sandbox_floor.floor_for(linked) == "strict"
+    if case in {"unlink-fails", "winner-deleted"}:
+        assert "Cannot retire sandbox floor" in caplog.text
+    assert not chat_sandbox_floor._OPENING
+    assert not getattr(chat_sandbox_floor, "_OPEN_CLAIMS", {})
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("previous", ["", "cc"])
 @pytest.mark.parametrize("failure", ["construction", "reserved", "birth"])
 async def test_failed_slot_birth_retires_only_new_floor(tmp_path, monkeypatch, previous, failure):

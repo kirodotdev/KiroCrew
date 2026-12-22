@@ -15231,19 +15231,21 @@ write; the identity check and mint then run without yielding.
 A legacy key with no live slot retries all checks if any process-local delete window
 opened or closed since the saved-owner read, and refuses while its own delete is in flight.
 A changed slot or session key restarts the whole open, including creation permissions,
-after releasing the prior reservation. For a requested floor, `run_to_completion`
-finishes the write, ownership recheck and slot creation before delivering cancellation.
-A failed open retires only records it created that no live slot, session or other open
-holds, never an older record or a lost-race winner's floor. Status reads the warmed or
-refreshed cache without IO.
+after releasing the prior reservation, unless the new slot belongs to someone else:
+that open removes only its unchanged, unshared new records and refuses without retrying.
+For a requested floor, `run_to_completion` finishes the write, ownership recheck and
+publication or refusal cleanup before delivering cancellation.
+Other failed opens retire only records they created that no live slot, session or
+other open holds, never an older record. Status reads the warmed or refreshed cache
+without IO.
 
 The provider factory applies `session_tier` after the harness floor. A looser live
 session is recycled at its next claim, and a key with a floor bypasses the warm pool.
 `try_acquire` refuses a below-floor process without taking its permit or evicting it;
 a cancelled final-handoff recycle drains the entire eviction before returning the
 claimant's cancellation.
-History-route slot teardown and failed opens retire durable floors: each checks live slot/session
-ownership and pending opens on the loop, then unlinks off-loop and drops the cached
+History-route slot teardown and other failed opens retire durable floors: each checks live
+slot/session ownership and pending opens on the loop, then unlinks off-loop and drops the cached
 floor under the same writer lock only when unlink succeeds.
 The delete windows, including linked-key aliases, stay open until unlink finishes,
 even on cancellation, which drains the whole alias-retirement loop; an unlink
@@ -15258,7 +15260,12 @@ The floor does not confine peer sessions, cron jobs or workflows the chat's agen
 creates. They run at the gateway's tier. An app that needs that confinement withholds
 those tools from its agent. The SDK has no call that removes an established floor; only deleting
 the chat removes it. An app open that loses its key to a person's new chat during the
-floor write can leave its stricter floor on that chat, even though the open is refused.
+floor write is refused and removes the records it created when they are still unchanged
+and unshared. The writer lock covers the claim, value and linked-source checks and the
+unlink; an older disk or cached floor, another open's confirmation or raise, or a floor
+from a linked session is kept. A start that only reads this open's own record is not a
+confirmation. A process the winner started during that short write stays strict until
+it restarts, and a removal that fails or is in doubt leaves the stricter floor.
 
 `status` reports `sandbox_level`, the running process's own wrap report.
 `sandbox_level` is `""` before launch, after exit, for a

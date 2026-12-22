@@ -29,6 +29,7 @@ _FLOORS: dict[str, str] = {}
 _PARENTS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _OPENING: Counter[str] = Counter()
+_OPEN_CLAIMS: dict[str, object] = {}
 _WRITE_LOCK = threading.RLock()
 _CACHE_LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
@@ -315,6 +316,45 @@ def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
         _FLOORS.pop(key, None)
 
 
+def _unlink_floor(key: str) -> None:
+    with _WRITE_LOCK:
+        try:
+            floor_path(key).unlink(missing_ok=True)
+            with _CACHE_LOCK:
+                _FLOORS.pop(key, None)
+        except OSError:
+            logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
+
+
+def discard_open_floors(slot: Any, records: dict[str, str], claim: object) -> None:
+    """Undo only this refused open's unchanged, unshared writes. Blocking."""
+    with _WRITE_LOCK:
+        try:
+            sources = set(_slot_keys(slot))
+            for key in (*sources, *records):
+                sources |= _sources(key)
+            with _CACHE_LOCK:
+                if any(read_floor(k) or _FLOORS.get(k) for k in sources - records.keys()):
+                    return
+                for key, floor in records.items():
+                    if (
+                        _OPEN_CLAIMS.get(key) is claim
+                        and read_floor(key) == floor
+                        and _FLOORS.get(key, "") in {"", floor}
+                    ):
+                        _unlink_floor(key)
+        except OSError:
+            logger.warning("Cannot retire sandbox floor for refused open", exc_info=True)
+
+
+def forget_open_claims(keys: Iterable[str], claim: object) -> None:
+    """Release a finished open's claims without discarding another open's. Blocking."""
+    with _WRITE_LOCK:
+        for key in keys:
+            if _OPEN_CLAIMS.get(key) is claim:
+                del _OPEN_CLAIMS[key]
+
+
 async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     """Retire unowned records off-loop; fence each key until its unlink finishes."""
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
@@ -322,15 +362,6 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
     log = state.conversation_log
     if log is None:
         return
-
-    def unlink(key: str) -> None:
-        with _WRITE_LOCK:
-            try:
-                floor_path(key).unlink(missing_ok=True)
-                with _CACHE_LOCK:
-                    _FLOORS.pop(key, None)
-            except OSError:
-                logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
 
     async def retire() -> None:
         for key in {_key(k) for k in session_keys if k}:
@@ -340,7 +371,7 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
                 for slot in tuple(state._slots.values()):
                     live.update(_slot_keys(slot))
                 if key not in live and not _OPENING[key]:
-                    await asyncio.to_thread(unlink, key)
+                    await asyncio.to_thread(_unlink_floor, key)
 
     await run_to_completion(retire())
 

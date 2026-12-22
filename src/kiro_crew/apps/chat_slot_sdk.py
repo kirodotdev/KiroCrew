@@ -564,16 +564,27 @@ class ChatSlotSDK:
             await _load_window(existing)
         from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
-        keys = floors._sources(session_key) | {own_key}
+        keys = floors._sources(session_key) | {floors._key(own_key)}
         created_floors: set[str] = set()
+        claim = object()
 
         def save_floor() -> dict[str, str]:
             # Snapshot and write share the lock: another writer's record is never ours.
             with floors._WRITE_LOCK:
                 if floor:
-                    created_floors.update({k for k in keys if not floors.read_floor(k)})
+                    with floors._CACHE_LOCK:
+                        cached = set(floors._FLOORS)
+                    created_floors.update(k for k in keys - cached if not floors.read_floor(k))
                 floors.save_floor(own_key, floor, (session_key, *keys))
-                return {k: floors.read_floor(k) for k in keys} if not floor else {}
+                saved = {k: floors.read_floor(k) for k in keys}
+                for k, value in saved.items():
+                    if value:
+                        if floor:
+                            floors._OPEN_CLAIMS[k] = claim
+                        else:
+                            # An unfloored open confirms a saved floor too, but owns no claim.
+                            floors._OPEN_CLAIMS.pop(k, None)
+                return saved
 
         async def publish() -> tuple[Any, bool]:
             try:
@@ -597,9 +608,17 @@ class ChatSlotSDK:
                     or not floors._sources(session_key).issubset(keys)
                 ):
                     if current is not None and current is not existing:
-                        # shortcut: a lost key race keeps the winner's floor; retiring it
-                        # needs ownership tracking beyond the pending open.
+                        records = {k: saved[k] for k in created_floors}
                         created_floors.clear()
+                        if not self.owns(current):
+                            # shortcut: a process started during the write stays strict
+                            # until restart; avoiding that needs a key reservation.
+                            await asyncio.to_thread(
+                                floors.discard_open_floors, current, records, claim
+                            )
+                            if state.get_slot(key) is current:
+                                floors.bind_slot(state, current)
+                            self._require_own(current)
                     return await self.open(
                         state,
                         key,
@@ -653,6 +672,9 @@ class ChatSlotSDK:
                 if created_floors:
                     await floors.retire_floors(state, created_floors)
                 raise
+            finally:
+                if floor and any(floors._OPEN_CLAIMS.get(k) is claim for k in keys):
+                    await asyncio.to_thread(floors.forget_open_claims, keys, claim)
 
         return await run_to_completion(publish()) if floor else await publish()
 
