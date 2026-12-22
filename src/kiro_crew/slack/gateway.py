@@ -806,6 +806,8 @@ class GatewayOrchestrator:
     _member_reconcile_task: asyncio.Task[None]
     _persistence_watchdog_task: asyncio.Task[bool]
     _cron_quarantine: Path | None
+    # The cron source's Event Router (cron_fire._init_cron), for inspection.
+    _cron_router: EventRouter
     # The constructor's fields (gateway_runtime/orchestrator_init.py):
     _cfg: KiroCrewConfig
     _no_dashboard: bool

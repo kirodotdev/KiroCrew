@@ -8,13 +8,13 @@ so the caller that owns the attempt still owns its cancellation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
-
-ACCEPTED = "accepted"
-REFUSED = "refused"
-ERROR = "error"
+from typing import Any, Final, Literal
 
 Status = Literal["accepted", "refused", "error"]
+
+ACCEPTED: Final = "accepted"
+REFUSED: Final = "refused"
+ERROR: Final = "error"
 
 
 @dataclass(frozen=True)
