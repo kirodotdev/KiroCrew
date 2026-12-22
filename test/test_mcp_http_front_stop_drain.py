@@ -151,7 +151,7 @@ def _grant(per_chat: bool = False) -> http_front._Grant:
     )
     grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
     if per_chat:
-        keys = ("copy-of-drain", f"record-of-{os.urandom(8).hex()}", object())
+        keys = ("copy-of-drain", f"record-of-{os.environ['KIROCREW_HOME']}", object())
         grant.per_chat["kirocrew-core"] = keys
     return grant
 
