@@ -31,7 +31,8 @@ runs while the engine owes that session the prompt's answer
 (``session_prompt_unanswered``). Of several such holders (a conductor's workers, a
 chat and its own worker), the one a dashboard chat shows comes first (its chat
 installed the session's consent hook, so the card is drawn where the person looks),
-then the turn the engine was sent first (the lowest unanswered prompt request id).
+then one that shows no open link for that server (each folder's connection has a flow of
+its own, and a chat shows one link per server), then the turn the engine was sent first (the lowest unanswered prompt request id).
 A re-sent link of a flow already shown stays with the session it went to while that
 session lives and holds the server: the engine made a new code verifier, so only the
 newest link can finish the sign-in, and moving it would leave the first card dead.
@@ -53,9 +54,10 @@ slot check runs after this, in main's code.
 What this cannot tell, all within one pool: the chat shown the link may be a
 teammate's on a Shared Crew gateway, as it may be another of the owner's chats; a
 view's call between turns of an idle chat meets the 401 while another chat's turn
-holding the server runs, and that other chat is shown the card; two folders' connections that both meet the 401 open
-two flows, both shown in the one chat picked, whose later card replaces the earlier,
-so the earlier connection's held call waits for its own attempt to end; a turn ended
+holding the server runs, and that other chat is shown the card; when more connections
+meet the 401 than dashboard chats have a turn running, one chat is shown two flows, whose
+later card replaces the earlier, so that connection's held call waits for its own attempt
+to end; a turn ended
 by Crew without the engine's answer (a cancel never acknowledged, a stalled tool, the
 turn ceiling) still reads as running.
 
@@ -138,7 +140,7 @@ def turn_holder(
     ]
     if not running:
         return "", refusal
-    chosen = min(running, key=lambda session_id: _pick_order(self, session_id))
+    chosen = min(running, key=lambda session_id: _pick_order(self, session_id, clean, flow_id))
     logger.info(
         "Mid-session MCP sign-in link for %s goes to session %s, of %d whose turn "
         "runs on this one-pool engine and holds it; main's rule refused it: %s",
@@ -150,8 +152,14 @@ def turn_holder(
     return chosen, ""
 
 
-def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, int, str]:
-    """Sort key: a dashboard chat's session first, then the turn sent first.
+def _pick_order(
+    self: AcpRuntime, session_id: str, server_name: str, flow_id: str
+) -> tuple[bool, bool, int, str]:
+    """Sort key: a dashboard chat's session first, then one with no open link for
+    *server_name*, then the turn sent first.
+
+    A chat shows one link per server, so a second flow's would take away the first's,
+    which is still good. A link with no *flow_id* may be a re-send, so it is not moved.
 
     A dashboard chat installs its session's consent hook at turn admission
     (``_watch_mcp_consent_between_turns``); a worker, a sub-agent or a workflow step
@@ -166,7 +174,10 @@ def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, int, str]:
         ),
         default=0,
     )
-    return session_id not in self._mcp_consent_hooks, first, session_id
+    from kiro_crew.acp.kas_mcp_lazy_sign_in import flow_open
+
+    shown = bool(flow_id) and flow_open(self, session_id, server_name)
+    return session_id not in self._mcp_consent_hooks, shown, first, session_id
 
 
 def _flow_session(self: AcpRuntime, server_name: str, flow_id: str) -> str:
