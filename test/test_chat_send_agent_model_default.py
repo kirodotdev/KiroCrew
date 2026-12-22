@@ -35,6 +35,8 @@ pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 GLOBAL_DEFAULT = "claude-opus-5"
 CREW_PIN = "claude-sonnet-5"
+TEMPLATE = "kirocrew-research"
+TEMPLATE_PIN = "claude-opus-4.5"
 SLOT_PIN = "claude-haiku-5"
 
 
@@ -219,6 +221,123 @@ class TestRunChatDefaultModel:
         assert _requested(state) == CREW_PIN
         assert _session_model(state) == CREW_PIN
         assert slot.model == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("jev_route", [True, False])
+    async def test_a_routed_auto_slot_starts_on_its_templates_pin(
+        self, tmp_path, monkeypatch, _runner_config, jev_route
+    ):
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._materialized_kiro_agent",
+            lambda name, project_dir=None: TEMPLATE if name == TEMPLATE else "",
+        )
+        cfg = _load_config(
+            tmp_path,
+            {
+                "agent": {"model": GLOBAL_DEFAULT, "provider": "acp"},
+                "agents": {"default": {"kiro_agent": "kirocrew", "memory_store": "default"}},
+                "default_agent": "default",
+                "templates": {TEMPLATE: {"model": TEMPLATE_PIN}},
+            },
+        )
+        _runner_config(cfg)
+        state, _client = _turn_state(tmp_path)
+        slot = _slot()
+        slot.agent = TEMPLATE
+        slot.agent_kind = "template"
+        slot.model = "auto"
+        slot.jev_route = jev_route
+
+        await _drive(state, slot)
+
+        if jev_route:
+            assert _requested(state) is None
+            assert _session_model(state) == TEMPLATE_PIN
+        else:
+            assert _requested(state) == "auto"
+        assert slot.model == "auto"
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_agent_pin_keeps_the_routed_slots_auto(
+        self, tmp_path, monkeypatch, _runner_config
+    ):
+        def _broken(*_args, **_kwargs):
+            raise OSError("agent file unreadable")
+
+        monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _broken)
+        cfg = _config(tmp_path, crew_model=CREW_PIN)
+        _runner_config(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
+        state, _client = _turn_state(tmp_path)
+        slot = _slot()
+        slot.agent = "researcher"
+        slot.model = "auto"
+        slot.jev_route = True
+
+        await _drive(state, slot)
+
+        assert _requested(state) == "auto"
+
+    @pytest.mark.asyncio
+    async def test_a_pick_the_settle_commits_is_what_the_session_asks_for(
+        self, tmp_path, monkeypatch, _runner_config
+    ):
+        import kiro_crew.dashboard.session_control as session_control
+        from kiro_crew.dashboard.session_control_parts.model_switch import PendingModelPick
+
+        def _commit(_state, picked):
+            picked._pending_model_pick = None
+            picked.model = SLOT_PIN
+            picked.jev_route = False
+            return True
+
+        monkeypatch.setattr(session_control, "apply_pending_model_pick", _commit)
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._materialized_kiro_agent",
+            lambda name, project_dir=None: TEMPLATE if name == TEMPLATE else "",
+        )
+        cfg = _load_config(
+            tmp_path,
+            {
+                "agent": {"model": GLOBAL_DEFAULT, "provider": "acp"},
+                "agents": {"default": {"kiro_agent": "kirocrew", "memory_store": "default"}},
+                "default_agent": "default",
+                "templates": {TEMPLATE: {"model": TEMPLATE_PIN}},
+            },
+        )
+        _runner_config(cfg)
+        state, _client = _turn_state(tmp_path)
+        slot = _slot()
+        slot.agent = TEMPLATE
+        slot.agent_kind = "template"
+        slot.model = "auto"
+        slot.jev_route = True
+        slot._pending_model_pick = PendingModelPick(
+            model=SLOT_PIN,
+            caller_session_key="",
+            caller_tab_id="",
+            caller_fenced=False,
+            pick_gen=slot._model_pick_gen,
+            reasoning_effort=None,
+            effort_gen=slot._effort_pick_gen,
+            pair_id_backend=False,
+        )
+
+        await _drive(state, slot)
+
+        assert slot.model == SLOT_PIN and slot.jev_route is False
+        assert _requested(state) == SLOT_PIN
+
+    def test_a_pick_that_clears_routing_wins_over_a_stale_yield(self):
+        from kiro_crew.dashboard.chat_turn.live_session_settle import _slot_model_pick
+
+        slot = _slot()
+        slot.model = "auto"
+        slot.jev_route = True
+        assert _slot_model_pick(slot, True) == ""
+        slot.model = SLOT_PIN
+        slot.jev_route = False
+        assert _slot_model_pick(slot, True) == SLOT_PIN
 
     @pytest.mark.asyncio
     async def test_explicit_slot_pin_is_untouched(self, tmp_path, _runner_config):

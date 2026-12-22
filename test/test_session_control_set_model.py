@@ -487,7 +487,9 @@ def test_the_turn_applies_the_pick_before_it_acquires_a_session():
     apply_at = settle.index("apply_pending_model_pick(state, slot)")
     assert apply_at < settle.index("await _consume_pending_reset(state, slot)")
     admit = source[source.index("async def _turn_admit(") :]
-    assert admit.index("await _settle_live_session(") < admit.index("_requested_model = slot.model")
+    assert admit.index("await _settle_live_session(") < admit.index(
+        "_requested_model = _slot_model_pick(slot"
+    )
 
 
 def test_a_busy_target_is_refused_and_gets_no_pick(tmp_path):

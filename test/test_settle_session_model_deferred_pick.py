@@ -113,7 +113,9 @@ def _no_recorded_catalog(_floor_monkeypatch):
     return catalog
 
 
-async def _settle_reloaded(slot: _ChatSlot, provider: MagicMock, *, is_new=False, resumed=True):
+async def _settle_reloaded(
+    slot: _ChatSlot, provider: MagicMock, *, is_new=False, resumed=True, slot_yields=False
+):
     await _settle_session_model(
         slot,
         provider,
@@ -123,6 +125,7 @@ async def _settle_reloaded(slot: _ChatSlot, provider: MagicMock, *, is_new=False
         resumed=resumed,
         _is_refusal_retry_turn=False,
         _synthetic_recovery_turn=False,
+        slot_yields=slot_yields,
     )
 
 
@@ -296,3 +299,43 @@ def test_the_session_provider_answers_the_handles_auto_verdict(_no_recorded_cata
     # The handle itself, or the placeholder client before a start, is unknown.
     assert session_lists_auto(handle) is False
     assert session_lists_auto(AcpClient.__new__(AcpClient)) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_new,resumed", [(True, False), (False, True)])
+async def test_a_stale_yield_on_a_slot_no_longer_routed_still_moves_it_to_auto(
+    _no_recorded_catalog, is_new, resumed
+):
+    slot = _ChatSlot("s1")
+    slot.model = "auto"
+    slot.jev_route = False
+    slot._model_pick_gen += 1
+    session, _handle, _runtime = _session_client("claude-opus-5.5", ("auto", "claude-opus-5.5"))
+    provider = _provider(ACP_BACKEND_KAS, session)
+
+    await _settle_reloaded(slot, provider, is_new=is_new, resumed=resumed, slot_yields=True)
+
+    provider.set_model.assert_awaited_once_with("auto")
+    assert slot.model == "auto"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot_yields", [True, False])
+@pytest.mark.parametrize("is_new,resumed", [(True, False), (False, True)])
+async def test_a_slot_that_yields_to_its_agents_pin_is_not_moved_to_auto(
+    _no_recorded_catalog, slot_yields, is_new, resumed
+):
+    slot = _ChatSlot("s1")
+    slot.model = "auto"
+    slot.jev_route = True
+    slot._model_pick_gen += 1
+    session, _handle, _runtime = _session_client("claude-opus-5.5", ("auto", "claude-opus-5.5"))
+    provider = _provider(ACP_BACKEND_KAS, session)
+
+    await _settle_reloaded(slot, provider, is_new=is_new, resumed=resumed, slot_yields=slot_yields)
+
+    if slot_yields:
+        provider.set_model.assert_not_awaited()
+    else:
+        provider.set_model.assert_awaited_once_with("auto")
+    assert slot.model == "auto"
