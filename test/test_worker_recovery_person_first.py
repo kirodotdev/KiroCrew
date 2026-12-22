@@ -29,7 +29,8 @@ def test_a_persons_due_chat_never_waits_for_the_paced_workers(monkeypatch, sourc
         await real_sleep(0)  # what was started runs before the time passes
         now[0] += secs
 
-    monkeypatch.setattr(wr, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(wr, "time", clock)  # flake-ok: wr's own name, not the stdlib clock
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     monkeypatch.setattr(wr, "SIGN_IN_POLL_SECS", 0.0)
     rec = wr._Recovery(SimpleNamespace(_slots={}))

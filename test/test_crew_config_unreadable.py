@@ -58,6 +58,8 @@ READERS = {
     ("cli_commands_security.py", "_security"): "default",
     # The runtime fabric switch a command no gateway started reads once; unreadable is off.
     ("cli.py", "main"): "default",
+    # The same switch, read once by an MCP server no gateway started; unreadable is off.
+    ("edition_locks.py", "adopt_stored_runtime_fabric"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
     ("dashboard/handlers_channel.py", "_load_presets"): "default",
