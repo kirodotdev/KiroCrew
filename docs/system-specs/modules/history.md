@@ -1944,6 +1944,19 @@ no longer destroy older turns.
   resolve. The index and the cut count only user and assistant rows; an ordinary fork also copies, in place with its stored `cls`,
   each row `chat_regenerate.opens_turn_without_person` names (a sub-agent report, a wake, a turn-opening `inject` row; past the
   slot's row cap the oldest give way, counted as the fork's `openers_omitted`). The child's first cold start replays the copied openers in place, as the source's does.
+- **Edit point identity**: `rewind` and `edit-resend` take the same optional
+  `at_message_id`. In a chat with no archived rows the prompt is placed by its
+  `ts` or its index. In a chat with archived rows it is placed by the id alone, and
+  `dashboard/rotated_edit.py` first reads the files: one live user row carries the
+  id, every row after it has an id, and none of those ids is in a rotation
+  segment or in another file of the chain. Any other answer, a request without an
+  id included, is 409 `rewind_rotated_chat`. The save asks again under the
+  transcript lock (`expected_live_tail`) that the files are the ones read, so the
+  cut drops only live rows and changes no rotation segment. The dropped rows go to a
+  `compact` segment, as in any edit. A chat rotated while its tab was open refuses
+  until the tab's next save records the rotation. A `rewind` of a rotated chat whose
+  sub-agents are attached is refused before the conversation swap, which a refused
+  save could not undo.
 - **Fork point record**: the child keeps where it was cut on its own metadata line:
   `fork_point_mid` and `fork_point_ts` (the `meta.mid` and `ts` of the parent row the
   cut sits after — the selected row, or the last user or assistant row of a whole-transcript fork that is
