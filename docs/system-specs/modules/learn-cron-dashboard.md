@@ -2949,7 +2949,8 @@ path's file name), or asks to let Kiro Crew read it when the read was refused
 (`access_denied`; a refused lookup names the path it could not reach), and shows
 the store's own error on the line under it, the notice's message, so it is
 visible and the agent hand-off carries it; an Open link whose decoded
-text redaction would change is dropped for every row (`_safe_link`), since it is
+text redaction would change is dropped for every row (`_egress_row`, the one
+place rows leave through, which also redacts every text field and the id), since it is
 built from the stored identifier the row shows redacted; a failed
 read of the route shows one `ErrorNotice`; both offer **Ask the agent**. An
 unreadable store also marks its sub-tab and the page total incomplete, so a

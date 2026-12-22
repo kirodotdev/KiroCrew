@@ -707,3 +707,35 @@ def test_a_webhook_callback_shows_the_bot_that_registered_it(tmp_path) -> None:
     (home / "hooks.json").write_text(json.dumps({"review:pr-1": entry}), encoding="utf-8")
     (row,) = inv.collect(home, tmp_path / "ws")["rows"]
     assert row["owner"] == "scout"
+
+
+def test_every_outgoing_row_field_is_redacted_whatever_its_builder_did() -> None:
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    secret = github_classic(seed=11)
+    row = inv.AutomationRow(
+        source="autonudge",
+        id=f"id-{secret}",
+        kind=f"monitor ({secret})",
+        name=secret,
+        owner=secret,
+        target=secret,
+        next_fire=None,
+        last_fire=None,
+        state=f"stopped ({secret})",
+        open=f"/chat?slot={secret}",
+    )
+    out = inv._egress_row(row)
+    assert secret not in json.dumps(out)
+    assert out["open"] is None
+
+
+def test_a_saved_monitor_kind_is_redacted(stores) -> None:
+    home, workspace, ids = stores
+    secret = ids["secret"]
+    nudge = home / "autonudge.json"
+    doc = json.loads(nudge.read_text(encoding="utf-8"))
+    doc["loops"][0]["monitor"] = {"kind": f"poll {secret}", "target": "t"}
+    nudge.write_text(json.dumps(doc), encoding="utf-8")
+    payload = inv.collect(home, workspace, autonudge_loaded={})
+    assert secret not in json.dumps(payload)

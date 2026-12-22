@@ -573,22 +573,31 @@ def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationR
 # ── the whole list ──
 
 
-def _safe_link(row: dict[str, Any]) -> dict[str, Any]:
-    """*row* without its Open link when the link would carry a credential.
+#: The row fields that carry stored text, each redacted and capped on the way out.
+_TEXT_FIELDS = ("kind", "name", "owner", "target", "state")
 
-    A link is built from a stored identifier (a chat slot, a job id, a Bot
-    name, a session key) that the row's displayed fields show redacted. This is
-    the one place every row leaves through, so the check covers every source:
-    a link whose decoded text redaction would change is dropped, never sent.
+
+def _egress_row(row: AutomationRow) -> dict[str, Any]:
+    """*row* as the route sends it: the one place every row leaves through.
+
+    Every text field passes :func:`_text`, the id :func:`_row_id`, and an Open
+    link whose decoded text redaction would change is dropped (a link is built
+    from a stored identifier, such as a chat slot or a job id). So a source's
+    builder that forgets to redact a field cannot send it. The builders' own
+    redaction is kept; applying it again changes nothing.
     """
     from urllib.parse import unquote
 
-    link = row.get("open")
+    out = asdict(row)
+    for name in _TEXT_FIELDS:
+        out[name] = _text(out[name])
+    out["id"] = _row_id(out["id"])
+    link = out.get("open")
     if isinstance(link, str):
         decoded = unquote(link)
         if _redact(decoded) != decoded:
-            row["open"] = None
-    return row
+            out["open"] = None
+    return out
 
 
 def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
@@ -655,15 +664,16 @@ def collect(
     if legacy_webhook_token and hooks.state == STORE_MISSING:
         # No store file: intake still accepts the config token, with the switch on.
         hooks.rows.append(_legacy_webhook_row(True, _webhook_policy_refusal()))
-    rows = [_safe_link(asdict(row)) for report in reports for row in report.rows]
+    rows = [_egress_row(row) for report in reports for row in report.rows]
     return {
         "now": stamp,
         "stores": [
             {
                 "source": r.source,
-                "path": r.path,
+                # A store's path and error are stored-derived text too.
+                "path": _redact(r.path),
                 "state": r.state,
-                "error": r.error,
+                "error": _text(r.error),
                 "access_denied": r.access_denied,
                 "rows": len(r.rows),
             }
