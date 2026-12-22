@@ -13,7 +13,7 @@ import { i18nT } from '../i18n/t'
 import { fmtDateTimeNumeric, fmtDuration as fmtDurationParts, fmtUnit } from '../i18n/format'
 export interface LogEntryData {
   run_id: string
-  status: 'success' | 'failure' | 'timeout' | 'cancelled'
+  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held'
   started_at: number
   duration_ms?: number | null
   trigger: 'scheduled' | 'manual'
@@ -45,6 +45,8 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
     : isRunPartlyBlocked(entry) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${entry.error}`}>{i18nT('pages.schedulePage.partial')}</Badge>
     : entry.status === 'failure' ? <Badge variant="err">{i18nT('components.logEntry.error')}</Badge>
     : entry.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.logEntry.cancelled')}</Badge>
+    // A run that met a spent usage limit and held its job: a wait, as Executions shows it.
+    : entry.status === 'held' ? <Badge variant="muted" data-testid="log-entry-usage-limit-held">{i18nT('components.executionsView.held')}</Badge>
     : <Badge variant="warn">{i18nT('components.logEntry.timeout')}</Badge>
 
   const triggerPill = (

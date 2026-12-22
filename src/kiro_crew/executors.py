@@ -30,6 +30,9 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
 * :func:`local_auth_executor` -- the local-owner process check, for
   ``/api/token/local`` and the relay viewer token route, so a full default
   executor cannot hold that check for minutes.
+* :func:`channel_settings_executor` -- the config, credential and SDK reads behind
+  ``GET /api/<channel>/config``. The Messaging Channels page sends ten at once, so
+  while they hang they hold every connection the browser has to the gateway.
 * :func:`result_check_executor` -- the ``submit_result`` tool's schema check
   (``crew_api_structured_output.submit``), whose ``pattern`` checks run seconds
   of bounded child processes, so retried app turns queue among themselves.
@@ -59,7 +62,7 @@ import functools
 import logging
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
@@ -208,6 +211,10 @@ _APP_EMBED_BATCH_WORKERS = 1
 # starve the orphan sweeps.  Own bounded pool so externally-paced governance I/O
 # queues among ITSELF, never evicting the maintenance sweeps.
 _MAX_GOVERNANCE_WORKERS = 4
+
+# The channel settings GETs. A browser sends at most six requests at a time and
+# each read takes milliseconds, so four workers serve several open tabs.
+_MAX_CHANNEL_SETTINGS_WORKERS = 4
 
 # Every turn awaits its pid-mapping and session-token writes before it starts.
 # The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
@@ -432,6 +439,10 @@ _image_pool: ThreadPoolExecutor | None = None
 _temp_copy_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
+_channel_settings_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_channel_settings_build: Future[ThreadPoolExecutor] | None = None  # the latest off-loop build
+# Never held with _lock: this build runs beside event-loop lookups of the other pools.
+_channel_settings_lock = threading.Lock()
 _identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _guard_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
@@ -978,6 +989,46 @@ def governance_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _governance_pool
+
+
+def channel_settings_executor() -> ThreadPoolExecutor:
+    """Return the process-wide channel settings read pool, creating it on first use.
+
+    Threads are named ``mc-chanset``. Separate from the default executor, so the
+    Messaging Channels page still answers while that pool is full. The constructor
+    starts threads, so event-loop code awaits :func:`channel_settings_pool_off_loop`.
+    """
+    global _channel_settings_pool
+    pool = _channel_settings_pool
+    if pool is None:
+        with _channel_settings_lock:
+            pool = _channel_settings_pool
+            if pool is None:
+                pool = _channel_settings_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_CHANNEL_SETTINGS_WORKERS,
+                    thread_name_prefix="mc-chanset",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return pool  # not the global: a shutdown may have cleared it since
+
+
+async def channel_settings_pool_off_loop() -> ThreadPoolExecutor:
+    """Return the :func:`channel_settings_executor` pool, built off the event loop if missing.
+
+    The build borrows one :func:`subprocess_executor` worker, never the default
+    executor, which may be full. Callers that arrive during a build share it, and
+    the shield keeps it going for the others when one of them is cancelled. If it
+    fails they all raise, and the next call starts a new build. The pool is read
+    again after the build, so one shut down meanwhile is never returned.
+    """
+    global _channel_settings_build
+    while (pool := _channel_settings_pool) is None:
+        build = _channel_settings_build
+        if build is None or build.done():
+            build = subprocess_executor().submit(channel_settings_executor)
+            _channel_settings_build = build
+        await asyncio.shield(asyncio.wrap_future(build))
+    return pool
 
 
 def identity_executor() -> ThreadPoolExecutor:
@@ -1684,7 +1735,7 @@ def shutdown_maintenance_executor() -> None:
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
     global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
-    global _temp_copy_pool, _guard_pool
+    global _temp_copy_pool, _guard_pool, _channel_settings_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
@@ -1747,6 +1798,12 @@ def shutdown_maintenance_executor() -> None:
         recall_pool.shutdown(wait=False, cancel_futures=True)
     if governance_pool is not None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
+    # After the subprocess pool's stop, which cancels a build still queued there. A build
+    # past the queue but not yet at this lock makes a new pool, as any getter called now does.
+    with _channel_settings_lock:
+        channel_settings_pool, _channel_settings_pool = _channel_settings_pool, None
+    if channel_settings_pool is not None:
+        channel_settings_pool.shutdown(wait=False, cancel_futures=True)
     if identity_pool is not None:
         identity_pool.shutdown(wait=False, cancel_futures=True)
     if guard_pool is not None:
