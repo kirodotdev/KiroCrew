@@ -4235,7 +4235,9 @@ gateway daemon, a stub, an engine) inherits the gateway's answer instead of read
 the config. A command no gateway started and that was not given the variable (a
 `kirocrew` command from a person's terminal) reads the stored switch once at start,
 from the raw `config.json` and `config.local.json`, silently, and sets the variable
-only when it reads on (`cli.main`); any failure leaves it unset, which reads off. A
+only when it reads on (`cli.main`, and
+`edition_locks.adopt_stored_runtime_fabric` for an MCP server an outside client starts,
+which `mcp_entry` serves without `cli.main`); any failure leaves it unset, which reads off. A
 config load that runs before any freeze passes its raw document to
 `runtime_fabric_on(document)` (the stub base, the sharing-cap clamp, the in-memory
 adoption of `mcp_gateway.enabled`), so one process gives one answer. Between a

@@ -710,7 +710,8 @@ def run_main_tests(
             if dest.exists():
                 raise RuntimeError(f"{dest} exists: remove it first")
             shutil.copyfile(base / rel, dest)
-        env = {k: v for k, v in os.environ.items() if k != ENV_LITERAL}
+        # PYTEST_ADDOPTS can narrow the run (``-k``) and junit holds no trace of it.
+        env = {k: v for k, v in os.environ.items() if k not in (ENV_LITERAL, "PYTEST_ADDOPTS")}
         cmd = [
             sys.executable,
             "-m",

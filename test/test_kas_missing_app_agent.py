@@ -27,6 +27,7 @@ from kiro_crew.apps.manager import InstalledApp, _write_installed
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 
 APP = "demo-app"
 LABEL = "Demo App"
@@ -477,6 +478,49 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
     assert manager_mod.owning_app_for_agent("worker").app == APP
     assert reads == first
     assert str(manager_mod.app_dir(APP)) not in declared_agents_fabric._DECLARED_MEMO
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_owning_app_lookup_rereads_an_app_whose_agents_folder_moved_out_behind_a_link(
+    agents_dir, monkeypatch, tmp_path
+):
+    """The agents folder moved out of the app, with a link in its place: each file keeps
+    its inode and times, but its path leaves the app root, which the screen refuses."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    assert str(manager_mod.app_dir(APP)) in declared_agents_fabric._DECLARED_MEMO
+    folder = manager_mod.app_dir(APP) / "agents"
+    outside = tmp_path / "outside-the-app"
+    folder.rename(outside)
+    make_dir_link(folder, outside)
+    assert manager_mod.owning_app_for_agent("worker") is None
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_an_oversized_declared_answer_is_not_remembered(agents_dir, monkeypatch):
+    """An app's files may hold megabytes of name; the memo keeps no such answer."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    spec = manager_mod.app_dir(APP) / "agents" / "worker.json"
+    long = "w" * (declared_agents_fabric._DECLARED_ANSWER_MAX + 1)
+    spec.write_text(json.dumps({"name": long, "prompt": "p", "tools": []}), encoding="utf-8")
+    assert manager_mod.owning_app_for_agent(long).app == APP
+    assert declared_agents_fabric._DECLARED_MEMO == {}
 
 
 @pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")

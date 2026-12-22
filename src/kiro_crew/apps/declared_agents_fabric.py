@@ -11,6 +11,7 @@ pins the copy to them).
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -22,10 +23,13 @@ from kiro_crew.apps import manager
 #: its answer). Each chat start asks who owns its agent, and reading every app's
 #: manifest and agent files through the screened reader took 70-90 ms on an idle
 #: 20-app home, far more in a burst. An answer is reused only while every file it was
-#: read from stats the same; any change, a file gone or a stat that fails reads the
-#: app again, through the same screens.
+#: read from stats the same at the same resolved path (a folder above it moved out of the
+#: app behind a link keeps the file's stat); any change, a file gone or a stat that fails
+#: reads the app again, through the same screens. An answer over
+#: ``_DECLARED_ANSWER_MAX`` characters is not kept.
 _DECLARED_MEMO: dict[str, tuple[tuple[Any, ...], Any]] = {}
 _DECLARED_MEMO_MAX = 512
+_DECLARED_ANSWER_MAX = 65536
 _RACY_WINDOW_NS = 2_000_000_000
 
 
@@ -36,9 +40,11 @@ def _stamps(paths: list[Path | None]) -> tuple[Any, ...] | None:
             return None
         try:
             st = path.stat()
+            real = os.path.realpath(path)
         except OSError:
             return None
-        out.append((str(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
+        ident = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        out.append((str(path), *ident, real))
     return tuple(out)
 
 
@@ -73,7 +79,12 @@ def remembered_declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] 
 
     value = _noted_declared_agents(entry, note)
     stamped = _stamps(read)
-    if stamped and all(row[4] < started_ns - _RACY_WINDOW_NS for row in stamped):
+    size = len(value[0]) + sum(map(len, value[2])) if value else 0
+    if (
+        stamped
+        and size <= _DECLARED_ANSWER_MAX
+        and all(row[4] < started_ns - _RACY_WINDOW_NS for row in stamped)
+    ):
         if len(_DECLARED_MEMO) >= _DECLARED_MEMO_MAX:
             _DECLARED_MEMO.clear()
         _DECLARED_MEMO[key] = (stamped, value)

@@ -8203,7 +8203,8 @@ sweep); Kiro CLI, Claude and every process-per-session backend keep main's width
 and so does a cold start on such a backend on a sharing gateway: it also holds a
 permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
 keyed on the provider's own backend, sized at its first such start and widened wherever
-`widen_cold_start_queues` widens `_start_sem`).
+`widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
+still queued on it holds nothing the identity sweep's `drain` waits for.
 On the sharing backend every start
 held it from before its spawn until its MCP servers reported, a join to a running
 shared process included, so a burst of joins queued 8 at a time (64 chats: 31 s of

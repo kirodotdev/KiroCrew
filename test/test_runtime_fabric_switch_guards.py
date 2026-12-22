@@ -689,6 +689,39 @@ def test_guard3s_private_tree_holds_the_working_tree_and_writes_nothing_back(
     assert (repo / "test" / "test_a.py").read_text() == "A = 2\n"
 
 
+def test_guard3s_cleanup_keeps_another_worktrees_entry(tmp_path: Path) -> None:
+    """A worktree whose folder is out of reach now (an unmounted volume) keeps its git
+    entry when the private checkout is removed."""
+    repo = _small_checkout(tmp_path / "repo")
+    other = tmp_path / "volume" / "other"
+    _git(repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
+    other.parent.rename(tmp_path / "unmounted")
+    with g._g3.private_tree(repo) as tree:
+        pass
+    (tmp_path / "unmounted").rename(other.parent)
+    assert _git(other, "status", "--porcelain") == ""
+    assert not tree.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
+
+
+def test_guard3s_checkout_is_removed_when_git_times_out(tmp_path: Path, monkeypatch) -> None:
+    """``git worktree remove`` that hangs once leaves no files and no entry behind."""
+    repo = _small_checkout(tmp_path / "repo")
+    subprocess = g._g3.subprocess
+    real, hung = subprocess.run, []
+
+    def run(cmd, *args, **kwargs):
+        if "remove" in cmd and not hung:
+            hung.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 300)
+        return real(cmd, *args, **kwargs)
+
+    with g._g3.private_tree(repo) as tree:
+        monkeypatch.setattr(subprocess, "run", run)
+    assert hung and not tree.parent.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
 def test_guard3_runs_mains_copies_outside_the_checkout(tmp_path: Path, monkeypatch) -> None:
     """While main's copy runs, the checkout holds no copy for another run in it to read
     (a scan of ``test/`` there went red on one)."""
