@@ -293,11 +293,19 @@ describe('RemoteControlCard', () => {
   it('shows the relay endpoint id with a copy button only while connected', async () => {
     const id = '3wceq35zisecvpblib4jncx2g4v4sqxz'
     get.mockResolvedValue(state({ requested: true, running: true, endpoint_id: id }))
-    const { unmount } = renderWithProviders(<RemoteControlCard />)
+    const { queryClient, unmount } = renderWithProviders(<RemoteControlCard />)
     const row = await screen.findByTestId('remote-control-endpoint-id')
     expect(row).toHaveTextContent(`Endpoint ID ${id}`)
     fireEvent.click(within(row).getByRole('button', { name: 'Copy endpoint ID' }))
     await waitFor(() => expect(copyCode).toHaveBeenCalledWith(id))
+
+    // A failed refresh keeps the cached status, but not its id to copy.
+    get.mockRejectedValue(new ApiError(502, 'bad gateway'))
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['remote-control'] })
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('bad gateway')
+    expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull()
     unmount()
 
     // A stale id on a card that is not connected stays hidden.

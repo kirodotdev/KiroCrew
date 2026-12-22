@@ -174,8 +174,11 @@ class RemoteControlGuard:
         return state == _CONNECTED
 
     def endpoint_id(self) -> str:
-        """The relay's id for this Crew's endpoint while connected; "" otherwise."""
-        return str((self._provider.status_snapshot() or {}).get("endpoint_id") or "")
+        """The relay's id for this Crew's endpoint, from its lease; "" before the first answer.
+
+        Kept while the connection is down, so the caller shows it only while connected.
+        """
+        return str(self._provider.own_endpoint_id() or "")
 
     async def waits_for_restart(self) -> bool:
         """Whether no relay client runs and none was refused at start, so a restart starts one.

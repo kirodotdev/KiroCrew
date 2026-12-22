@@ -130,8 +130,10 @@ class _FakeProvider:
         return {
             "state": getattr(self, "client_state", self.state),
             "cannot_host_yet": getattr(self, "cannot_host_yet", False),
-            "endpoint_id": getattr(self, "endpoint_id", ""),
         }
+
+    def own_endpoint_id(self) -> str:
+        return getattr(self, "endpoint_id", "")
 
 
 class _FakeManager:

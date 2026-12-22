@@ -141,11 +141,13 @@ export function RemoteControlCard() {
             </p>
           )}
           {/* The relay's id for this endpoint: a relay admin maps a Slack channel to it. */}
-          {shown && !data.locked && data.running && data.endpoint_id && (
+          {/* Hidden on a failed read: the cached id may belong to a connection now gone. */}
+          {shown && !data.locked && data.running && data.endpoint_id && !readFailed && (
             <p className="m-0 text-[13px]" data-testid="remote-control-endpoint-id">
               {i18nT('pages.settings.remoteControlCard.endpoint_id')}{' '}
-              <span className="inline-flex items-center gap-1 align-middle">
-                <code className="text-text">{data.endpoint_id}</code>
+              {/* Wraps the id inside the card on a narrow screen; the button keeps its size. */}
+              <span className="inline-flex max-w-full items-center gap-1 align-middle">
+                <code className="min-w-0 break-all text-text">{data.endpoint_id}</code>
                 <CopyCommandButton
                   text={data.endpoint_id}
                   label={i18nT('pages.settings.remoteControlCard.copy_endpoint_id')}
