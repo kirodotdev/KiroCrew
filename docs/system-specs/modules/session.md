@@ -8276,7 +8276,7 @@ the run's `SubagentInfo.start_backend` that its claim is priced on), since a sub
 is never pooled and its dedicated session holds a KAS engine alone; one slot on any other or
 unreadable backend, where a backend outside the sharing one already carries main's price from
 its claim. A lean slot and a whole one are raised to that price: the claim keeps its slot and
-waits in line, as a child under a key that borrows from nobody, for room for that price, at
+waits in line, in the child's own class under a key that borrows from nobody, for room for that price, at
 most `_DEDICATED_TOPUP_WAIT_SECS`
 with the start clock paused, and then takes it over the limit, so an admitted run is never
 ended for room. The learned cap counts no turn as ended for it, and does not hold that wait:

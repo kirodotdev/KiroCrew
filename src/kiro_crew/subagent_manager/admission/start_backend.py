@@ -72,6 +72,7 @@ def run_held(
     import asyncio
 
     from kiro_crew.agent_budget import (
+        PRIORITY_CHILD,
         PRIORITY_PERSON_CHILD,
         PRIORITY_RUNNING_CHILD,
         hold,
@@ -85,10 +86,11 @@ def run_held(
     async def lean() -> bool:
         return bool(await asyncio.to_thread(subagent_can_be_lean, host, info))
 
+    rank = PRIORITY_RUNNING_CHILD if parent_key else PRIORITY_CHILD
     return hold(
         session_key,
         parent=parent_key,
-        priority=PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_RUNNING_CHILD,
+        priority=PRIORITY_PERSON_CHILD if info.person_child else rank,
         lean=lean,
         own_engine=main_price(info.start_backend(spawn_backend)),
         bound=manager._subagent_queue_max_wait_secs,

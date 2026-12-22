@@ -690,7 +690,7 @@ class AgentBudget(ThrottleLine):
         slots = max(1, min(slots, int(limit)))
         if parent is not None:
             priority = min(priority, PRIORITY_CHILD)
-        if priority == PRIORITY_RUNNING_CHILD and parent not in self._held:
+        if priority == PRIORITY_RUNNING_CHILD and parent is not None and parent not in self._held:
             priority = PRIORITY_CHILD
         limit = self._limit_for(priority)
         if not self._waiters:
@@ -778,7 +778,7 @@ class AgentBudget(ThrottleLine):
         own, so the slot weighs :data:`OWN_ENGINE_WEIGHT`, a whole slot raised to it too.
 
         The claim keeps its slot, claims and parent. Room for the rest is waited for in line
-        as a child, under a key of its own that borrows from nobody, for at most *bound*
+        in the child's own class, under a key that borrows from nobody, for at most *bound*
         seconds (``paused(True)`` / ``paused(False)`` around the wait), then taken over the
         limit if need be, as :meth:`take_now` takes one: a run already admitted is never
         ended for room. The placeholder goes without a release, so the learned cap counts no
@@ -790,9 +790,11 @@ class AgentBudget(ThrottleLine):
         if held is None or (held.weight >= whole if held.slots else held.lender is None):
             return
         room = f"{key}{_WHOLE_ROOM}"
+        running = self._parent_of(key) in self._held
+        rank = PRIORITY_RUNNING_CHILD if running else PRIORITY_CHILD
         paused(True)
         try:
-            claim = self.reserve(room, 1, priority=PRIORITY_CHILD, own_engine=own_engine)
+            claim = self.reserve(room, 1, priority=rank, own_engine=own_engine)
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
             pass  # bounded: the whole slot is then taken over the limit

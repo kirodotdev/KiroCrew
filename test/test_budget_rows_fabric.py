@@ -82,6 +82,7 @@ async def test_rf_row_17_a_running_parents_child_goes_ahead_of_aged_background()
     now[0] = BACKGROUND_PROMOTE_SECS + 1
     budget.note_parent("subagent:a", PARENT)
     child = _queue(budget, "subagent:a", priority=PRIORITY_RUNNING_CHILD, lean=True)
+    budget.note_parent("subagent:b", "dashboard:chat-2-1")  # its parent's turn has ended
     orphan = _queue(budget, "subagent:b", priority=PRIORITY_RUNNING_CHILD, lean=True)
     await _settle()
     assert not child.done() and not any(t.done() for t in aged)
@@ -111,6 +112,32 @@ async def test_rf_row_17_the_class_of_a_child_follows_its_parents_slot():
     assert got == {"subagent:gone": PRIORITY_CHILD, "subagent:two": PRIORITY_RUNNING_CHILD}
     assert PRIORITY_RUNNING_CHILD < PRIORITY_CHILD < PRIORITY_BACKGROUND
     await _drop(gone, two)
+
+
+@pytest.mark.asyncio
+async def test_rf_row_17_a_child_that_takes_its_own_engine_waits_in_its_own_class():
+    budget = _budget(machine=4)
+    now = [0.0]
+    budget._clock = lambda: now[0]
+    await finished(budget.acquire(PARENT, lean=True), "the parent, a lean worker")
+    budget.note_parent("subagent:a", PARENT)
+    child = budget.acquire("subagent:a", priority=PRIORITY_RUNNING_CHILD, lean=True)
+    await finished(child, "its child, lean at first")
+    for n in range(3):
+        await finished(budget.acquire(f"w{n}"), "a worker")
+    aged = [_queue(budget, f"q{n}") for n in range(4)]
+    await _settle()
+    now[0] = BACKGROUND_PROMOTE_SECS + 1
+    topup = asyncio.ensure_future(
+        budget.weigh_whole("subagent:a", lambda _paused: None, 1e6, own_engine=True)
+    )
+    await _settle()
+    for n in range(3):
+        budget.release(f"w{n}")
+        await _settle()
+    assert topup.done() and not any(t.done() for t in aged)
+    assert budget.in_use == LEAN_WEIGHT + OWN_ENGINE_WEIGHT
+    await _drop(*aged)
 
 
 class _Waits(waits_fabric.StartWaits):
