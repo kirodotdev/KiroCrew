@@ -12,6 +12,7 @@ import asyncio
 
 import pytest
 from acp_runtime_helpers import _make_runtime
+from test_kas_step_request_between_turns import _start_engine_turn
 from test_kas_workflow_step_routing import PARENT, _step_permission
 
 from kiro_crew.acp import session_handle_dispatch
@@ -52,17 +53,17 @@ async def test_a_request_landing_as_the_quiet_poll_times_out_is_read_in_the_same
     gets = {"n": 0}
 
     async def get():
-        # This queue's own read, not a module attribute: the second read is the quiet
+        # This queue's own read, not a module attribute: the third read is the quiet
         # poll, and request 62 lands as it times out (``wait_for`` passes the error on).
         gets["n"] += 1
-        if gets["n"] == 2:
+        if gets["n"] == 3:
             queue.put_nowait(_request(62))
             raise asyncio.TimeoutError
         return await real_get()
 
     queue.get = get  # type: ignore[method-assign]
 
-    queue.put_nowait(_request(61))
+    _start_engine_turn(queue, 61)
     await asyncio.sleep(0)
     assert calls == ["turn"]
     shown: list[tuple[str, object]] = []

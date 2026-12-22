@@ -5975,15 +5975,15 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   answers a child step's request fail-closed at once, so here that answer comes
   later, and with no later turn it never comes. A turn that ends any other way
   records nothing.
-  Known limit, on every ending: a request of a turn that already ended, which
-  reaches the queue after that turn's terminal, is not recorded. It opens its own
-  turn and the approval mode decides it (YOLO and trust allow it, Normal shows the
-  card), where main rejects it. That holds after a tool stall (once the engine
-  answered the cancel or the grace ran out), a Stop the engine answered, an acked
-  stale probe, a turn timeout, and a Stop or a stall of a turn the agent started.
-  It also holds for a request left unread when a cancel went unanswered past its
-  grace, after a person's Stop or the stale probe: the turn ends before reading
-  it, and a later turn starts at it.
+  A request on the chat's own session opens a turn only behind that session's own
+  `turn_start` with no `turn_end` since (`_requested_start`). KAS sends that frame first
+  in every turn it starts by itself, with no `userMessageTag`; a prompt's carries one and
+  does not count (`starts_wake_turn`). So a request of a turn that already ended opens
+  none in any mode, whatever ended it (a Stop the engine answered or not, a stale probe,
+  a tool stall, a turn timeout), also behind its own late `tool_call`: it waits in the
+  queue and the next drain rejects it, as on main. A later turn starts behind it. A
+  request of an engine-started turn whose `turn_start` an earlier turn already read is
+  rejected the same way.
 - **A child announced ON a session routes to that session.** The runtime learns
   announced children only for a harness whose `client_capabilities` declares
   `subagents`: codex, from its `subagent_spawned` / `subagent_state_update`

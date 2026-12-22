@@ -286,8 +286,8 @@ def _note_requested_turn(
     """:func:`_note_queued_frame` on a ``requests_only`` queue: a permission request opens.
 
     The turn starts at the oldest frame still waiting that no cancelled turn left: the
-    child's ``tool_call`` frames queued before its request. None means *msg* is itself
-    left, so it starts nothing.
+    child's ``tool_call`` frames queued before its request (:func:`_requested_start`).
+    None means *msg* is itself a turn's that ended, so it starts nothing.
     """
     if (
         handle._agent_turn_start is not None
@@ -298,13 +298,45 @@ def _note_requested_turn(
         or not queue.opens_turn_on(msg)
     ):
         return
-    start = queue.oldest()
+    start = _requested_start(queue, handle._session_id, msg)
     if start is None:
         return
     handle._agent_turn_start = start
     callback = handle._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+def _requested_start(
+    queue: AgentTurnQueue, session_id: str, request: JsonRpcMessage
+) -> JsonRpcMessage | None:
+    """The queued frame a turn opened by *request* starts at, or None: it opens none.
+
+    A request on the session itself needs that session's own ``turn_start`` queued ahead
+    of it with no ``turn_end`` since: KAS sends it first in every turn it starts by
+    itself. Without one it belongs to a turn that ended (a Stop, a stall, a timeout), so
+    it waits for the next drain, which rejects it as main's does; no turn starts at it or
+    before it. A prompt's own ``turn_start`` (``starts_wake_turn`` tells them apart) is no
+    evidence, nor is any other frame: a call's update can follow its turn's end. A
+    child's request names the child's session and needs none.
+    """
+    waiting = list(queue._queue)  # type: ignore[attr-defined]
+    oldest = queue.oldest()
+    first, running = None, False
+    for frame in waiting[next((i for i, f in enumerate(waiting) if f is oldest), 0) :]:
+        if oldest is None or frame is None:
+            continue
+        params = frame.params if isinstance(frame.params, dict) else {}
+        own = params.get("sessionId") == session_id
+        if own:
+            running = starts_wake_turn(frame) or (running and not is_turn_end(frame))
+        if own and not running and _is_permission_request(frame):
+            first = None
+            continue
+        first = first or frame
+        if frame is request:
+            return first
+    return None
 
 
 def show_queued_request(handle: AcpSessionHandle) -> None:
@@ -329,9 +361,10 @@ def show_queued_request(handle: AcpSessionHandle) -> None:
         return
     frames = list(queue._queue)  # type: ignore[attr-defined]
     tail = frames[next(i for i, f in enumerate(frames) if f is start) :]
-    request = next((f for f in tail if f is not None and _is_permission_request(f)), None)
-    if request is not None:
+    for request in [f for f in tail if f is not None and _is_permission_request(f)]:
         _note_requested_turn(handle, queue, request)
+        if handle._agent_turn_start is not None:
+            return
 
 
 #: The most permission request ids of job-end turns a handle remembers.
