@@ -200,7 +200,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `accept_traceparent` | `false` | While tracing is on, a valid W3C `traceparent` on an authenticated `POST /v1/chat/completions` or `POST /api/hooks/agent` parents the turn under the caller's span. |
 | `beacon_enabled` | `true` | The anonymous daily heartbeat. See "Anonymous outbound telemetry" below. |
 | `beacon_endpoint` | the shipped CloudFront URL | HTTPS base URL of the heartbeat; empty sends nothing, a non-https value is cleared. |
-| `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). Empty = no alerts. |
+| `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). A reading with Kiro usage windows carries no monthly credits, so it sends none. Empty = no alerts. |
 | `day_spike_factor` | `0` | One notification per local day when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
 
 Field validation (`TelemetryConfig.__post_init__`): `export_interval_seconds`
@@ -1959,6 +1959,11 @@ change of the host's time zone puts a later turn in an earlier day's shard), wit
 context meter pair), plus `delivered` when the row carries a boolean one (the
 Spend drill-down marks a `false` turn "no reply"). A non-numeric or non-finite
 field is dropped from its row, never the row itself.
+The walk is `usage_rows.slot_turn_rows`, outside `kiro_crew.dashboard.handlers`:
+`kirocrew chat --headless` sums a run's credits through it from the data home's shard
+directory without importing that package
+(`test/test_cli_chat_headless_credits_import.py` holds that in a fresh interpreter), and
+`usage.slot_turn_usage` passes it the facade's shard lister and clock.
 `handlers/telemetry.py::api_usage_turns` serves it as
 `GET /api/usage/turns?slot=<session key>[&days=N | &since=&until=]` (`400` on a
 missing slot; the window is read by the same `resolve_window` as the panel, so the
@@ -2660,7 +2665,14 @@ or never came on a turn that ran that long (`slow_first_visible`), its longest m
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
-reasons and records the idle duration, without changing its `end_turn` stop reason. A
+reasons and records the idle duration, without changing its `end_turn` stop reason.
+A turn streamed inside `turn_anomalies.nobody_waits()`, in the task that entered it,
+never gets `slow_first_visible`, because no person waits on its reply; every other
+reason still applies to it. `background_turn` enters it around its caller's block
+(memory consolidation, its judges, channel chat titles). A background one-liner
+(`run_bg_oneliner`: dashboard chat titles, session summaries) does not, since a person
+can wait on one (a session summary they asked for), so it keeps the reason. The mark is
+read once as the turn's stream opens. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
 event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
 does not), notice counts, the stop reason and the exception class
