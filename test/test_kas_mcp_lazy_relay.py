@@ -213,6 +213,7 @@ class _Relay:
         recheck: float = 3600.0,
         clock: Callable[[], float] = time.monotonic,
         capabilities: dict[str, Any] | None = None,
+        slots: kas_mcp_lazy._StartSlots | None = None,
     ) -> None:
         self.servers: list[_FakeServer] = []
         self.tools = list(tools)
@@ -270,6 +271,7 @@ class _Relay:
             recheck_secs=recheck,
             asker=self.asker,  # type: ignore[arg-type]
             clock=clock,
+            slots=slots,
         )
 
     def send(self, obj: Any) -> None:

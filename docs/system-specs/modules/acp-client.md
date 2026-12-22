@@ -3831,7 +3831,13 @@ until the owner itself is declared again. A key its owner never declared, or a c
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
 files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with
-`msvcrt.locking` on Windows; a turn not granted in 60 s is skipped), since an engine starting every server of 99 sessions
+`msvcrt.locking` on Windows; a turn not granted in 60 s is skipped, and a start whose
+handshake is unanswered gives its turn up after `_SLOT_HOLD_SECS`, 10 s, and keeps
+starting, so servers of one chat stuck in theirs hold a turn another chat's server waits
+for that long at most. Known limit: the engine has a gate of its own in front of this one.
+KAS (0.66.179) connects at most 4 stdio servers of one engine at once and keeps each place
+until the connect ends or its timeout does, 120 s by default, so with four of one chat's
+servers stuck in a first connect, another chat's launcher is not even started until then), since an engine starting every server of 99 sessions
 at once ran out of process ids. An `npx` or `uvx` server starts through its
 launcher, as KAS starts it: each picks the package against settings and registry
 state only it reads (npm's project tree, prefix, config and registry checks; uv's

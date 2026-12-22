@@ -11,6 +11,7 @@ import os
 import socket
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -217,3 +218,100 @@ def test_rf_row_53_the_ask_socket_waits_with_no_timeout_and_ends_when_closed(mon
     os.rmdir(directory)
     assert not loop.is_alive()
     assert waits == [None]
+
+
+# -- start turns ---------------------------------------------------------------
+class _Turns(kas_mcp_lazy._StartSlots):
+    """One engine's turns, each an open file a test can see given back."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(None, 0)
+        self.directory = directory
+        self.taken: list[int] = []
+
+    def acquire(self) -> int | None:
+        turn = os.open(self.directory / f"turn{len(self.taken)}", os.O_RDWR | os.O_CREAT)
+        self.taken.append(turn)
+        return turn
+
+
+def _held(turn: int) -> bool:
+    try:
+        os.fstat(turn)
+    except OSError:
+        return False
+    return True
+
+
+def test_rf_row_49_a_server_stuck_in_its_handshake_gives_its_turn_up(make, clock, tmp_path) -> None:
+    turns = _Turns(tmp_path)
+    relay = make(slots=turns)
+    relay.silent.add("initialize")
+    relay.send(_request(1, "initialize", {}))
+    (turn,) = turns.taken
+    hold = kas_mcp_lazy._SLOT_HOLD_SECS
+    assert relay.lazy.wake.is_set(), "the watcher learns of the turn at once"
+    assert relay.lazy.watch_step() == hold
+    clock.now += hold - 1
+    assert relay.lazy.watch_step() == 1.0 and _held(turn)
+    clock.now += 1
+    assert relay.lazy.watch_step() is None
+    assert not _held(turn)
+
+    # The server was left to start: its late answer still reaches the session.
+    server = relay.server()
+    assert not server.ended.is_set()
+    server.reply({"jsonrpc": "2.0", "id": 1, "result": {"answered": "late"}})
+    assert relay.answer(1)["result"] == {"answered": "late"}
+    wait_until(lambda: relay.lazy.next_deadline() == clock.now + IDLE)
+
+
+def test_rf_row_49_a_restart_waiting_for_its_handshake_gives_its_turn_up_too(
+    make, clock, tmp_path
+) -> None:
+    turns = _Turns(tmp_path)
+    relay = make(slots=turns)
+    relay.open()
+    _settled(relay)
+    clock.now += IDLE
+    assert relay.lazy.watch_step() == 0.0
+    relay.silent.add("initialize")
+    call = threading.Thread(target=relay.send, args=(_call(5, "count"),), daemon=True)
+    call.start()
+    wait_until(lambda: len(relay.servers) == 2 and relay.server().received)
+    clock.now += kas_mcp_lazy._SLOT_HOLD_SECS
+    relay.lazy.watch_step()
+    assert not _held(turns.taken[1])
+    replay = relay.server().received[0]
+    relay.server().reply({"jsonrpc": "2.0", "id": replay["id"], "result": {}})
+    assert relay.answer(5)["result"]["content"][0]["text"] == "count"
+    call.join(FALLBACK_TIMEOUT_SECS)
+    assert not call.is_alive()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock")
+def test_rf_row_49_another_chats_server_starts_once_the_stuck_ones_give_up(
+    make, clock, tmp_path, monkeypatch
+) -> None:
+    """Four of chat A's servers hold every turn of the engine; chat B's healthy one waits
+    for the hold at most, not for the whole time it would wait for a turn."""
+    cap = kas_mcp_lazy.START_CAP
+    stuck = [make(slots=kas_mcp_lazy._StartSlots(str(tmp_path), cap)) for _ in range(cap)]
+    for relay in stuck:
+        relay.silent.add("initialize")
+        relay.send(_request(1, "initialize", {}))
+
+    def pause(secs: float) -> None:
+        clock.now += secs
+        for relay in stuck:
+            relay.lazy.watch_step()
+
+    began = clock.now
+    with monkeypatch.context() as m:
+        # The turn's own wait runs on the same clock as the watchers here.
+        m.setattr(kas_mcp_lazy, "time", SimpleNamespace(monotonic=clock, sleep=pause))
+        turn = kas_mcp_lazy._StartSlots(str(tmp_path), cap).acquire()
+    waited = clock.now - began
+    assert turn is not None
+    kas_mcp_lazy._release(turn)
+    assert waited <= kas_mcp_lazy._SLOT_HOLD_SECS + 2 * kas_mcp_lazy._SLOT_POLL_SECS

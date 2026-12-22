@@ -44,7 +44,9 @@ Starts are taken in turns: at most :data:`START_CAP` servers of one engine proce
 (this launcher's parent) are between their start and their handshake answer at
 once, counted with lock files under ``DIR/starts`` (``flock``, ``msvcrt.locking`` on
 Windows). An engine process that starts every server of 99 sessions at once otherwise
-ran out of process ids (``spawn ... EAGAIN``).
+ran out of process ids (``spawn ... EAGAIN``). A start holds its turn for at most
+:data:`_SLOT_HOLD_SECS`: servers stuck in their handshake must not hold up another
+chat's healthy one. The server keeps starting without it.
 
 The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
 starts through its launcher, which picks the package against settings and
@@ -160,6 +162,8 @@ _CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in met
 #: The longest a start waits for a turn before it goes ahead without one.
 _SLOT_WAIT_SECS = 60.0
 _SLOT_POLL_SECS = 0.1
+#: The longest a start keeps its turn while its handshake is unanswered.
+_SLOT_HOLD_SECS = 10.0
 #: How many servers of one engine process may be starting at once.
 START_CAP = 4
 
@@ -575,6 +579,8 @@ class _Backend:
 
     #: The job this run and everything it starts live in (Windows only).
     job: _WindowsJob | None = None
+    #: When the run was started, on the launcher's clock (:data:`_SLOT_HOLD_SECS`).
+    started_at = 0.0
 
     def __init__(
         self, argv: list[str], slot: int | None = None, taskkill: str | None = None
@@ -600,7 +606,8 @@ class _Backend:
                 kwargs["creationflags"] |= _CREATE_SUSPENDED
         else:
             kwargs["process_group"] = 0
-        #: The start turn this run holds until its handshake is answered or it ends.
+        #: The start turn this run holds until its handshake is answered, it ends or
+        #: :data:`_SLOT_HOLD_SECS` have passed. Given up under the relay's lock.
         self.slot = slot
         try:
             # An argv list, never a shell: the server command the spec names, as KAS runs it.
@@ -854,6 +861,7 @@ class LazyServer:
         backend = _Backend(
             self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
         )
+        backend.started_at = self.clock()
         threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
         return backend
 
@@ -879,6 +887,7 @@ class LazyServer:
             sys.stderr.write(f"kas_mcp_lazy: the MCP server did not start again: {exc}\n")
             return None
         self.backend = backend
+        self._watch_sooner()  # its turn has a deadline while the wait below is on
         if self.init_request is None:
             # No handshake: the server takes its protocol era from its first
             # request (the 2026 SDK), so the lists served from memory are asked
@@ -1250,7 +1259,11 @@ class LazyServer:
         ``None``: nothing until the session or the server does something. Holds the lock.
         """
         backend = self.backend
-        if backend is None or not (backend.ready.is_set() and backend.ready_ok):
+        if backend is None:
+            return None
+        if backend.slot is not None:
+            return backend.started_at + _SLOT_HOLD_SECS
+        if not (backend.ready.is_set() and backend.ready_ok):
             return None
         due = [self.last_activity + self.idle_secs] if self._may_idle_stop(backend) else []
         if self._unannounced_lists():
@@ -1272,6 +1285,12 @@ class LazyServer:
         with self.lock:
             now = self.clock()
             backend = self.backend
+            if (
+                backend is not None
+                and backend.slot is not None
+                and now >= backend.started_at + _SLOT_HOLD_SECS
+            ):
+                backend.release_slot()
             # An idle stop wins: a recheck in flight would otherwise keep the
             # server from ever going idle.
             if backend is None or not self.idle_stop_due(now):

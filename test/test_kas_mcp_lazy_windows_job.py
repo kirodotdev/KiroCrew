@@ -71,9 +71,9 @@ def windows(monkeypatch: pytest.MonkeyPatch):
                 kill=lambda: calls.append("kill"),
             )
 
-        monkeypatch.setattr(kas_mcp_lazy, "_windows_apis", lambda: (kernel, kernel))
-        monkeypatch.setattr(kas_mcp_lazy, "windows_child_resolution", lambda c, _e: (c, "given"))
-        monkeypatch.setattr(
+        patched.setattr(kas_mcp_lazy, "_windows_apis", lambda: (kernel, kernel))
+        patched.setattr(kas_mcp_lazy, "windows_child_resolution", lambda c, _e: (c, "given"))
+        patched.setattr(
             kas_mcp_lazy,
             "subprocess",
             SimpleNamespace(
@@ -85,11 +85,11 @@ def windows(monkeypatch: pytest.MonkeyPatch):
                 run=lambda argv, **_k: calls.append(argv),
             ),
         )
-        monkeypatch.setattr(kas_mcp_lazy.os, "name", "nt")
+        patched.setattr(kas_mcp_lazy.os, "name", "nt")
         return calls, starts
 
-    yield make
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        yield make
 
 
 def test_rf_row_27_the_server_is_put_in_its_job_before_it_runs(windows) -> None:
