@@ -392,6 +392,17 @@ async def test_a_session_yes_answers_the_same_question_that_already_waits(
         assert (await await_until(call, what="the call being settled")).approved
 
 
+@pytest.mark.asyncio
+async def test_a_wake_the_chat_runs_now_takes_nothing_from_a_run_it_started_before(run_under):
+    """The chat runs a job's wake that takes no grant while its sub-agent asks."""
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
+    run.slot.task = asyncio.get_running_loop().create_future()
+    run.slot._turn_job_wake = run.slot._wake_card_wrote = True
+    assert (await run.call(shell(1, "ls", **_ROUTED))).approved and run.cards == []
+    assert (await run.call(shell(2, EC2_ONE, **_ROUTED), FOR_THE_SESSION)).approved
+    assert (await run.call(shell(3, EC2_TWO, **_ROUTED))).approved and len(run.cards) == 1
+
+
 @pytest.mark.parametrize("scope", ["", "remote-dispatch:ended"], ids=["switched", "expired"])
 @pytest.mark.asyncio
 async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alone(run_under, scope):

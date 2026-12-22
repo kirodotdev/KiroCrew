@@ -310,11 +310,13 @@ def _interactive_approval(
             ANSWERED_BY_YOLO if _yolo_live and _follows else "", _mode_slot
         ).limits_left(_held_limits)
         _held_call = bool(_held_limits)
+        # A run that follows its chat was judged when it started: the turn the chat runs
+        # now (a job's wake that takes no grant) says nothing of it.
+        _granted = source == "subagent" and _mode_slot is not None
         _on_trust = (
             _mode_slot is not None
             and not is_background
-            and on_trust(_mode_slot)
-            and _slot_is_trusted(_mode_slot)
+            and answering_mode.chat_trusts(_mode_slot, granted=_granted)
         )
         # An earlier yes to a cloud service counts while a mode answers. On none, each such
         # command asks and says why.
@@ -488,7 +490,7 @@ def _interactive_approval(
             _ps = None  # a slot's Trust is the owner's grant too
         elif source == "subagent" and _mode_slot is not None:
             _ps = _mode_slot  # the chat it follows, through a workflow's step too
-        _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
+        _ps_trusted = bool(_ps) and _slot_is_trusted(_ps, granted=_granted)
         _ps_answers = _ps_trusted and (_mode_eligible if on_trust(_ps) else _scope_answers)
 
         # Per-source auto-approve (e.g. cron, taskrunner, subagent). A request it cannot
