@@ -10,6 +10,7 @@ import { fetchConfigSchema } from '../settingRef/useConfigSchema'
 import type { SchemaEntry } from '../settingRef/resolveSettingRef'
 import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
 import type { SettingsSearchGovernance } from './settingsSearchCore'
+import { useCanSetApprovalModes } from '../approvalModeGate'
 
 /**
  * The governance answers every settings search reads (the command palette,
@@ -109,8 +110,10 @@ export function useSettingsSearchGovernance(
   const cursorMotionShown = computerUse
     ? computerUse.supported && computerUse.cursor_motion_supported
     : undefined
+  // The gate Default Approval Mode's row is drawn by, from cache only in the Command Bar.
+  const approvalModesShown = useCanSetApprovalModes(false, { fetch })
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown],
   )
 }
