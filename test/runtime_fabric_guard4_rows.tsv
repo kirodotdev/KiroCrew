@@ -436,7 +436,7 @@ kiro_crew.ledger_wake	within_rate_limit	aa6901cd24264173	ungated	L8a	SAME (unrea
 kiro_crew.llm_helpers_parts.backend_errors	throttle_retry_delay	e2cd7d15a01602bb	main	L6b-l1b		kiro_crew.llm_helpers_parts.backend_errors:throttle_retry_delay	e2cd7d15a01602bb	e3b0c44298fc1c14
 kiro_crew.llm_helpers_parts.backend_errors	transient_retry_delay	d19209df26f7c0ee	main	L6b-l1b		kiro_crew.llm_helpers_parts.backend_errors:transient_retry_delay	d19209df26f7c0ee	e3b0c44298fc1c14
 kiro_crew.llm_helpers_parts.backend_errors	wide_fanout_transient_retries	bb9954870963f07f	shaped	L6b-l1b	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _TRANSIENT_RETRIES`: main's constant, main's call, or its input unchanged)			
-kiro_crew.llm_helpers_parts.background_turns	_open_person_background	ad3983bb4a530e05	shaped	L6b	no off reference			
+kiro_crew.llm_helpers_parts.background_turns	_open_person_background	6c057e4e23576b7a	shaped	L6b	no off reference			
 kiro_crew.llm_helpers_parts.background_turns	_rewrite_lite_spec	adfcb044c0f41b06	ungated	L6b	SAME (unread-rows-1.md row 29)	kiro_crew.llm_helpers_parts.background_turns:_rewrite_lite_spec	6494a95d02dd6851	149b000c4fb022f9
 kiro_crew.llm_helpers_parts.background_turns	background_turn	3e35e6678b4c2ac0	main	L6b		kiro_crew.llm_helpers_parts.background_turns:background_turn	3e35e6678b4c2ac0	e3b0c44298fc1c14
 kiro_crew.llm_helpers_parts.background_turns	run_bg_oneliner	d46bfa971321cb7e	main	L6b		kiro_crew.llm_helpers_parts.background_turns:run_bg_oneliner	d46bfa971321cb7e	e3b0c44298fc1c14

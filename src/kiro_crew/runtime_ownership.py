@@ -902,6 +902,17 @@ def is_shared_chat_runtime(provider: object) -> bool:
     return False
 
 
+def rides_with_others(provider: object) -> bool:
+    """Whether *provider* is on a shared chat runtime other sessions hold too, so ending
+    it would end no process."""
+    if not is_shared_chat_runtime(provider):
+        return False
+    runtimes = (
+        getattr(p, "_runtime", None) for p in (provider, getattr(provider, "_client", None))
+    )
+    return any(r is not None and table().leases_on_runtime(r) > 1 for r in runtimes)
+
+
 async def acquire_session_lease(provider: object) -> None:
     """Record a registered session's claim on its runtime. No-op for other shapes.
 

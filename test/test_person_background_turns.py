@@ -48,7 +48,7 @@ async def _for_turn(**kw: Any) -> Any:
         "agent": None,
         "memory_store": "",
         "spawn_backend": "kas",
-        "config": "cfg",
+        "sessions": "cfg",
         "open_person": AsyncMock(return_value="person"),
     }
     args.update(kw)
@@ -65,7 +65,7 @@ async def test_no_owner_or_another_agent_keeps_the_shared_session(monkeypatch) -
             agent=None,
             memory_store="",
             spawn_backend=None,
-            config=None,
+            sessions=None,
             open_person=opener,
         )
         is None

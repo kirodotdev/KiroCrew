@@ -535,6 +535,30 @@ def test_a_tool_calls_create_never_waits_past_the_call(ahead):
     assert fake.slept <= rlf.TOOL_CALL_WAIT_SECS and bool(fake.slept) is bool(ahead)
 
 
+@pytest.mark.parametrize("age", [0.0, 250.0], ids=["room too late", "room in time"])
+def test_a_dry_run_answers_as_the_create_it_previews_would(tmp_path, monkeypatch, age):
+    """The folder walk writes folders once the preview passed, so a preview that a create
+    is then refused after would leave them empty. Asking takes no place."""
+    state = _make_state(tmp_path)
+    lead = _lead(state, monkeypatch)
+    now = rlf.time.monotonic()
+    for _ in range(rlf.session_create_budget()):
+        assert rl.allow_create(rl.SESSION_CREATE, lead.key, now=now - age)
+    before = _bucket(lead.key)
+
+    async def preview() -> dict:
+        session_create_fabric.wait_as_a_tool_call()
+        return await sc.create_session(state, caller_session_key=_key(lead), dry_run=True)
+
+    if age:
+        assert asyncio.run(preview()) == {"dry_run": True}
+    else:
+        with pytest.raises(sc.SessionControlError) as refused:
+            asyncio.run(preview())
+        assert refused.value.code == "create_rate_limited"
+    assert _bucket(lead.key) == before
+
+
 def test_the_wait_fits_the_post_and_the_post_fits_the_tool_call():
     from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
     from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS

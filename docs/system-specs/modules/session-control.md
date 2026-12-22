@@ -858,7 +858,8 @@ every second, so it takes a place given back within that) and an own-ledger disp
 is not counted, once per item. The `session_create` route waits at most
 `create_rate_limit_fabric.TOOL_CALL_WAIT_SECS` (60 s): room that would come later than
 that is refused `create_rate_limited` at once, so no session opens after the tool call
-that asked for it has ended. It does not queue behind a create of the same caller that may
+that asked for it has ended; a dry run is refused then too, before the path walk writes
+a folder. It does not queue behind a create of the same caller that may
 wait longer. A batch start and a workflow have no such call and wait on. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
 route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
