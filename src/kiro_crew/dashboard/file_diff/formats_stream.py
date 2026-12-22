@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from json.encoder import encode_basestring  # type: ignore[attr-defined]
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, cast
 
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard.file_diff import safe_open
@@ -53,7 +56,8 @@ class Sink:
     *redact*, when given, is the audience's credential pass for a writer that
     builds a value whole and then escapes it (a workbook cell, an archive
     member's name): the escaped text does not read as the credential, so the
-    writer masks the value first, through :meth:`masked`.
+    writer masks the value first, through :meth:`masked`. *checksum_key* keys
+    the checksums a writer shows that audience (``fingerprint.shown``).
     """
 
     def __init__(
@@ -63,11 +67,13 @@ class Sink:
         max_chars: int = OUTPUT_MAX_CHARS,
         *,
         redact: Callable[[str], str] | None = None,
+        checksum_key: bytes | None = None,
     ):
         self._out = out
         self._deadline = deadline
         self._left = max_chars
         self.redact = redact
+        self.checksum_key = checksum_key
 
     def masked(self, value: str, escaped: tuple[str, ...]) -> str:
         """*value* through the credential pass when the writer will escape one of *escaped* in it."""
@@ -91,16 +97,18 @@ class Sink:
             raise NormalizeStop("timeout")
 
 
-def open_sink_file(dst: Path, *, keep_bytes: bool = False) -> IO[str]:
+def open_sink_file(dst: Path, *, keep_bytes: bool = False, limit: int | None = None) -> IO[str]:
     """*dst* opened for normalized text: UTF-8, ``\\n`` kept as written.
 
     ``backslashreplace`` keeps a lone surrogate (a JSON string can carry one)
     visible instead of failing the write. With *keep_bytes*, for a view whose
     reader decodes with ``safe_open.KEEP_BYTES``, each such surrogate is written back
-    as the byte it stands for.
+    as the byte it stands for. *limit* bounds the file's bytes (``safe_open.open_write``).
     """
     errors = safe_open.KEEP_BYTES if keep_bytes else "backslashreplace"
-    return safe_open.open_write(dst, "w", encoding="utf-8", errors=errors, newline="\n")
+    return safe_open.open_write(
+        dst, "w", limit=limit, encoding="utf-8", errors=errors, newline="\n"
+    )
 
 
 def write_text(src: Path, sink: Sink) -> None:
@@ -205,13 +213,221 @@ def load_structured(src: Path) -> str:
     return data.decode("utf-8", errors="replace").lstrip("\ufeff")
 
 
+class JsonNumber:
+    """A JSON number kept as the token the document spells it with.
+
+    A float parse rounds ``1.00000000000000001`` and ``1.00000000000000002`` to one
+    value, and an int parse reads ``-0`` as ``0``: both are changes a re-indented
+    view must still show. Not a ``str``, so a number is never read as text.
+    """
+
+    __slots__ = ("token",)
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def __str__(self) -> str:
+        return self.token
+
+    __repr__ = __str__
+
+
+#: Digits past which an integer token is kept as written (Python's int parse
+#: refuses more than 4,300).
+_INT_TOKEN_MAX_DIGITS = 4000
+#: Objects and arrays one parsed value may hold. Each costs about 200 bytes once
+#: parsed (a one-key object, about 44 times its text), far more than any other
+#: value, so this bounds one parse to the order of a few hundred MiB whatever the
+#: shape; a value past it answers ``too_large``.
+PARSE_MAX_CONTAINERS = 1_000_000
+#: Values (every object, array and scalar, counted once: the root, a value after each
+#: comma outside strings, and the first value of each non-empty container) one parsed
+#: value may hold. A flat array holds one container
+#: and millions of scalars, each kept as an object of about 100 bytes (a
+#: :class:`JsonNumber` more), so this bounds that shape to a few hundred MiB; a value
+#: past it answers ``too_large``.
+PARSE_MAX_VALUES = 3_000_000
+#: An empty array or object, outside any string: it holds no value of its own.
+_EMPTY_CONTAINER = re.compile(r"[\[{]\s*[\]}]")
+#: A JSON string, escapes included, so brackets inside one are not counted. An
+#: unterminated string (a lone ``\\`` at the end too) runs to the end of the text,
+#: so every match succeeds and each character is read once: a failed match would
+#: be retried at each later quote, quadratic on ``"`` then many ``\\"``.
+_JSON_STRING = re.compile(r'"(?:[^"\\]++|\\.?)*+(?:"|\Z)', re.DOTALL)
+
+
+def _int_token(token: str) -> Any:
+    if token == "-0" or len(token) > _INT_TOKEN_MAX_DIGITS:
+        return JsonNumber(token)
+    return int(token)
+
+
+def _float_token(token: str) -> Any:
+    """A float when it prints back as *token*, else the token itself (exact, and smaller)."""
+    value = float(token)
+    return value if float.__repr__(value) == token else JsonNumber(token)
+
+
+def parse_json(text: str) -> Any:
+    """*text* parsed with every number kept exact (:class:`JsonNumber` where a float would round).
+
+    Raises ``ValueError`` or ``RecursionError`` for text that is not one JSON value,
+    and ``NormalizeStop("too_large")`` before the parse for a value past
+    :data:`PARSE_MAX_CONTAINERS` objects and arrays or :data:`PARSE_MAX_VALUES` values.
+    """
+    # Each string becomes one scalar mark, so a container holding only strings is not empty.
+    bare = _JSON_STRING.sub("0", text)
+    containers = bare.count("{") + bare.count("[")
+    if containers > PARSE_MAX_CONTAINERS:
+        raise NormalizeStop("too_large")
+    # The root, plus one value after each comma, plus the first value of each non-empty
+    # container. The empty ones are counted as they are found, never kept in a list.
+    empty = sum(1 for _ in _EMPTY_CONTAINER.finditer(bare))
+    values = 1 + bare.count(",") + containers - empty
+    del bare
+    if values > PARSE_MAX_VALUES:
+        raise NormalizeStop("too_large")
+    return json.loads(
+        text, parse_int=_int_token, parse_float=_float_token, parse_constant=JsonNumber
+    )
+
+
+_END = object()
+
+
+def _scalar_json(value: Any) -> str:
+    kind = type(value)
+    if kind is str:
+        return encode_basestring(value)
+    if kind is JsonNumber:
+        return value.token
+    if value is None:
+        return "null"
+    if kind is bool:
+        return "true" if value else "false"
+    if kind is int:
+        return int.__repr__(value)
+    if kind is float:
+        if math.isfinite(value):
+            return float.__repr__(value)
+        if value != value:
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    return encode_basestring(str(value))
+
+
+def write_json(
+    value: Any,
+    write: Callable[[str], Any],
+    *,
+    indent: int | None = 2,
+    sort_keys: bool = False,
+    check: Callable[[], None] = lambda: None,
+) -> None:
+    """*value* as ``json.dumps`` writes it (``ensure_ascii=False``), with :class:`JsonNumber` tokens.
+
+    One loop over an explicit stack, so a value nested as deep as the parser allows
+    is written without recursion; strings go through ``json``'s own C escaper. The
+    text goes to *write* in pieces, and *check* runs before each one.
+    """
+    item_sep = "," if indent is not None else ", "
+    pieces: list[str] = []
+    emit = pieces.append
+    stack: list[list[Any]] = []
+    # The line break and indent before an item at each depth, made once per depth.
+    breaks: list[str] = []
+
+    def start(item: Any) -> None:
+        if isinstance(item, dict) and item:
+            items = sorted(item.items(), key=lambda pair: pair[0]) if sort_keys else item.items()
+            emit("{")
+            stack.append([iter(items), True, True])
+        elif isinstance(item, list) and item:
+            emit("[")
+            stack.append([iter(item), False, True])
+        elif isinstance(item, dict):
+            emit("{}")
+        elif isinstance(item, list):
+            emit("[]")
+        else:
+            emit(_scalar_json(item))
+
+    def line_break(depth: int) -> str:
+        while len(breaks) <= depth:
+            breaks.append("\n" + " " * (cast(int, indent) * len(breaks)))
+        return breaks[depth]
+
+    start(value)
+    while stack:
+        if len(pieces) >= 8192:
+            check()
+            write("".join(pieces))
+            pieces.clear()
+        frame = stack[-1]
+        item: Any = next(frame[0], _END)
+        if item is _END:
+            stack.pop()
+            if indent is not None:
+                emit(line_break(len(stack)))
+            emit("}" if frame[1] else "]")
+            continue
+        if frame[2]:
+            frame[2] = False
+        else:
+            emit(item_sep)
+        if indent is not None:
+            emit(line_break(len(stack)))
+        if frame[1]:
+            key, item = item
+            emit(encode_basestring(key if type(key) is str else str(key)))
+            emit(": ")
+        start(item)
+    check()
+    write("".join(pieces))
+
+
 def _dump(value: Any, sink: Sink) -> None:
-    encoder = json.JSONEncoder(indent=2, ensure_ascii=False)
-    for count, piece in enumerate(encoder.iterencode(value)):
-        if count % 4096 == 0:
-            sink.check()
-        sink.write(piece)
+    write_json(value, sink.write, check=sink.check)
     sink.write("\n")
+
+
+def _record_lines(src: Path) -> Iterator[str]:
+    """*src*'s lines decoded one at a time, each read with a byte bound before it is decoded.
+
+    A line past :data:`STRUCTURED_MAX_BYTES` stops with ``too_large``; ``\\r\\n``
+    reads as ``\\n`` and a leading UTF-8 byte order mark is dropped.
+    """
+    with safe_open.open_read(src) as raw:
+        first = True
+        while True:
+            data = raw.readline(STRUCTURED_MAX_BYTES + 1)
+            if not data:
+                return
+            if len(data) > STRUCTURED_MAX_BYTES:
+                raise NormalizeStop("too_large")
+            line = data.decode("utf-8", errors="replace")
+            del data
+            if first:
+                line, first = line.lstrip("\ufeff"), False
+            yield line[:-2] + "\n" if line.endswith("\r\n") else line
+
+
+def _opens_with_record(src: Path, sink: Sink) -> bool:
+    """Whether *src*'s first non-blank line is one JSON value of its own: a JSON Lines side."""
+    try:
+        for count, line in enumerate(_record_lines(src)):
+            if count % 256 == 0:
+                sink.check()
+            if line.strip():
+                parse_json(line)
+                return True
+    except (ValueError, RecursionError):
+        return False
+    except NormalizeStop as stop:
+        if stop.reason != "too_large":
+            raise  # the deadline passed: the answer is ``timeout``
+        return False
+    return False
 
 
 def write_pretty(src: Path, sink: Sink) -> None:
@@ -219,35 +435,46 @@ def write_pretty(src: Path, sink: Sink) -> None:
 
     A side that is not one JSON document is read line by line: each line that
     parses is re-indented, any other line is written as it is, so a JSONL log
-    with one broken record still diffs record by record.
+    with one broken record still diffs record by record. A side past the parse
+    ceiling, or a document past the parse budget, is read that way only when its
+    first record is one JSON value on its own line; any other answers ``too_large``.
+    Every number is written as the document spells it (:func:`parse_json`).
     """
-    text = load_structured(src)
-    try:
-        value = json.loads(text)
-    except (ValueError, RecursionError):
-        value = None
-        whole = False
+    with safe_open.open_read(src) as fh:
+        data = bounded_read(fh, STRUCTURED_MAX_BYTES + 1)
+    if len(data) <= STRUCTURED_MAX_BYTES:
+        text = data.decode("utf-8", errors="replace").lstrip("\ufeff")
+        del data
+        over_budget = False
+        try:
+            value = parse_json(text)
+        except (ValueError, RecursionError):
+            value = _END
+        except NormalizeStop:
+            value, over_budget = _END, True
+        del text
+        if value is not _END:
+            _dump(value, sink)
+            return
+        if over_budget and not _opens_with_record(src, sink):
+            raise NormalizeStop("too_large")
     else:
-        whole = True
-    del text
-    if whole:
-        _dump(value, sink)
-        return
-    with safe_open.open_read(src) as raw:
-        reader = io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline=None)
-        for count, line in enumerate(reader):
-            if count % 256 == 0:
-                sink.check()
-            stripped = line.strip()
-            if not stripped:
-                sink.write("\n")
-                continue
-            try:
-                record = json.loads(stripped)
-            except (ValueError, RecursionError):
-                sink.write(line if line.endswith("\n") else line + "\n")
-                continue
-            _dump(record, sink)
+        del data
+        if not _opens_with_record(src, sink):
+            raise NormalizeStop("too_large")
+    for count, line in enumerate(_record_lines(src)):
+        if count % 256 == 0:
+            sink.check()
+        stripped = line.strip()
+        if not stripped:
+            sink.write("\n")
+            continue
+        try:
+            record = parse_json(stripped)
+        except (ValueError, RecursionError):
+            sink.write(line if line.endswith("\n") else line + "\n")
+            continue
+        _dump(record, sink)
 
 
 def write_hex(src: Path, sink: Sink) -> None:

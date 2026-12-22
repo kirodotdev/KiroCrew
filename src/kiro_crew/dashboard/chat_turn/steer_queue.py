@@ -843,12 +843,23 @@ def _drop_stale_admissions(
         _remove_queued_by_id(slot.messages, q["id"])
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": q["id"]})
         _change = _sc.describe_containment_change(changed, mirror_unverified=_mirror_unverified)
+        # Another session's message, or a channel conversation's, has a sender
+        # who is told on its own transcript or in its channel (below), so the
+        # notice here offers no resend step; a message typed in this chat keeps it.
+        _from_session = (
+            _sc.send_origin_slot(q.get("meta")) not in ("", slot.key)
+            or _sc.channel_recipient_of(q.get("meta")) is not None
+        )
         slot.append(
             "notice",
             f"⚠️ Queued message dropped: {_change} after it was queued, so the "
             "authorization that admitted it no longer holds.",
             "msg msg-info",
-            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED, change=_change),
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED,
+                change=_change,
+                **({"from_session": 1} if _from_session else {}),
+            ),
         )
         # A cross-session delivery has a SENDER waiting on it, and the notice
         # above is on the target's transcript, which that sender does not read.

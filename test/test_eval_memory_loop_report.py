@@ -1,8 +1,8 @@
 """``EvalRunner``'s memory loop between sessions, as the report shows it.
 
-After each session the runner appends the session's turns to the conversation log
-and runs one consolidation pass, so the next session's context carries what was
-learned. ``HistoryConsolidator._consolidate`` reports most failures by returning,
+After each session the runner appends the session's turns to the conversation log,
+and before each next session it runs one consolidation pass, so that session's
+context carries what was learned. ``HistoryConsolidator._consolidate`` reports most failures by returning,
 not raising: an unusable or empty extraction reply, a turn that raised inside the
 stream, and a refused span all return with the rows still unconsolidated. The
 runner counts every one of them, and names a refusal caused by automatic memory
@@ -30,6 +30,10 @@ from kiro_crew.eval.scenario import Assertion, AssertionType, Scenario, Session,
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_consolidation_span import _CONSOLIDATION_PROMPT_BUDGET_CHARS
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+
+#: The consolidation passes here are background helper turns, which are refused while
+#: the host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 _GOOD_JSON = json.dumps(
     {
@@ -74,7 +78,7 @@ class _Provider:
     async def stream(self, message: str, **_kw: Any):
         if self._key.startswith("eval_teach"):
             text = self._reply
-        elif self._key.startswith("eval_recall"):
+        elif self._key.startswith(("eval_recall", "eval_again")):
             if self._mode == "writes_off_during_recall":
                 await _write_memory_config({"writes_enabled": False})
             text = "Teal." if "teal" in message else "I don't know."
@@ -101,40 +105,40 @@ async def _write_memory_config(memory: dict[str, Any]) -> None:
     await asyncio.to_thread(update_config_locked, mutate=_mutate)
 
 
-def _scenario() -> Scenario:
+def _scenario(again: bool = False) -> Scenario:
     check = [Assertion(type=AssertionType.CONTAINS, value="teal")]
-    return Scenario(
-        name="colour",
-        dimensions=["memory_recall"],
-        sessions=[
-            Session(
-                name="teach", turns=[Turn(user="My favourite colour is teal.", assertions=check)]
-            ),
-            Session(name="recall", turns=[Turn(user="What is my colour?", assertions=check)]),
-        ],
-    )
+    sessions = [
+        Session(name="teach", turns=[Turn(user="My favourite colour is teal.", assertions=check)]),
+        Session(name="recall", turns=[Turn(user="What is my colour?", assertions=check)]),
+    ]
+    if again:
+        # A third session, so the recall pass runs between two sessions.
+        sessions.append(Session(name="again", turns=[Turn(user="My colour?", assertions=check)]))
+    return Scenario(name="colour", dimensions=["memory_recall"], sessions=sessions)
 
 
 _SESSIONS = len(_scenario().sessions)
+#: The passes the runner makes: one between each two sessions, none after the last.
+_PASSES = _SESSIONS - 1
 _ROWS = 2 * sum(len(s.turns) for s in _scenario().sessions)
 
 
-async def _run(tmp_path, mode: str = "json", reply: str = "Noted: teal."):
+async def _run(tmp_path, mode: str = "json", reply: str = "Noted: teal.", again: bool = False):
     runner = EvalRunner(
         provider_factory=lambda key, **kw: _Provider(key, mode, reply), workspace_dir=tmp_path
     )
-    return await runner.run_scenario(_scenario())
+    return await runner.run_scenario(_scenario(again))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["prose", "empty", "raises"])
 async def test_failed_extraction_turn_is_counted(tmp_path, mode: str) -> None:
     result = await _run(tmp_path, mode)
-    # Every session's consolidation turn failed, so no session's rows were learned.
-    assert result.consolidation_failures == _SESSIONS
+    # Every pass's consolidation turn failed, so no later session got the rows before it.
+    assert result.consolidation_failures == _PASSES
     assert not result.passed
     report = format_results([result])
-    assert f"{_SESSIONS} {_WARNING}" in report
+    assert f"{_PASSES} {_WARNING}" in report
     assert _WRITES_OFF not in report
 
 
@@ -154,7 +158,7 @@ async def test_memory_writes_off_is_named_not_counted(tmp_path) -> None:
 async def test_writes_turned_off_during_a_failed_pass_still_count_it(tmp_path) -> None:
     # The first pass starts with writes on and its turn fails; the switch goes off
     # inside that turn, so only the later pass is refused by the setting.
-    result = await _run(tmp_path, "prose_then_writes_off")
+    result = await _run(tmp_path, "prose_then_writes_off", again=True)
     assert result.consolidation_failures == 1
     assert result.memory_writes_off == "memory.writes_enabled"
 
@@ -166,7 +170,7 @@ async def test_writes_turned_off_after_memory_carried_over_name_only_the_stopped
     # The teach pass consolidates and recall answers from that memory; writes go off
     # during recall, so only the recall pass is refused. The Note names the setting
     # without claiming that no memory carried over.
-    result = await _run(tmp_path, "writes_off_during_recall")
+    result = await _run(tmp_path, "writes_off_during_recall", again=True)
     assert result.passed
     assert result.consolidation_failures == 0
     assert result.memory_writes_off == "memory.writes_enabled"
@@ -198,13 +202,13 @@ async def test_completed_pass_is_not_counted(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_raised_pass_still_counted_once(tmp_path) -> None:
-    # Left alone: a pass that raises is counted once per session, as on main.
+    # A pass that raises is counted once per pass, one between each two sessions.
     with patch(
         "kiro_crew.history.HistoryConsolidator._consolidate",
         side_effect=RuntimeError("consolidation boom"),
     ):
         result = await _run(tmp_path)
-    assert result.consolidation_failures == _SESSIONS
+    assert result.consolidation_failures == _PASSES
 
 
 @pytest.mark.asyncio

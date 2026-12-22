@@ -1,2 +1,2 @@
-#51242
-permissions.skills: "own" and the routes under /api/apps/{name}/skills, an app's own text-only skills, each new or changed body held for the owner's approval.
+#53897
+The backend SDK's grace on kill_and_reap(tree=True): SIGTERM to the child's process group, a wait up to the grace for it to empty, then SIGKILL to what is left and to each descendant outside it.

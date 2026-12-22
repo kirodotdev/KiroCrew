@@ -99,9 +99,9 @@ LOCAL_MAX_CANDIDATES = 10
 
 #: Probability a pick needs when word overlap matched NO skill. With nothing
 #: matched, a pick is the only skill the turn loads, so a wrong one costs its whole
-#: body, and no skill on the menu reached the trigger threshold. 0.80 is
-#: ``tool_risk.RISKY_CONFIDENCE_THRESHOLD``'s bar: a choice among up to 100 options
-#: needs a higher one than ``memory_recall.KEEP_THRESHOLD``'s 0.5 on a yes/no. On
+#: body, and no skill on the menu reached the trigger threshold. A choice among up
+#: to 100 options needs a higher bar than ``memory_recall.KEEP_THRESHOLD``'s 0.5 on
+#: a yes/no. On
 #: one host's week of rows, 22 of 44 no-match turns picked a skill at p 0.31..0.82,
 #: and this bar keeps 1 of them. A pick over a non-empty baseline is not held to
 #: it. A CONSTANT, not a setting, for the reason ``KEEP_THRESHOLD`` is one: it is

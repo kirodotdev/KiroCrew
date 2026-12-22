@@ -60,7 +60,7 @@ const member = (overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   ...overrides,
 } as MemberRosterRow)
 
-function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true } = {}) {
+function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true, openSetting, onSettingOpened }: { openGroup?: boolean; openSetting?: 'acp_backend'; onSettingOpened?: () => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [m])
   lastQc = qc
@@ -74,7 +74,7 @@ function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', wai
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ProfilePagePushContext.Provider value={p}>
-          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} />
+          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} openSetting={openSetting} onSettingOpened={onSettingOpened} />
         </ProfilePagePushContext.Provider>
       </Provider>
     </QueryClientProvider>
@@ -350,7 +350,7 @@ describe('CrewProfileSettings permission', () => {
     expect(p).not.toHaveTextContent('Pick Normal')
   })
 
-  const SLACK_HINT = "On Trust, a live Slack message from the people listed under Who it listens to for oncall, verified by this Bot's server, can run tools without asking you. Other Slack messages do not follow this permission."
+  const SLACK_HINT = "On Trust, a live Slack message from anyone listed under Who it listens to for oncall, a Bot included, can run tools without asking you. With *, so can anyone in its channels. Other Slack messages do not."
   const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
 
   it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {
@@ -845,6 +845,15 @@ describe('CrewProfileSettings harness', () => {
     model: 'claude-opus-5', acp_backend: '', harness: 'kas', inherited_harness: 'kas',
     harnesses: ['claude', 'codex', 'kas'], worker_harnesses: ['claude', 'kas'],
     ...over,
+  })
+
+  it('opens straight on the Agent harness page when a link names it', async () => {
+    readout()
+    const onSettingOpened = vi.fn()
+    setup(member(), 'member-oncall', false, { openGroup: false, openSetting: 'acp_backend', onSettingOpened })
+    await waitFor(() => expect(within(hosts[1]).getByRole('radio', { name: /Claude Code/ })).toBeInTheDocument())
+    // The host is told once, so it can drop the ask before a remount repeats it.
+    expect(onSettingOpened).toHaveBeenCalledTimes(1)
   })
 
   it('reads Inherited and names what that runs on, with no preview switch', async () => {

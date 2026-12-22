@@ -861,7 +861,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
         no_kiro_cli_role = not crewmate_harness.kiro_cli_runs_anywhere(KiroCrewConfig.load())
     except Exception:
         no_kiro_cli_role = False
-    if kas_bundle.kas_bundle_route():
+    # The KAS reason is printed only when no configured role names kiro-cli
+    # (``crewmate_harness.kiro_cli_runs_anywhere``); otherwise the step runs.
+    if no_kiro_cli_role and kas_bundle.kas_selected_for_a_role():
         print(
             "  ℹ️  kiro-cli update skipped: KAS runs Kiro Crew's own engine bundle, not kiro-cli."
         )
@@ -869,10 +871,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     elif no_kiro_cli_role:
         # The self-update has no result this install reads, and a slow link makes
         # it run to its 120 s timeout while the gateway is down.
-        print(
-            "  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli "
-            "(run `kiro-cli update` by hand if an agent spec pins it)."
-        )
+        print("  ℹ️  kiro-cli update skipped: no selected backend runs kiro-cli.")
         kiro_cli_bin, unpinned_kiro_cli = None, False
     else:
         kiro_cli_bin, unpinned_kiro_cli = pin_kiro_cli()

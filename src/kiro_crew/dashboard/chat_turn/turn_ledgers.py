@@ -53,6 +53,8 @@ if TYPE_CHECKING:
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+        stamp_reported_agent,
+        turn_reported_agent,
     )
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
@@ -366,6 +368,8 @@ def _queue_recovery(
             if _entry.get("id") == _recovery_qid:
                 _entry[_REPLAYS_COMPLETION_KEY] = True
                 break
+        # And it reports as the agent the completion did.
+        stamp_reported_agent(slot, _recovery_qid, turn_reported_agent(turn))
     if turn._wake_cycle:
         # A loop's own cycle retried is still that cycle: its fault charges the loop.
         for _entry in slot._queue:

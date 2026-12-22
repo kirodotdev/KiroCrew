@@ -1,8 +1,8 @@
 """Where a runtime start's time went.
 
 The ``acp_cold_start stage=spawn`` line breaks its span into the steps of the
-start (``steps=``), and a new session logs how long each of its MCP servers took
-to report (``acp_session_mcp_init``). The spawn test drives a real child (the
+start (``steps=``), and a new or resumed session logs how long each of its MCP
+servers took to report (``acp_session_mcp_init``). The spawn test drives a real child (the
 packaged fake ACP backend) through the real ``initialize`` handshake, with the
 spawn plan, the native skill projection and the post-handshake spec check
 replaced; the session test feeds the real reader loop.
@@ -23,11 +23,11 @@ from acp_runtime_helpers import _feed, _make_runtime
 import kiro_crew.acp.runtime as runtime_mod
 from kiro_crew import agent as agent_mod
 from kiro_crew import platform_compat
-from kiro_crew.acp import runtime_session_create, skill_projection
+from kiro_crew.acp import runtime_session_create, session_mcp, skill_projection
 from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
-from kiro_crew.acp.types import METHOD_SESSION_NEW, JsonRpcMessage
+from kiro_crew.acp.types import METHOD_SESSION_LOAD, METHOD_SESSION_NEW, JsonRpcMessage
 from kiro_crew.testing import fake_acp_backend
 from kiro_crew.testing.wait import async_wait_until
 
@@ -197,6 +197,103 @@ async def test_a_new_session_logs_each_mcp_servers_time_to_report(caplog):
     # that reported before the gap are a gap earlier (each entry rounded to a ms).
     gap = slowest["slow"] - max(slowest["fast"], slowest["broken"])
     assert gap >= _SLOW_SERVER_SECS * 1000 - _TICK_MS - 1
+
+
+async def _resume_with_frames(caplog, frames: list[dict], declared: tuple[str, ...] = ()):
+    """``load_session`` of ``sid-mcp`` while *frames* arrive, its *declared* servers set.
+
+    The frames are fed while ``session/load`` is in flight, so they are staged and
+    folded once the session's report opens, as on a real resume. *declared* stands
+    for the spec servers the start waits for (``record_declared``), set during the
+    readiness drain. The agent's spec is not materialized, so the session is sent
+    no spec servers on any host: rebuilt, the default spec names Kiro Crew's own
+    servers wherever its launcher resolves, and ``crew=`` would follow the host.
+    """
+    rt, reader, _ = _make_runtime()
+    rt._can_load_session = True
+    task = asyncio.create_task(rt._reader_loop())
+
+    async def _fake_send(method, params, timeout=None):
+        if method != METHOD_SESSION_LOAD:
+            return {}
+        for frame in frames:
+            _feed(reader, frame)
+        await async_wait_until(
+            lambda: len(rt._pending_init_notifications) == len(frames),
+            describe=lambda: f"staged frames: {list(rt._pending_init_notifications)}",
+        )
+        return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+
+    async def _drain(*_args, **_kwargs):
+        rt._mcp_reports()["sid-mcp"].declared = declared
+
+    try:
+        with patch.object(rt, "_send_and_await", _fake_send):
+            with patch.object(AcpSessionHandle, "drain_init", _drain):
+                with patch.object(session_mcp, "ensure_agent_materialized", lambda _a: True):
+                    with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+                        await rt.load_session(
+                            "/s/sid-mcp.json", "sid-mcp", cwd="/w", agent="kirocrew"
+                        )
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    return _mcp_lines(caplog)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_session_logs_the_same_mcp_line_as_a_new_one(caplog):
+    frames = [_mcp_frame("fast"), _mcp_frame("broken", failed=True)]
+    lines = await _resume_with_frames(caplog, frames)
+    assert len(lines) == 1, lines
+    assert re.fullmatch(
+        rf"acp_session_mcp_init ready_ms=\d+ servers={len(frames)} starting=0 slowest=\S+"
+        r" crew= not_ready=",
+        lines[0],
+    ), lines[0]
+    field = re.search(r"slowest=(\S+)", lines[0]).group(1)
+    assert {entry.split(":")[0] for entry in field.split(",")} == {"fast", "broken"}
+    assert "sid-mcp" not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_none_of_whose_servers_reported_says_so(caplog):
+    declared = ("kirocrew-core", "kirocrew-cron")
+    lines = await _resume_with_frames(caplog, [], declared=declared)
+    assert len(lines) == 1, lines
+    assert f" servers=0 starting={len(declared)} slowest=" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_where_no_server_reported_still_logs_the_line(caplog):
+    lines = await _resume_with_frames(caplog, [])
+    assert len(lines) == 1, lines
+    assert " servers=0 starting=0 slowest= crew= not_ready=" in lines[0]
+
+
+def test_the_mcp_line_names_crew_servers_and_the_ones_not_ready(caplog):
+    report = McpSessionReport()
+    report.begin_session([{"name": "kirocrew-core"}, {"name": "kirocrew-work"}, {"name": "github"}])
+    report.declared = ("kirocrew-cron",)
+    for frame in (
+        _mcp_frame("kirocrew-core"),
+        _mcp_frame("kirocrew-work", failed=True),
+        _mcp_frame("github", failed=True),
+    ):
+        report.record_frame(JsonRpcMessage.from_dict(frame), owned=True)
+    runtime = SimpleNamespace(_mcp_reports=lambda: {"sid-mcp": report})
+    with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+        runtime_session_create._log_mcp_settle_times(runtime, "sid-mcp", 0.0)
+    lines = _mcp_lines(caplog)
+    assert len(lines) == 1, lines
+    # Kiro Crew's own servers only, in its order; ``github`` failed but is not one.
+    assert lines[0].endswith(
+        " crew=kirocrew-cron,kirocrew-core,kirocrew-work"
+        " not_ready=kirocrew-cron:connecting,kirocrew-work:failed"
+    ), lines[0]
 
 
 def test_the_mcp_line_counts_the_declared_servers_still_starting(caplog):

@@ -101,11 +101,27 @@ already answers, or asking for machinery the goal does not need. Waiting on a
 maintainer for each of those costs hours and teaches nothing. The override stays
 writer-only (the handler checks), SHA-scoped, posted after an evidence-backed
 `rebutted` disposition, and reported afterwards so a human can reverse it. The
-carve-out is fixed: a security, data-loss or corruption finding, a crash or a
-removed guard is never overridden by the agent. Those are the findings the lanes
-exist to catch, and the override record is read as proof a person checked the
-finding, so even a security finding the agent judges *not a defect* goes to a
-writer to verify and post.
+carve-out is fixed: a real security, data-loss or corruption defect, a crash or a
+removed guard is never overridden. Those are the findings the lanes exist to
+catch. A plain override record is read as proof a person checked the finding, so
+one of those findings that the agent judges *not a defect* never goes out as a
+plain override.
+
+## Why a security-class override and the Sensitive Change record are agent sign-offs
+
+Both records bind one head, so every push needs a new one, and the writer posted
+them by hand each time while the PR sat red. A writer may put a standing grant on
+record as a decision entry, and the agent then posts the record from the writer's
+account with a label the handler and the checker verify. The label is the point:
+an unlabelled comment from that account says the writer decided in person, which
+is false. With it the record says an agent signed, names the writer who answers
+for it, and links the grant.
+
+The skill adds what the gates cannot check. The record clears a whole lane on a
+head, so every BLOCK in that lane needs its own evidence first. Nothing orders
+the record against an approval, so the agent reads the approvals before and after
+it posts. And the Sensitive Change gate has one trusted run, whose own failure
+line says whether it wants a record or a rerun.
 
 ## Why local review stops at three passes
 

@@ -377,7 +377,8 @@ class TestNoRedundantConfigLoad:
         # The harness by its readable name, the one the dashboard shows.
         assert reason is not None and "the OpenAI Codex harness does not accept" in reason
         assert _model_rejected_reason(key, "") == (
-            f"{key!r} is a display-only model identifier the Kiro CLI harness "
+            # A stored Kiro CLI pick runs on KAS, named as the dashboard names it.
+            f"{key!r} is a display-only model identifier the Kiro Agent harness "
             "does not accept; select a listed model or 'auto'."
         )
 

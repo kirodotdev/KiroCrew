@@ -56,7 +56,24 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the path of the packaged fake ACP backend (for KIROCREW_KIRO_BIN) and exit",
     )
+    p.add_argument(
+        "--fake-kas-engine-root",
+        default="",
+        metavar="DIR",
+        help=(
+            "write a fake KAS engine root under DIR, print its path (for "
+            "KIROCREW_BUNDLED_KAS_DIR) and exit"
+        ),
+    )
     args = p.parse_args(argv)
+
+    if args.fake_kas_engine_root:
+        from pathlib import Path
+
+        from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
+
+        print(fake_kas_engine_root(Path(args.fake_kas_engine_root)))
+        return 0
 
     if args.print_fake_backend:
         from kiro_crew.testing import fake_acp_backend

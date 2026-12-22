@@ -1022,6 +1022,15 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # ``extra_writable_dirs`` carve-out (``sandbox_plan.writable_carveouts``), so
     # the other checkouts stay sealed while it runs.
     "app-sources",
+    # The channel host's state (``channel_host.boot.STATE_DIRNAME``): each bot's key
+    # file, the events cursors and each channel server's inbox, journal and log. A
+    # sandboxed writer could plant an event a server delivers after its next restart,
+    # move a cursor back or replace a key file. Read-only, not hidden: a bot's facade
+    # (``channel_host connect``) runs inside the sandbox and reads its own key file.
+    # Every writer (the gateway's host and auto events, the channel servers it starts)
+    # runs outside the sandbox. Pre-created and no-follow: the gateway creates it only
+    # once the preview runs, and a link at the name would leave the name replaceable.
+    "channel-host",
 )
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
@@ -1377,6 +1386,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # read-only seal. Off the read-gate floor, so the mask never covered it, and this
     # classification keeps what a child could already open.
     "connections-tool-aliases.json",
+    # The channel host's state. Each key file is a bearer capability, but the facade
+    # a bot's harness starts must read its own, as ``crew-oauth-bridge``'s tokens are
+    # read. Off the read-gate floor, so the mask never covered it, and this keeps what
+    # a child could already open.
+    "channel-host",
 )
 
 

@@ -24,7 +24,7 @@
 const path = require("path");
 const { BrowserWindow, ipcMain, screen } = require("electron");
 const { companionPageUrl } = require("./pageUrl");
-const { isPetWindow, assertHostStaysInDock } = require("./petOverlay");
+const { isPetWindow, assertHostStaysInDock, giveBackDockTile } = require("./petOverlay");
 
 /** True when the window belongs to the companion (an overlay, or the gallery). */
 function isCompanionWindow(win) {
@@ -128,14 +128,20 @@ function openPanelWindow(petRect) {
   });
 
   panelWin.loadURL(companionPageUrl(baseUrl, "panel.html", credential));
+  // No `skipTransformProcessType`, as for the overlay: see assertHostStaysInDock.
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   // "floating" rather than the companion's "modal-panel": the panel sits above
   // ordinary windows but below the companion, so the companion is never hidden
   // behind its own panel.
   panelWin.setAlwaysOnTop(true, "floating");
 
+  // ready-to-show shows the panel and puts the Dock tile back. Until it has run, a
+  // close or a renderer that dies has to (see giveBackDockTile): a second click on
+  // the companion closes a panel that is still loading.
+  let shown = false;
   panelWin.once("ready-to-show", () => {
     if (panelWin && !panelWin.isDestroyed()) {
+      shown = true;
       panelWin.show();
       panelWin.focus();
       panelWin.webContents.send("crew-companion:panel-opened", placement.side);
@@ -143,8 +149,13 @@ function openPanelWindow(petRect) {
     }
   });
 
-
+  const win = panelWin;
+  // As for the overlay: a renderer that dies with no load left gets no ready-to-show.
+  win.webContents.on("render-process-gone", () => {
+    if (!shown && !win.isDestroyed() && !win.webContents.isLoading()) giveBackDockTile();
+  });
   panelWin.on("closed", () => {
+    if (!shown) giveBackDockTile();
     panelWin = null;
     breathingActive = false;
     holdOpen = false;

@@ -586,6 +586,24 @@ def test_a_hex_view_of_binary_bytes_with_a_masked_ascii_token_still_shows(repo: 
     assert s.get("reason") is None and s["redacted"] is True, s
 
 
+def test_each_hex_side_goes_through_the_byte_pass_once(repo: Path) -> None:
+    # The UTF-8 check reads the byte pass's own output, so no step of a side is
+    # put through the byte pass twice.
+    head = b"\x00\x01\x02BIN\xc3\xa9\xff" + bytes(range(7, 40))
+    f = _commit(repo, "a.db", head + b"\n")
+    f.write_bytes(head + b"changed\n")
+    seen: list[str] = []
+
+    def counting(text: str) -> str:
+        seen.append(text)
+        return redact(text)
+
+    s = engine.compute(engine.DiffRequest(path=str(f), view="hex", redactor=counting))
+
+    assert s.get("reason") is None and s["view"] == "hex", s
+    assert sum(head.decode("latin-1") in text for text in seen) == 2  # one per side
+
+
 def test_an_archive_member_name_holding_a_newline_credential_is_masked(repo: Path) -> None:
     import zipfile
 

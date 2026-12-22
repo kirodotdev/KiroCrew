@@ -1212,3 +1212,45 @@ describe('a frontmatter block the parser rejects is edited raw', () => {
     expect(parseFrontmatter(raw).body).toBe('# Body')
   })
 })
+
+/** A SKILL.md saved by a Windows editor or a `core.autocrlf` checkout ends every
+ *  line with CRLF. The form must open it as it opens the LF copy, and a save must
+ *  write CRLF back rather than a file of mixed endings. */
+describe('CRLF skill files', () => {
+  const crlf = (lines: string[]) => lines.join('\r\n')
+  const A = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo', '', 'Step one.', ''])
+  const C = crlf(['---', 'name: demo', 'description: old text', 'version: 1', '---', '', '# Demo', '', 'Step one.', ''])
+  const D = crlf(['---', 'name: demo', 'description: old text', 'always: true', '---', '', '# Demo', ''])
+  const lf = (text: string) => text.replace(/\r\n/g, '\n')
+
+  it.each([['A', A], ['D', D]])('opens case %s in the structured form with the LF copy\'s fields', (_, raw) => {
+    expect(canEditStructured(raw)).toBe(true)
+    const { eol, ...fields } = parseSkillContent(raw, 'demo')
+    expect(eol).toBe('\r\n')
+    expect(fields).toEqual(parseSkillContent(lf(raw), 'demo'))
+    expect(fields.raw).toBeUndefined()
+  })
+
+  it('saves an edited field with CRLF throughout and no added blank line', () => {
+    const out = assembleSkillContent({ ...parseSkillContent(C, 'demo'), description: 'new text' })
+    expect(out).toBe(crlf(['---', 'name: demo', 'description: new text', 'version: 1', '---', '', '# Demo', '', 'Step one.']))
+  })
+
+  it('saves CRLF for the folded text the server sends with eol crlf', () => {
+    const data = parseSkillContent(lf(A), 'demo', 'crlf')
+    const out = assembleSkillContent({ ...data, body: '# Demo\n\nStep two.' })
+    expect(out).toBe(crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo', '', 'Step two.']))
+  })
+
+  it('reads the last value of a mixed-ending block without its CR', () => {
+    const mixed = '---\r\nname: demo\ndescription: old text\r\n---\n\n# Demo\n'
+    const data = parseSkillContent(mixed, 'demo')
+    expect(data.eol).toBeUndefined()
+    expect(data.description).toBe('old text')
+  })
+
+  it('keeps an LF file LF', () => {
+    expect(parseSkillContent(lf(A), 'demo').eol).toBeUndefined()
+    expect(parseSkillContent(lf(A), 'demo', 'lf').eol).toBeUndefined()
+  })
+})

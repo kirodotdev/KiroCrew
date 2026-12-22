@@ -1150,7 +1150,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("steering_resources", "unknown"),
     ],
     "kiro_crew/cron_script_mcp.py": [("cron_resolve_mcp_server", "cron")],
-    "kiro_crew/knowledge/llm_pool.py": [("knowledge_spec_refusal", "unknown")],
+    "kiro_crew/knowledge/llm_pool_refusals.py": [("knowledge_spec_refusal", "unknown")],
     "kiro_crew/dashboard/agent_admin/agent_detail.py": [
         ("api_agent_detail", "dashboard"),
         ("api_agent_detail", "dashboard"),
@@ -1439,6 +1439,8 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
+    # The gateway-start copy of kiro-cli's MCP sign-ins serves no one channel.
+    "kiro_crew/mcp_grant_import.py": [("mcp_grant_import", "unknown")],
 }
 
 

@@ -260,6 +260,74 @@ async def test_reap_logs_why_each_entry_was_left(
 
 
 @pytest.mark.asyncio
+async def test_reap_stops_every_tree_together_and_reports_in_record_order(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """On Windows each tree stop is a walk on a worker thread, so a reap that
+    waits for one before starting the next takes the sum over the trees. Every
+    stop starts before any ends, and the outcomes are still counted and listed
+    in record order when the last entry finishes first."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 s\n333\n444 s\n555 s\n", encoding="utf-8")
+    outcomes = {111: "killed", 222: "not_found", 444: "killed", 555: "unconfirmed"}
+    yields = {111: 4, 222: 3, 444: 2, 555: 1}
+    running = 0
+    peak = 0
+
+    async def _kill(pid: int, recorded: str) -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        for _ in range(yields[pid]):
+            await asyncio.sleep(0)
+        running -= 1
+        return outcomes[pid]
+
+    with (
+        patch.object(backend_record, "_kill_pinned", _kill),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 2
+    assert peak == 4, "every entry with a start id is being stopped at once"
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith(
+        "left 3 entr(ies): not_found=[222] no_identity=[333] unconfirmed=[555]"
+    ), line
+
+
+@pytest.mark.asyncio
+async def test_reap_retries_a_stop_refused_for_an_admission_the_others_held(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Windows stop is refused while the stops started beside it hold the last
+    cleanup admission, which a one-at-a-time reap never met, so the refused stop
+    is tried again once they finish instead of leaving its backend running."""
+    path = tmp_path / "gw.sock.backends"
+    path.write_text("111 s\n222 s\n333 s\n", encoding="utf-8")
+    free = 1
+    stopped: list[int] = []
+
+    async def _kill(pid: int, recorded: str) -> str:
+        nonlocal free
+        if not free:
+            return "refused:WindowsCleanupCapacityError"
+        free -= 1
+        await asyncio.sleep(0)
+        free += 1
+        stopped.append(pid)
+        return "killed"
+
+    with (
+        patch.object(backend_record, "_kill_pinned", _kill),
+        caplog.at_level(logging.WARNING, logger=backend_record.__name__),
+    ):
+        assert await backend_record.reap(path, reason="test") == 3
+    assert stopped == [111, 222, 333]
+    [line] = [r.getMessage() for r in caplog.records if r.name == backend_record.__name__]
+    assert line.endswith("left 0 entr(ies): none"), line
+
+
+@pytest.mark.asyncio
 async def test_reap_with_no_record_is_a_no_op(tmp_path: Path) -> None:
     assert await backend_record.reap(tmp_path / "absent.backends", reason="test") == 0
 

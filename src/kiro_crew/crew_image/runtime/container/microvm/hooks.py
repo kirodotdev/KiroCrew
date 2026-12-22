@@ -526,6 +526,8 @@ SUPERVISOR_ENV_ALLOWLIST = (
     "REQUESTS_CA_BUNDLE",
     "CURL_CA_BUNDLE",
     "KIROCREW_HOME",
+    # The engine the image staged; without it a fresh crew downloads KAS on its first turn.
+    "KIROCREW_BUNDLED_KAS_DIR",
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
 )

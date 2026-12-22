@@ -443,8 +443,8 @@ def _restart_policy_line(state: _UnitState) -> str | None:
     remedy, or ``None`` when there is nothing to say.
 
     A unit written before ``render_unit`` emitted ``Restart=always`` carries
-    ``Restart=on-failure``, which never relaunches a gateway that exits 0: the
-    stale-asset watchdog's exit, and an in-place ``kirocrew restart``, leave the
+    ``Restart=on-failure``, which never relaunches a gateway that exits 0 (a
+    SIGTERM from outside systemd ends it with 0), so such an exit leaves the
     host with no gateway. Advisory, unlike :func:`_stale_unit_lines`: a host can
     run on such a unit for good, so ``kirocrew doctor`` warns without counting it
     as an issue. Same reading as :func:`_stale_unit_line`: the manager's loaded

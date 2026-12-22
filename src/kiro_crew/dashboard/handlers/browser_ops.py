@@ -137,6 +137,7 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -617,6 +618,10 @@ def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any
     return _allowed
 
 
+#: The shared governance read check, kept under this name as the browser's patch seam.
+_read_permitted = read_permitted
+
+
 def _own_origins(caller: Any) -> tuple[str, ...]:
     """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
 
@@ -629,28 +634,6 @@ def _own_origins(caller: Any) -> tuple[str, ...]:
 def session_app(request: web.Request, key: str) -> str:
     """The app that owns the dashboard slot *key*, or ``""`` (no slot, or a person's)."""
     return slot_app(_request_state(request), key)
-
-
-def _read_permitted(session_key: str, agent: str, app: str, path: str) -> bool:
-    """Whether governance lets *session_key* (its slot's *agent* and *app*) read *path*.
-
-    Fail-closed. Blocking.
-    """
-    from kiro_crew.platform.governance_profiles import governance_permits
-
-    try:
-        decision = governance_permits(
-            "filesystem.read",
-            path,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            log_warning=False,
-            fail_closed=True,
-        )
-    except Exception:  # noqa: BLE001 - unevaluable denies
-        return False
-    return bool(getattr(decision, "permitted", False))
 
 
 def slot_app(state: Any, key: str) -> str:

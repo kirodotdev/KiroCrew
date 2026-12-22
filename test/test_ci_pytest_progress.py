@@ -385,9 +385,29 @@ class TestCIProgress(unittest.TestCase):
             all(
                 "ci_pytest_progress" not in json.dumps(value)
                 for name, value in workflow["jobs"].items()
-                if name not in {"backend-test-windows", "backend-test"}
+                if name not in {"backend-test-windows", "backend-test", "new-test-stability"}
             )
         )
+
+    def test_stability_wiring_records_progress_and_keeps_its_verdict(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        job = workflow["jobs"]["new-test-stability"]
+        step = next(s for s in job["steps"] if s.get("name", "").startswith("Run test files"))
+        command = step["run"]
+        # A lost runner leaves no result; the recorder leaves a trace.
+        self.assertIn("-p scripts.ci_pytest_progress", command)
+        self.assertIn('--ci-progress-dir="$RUNNER_TEMP/pytest-progress"', command)
+        for flag in [
+            "-p scripts.explicit_file_targets",
+            "-n auto",
+            "--timeout=${{ matrix.pytest_timeout }}",
+            "--no-cov",
+            "--max-worker-restart=0",
+        ]:
+            self.assertIn(flag, command)
+        self.assertNotIn("continue-on-error", step)
 
     def test_linux_wiring_preserves_scope_and_failure_verdict(self):
         import yaml
@@ -422,6 +442,11 @@ class TestCIProgress(unittest.TestCase):
         self.assertGreater(int(dump_after.group(1)), 0)
         self.assertEqual(command.count('-n "$WORKERS"'), 4)
         self.assertNotIn("-n auto", command)
+        # One worker per 2.5 GiB after 2 GiB for the host: 5 on the 15,738 MiB
+        # fleet runner. At 2 GiB (6 workers) shard 6 peaked at 15,101 MiB and
+        # the host stalled every worker at once.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 2560 ))", command)
+        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
         self.assertIn("--cov=kiro_crew", command.split())
         self.assertIn("--cov=src/kiro_crew/crew_packaging", command)

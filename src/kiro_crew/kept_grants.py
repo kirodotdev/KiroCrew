@@ -202,7 +202,14 @@ def _sync_dir(directory: Path, *, best_effort: bool = True) -> None:
     Blocks for as long as the disk takes: call it off the event loop's thread and
     outside any lock the loop takes.
     """
-    if directory.is_dir():
+    try:
+        present = directory.is_dir()
+    except OSError:
+        if not best_effort:
+            raise
+        logger.warning("kept grants: could not look up %s to sync it", directory, exc_info=True)
+        return
+    if present:
         fsync_dir(directory, best_effort=best_effort)
 
 
@@ -295,8 +302,9 @@ def commit_then_publish(
     a retryable error; :data:`STALE` when *still* stopped holding, with nothing
     published, so the caller reads again. A record renamed in place whose directory
     sync then fails is removed (fewer grants after a restart, never one that was
-    refused); one found stale after the sync is left for the change that made it
-    stale, whose owner writes after this one under the same writer lock. Without a key a record that would
+    refused), unless a later change has put its own file in place since; one found
+    stale after the sync is left for the change that made it stale, whose owner
+    writes after this one under the same writer lock. Without a key a record that would
     be written is removed, so no later boot finds one it cannot verify. Never raises.
     """
     try:
@@ -309,6 +317,7 @@ def commit_then_publish(
                 return STALE
             payload = body()
         tmp: Path | None = None
+        placed: tuple[int, int, int] | None = None
         if payload is not None:
             key = _mac_key()
             if key is None:
@@ -322,6 +331,7 @@ def commit_then_publish(
                 return STALE
             if tmp is not None:
                 os.replace(tmp, path)
+                placed = _file_id(path)
             else:
                 path.unlink(missing_ok=True)
             if on_rename is not None:
@@ -330,9 +340,11 @@ def commit_then_publish(
             _sync_dir(directory, best_effort=False)
         except Exception:
             # The record is in place but not durable, and the change it holds is
-            # refused: drop it, so no boot restores what was never published.
+            # refused: drop it, so no boot restores what was never published. Only
+            # the file this call renamed: a later change may have put its own there.
             with lock:
-                _remove(path)
+                if placed is not None and _file_id(path) == placed:
+                    _remove(path)
             raise
         with lock:
             if not still():
@@ -343,6 +355,15 @@ def commit_then_publish(
     except Exception:
         logger.warning("kept grants: could not commit %s", name, exc_info=True)
         return False
+
+
+def _file_id(path: Path) -> tuple[int, int, int] | None:
+    """Which file *path* names now (device, inode, change time); ``None`` for none."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_ctime_ns
 
 
 def _synced_tmp(path: Path, text: str) -> Path:

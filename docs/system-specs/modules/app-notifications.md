@@ -107,7 +107,7 @@ System channels are fixed in `notifications.bus.SYSTEM_CHANNELS`, including `sys
 
 An approval prompt in a dashboard chat that expires unanswered also posts one `system.agent` bell note (`kind` `agent`, title `turn_dispatch.APPROVAL_EXPIRED_NOTE_TITLE`, body `format_approval_expired_note`) from the runner's timeout branch, so someone who is not looking at the session learns the turn went on without the tool. The body names the tool and the session's display title, never the prompt's agent-authored text, and `meta.slot` gives the detail panel its open-session action. It is not `kind` `approval`, which the feed renders with live Approve and Reject buttons. It carries no `publisher_session`, so a muted session's expiry still notifies. A no-budget decline, where nothing was asked, posts none. `test_dashboard_approval_window.py` pins all three.
 
-A chat whose Trust or Read a restart kept gets one `system.agent` note at boot (title `chat_trust_restart.kept_note_title`, body `kept_note_body`, `meta.slot` and `meta.approval_mode`). A chat that held one and came back without it gets one `system.agent` note at boot (`kind` `agent`, title `chat_trust_restart.note_title`, body `note_body`, `meta.slot` and `meta.approval_mode`), so the owner learns why its tools ask again. Both name their dashboard copy (`note_copy`, below). A YOLO grant a restart kept posts one `safety` note ("Auto-approve was kept after a restart", `kept_yolo.describe`), which names its dashboard copy (`kept_yolo.note_copy`, below). See [session](session.md), "A chat's Trust or Read mode is kept across an exit the user did not choose". `test_chat_trust_restart_notice.py` and `test_kept_grants.py` pin them.
+A chat whose Trust or Read a restart kept gets no note: its tools run as before, so there is nothing to act on. The chats that held one and came back without it share one `system.agent` note per mode at boot (`kind` `agent`, title `chat_trust_restart.note_title`, `meta.slot` the first such chat and `meta.approval_mode`), so the owner learns why their tools ask again: with one chat the body is `note_body` and names it, with more it is `chats_note_body` and counts them. Each names its dashboard copy (`note_copy` or `chats_note_copy`, below). A YOLO grant a restart kept posts one `safety` note ("Auto-approve was kept after a restart", `kept_yolo.describe`), which names its dashboard copy (`kept_yolo.note_copy`, below). See [session](session.md), "A chat's Trust or Read mode is kept across an exit the user did not choose". `test_chat_trust_restart_notice.py` and `test_kept_grants.py` pin them.
 
 ## No-sound notes
 
@@ -139,6 +139,8 @@ The same listing retires the note. Once a row says the app is installed at the v
 `system.update` is a system channel for the product's own update notices, the notes posted with the legacy `kind` `update` and no `channel=`, which map to it through `system.<kind>` (`UPDATE_CHANNEL`): the gateway's wheel-update notices that need a step from the user (`GatewayOrchestrator._notice_wheel_update_once`: it needs you to apply it, needs the installer to finish, or cannot be applied automatically), the re-attach-the-sandbox-profile note after an in-app apply, and an agent's request to update a packaged desktop install ("An agent requested an app update", linking Settings › About). The app-store notes keep `kind` `update` but pass `channel="system.apps"`, so they stay on App updates. Its own channel so muting these notices leaves `system.agent` alone. Passive by default, not protected: no update pops up (decision 2026-12-08), so its notes land in the bell without a banner, sound or OS toast until the user raises the channel; Settings → Notifications labels it "Kiro Crew updates" (`channel_update`, which interpolates the product name), because the bare id "update" reads as a button and the notes cover the desktop app's request as well as the gateway's own updates. Its settings start as a copy of `system.agent`'s, with the same one-time seed as `system.monitor` (`_seeded`, the `{}` record key on every write), decided by its own key, so an install whose file already holds a `system.monitor` key still seeds it: a mute, priority override or chat route set on `system.agent` keeps applying to these notices until the user changes the new row. A note already in the history keeps the channel it was stored with; only a row with no `channel` (one older than schema v2) resolves through `normalize_note` to the new channel. `test_notification_settings.py` pins the routing and mute against `system.agent` (`test_muting_update_silences_update_notices_but_not_agent_notes`) and the seed beside an existing `system.monitor` key, the blocking `{}` entry and the fresh install.
 
 `system.memory` is a system channel for the opt-in weekly note that agent tool failures keep coming back (`dashboard/repeated_failures_notice.py`; the rule is in [memory-skills-hooks](memory-skills-hooks.md), "Recurring tool failures"). Its own channel so muting it leaves `system.agent` alone; the legacy `kind` is `agent`. Default priority, not protected; Settings → Notifications labels it "Repeated failures" (`CHANNEL_LABELS`), because the bare id "memory" reads as memory in general. The note names the dashboard copy `repeated_failures`.
+
+`system.battery` is a system channel for the opt-in note that the computer running the gateway is low on battery (`dashboard/low_battery_notice.py`, beaten from the event-loop heartbeat in `dashboard/server_runtime/heartbeat.py`). `power.low_battery_pct` (default 0, off; 1-99 turns it on at that level) is its on switch. Until the note is built, each heartbeat beat reads the setting from the live config snapshot (`live.snapshot()`); the first beat that finds it on imports and builds the note, whose module imports `platform_compat_battery`, so a gateway with the note off never loads the note's module (the `/api/system` collector loads the battery reader on its first collection, a dashboard poll). About once a minute the built note reads the setting and `platform_compat.power_source()`, and `platform_compat_battery.battery_percent()` only when the setting is on; it sends ONE note when the source is battery and the charge is at or below the level, then holds until a read that is not battery (`ac`, or `unknown`, which every consumer reads as mains) re-arms it, even with the setting at 0. The armed flag is in memory, so a restart while the battery is still low sends once more. A host with no system battery, or no power reader (macOS today), never sends it. The note names the dashboard copy `low_battery` with the percent as its `n` param, carries `group_key` `low-battery` so a later note stacks on the first, and has no link. Its own channel so muting memory or agent notes never silences it; the legacy `kind` is `agent`. Default priority, not protected; Settings → Notifications labels it "Host battery" (`CHANNEL_LABELS`), because the bare id "battery" reads as the phone's own battery, and that row carries the level select, with the visible label "Warn at" as its accessible name, that writes `power.low_battery_pct` (`NotificationsBatteryLevel.tsx`: Never, 10, 20 or 30%, plus a level the CLI set).
 
 An app whose effective update mode is `on` (`auto_update.effective_mode`: a global `app_updates.mode` of `on`, or a per-app `always`) is left out of this note when the automatic updater can update it (`auto_update.eligible_names`, a `registry:` source): `apps.auto_update` installs it and posts its own `system.apps` note for the outcome ("updated to"; "wants new permissions", whose body starts with the permissions it adds; "needs your review", for an update that would end the owner's memory consent; "could not be installed"), so one release is never announced twice. Those held-back notes carry a "Review update" action, id `review`, that only opens the app page. A per-app `never` is announced like `off`. See [app-kit-platform](app-kit-platform.md) § 58.
 
@@ -313,6 +315,7 @@ and the note that an update left an enabled app with permissions waiting for app
 (`app_permissions_waiting`, `apps/permissions_waiting_note.py`, with the app's `name` param,
 a link to its detail page and the "Review permissions" link label);
 and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_available`);
+and the low-battery note on `system.battery` (`low_battery`, `dashboard/low_battery_notice.py`, with the charge as its `n` param);
 and the conductor mode migration notes, chats that stayed on their own agent
 (`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent
 template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOTE_COPY`;
@@ -327,8 +330,6 @@ built-in now names (`skill_set_aside`, `slack/gateway_runtime/service_boot.py::_
 with the skill's `name` and the `path` the copy was moved to);
 and the note that Kiro Crew asked KAS to turn its telemetry off and cannot confirm
 it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver`);
-and the note that a stored Kiro CLI pick now runs on Kiro Agent
-(`kiro_cli_on_kas`, `kiro_on_kas_notice.py::deliver_when_floor_lands`);
 and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
 (`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
 `harness` param);
@@ -336,10 +337,13 @@ and the note on `system.terminal` that a terminal shell exited non-zero, one id 
 it ended under one shared title (`terminal_exited_code` with the `code` param,
 `terminal_exited_signal` and `terminal_exited_signal_number` with the `signal` param,
 `dashboard/handlers/terminal_lifecycle.py::_shell_failure_note`);
-and the boot note that a restart kept or turned off a chat's Trust or Read, one id per
-mode and outcome (`trust_kept_after_restart`, `reads_kept_after_restart`,
-`trust_turned_off_by_restart`, `reads_turned_off_by_restart`, with the chat's title as
-the `chat` param, `dashboard/chat_trust_restart.py::note_copy`);
+and the boot note that a restart turned off a chat's Trust or Read, one id per mode
+(`trust_turned_off_by_restart`, `reads_turned_off_by_restart`, with the chat's title as
+the `chat` param, `dashboard/chat_trust_restart.py::note_copy`), or, for more than one
+chat, one id per mode with the one-chat title and a plural body
+(`trust_turned_off_in_chats`, `reads_turned_off_in_chats`, with the `count` param,
+`chats_note_copy`); `trust_kept_after_restart` and `reads_kept_after_restart` stay in the
+catalog for the kept notes an earlier build posted;
 and the boot note on `safety` that a restart kept auto-approve, one id per kind of grant
 under one shared title (`auto_approve_kept_until_stop`, and `auto_approve_kept_timed` with
 the `minutes` param, `kept_yolo.py::note_copy`);
@@ -386,7 +390,6 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
 `test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
-`test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `test_crewmate_harness_inherit.py` pins the Bots-follow-Settings id, its param and its English;
 `test_terminal_handler_child_process.py` pins each terminal exit id, its param and its English;
 `test_chat_trust_restart_notice.py` pins each restart mode id, its param and its English;

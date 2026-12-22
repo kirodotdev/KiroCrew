@@ -2,7 +2,8 @@
  * Settings > Display > View: Task Runner's switch (`taskrunner.enabled`).
  *
  * Off hides Task Runner's sidebar row and Search Everywhere result, and the
- * gateway refuses every new run. Default on; only a literal `false` is off.
+ * gateway refuses every new run. Default off on a new install; only a literal
+ * `true` is on.
  *
  * The switch shows the gateway's setting alone. Library does not list Task
  * Runner, so the sidebar unpin this browser may hold for its row
@@ -43,7 +44,7 @@ export function TaskRunnerSetting() {
   }))
   const unpinned = useAppNavHidden().has(BUILTIN_SURFACE_NAV.projects.navId)
   if (typeof cfgQ.data?.taskrunner?.enabled !== 'boolean') return null
-  const on = overlay.shown(TASK_RUNNER_SWITCH, cfgQ.data.taskrunner.enabled !== false)
+  const on = overlay.shown(TASK_RUNNER_SWITCH, cfgQ.data.taskrunner.enabled === true)
   const change = (value: boolean) => {
     if (value && unpinned) toggleAppNavHidden(BUILTIN_SURFACE_NAV.projects.navId)
     if (value !== on) mut.mutate(value)

@@ -542,8 +542,19 @@ async def apply_approval_mode(
             status=409,
         )
 
+    _stop_of: Callable[..., str] | None = None
     if mode == "yolo":
-        result = await asyncio.to_thread(safety_override().activate, "dashboard")
+        # Each rule's stop as saved now, read in the same worker call that arms the
+        # grant, so this request yields to the loop once, as before, and never
+        # between the arm and the sweeps: a YOLO sweep answers an override card by
+        # it (``_sweep_pending_approvals``).
+        from kiro_crew.security import deny_scope as _deny_scope
+
+        def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
+            stops = _deny_scope.rule_stops_now()
+            return stops, safety_override().activate("dashboard")
+
+        _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
         if not result.active:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
@@ -800,7 +811,7 @@ async def apply_approval_mode(
                 and _slot.key not in inherited_slots
             ):
                 continue
-            _sweep_pending_approvals(state, _slot, mode, audit_caller)
+            _sweep_pending_approvals(state, _slot, mode, audit_caller, _stop_of)
             swept.add(_slot.key)
         # Background (cron/subagent/taskrunner) and channel approvals are NOT
         # slot-scoped, so a slot-scoped ``trust`` must leave them pending — it
@@ -817,7 +828,7 @@ async def apply_approval_mode(
                 # when a live YOLO would have drawn no card for the call (the
                 # decision on cards YOLO would not have drawn); the run judges it again.
                 sweep_yolo_override_cards(
-                    state, lambda aid: _audit_yolo_override(audit_caller, aid)
+                    state, lambda aid: _audit_yolo_override(audit_caller, aid), stop_of=_stop_of
                 )
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
@@ -936,11 +947,17 @@ def sync_session_policies(state: DashboardState) -> None:
     if state.sessions is None:
         return
     from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     ended = chat_yolo.take_unsynced()
     for slot in list(state._slots.values()):
-        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``).
-        yolo = state.is_yolo_active() and state.yolo_reaches(slot)
+        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``), also while a
+        # ceiling install masks it: the mask is no withdrawal, and a "" here would
+        # stamp a revocation the unmask never clears. Every reader refuses that
+        # "auto" until the grant reads live again (``chat_yolo.refuses_auto``).
+        yolo = (state.is_yolo_active() and state.yolo_reaches(slot)) or chat_yolo_reaches(
+            slot, held=True
+        )
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
     chat_yolo.mark_synced(ended)
@@ -966,9 +983,21 @@ def _strict_native_owner(
 
 
 def _sweep_pending_approvals(
-    state: DashboardState, slot: _ChatSlot, mode: str, audit_caller: Callable[[str], str]
+    state: DashboardState,
+    slot: _ChatSlot,
+    mode: str,
+    audit_caller: Callable[[str], str],
+    stop_of: Callable[..., str] | None = None,
 ) -> None:
-    """Approve *slot*'s pending tool prompts after a ``trust`` / ``yolo`` grant."""
+    """Approve *slot*'s pending tool prompts after a ``trust`` / ``yolo`` grant.
+
+    *stop_of* is each deny rule's stop as saved now (``deny_scope.rule_stops_now``,
+    read off the loop by the caller). A YOLO sweep answers an override card by the
+    stop as saved now of the rule that drew it (``deny_override.override_card_stop``),
+    not as it was when the card was drawn: below YOLO answers it Allow once, YOLO
+    (or no *stop_of*) leaves it for a person. The answer's own re-check of the saved
+    stop still runs (``permission_prompt``).
+    """
     if not slot._approval_futures:
         # Nothing is waiting, so there is no row to read. A card is appended to
         # the window before its future is registered, so a slot with no futures
@@ -978,7 +1007,10 @@ def _sweep_pending_approvals(
         return
     from kiro_crew import web_ask_rule
     from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_KEY_SHOWN_AS,
+        DENY_OVERRIDE_META_KEY,
         DENY_OVERRIDE_ONCE,
+        override_card_stop,
         slot_is_owners,
         turn_is_owners,
     )
@@ -987,6 +1019,7 @@ def _sweep_pending_approvals(
         YOLO_ANSWERS_META_KEY,
         note_yolo_swept,
     )
+    from kiro_crew.security import deny_scope
 
     _elicitations = _pending_elicitation_ids(slot)
     # Read live: a YOLO turned off while this request awaited answers nothing.
@@ -1007,6 +1040,23 @@ def _sweep_pending_approvals(
                 and turn_is_owners(slot)
                 and getattr(slot, "_turn_run_from_channel", False) is not True
             ):
+                continue
+            if _is_deny_override_card(slot, aid) and (
+                stop_of is None
+                or deny_scope.applies_in(
+                    override_card_stop(
+                        stop_of,
+                        fut,
+                        _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
+                        shown=bool(
+                            _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_KEY_SHOWN_AS)
+                        ),
+                    ),
+                    deny_scope.STOP_YOLO,
+                )
+            ):
+                # The stop as saved now of the rule that drew the card is YOLO, or
+                # was not read: the card stays open for a person.
                 continue
             _swept = True
             answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
@@ -1573,7 +1623,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     # A card's Trust or Reads is a mode pick, as a picker pick is (``api_chat_mode``):
     # it starts a pick before its first write, so an All chats press in flight
     # yields to it, and only the owner's press makes it the chat's own pick
-    # (``mode_scope.begin_pick``), which a later All chats press leaves alone.
+    # (``mode_scope.begin_pick``); a later All chats press still reaches it.
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True
@@ -1886,6 +1936,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     if resolution is not None and resolution.decision is not None:
         shared_decisions.broadcast_decision(state, resolution.decision)
     state.push_slots_update()
+    if original_action == "trust":
+        from kiro_crew.dashboard import mode_scope
+
+        # On disk before the press is answered, as a picker pick is.
+        await mode_scope.record_or_notify(state)
     if original_action in ("trust", "yolo"):
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The press answered one request and approves no other

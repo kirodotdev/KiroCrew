@@ -105,6 +105,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # SEL audit STORE (`_log_auth`'s `resources=`), which the log_redaction record
         # factory does not cover. It emits nothing to agent-output egress.
         "dashboard/token_auth_paths.py",
+        # Owners of the `dashboard/stt_stream.py` sink: its calls, moved verbatim, under its row.
+        "dashboard/stt_stream_local.py",
+        "dashboard/stt_stream_wire.py",
         # Log-only: `_audit_denied` masks the pane-relay capability out of the SEL
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
@@ -1008,9 +1011,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/file_api/editor.py",
         # The paged diff's engine, its chunked redaction pass and the normalizer
         # output that masks a value before escaping it (a workbook cell, an archive
-        # member's name): they redact the sides dashboard/file_diff/handlers.py, a
-        # registered sink module, serves, and open no output path of their own.
+        # member's name, a notebook attachment's name): they redact the sides
+        # dashboard/file_diff/handlers.py, a registered sink module, serves, and open
+        # no output path of their own.
         "dashboard/file_diff/engine.py",
+        "dashboard/file_diff/formats_docs.py",
         "dashboard/file_diff/formats_stream.py",
         "dashboard/file_diff/redact_stream.py",
         # Owner-driven components extracted from dashboard/state.py.  They
@@ -1104,6 +1109,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/core_stt_speech.py",
         "dashboard/handlers/cron_board.py",
         "dashboard/handlers/cron_jobs.py",
+        # The contradiction sweep's removal row in the saving chat: the stored rule
+        # text, redacted as cron_lessons.py redacts the same text in its `swept`
+        # notice, on the same dashboard chat surface as mcp_session.py's notice row.
+        "dashboard/handlers/cron_lesson_supersede.py",
         "dashboard/handlers/cron_lessons.py",
         "dashboard/handlers/cron_runs.py",
         "dashboard/handlers/cron_script_source.py",
@@ -1124,6 +1133,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/hooks_scripts.py",
         "dashboard/handlers/hooks_webhooks.py",
         "dashboard/handlers/knowledge_agent_context.py",
+        # A cron run's and a sub-agent's background-job list: each job's description
+        # and notice get the Schedule board's two passes (cron_board.py, above), on the
+        # same owner-only dashboard HTTP surface; it opens no other output path.
+        "dashboard/handlers/run_background_jobs.py",
         "dashboard/handlers/knowledge_bundles.py",
         "dashboard/handlers/knowledge_ingest.py",
         "dashboard/handlers/knowledge_sources.py",
@@ -1340,6 +1353,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "slack/handler_runtime/stream.py",
         "slack/handler_runtime/turn.py",
         "slack/handler_runtime/turn_context.py",
+        # The turn a background job's end starts in a native thread: it redacts the
+        # refused tool's title into the answer, which handler_runtime/delivery.py posts.
+        "slack/wake_turns.py",
         # The code-channel agent tools: every view, canvas, title and context-bar
         # label they post goes through the redactor of slack/code_channels/wrapup.py,
         # the registered "Slack code-channel posts" sink, so they add no egress path

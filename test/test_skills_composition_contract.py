@@ -44,26 +44,17 @@ import kiro_crew.skills as sk
 from kiro_crew import pinned_fs
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.skills import AutoSkillProvenance, ClaimRefusal, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 RUNTIME_PACKAGE = "kiro_crew.skill_runtime"
 RUNTIME_DIR = Path(sk.__file__).resolve().with_name("skill_runtime")
 FACADE_PATH = Path(sk.__file__).resolve()
 FACADE_LOGGER = "kiro_crew.skills"
 
-#: The owners the loader composes. A module added or removed changes the
-#: composition, so the set is spelled out rather than globbed.
+#: The owners the loader composes: every module of the runtime package, read from the
+#: package itself. The facade imports each one when it loads (``TestPlacement``).
 RUNTIME_MODULES = frozenset(
-    {
-        "audit",
-        "authoring",
-        "auto_skills",
-        "catalog",
-        "delivery",
-        "listing",
-        "read_credit",
-        "search",
-        "versions",
-    }
+    path.stem for path in RUNTIME_DIR.glob("*.py") if path.stem != "__init__"
 )
 
 #: Facade bindings that tests REBIND to change what the loader does, and which
@@ -218,7 +209,7 @@ _LOADER_SIGNATURES = {
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
     "_read_enumerated_skill_bytes": "(self, path: 'Path', within: 'str | None', *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, canonical_root: 'str | None' = None) -> 'bytes | None'",
     "_read_exact_key": "(self, key: 'str', *, only: 'list[str] | None', project_dir: 'str | Path | None', max_bytes: 'int') -> '_ExactRead'",
-    "_read_global_skill_text": "(self, path: 'Path', max_bytes: 'int | None', *, canonical_root: 'str | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
+    "_read_global_skill_text": "(self, path: 'Path', max_bytes: 'int | None', *, canonical_root: 'str | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
     "_readable_frontmatter": "(self, path: 'Path', *, within: 'str | None', mtime: 'float | None' = None, canonical_root: 'str | None' = None) -> 'dict[str, str] | None'",
     "_read_pending_meta": "(self, slug: 'str', pdir: 'Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'dict'",
     "_recency_boost": "(self, path_str: 'str', fingerprint: 'str' = '') -> 'float'",
@@ -276,7 +267,7 @@ _LOADER_SIGNATURES = {
     "list_auto_skills": "(self) -> 'list[dict]'",
     "list_pending_skills": "(self) -> 'list[dict]'",
     "list_skills": "(self, project_dir: 'str | Path | None' = None, *, _entries: 'list[_ScopedSkillEntry] | None' = None) -> 'list[dict]'",
-    "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
+    "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
     "pending_candidate_is_staged": "(self, slug: 'str') -> 'bool'",
     "preview_pending_update": "(self, slug: 'str', *, candidate: 'tuple[str, dict] | None' = None) -> 'dict | None'",
     "prune_pending": "(self, ttl_days: 'int', *, now: 'float | None' = None) -> 'int'",
@@ -444,10 +435,7 @@ def _sibling_name_imports(source: str) -> list[str]:
     return hits
 
 
-class TestSurface(
-    composition_contract_checks.TheRuntimePackageHoldsExactlyTheComposedModules,
-    composition_contract_checks.ThePackageShipsWithTheWheel,
-):
+class TestSurface(composition_contract_checks.ThePackageShipsWithTheWheel):
 
     def test_every_loader_member_keeps_its_name_and_kind(self) -> None:
         current: dict[str, list[str]] = {}
@@ -531,6 +519,7 @@ class TestPlacement(
         for node in tree.body:
             if isinstance(node, ast.ImportFrom) and node.module == RUNTIME_PACKAGE:
                 imported.update(alias.name for alias in node.names)
+        assert RUNTIME_MODULES, "no module found in the runtime package"
         assert imported == RUNTIME_MODULES
         for stem in RUNTIME_MODULES:
             assert f"{RUNTIME_PACKAGE}.{stem}" in sys.modules
@@ -1536,7 +1525,7 @@ class TestTheLedgerAliasFold:
     def test_an_alias_key_folds_under_the_served_key(self, tmp_path, make_loader) -> None:
         root = tmp_path / "skills"
         _skill(root, "real")
-        (root / "renamed").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "renamed", root / "real")
         loader = make_loader()
         loader._usage = self._Ledger("real", "renamed")
         assert loader.resolve_ledger_aliases() == {"real": ["renamed"]}

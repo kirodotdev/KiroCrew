@@ -17,7 +17,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
-``_claude_sent_settings_over_stdin``, ``_claude_side_read_denies``, ``_claude_start_response``,
+``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
+``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
 ``_harness_native_documents``, ``claude_mode_pinned_notice``.
 
@@ -25,7 +26,8 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
 ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
-``_claude_write_asks``, ``_governance_app``, ``_include_memory``, ``_model``,
+``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
+``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
@@ -45,6 +47,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     project_file_keeps_its_mode,
@@ -61,6 +64,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _claude_root_pattern,
     _fit_inline_own_file_asks,
     _note_own_asks_past_budget,
+    _own_ask_sets,
     _own_claude_file_asks,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -224,7 +228,7 @@ _CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S = 5.0
 #: The most UTF-8 bytes of envelope ``settings`` that may carry Crew's file ask
 #: rules: the SDK passes ``settings`` to the CLI as ONE argument, and a spawn past
 #: the platform's argument limit fails with ``E2BIG``.
-_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 96_000
+_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 120_000
 
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
@@ -349,7 +353,7 @@ def _inline_settings_for_delivery(
     """
     settings = copy.deepcopy(inline)
     _fit_inline_own_file_asks(
-        client,
+        _own_ask_sets(client),
         settings,
         set(getattr(client, "_claude_inline_project_asks", ())),
         side=getattr(client, "_side_read_only", False),
@@ -523,27 +527,161 @@ def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
     return permission_restrictions(data.get("permissions") if isinstance(data, dict) else None)
 
 
+#: The keys of a seed in the order :func:`_render_claude_settings_payload` writes them.
+_CLAUDE_SEED_KEY_ORDER = ("permissions", "availableModels", "model")
+_CLAUDE_SEED_PERMISSIONS_KEY_ORDER = ("defaultMode", "deny", "ask")
+#: What Claude Code adds to ``settings.local.json`` when it saves a choice there: a
+#: project MCP server choice, or a tool allowed for good. Crew carries none of them.
+_CLAUDE_CODE_SAVED_KEYS = frozenset(
+    {"disabledMcpjsonServers", "enabledMcpjsonServers", "enableAllProjectMcpServers"}
+)
+_CLAUDE_CODE_SAVED_PERMISSION_KEYS = frozenset({"allow"})
+
+
+def _claude_seed_text(data: dict[str, Any]) -> str:
+    """The bytes Crew writes for a seed holding *data*."""
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _crew_seed_before_claude_code_resave(data: object) -> str | None:
+    """The seed text Crew wrote, rebuilt from *data*, a seed Claude Code saved again.
+
+    Claude Code adds the choices it saves and writes the keys back in its own order.
+    Dropping those choices and putting Crew's order back gives Crew's text again.
+    ``None`` when *data* holds any other key.
+    """
+    if not isinstance(data, dict):
+        return None
+    kept = {key: value for key, value in data.items() if key not in _CLAUDE_CODE_SAVED_KEYS}
+    perms = kept.get("permissions")
+    if not isinstance(perms, dict):
+        return None
+    perms = {k: v for k, v in perms.items() if k not in _CLAUDE_CODE_SAVED_PERMISSION_KEYS}
+    if not set(kept) <= set(_CLAUDE_SEED_KEY_ORDER) or not set(perms) <= set(
+        _CLAUDE_SEED_PERMISSIONS_KEY_ORDER
+    ):
+        return None
+    kept["permissions"] = {k: perms[k] for k in _CLAUDE_SEED_PERMISSIONS_KEY_ORDER if k in perms}
+    return _claude_seed_text({key: kept[key] for key in _CLAUDE_SEED_KEY_ORDER if key in kept})
+
+
+def _holds_crew_seed_claude_code_resaved(path: Path) -> bool:
+    """Whether *path* holds the seed Crew's durable record names, saved again by
+    Claude Code with only the choices it saves added (:data:`_CLAUDE_CODE_SAVED_KEYS`).
+
+    The proof is the file's own content: the rebuilt text must be the recorded bytes,
+    so any rule an owner added, removed or changed fails it.
+    """
+    recorded = seed_provenance.recorded_durable(path)
+    if recorded is None:
+        return False
+    try:
+        raw = read_claude_settings_bytes(path, follow_links=False)
+        text = None if raw is None else _crew_seed_before_claude_code_resave(json.loads(raw))
+        # A lone surrogate json.loads let through cannot encode: no Crew seed holds one.
+        return (
+            text is not None
+            and (len(text.encode("utf-8")), seed_provenance.digest(text)) == recorded
+        )
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _linux_arg_limit() -> int:
+    """Linux's one-argument limit (``MAX_ARG_STRLEN``): 32 pages, its NUL included.
+
+    131,071 bytes, the 4 KiB-page value, when the page size cannot be read.
+    """
+    try:
+        page = os.sysconf("SC_PAGESIZE")
+    except (AttributeError, OSError, ValueError):
+        return 131_071
+    return 32 * page - 1 if page > 0 else 131_071
+
+
+#: The longest ``settings`` one spawn takes on the command line: Linux's one-argument
+#: limit, Windows' whole command line in UTF-16 code units, and macOS's ``ARG_MAX``,
+#: which caps the arguments together rather than one at a time.
+if platform_compat.IS_WINDOWS:
+    _CLAUDE_SETTINGS_ARG_LIMIT = 32_767
+elif platform_compat.IS_LINUX:
+    _CLAUDE_SETTINGS_ARG_LIMIT = _linux_arg_limit()
+else:
+    _CLAUDE_SETTINGS_ARG_LIMIT = 1_048_576
+
+
+def _within_settings_arg_limit(inline: dict[str, Any]) -> bool:
+    """Whether *inline*, compact, fits :data:`_CLAUDE_SETTINGS_ARG_LIMIT`: in UTF-16 code
+    units on Windows, in UTF-8 bytes elsewhere."""
+    text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
+    if platform_compat.IS_WINDOWS:
+        size = len(text.encode("utf-16-le", "surrogatepass")) // 2
+    else:
+        size = len(text.encode("utf-8", "surrogatepass"))
+    return size <= _CLAUDE_SETTINGS_ARG_LIMIT
+
+
+def _resaved_seed_asks_kept(
+    client: ClaudeAcpClient, path: Path, inline: dict[str, Any]
+) -> set[str]:
+    """The session's own asks a seed Claude Code saved again at *path* holds, while
+    *inline*, carrying them, fits :data:`_CLAUDE_SETTINGS_ARG_LIMIT`.
+
+    :func:`_project_settings_restrictions_for` counts them as Crew's, which lets the
+    budget leave the credential-path asks out. That is only needed past the argument
+    limit, where a start carrying them fails with ``E2BIG``; within it they keep the
+    file's credential reads at Crew's sensitive-path check, so they stay.
+    """
+    # shortcut: measures Crew's inline settings, not the finished command line (Windows
+    # quoting, the other arguments, macOS's environment), so a start just under the
+    # limit can still fail with E2BIG; measure the envelope as sent if that shows up.
+    if client._foreign_settings_is_crew_seed(path) or not _holds_crew_seed_claude_code_resaved(
+        path
+    ):
+        return set()
+    if not _within_settings_arg_limit(inline):
+        return set()
+    found = _project_settings_restrictions(path) or []
+    return {rule for kind, rule in found if kind == "ask"} & _own_claude_file_asks(client)
+
+
 def _project_settings_restrictions_for(
     client: ClaudeAcpClient, path: Path
 ) -> list[tuple[str, str]] | None:
-    """:func:`_project_settings_restrictions`, less Crew's own rules when *path* is
-    another open Crew session's seed: there they are Crew's, not the project's.
+    """:func:`_project_settings_restrictions`, less Crew's own rules when *path* holds
+    a Crew seed: there they are Crew's, not the project's.
 
     The session's own credential and write-protected asks go, so the command-line
-    budget may leave them out. A crewmate worker also drops the seed's deny rules:
-    in a verified Crew seed they are the other agent's spec limits (a Bot chat's
-    conductor exclusions), and the worker's own limits already ride in its
-    payload. Every other agent carries a sibling seed's denies.
+    budget may leave them out. That holds for another open Crew session's seed and
+    for a Crew seed Claude Code saved again with a choice it saves there
+    (:func:`_holds_crew_seed_claude_code_resaved`): Crew's copy would otherwise ride
+    as the project's and take the settings past the command line's limit. Any other
+    change to the file keeps its rules the project's. A crewmate worker also drops
+    the seed's deny rules, but only from a verified Crew seed: there they are the
+    other agent's spec limits (a Bot chat's conductor exclusions), and the worker's
+    own limits already ride in its payload. Every other agent carries a sibling
+    seed's denies.
     """
-    found = _project_settings_restrictions(path)
+    return _less_crew_rules(client, path, _project_settings_restrictions(path))
+
+
+def _less_crew_rules(
+    client: ClaudeAcpClient, path: Path, found: list[tuple[str, str]] | None
+) -> list[tuple[str, str]] | None:
+    """*found*, the rules read from *path*, as :func:`_project_settings_restrictions_for`
+    counts them."""
     if not found:
         return found
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
     own = _own_claude_file_asks(client)
     worker = getattr(client, "_agent", None) == MATE_WORKER_AGENT
-    if not (own or worker) or not client._foreign_settings_is_crew_seed(path):
+    if not (own or worker):
         return found
+    crew_seed = client._foreign_settings_is_crew_seed(path)
+    if not (crew_seed or _holds_crew_seed_claude_code_resaved(path)):
+        return found
+    worker = worker and crew_seed
     return [
         (kind, rule)
         for kind, rule in found
@@ -605,6 +743,7 @@ def _exclude_foreign_local_settings(
 
     Returns whether the exclusion was taken.
     """
+    self._claude_seed_denies_left_out_pending = frozenset()
     whose = self._foreign_settings_owner(local_settings)
     if self._claude_adapter_below_setting_sources_floor():
         self._log_claude_adapter_below_floor(local_settings, whose)
@@ -651,7 +790,15 @@ def _exclude_foreign_local_settings(
     project_rules: list[tuple[str, str]] = []
     by_hold = False
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
-        found = _project_settings_restrictions_for(self, local_settings.parent / name)
+        path = local_settings.parent / name
+        raw = _project_settings_restrictions(path)
+        found = _less_crew_rules(self, path, raw)
+        if raw and found is not None and name == "settings.local.json":
+            # The deny rules a crewmate worker leaves out beside a verified seed: the
+            # envelope records them (_claude_session_meta) for the pre-prompt re-read.
+            self._claude_seed_denies_left_out_pending = frozenset(
+                rule for kind, rule in set(raw) - set(found) if kind == "deny"
+            )
         if found is None and name == "settings.json":
             # Beside another open Crew session's seed, the folder's hold decides this
             # file as for the first session here (_prepare_claude_project_settings_hold).
@@ -682,6 +829,7 @@ def _exclude_foreign_local_settings(
             if merged:
                 permissions[kind] = merged
     project_asks = {rule for kind, rule in project_rules if kind == "ask"}
+    project_asks |= _resaved_seed_asks_kept(self, local_settings, inline)
     # Crew's own file asks may be left out to fit the command line; the project's rules
     # may not. Past the budget without the former, the settings go over the adapter's
     # stdin request, which a claude whose launcher adds its own ``--settings`` refuses.
@@ -692,7 +840,7 @@ def _exclude_foreign_local_settings(
     # the tools kept.
     least = copy.deepcopy(inline)
     _fit_inline_own_file_asks(
-        self,
+        _own_ask_sets(self),
         least,
         project_asks,
         side=True,
@@ -1415,9 +1563,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             fits=_fits_credential_ask_argv_budget,
             log_credential_over=_log_credential_asks_over_argv_budget,
         )
-    # Recorded with the envelope: a refused start retries in the flag only when this
-    # start sent its settings over stdin (client_claude_mode_seams).
-    self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)
+    # Recorded with the envelope: a refused start retries in the flag when it sent its
+    # settings over stdin or, after a refused resume, named the flag for stdin settings
+    # that fit the budget whole, which go in --settings (client_claude_mode_seams).
+    stdin = _claude_settings_over_stdin(self)
+    fit = stdin and _fits_credential_ask_argv_budget(options.get("settings") or {})
+    self._claude_sent_settings_fit_argv = fit
+    whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
+    self._claude_sent_settings_over_stdin = stdin and not whole
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
@@ -1430,6 +1583,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
+    # The seed denies a crewmate worker left out of this envelope, which its
+    # pre-prompt re-read does not count as gained.
+    self._claude_seed_denies_left_out = getattr(
+        self, "_claude_seed_denies_left_out_pending", frozenset()
+    )
     # The hold that decided ``settings.json`` for this envelope, if one did.
     self._claude_shipped_hold = shipped_hold
     # The SDK loads the project's CLAUDE.md files only with the ``project`` source.

@@ -401,6 +401,7 @@ jobs:
             echo "source=$COMMENT_ID"
             echo "reason=$reason"
             echo "class=$release_class"
+            echo "agent_signoff=$agent_signoff"
             echo "fork=$is_fork"
             echo "head_repo=$head_repo"
             echo "head_ref=$(printf '%s' "$pr_json" | jq -r '.head.ref // ""')"
@@ -425,8 +426,16 @@ jobs:
           TARGET: ${{ steps.context.outputs.target }}
           IS_FORK: ${{ steps.context.outputs.fork }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          AGENT_SIGNOFF_RECORD: ${{ steps.context.outputs.agent_signoff }}
+          AGENT_SIGNOFF: ${{ runner.temp }}/agent_signoff.py
         run: |
           set -euo pipefail
+
+          # Every notice below names the record the previous step posted.
+          recorded="Human judgment recorded"
+          if [ "${AGENT_SIGNOFF_RECORD:-}" = "true" ]; then
+            recorded="Agent sign-off recorded"
+          fi
 
           post_notice() {
             jq -n --arg body "$1" '{body: $body}' \
@@ -440,6 +449,8 @@ jobs:
           # that cannot be re-run automatically is collected and reported as a
           # warning plus a PR notice naming what to re-run by hand.
           failed_lanes=""
+          old_lanes=""
+          old_failed_lanes=""
           rerun_count=0
           fail_lane() {
             echo "::warning::$2"
@@ -669,7 +680,7 @@ jobs:
             local check_name="$3"
             local lane="$4"
             local fork_workflow="$5"
-            local run_id status run_data
+            local run_id status run_data created before age
 
             if [ "$IS_FORK" = "true" ]; then
               rerun_fork_lane "$label" "$check_name" "$lane" "$fork_workflow"
@@ -705,7 +716,27 @@ jobs:
               fail_lane "$label" "no $label workflow run found for PR #$PR at $HEAD"
               return 0
             fi
+            # A re-run repeats the run at its own revision. A lane run created
+            # before agent sign-off reached the default branch still passes on
+            # line 1 of the record, but its note says "Human judgment", so the
+            # PR is told once. A created_at that cannot be read counts as old.
+            age="current"
+            if [ "${AGENT_SIGNOFF_RECORD:-}" = "true" ]; then
+              created="$(printf '%s' "$run_data" | jq -r --arg id "$run_id" \
+                '[.workflow_runs[] | select((.id | tostring) == $id)][0].created_at // ""' \
+                2>"$ERR_FILE")" || created=""
+              age="$(env CREATED_AT="$created" python3 "$AGENT_SIGNOFF" run-age 2>"$ERR_FILE")" \
+                || age="old"
+            fi
+            before=$rerun_count
             rerun_run "$run_id" "$label" "$status"
+            if [ "$age" != "current" ]; then
+              if [ "$rerun_count" -gt "$before" ]; then
+                old_lanes="${old_lanes:+$old_lanes, }$label"
+              else
+                old_failed_lanes="${old_failed_lanes:+$old_failed_lanes, }$label"
+              fi
+            fi
           }
 
           # Every lane clears a BLOCK the same way on both PR types: the
@@ -743,9 +774,30 @@ jobs:
             rerun_reviewer "security-scope-review.yml" "Security Scope Review" "Security Scope Review" "scope" "fork-security-scope-review.yml"
           fi
 
-          if [ -n "$failed_lanes" ]; then
-            post_notice "Human judgment recorded, but the following reviewer lane(s) could not be re-run automatically: **$failed_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
+          # An old run that could not be re-run (GitHub refuses one past its
+          # re-run window) gets the old-run notice below, which names the push
+          # that works; a manual re-run is named only for the rest.
+          manual_lanes=""
+          lanes_failed=()
+          [ -z "$failed_lanes" ] || IFS=',' read -ra lanes_failed <<<"$failed_lanes"
+          for lane in ${lanes_failed[@]+"${lanes_failed[@]}"}; do
+            lane="${lane# }"
+            case ", $old_failed_lanes, " in
+              *", $lane, "*) ;;
+              *) manual_lanes="${manual_lanes:+$manual_lanes, }$lane" ;;
+            esac
+          done
+          if [ -n "$manual_lanes" ]; then
+            post_notice "$recorded, but the following reviewer lane(s) could not be re-run automatically: **$manual_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
               || echo "::warning::could not post the rerun-failure notice"
+          fi
+          if [ -n "$old_lanes" ]; then
+            post_notice "$recorded. The **$old_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, so their workflow cannot read it: the re-run still passes on this record but its note will say \"Human judgment\". The record above is an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
+              || echo "::warning::could not post the old-run notice"
+          fi
+          if [ -n "$old_failed_lanes" ]; then
+            post_notice "$recorded. The **$old_failed_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, and they could not be re-run: a re-run, where GitHub still allows one, would pass on this record with a \"Human judgment\" note, not an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
+              || echo "::warning::could not post the old-run notice"
           fi
 
           # PR Readiness recomputes here whenever no lane run is about to

@@ -190,7 +190,7 @@ The tunnel only opens hub → peer, so the peer cannot call the hub back.
 
 | Tool | Peer call | Row |
 |---|---|---|
-| `session_create(crew=, work_item=, title, agent, model)` | `POST api/chat/slots` (+ `work_item`, §3), then `PATCH api/chat/slots/{s}/title` | `api/chat` |
+| `session_create(crew=, work_item=, title, agent, model)` | `POST api/chat/slots` (+ `work_item`, §3); with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows | `api/chat` |
 | `session_send(crew=, target, message)` | `POST api/chat?ws=1` `{message, slot}` | `api/chat` |
 | `session_read_message(crew=, target, since)` | `GET api/chat/slots/{s}?limit=N`; with `since=S`, `?before=S+N&limit=N` | `api/chat` |
 | `session_stop(crew=, target)` | `POST api/chat/slots/{s}/stop` | `api/chat` |
@@ -583,7 +583,7 @@ ones.
 | Worker stuck on a login | `blocked`, `needs_human`. The conductor redispatches to another crew: on a turn the owner sent, `work_ledger_record action=retire reason=login_blocked`, then `session_create(work_item=)` (§5b). On a wake turn it tells the owner. |
 | Wrong crew (a tool or account the item needs is missing) | The same move, with `reason=wrong_crew`. |
 | Hub restart | Nothing in flight lives on the hub. The item, with its binding history, is on disk; the next read resumes. Snapshots are refetched from `api/chat/headroom`. |
-| Version skew | A `major.minor` that differs from the hub's never refuses a call (owner decision 2026-11-25): the hub reads the crew's version, logs one warning per crew and version, and calls. A call the crew does not know (a plain non-JSON 404 on the route) is refused `crew_peer_incompatible`, naming both versions. A JSON 404 (no such session), a 5xx and a network fault keep their own errors. A create whose reply lacks `work_item_id` (a peer that ignored the field) is closed at once and refused as `crew_peer_lacks_work_items`, naming both versions, so a worker never runs unbound. A parameter an old crew could silently ignore needs its own proof in the reply (the `confirm_header` pattern), not a version compare. The one exception is `turn_origin: agent` on `send`: a crew whose known version is below 0.12.0 drops it, so that send is refused `crew_peer_incompatible`; an unknown version is not refused. |
+| Version skew | A `major.minor` that differs from the hub's never refuses a call (owner decision 2026-11-25): the hub reads the crew's version, logs one warning per crew and version, and calls. A read, stop, close or a create with neither `requires` nor `work_item` reuses a version read in the last 60 seconds instead of reading it again; a send always reads it. A call the crew does not know (a plain non-JSON 404 on the route) is refused `crew_peer_incompatible`, naming both versions. A JSON 404 (no such session), a 5xx and a network fault keep their own errors. A create whose reply lacks `work_item_id` (a peer that ignored the field) is closed at once and refused as `crew_peer_lacks_work_items`, naming both versions, so a worker never runs unbound. A parameter an old crew could silently ignore needs its own proof in the reply (the `confirm_header` pattern), not a version compare. The one exception is `turn_origin: agent` on `send`: a crew whose known version is below 0.12.0 drops it, so that send is refused `crew_peer_incompatible`; an unknown version is not refused. |
 
 ### 5b. Retire and redispatch
 

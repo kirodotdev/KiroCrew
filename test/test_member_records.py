@@ -36,6 +36,7 @@ from kiro_crew.dashboard import (
     crew_api_response_records,
     local_authorization,
 )
+from kiro_crew.testing.links import make_dir_link
 
 _SLUG = "atlas"
 _MEMBER = "Atlas"
@@ -144,6 +145,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         members.SOUL_DIR_NAME,
         protected_app_state.APP_TOKEN_FLOORS_KIND,
         crew_api_file_records.FILES_KIND,
+        crew_api_conversations.WORK_FOLDERS_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
@@ -297,7 +299,7 @@ def test_records_behind_a_link_are_neither_promoted_nor_read_as_absent(home, tmp
     _as_old_layout(home, contents)
     elsewhere = tmp_path / "elsewhere"
     (home / "trust" / "member-rules").rename(elsewhere)
-    (home / "trust" / "member-rules").symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(home / "trust" / "member-rules", elsewhere)
 
     assert member_records.ensure_migrated() is False
     assert "reached through a link" in member_records.last_failure
@@ -344,7 +346,7 @@ def test_a_link_that_leads_to_no_records_does_not_hold_the_move(home, tmp_path) 
     empty = tmp_path / "empty"
     empty.mkdir()
     (home / "trust").mkdir()
-    (home / "trust" / "member-goals").symlink_to(empty, target_is_directory=True)
+    make_dir_link(home / "trust" / "member-goals", empty)
 
     assert member_records.ensure_migrated()
 

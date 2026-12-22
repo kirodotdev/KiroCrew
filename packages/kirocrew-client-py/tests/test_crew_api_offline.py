@@ -222,6 +222,21 @@ def test_an_undocumented_status_still_raises_with_the_status() -> None:
     assert (caught.value.status, caught.value.code, caught.value.body) == (418, None, None)
 
 
+def test_a_refusal_message_with_its_code_beside_it_is_no_oauth_error() -> None:
+    prune = {"error": "Bots are being tidied; retry shortly.", "code": "prune_in_progress"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(503, json=prune)))
+    error = caught.value
+    assert (error.status, error.code, error.type, error.message) == (503, "prune_in_progress", None, prune["error"])
+
+    # The local authorization routes repeat the OAuth error name as `code`.
+    oauth = {"error": "invalid_grant", "error_description": "used", "code": "invalid_grant"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(400, json=oauth)))
+    error = caught.value
+    assert (error.code, error.type, error.message) == ("invalid_grant", "oauth_error", "used")
+
+
 def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
     crew = _crew(lambda request: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(CrewResponseError):

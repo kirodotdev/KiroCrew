@@ -86,6 +86,20 @@ def _notices(slot):
     return [m["content"] for m in slot.messages if m.get("role") == "notice"]
 
 
+def _drop_notice_args(slot):
+    """The interpolation args of the slot's own drop notice."""
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    rows = [
+        m
+        for m in slot.messages
+        if (m.get("meta") or {}).get(gn.GATEWAY_NOTICE_META_KEY)
+        == gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED
+    ]
+    assert len(rows) == 1
+    return rows[0]["meta"].get(gn.GATEWAY_NOTICE_ARGS_KEY, {})
+
+
 # ── The admission stamps the sender ──────────────────────────────────────────
 
 
@@ -157,6 +171,9 @@ def test_drop_notifies_a_live_sender(tmp_path):
     # The target keeps its own notice: both sides are told, neither replaces
     # the other.
     assert any("Queued message dropped" in n for n in _notices(target))
+    # The target did not write the message, so its notice is marked as from
+    # another session and offers no resend step.
+    assert _drop_notice_args(target).get("from_session") == 1
 
 
 def test_sender_notice_quotes_the_dropped_text(tmp_path):
@@ -250,6 +267,7 @@ def test_human_typed_drop_notifies_nobody(tmp_path):
     assert slot._queue == []
     assert len(_notices(slot)) == 1
     assert "Queued message dropped" in _notices(slot)[0]
+    assert "from_session" not in _drop_notice_args(slot)
 
 
 def test_drop_audit_omits_origin_when_there_is_no_sender(tmp_path, _inline_audit):

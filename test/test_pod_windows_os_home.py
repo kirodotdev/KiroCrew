@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.identity_stores import Product, StoreMapping
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import PodConfig
@@ -111,7 +110,6 @@ def test_every_level_is_pinned_while_the_tree_is_built(tmp_path, windows_os_home
         return real(path)
 
     monkeypatch.setattr(rt, "pin_directory", spy)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
     os_home = tmp_path / "pod" / "os-home"
     rt._seed_pod_os_home(os_home)
     # tmp_path exists, `pod` does not, so the anchor is tmp_path itself.
@@ -140,7 +138,6 @@ def test_the_first_pin_is_taken_before_anything_is_created(tmp_path, windows_os_
         return real(path)
 
     monkeypatch.setattr(rt, "pin_directory", spy)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
     rt._seed_pod_os_home(os_home)
 
     assert first_pin, "the tree must be built under a pin, so one must be taken"
@@ -160,7 +157,6 @@ def test_every_pinned_handle_is_closed(tmp_path, windows_os_home, monkeypatch):
     monkeypatch.setattr(
         rt.pinned_fs, "close_all", lambda fds: closed.append(list(fds)) or real(fds)
     )
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
     rt._seed_pod_os_home(tmp_path / "pod" / "os-home")
     assert closed, "the handles must be closed through close_all"
     # The anchor, the two levels created down to the os-home, and the three grant
@@ -225,133 +221,6 @@ def test_creating_a_level_without_a_pinned_parent_is_refused(tmp_path):
         rt._pin_created_dir_windows(-1, tmp_path / "x", what="probe")
 
 
-# Staging the sign-in material stays best-effort
-def _store(tmp_path: Path) -> StoreMapping:
-    source = tmp_path / "host-store"
-    (source / "inner").mkdir(parents=True)
-    (source / "token.json").write_text('{"accessToken": "abc"}')
-    (source / "inner" / "extra.json").write_text("{}")
-    return StoreMapping(
-        source=source,
-        staged_relative=Path(".local/share/kiro-cli"),
-        product=Product.KIRO_CLI,
-    )
-
-
-def test_the_runtime_store_is_staged_through_pinned_sources(tmp_path, windows_os_home, monkeypatch):
-    mapping = _store(tmp_path)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [mapping])
-    calls: list[dict] = []
-    real = pinned_fs.copy_file_pinned
-
-    def spy(by_name, dst=None, **kwargs):
-        calls.append({"dst": dst, "src_fd": kwargs.get("src_fd"), "dir_fd": kwargs.get("dir_fd")})
-        return real(by_name, dst, **kwargs)
-
-    monkeypatch.setattr(rt.pinned_fs, "copy_file_pinned", spy)
-    os_home = tmp_path / "pod" / "os-home"
-    rt._seed_pod_os_home(os_home)
-
-    staged_root = os_home / ".local" / "share" / "kiro-cli"
-    assert (staged_root / "token.json").read_text() == '{"accessToken": "abc"}'
-    assert (staged_root / "inner" / "extra.json").is_file()
-    assert calls, "the store must be copied through copy_file_pinned"
-    for call in calls:
-        assert isinstance(call["src_fd"], int), "the source must be a pinned descriptor"
-        assert call["dir_fd"] is None, "win32 has no dir_fd; a dir_fd form would be a lie"
-
-
-def test_the_staged_copy_is_create_only(tmp_path, windows_os_home, monkeypatch):
-    """A pod that already refreshed its own credential is never clobbered."""
-    mapping = _store(tmp_path)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [mapping])
-    os_home = tmp_path / "pod" / "os-home"
-    rt._seed_pod_os_home(os_home)
-    staged = os_home / ".local" / "share" / "kiro-cli" / "token.json"
-    staged.write_text('{"accessToken": "pod-refreshed"}')
-    rt._seed_pod_os_home(os_home)
-    assert staged.read_text() == '{"accessToken": "pod-refreshed"}'
-
-
-def test_a_token_copy_failure_leaves_the_pod_booting_signed_out(
-    tmp_path, windows_os_home, monkeypatch
-):
-    """Building the tree is mandatory; staging is not. The boot must survive.
-
-    A signed-out pod can prompt for sign-in inside itself, which is strictly
-    better than refusing to boot at all.
-    """
-    mapping = _store(tmp_path)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [mapping])
-    monkeypatch.setattr(
-        rt.pinned_fs,
-        "copy_file_pinned",
-        lambda *a, **k: (_ for _ in ()).throw(OSError("access is denied")),
-    )
-    os_home = tmp_path / "pod" / "os-home"
-    rt._seed_pod_os_home(os_home)
-    assert (os_home / ".aws" / "sso" / "cache").is_dir(), "the corridor must still exist"
-    assert not (os_home / ".local" / "share" / "kiro-cli" / "token.json").exists()
-
-
-def test_an_absent_host_store_stages_nothing_and_does_not_raise(
-    tmp_path, windows_os_home, monkeypatch
-):
-    mapping = StoreMapping(
-        source=tmp_path / "no-such-store",
-        staged_relative=Path(".local/share/kiro-cli"),
-        product=Product.KIRO_CLI,
-    )
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [mapping])
-    os_home = tmp_path / "os-home"
-    os_home.mkdir()
-    assert rt._stage_runtime_auth_store_windows(os_home, mapping) == 0
-
-
-def test_a_host_store_behind_a_reparse_point_stages_nothing(tmp_path, monkeypatch):
-    mapping = _store(tmp_path)
-    monkeypatch.setattr(rt.pinned_fs, "is_reparse_point", lambda p: Path(p) == mapping.source)
-    os_home = tmp_path / "os-home"
-    os_home.mkdir()
-    assert rt._stage_runtime_auth_store_windows(os_home, mapping) == 0
-
-
-def test_a_sqlite_store_stages_nothing_rather_than_a_torn_copy(
-    tmp_path, windows_os_home, monkeypatch
-):
-    """A per-file copy of a live database cannot be consistent, so it is skipped."""
-    source = tmp_path / "host-store"
-    source.mkdir()
-    (source / "auth.sqlite3").write_bytes(b"SQLite format 3\x00")
-    (source / "auth.sqlite3-wal").write_bytes(b"wal")
-    mapping = StoreMapping(
-        source=source,
-        staged_relative=Path(".local/share/kiro-cli"),
-        product=Product.KIRO_CLI,
-    )
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [mapping])
-    os_home = tmp_path / "pod" / "os-home"
-    rt._seed_pod_os_home(os_home)
-    staged_root = os_home / ".local" / "share" / "kiro-cli"
-    assert list(staged_root.iterdir()) == [], "no database and no sidecar may be staged"
-
-
-def test_the_file_cap_stops_a_runaway_store(tmp_path, windows_os_home, monkeypatch):
-    source = tmp_path / "host-store"
-    source.mkdir()
-    for i in range(rt._RUNTIME_AUTH_STORE_FILE_CAP + 5):
-        (source / f"f{i:04d}.json").write_text("{}")
-    mapping = StoreMapping(
-        source=source,
-        staged_relative=Path(".local/share/kiro-cli"),
-        product=Product.KIRO_CLI,
-    )
-    os_home = tmp_path / "os-home"
-    os_home.mkdir()
-    staged = rt._stage_runtime_auth_store_windows(os_home, mapping)
-    assert staged == rt._RUNTIME_AUTH_STORE_FILE_CAP
-
-
 # A whole `pod up` through the win32 branches
 def test_pod_up_boots_end_to_end_under_the_windows_branches(cfg, tmp_path, monkeypatch, capsys):
     """``boot`` from a pinned checkout to the gateway spawn, all win32 paths live.
@@ -364,10 +233,6 @@ def test_pod_up_boots_end_to_end_under_the_windows_branches(cfg, tmp_path, monke
     monkeypatch.setattr(rt, "IS_WINDOWS", True)
     monkeypatch.setattr(rt, "IS_LINUX", False)
     monkeypatch.setattr(rt, "IS_MACOS", False)
-    # This test owns boot sequencing through the mocked supervisor, not external
-    # kiro-cli viability. Dedicated real-spawn coverage lives in
-    # test_pod_child_viability.py; do not let a host install decide this fixture.
-    monkeypatch.setattr(rt, "_probe_pod_child_bootstrap", lambda _env, **_kw: None)
 
     checkout = tmp_path / "worktree"
     bin_dir = checkout / ".venv" / "Scripts"
@@ -381,7 +246,6 @@ def test_pod_up_boots_end_to_end_under_the_windows_branches(cfg, tmp_path, monke
     monkeypatch.setattr(rt, "resolve_checkout", lambda c, n: checkout)
     monkeypatch.setattr(rt.prov, "venv_bin", lambda c: binary)
     monkeypatch.setattr(rt, "target_supports_flag", lambda c, f: True)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
 
     spawned: dict[str, object] = {}
 
@@ -430,10 +294,6 @@ def test_pod_up_boots_end_to_end_with_a_seeded_scenario(cfg, tmp_path, monkeypat
     monkeypatch.setattr(rt, "IS_WINDOWS", True)
     monkeypatch.setattr(rt, "IS_LINUX", False)
     monkeypatch.setattr(rt, "IS_MACOS", False)
-    # This test owns boot sequencing through the mocked supervisor, not external
-    # kiro-cli viability. Dedicated real-spawn coverage lives in
-    # test_pod_child_viability.py; do not let a host install decide this fixture.
-    monkeypatch.setattr(rt, "_probe_pod_child_bootstrap", lambda _env, **_kw: None)
 
     checkout = tmp_path / "worktree"
     bin_dir = checkout / ".venv" / "Scripts"
@@ -448,7 +308,6 @@ def test_pod_up_boots_end_to_end_with_a_seeded_scenario(cfg, tmp_path, monkeypat
     monkeypatch.setattr(rt, "resolve_checkout", lambda c, n: checkout)
     monkeypatch.setattr(rt.prov, "venv_bin", lambda c: binary)
     monkeypatch.setattr(rt, "target_supports_flag", lambda c, f: True)
-    monkeypatch.setattr(rt, "_runtime_auth_store_mappings", lambda: [])
     monkeypatch.setattr(rt.win_backend, "supervise_gateway", lambda *a, **k: 0)
     monkeypatch.setattr(rt.win_backend, "schtasks", lambda *a: _cp())
 

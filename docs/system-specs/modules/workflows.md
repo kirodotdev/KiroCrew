@@ -1685,7 +1685,9 @@ stops in the same place. A reply counts as cut off when its turn ended with ACP
 stop reason `max_tokens`, even when the script validates, or when it fails to
 parse because it ends mid-construct: a bracket or triple-quoted string still
 open at end of input, or a syntax error on its last line
-(`_ends_mid_construct`). When every attempt fails,
+(`_ends_mid_construct`). A bracket counts only when closing the open brackets at
+the end finishes the script or its last line; a closer missing on an earlier line
+of a complete script is a mistake to fix. When every attempt fails,
 the result's `errors` keeps each attempt's errors, prefixed `attempt N/3:`, so
 the failed run shows what every attempt hit rather than only the last. Because
 that list is stored and served verbatim as the run's error, each attempt
@@ -1694,7 +1696,10 @@ retains at most `_AUTHOR_ERRORS_PER_ATTEMPT` errors, each cut to
 rest; the retry prompt still receives every error in full.
 `_strip_fence` peels only the opening fence line and a trailing fence,
 never splitting on every ``` , because a literal triple backtick inside the
-script body would otherwise truncate it mid-statement.
+script body would otherwise truncate it mid-statement. When what that leaves
+does not parse, a reply with a sentence before its opening fence or after its
+closing fence reads as its first fenced block, ending at the first later line
+holding only `` ``` `` that leaves a script that parses.
 
 Before generation, authoring searches the saved global definition library and
 supplies up to three relevant local examples. The model may adapt one and declare
@@ -2043,7 +2048,12 @@ A rerun keeps the fallback `title` and `folder` its run was launched with, so a
 rerun whose chat slot is gone lands in the same titled, filed slot as the run it
 repeats.
 
-When the originating chat slot is gone at delivery (the common case for a
+The originating chat slot is the open tab showing the run's session: the key's
+fold (`dashboard_slot_key`), or the published tab name when that is an open Task
+Runner result chat (`task-review-<token>`). A `workflow-<run>` result tab is not
+an originating chat and never receives a second run's result; the lookup keeps
+the fold for its key, so a second run mints its own `workflow-<run_id>` tab. When
+the originating chat slot is gone at delivery (the common case for a
 webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 `inject_workflow_result` falls back to a dedicated `workflow-<run_id>` slot
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes

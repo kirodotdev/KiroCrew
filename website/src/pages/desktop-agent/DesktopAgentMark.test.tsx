@@ -2,9 +2,9 @@
  * The run's mark (`DesktopAgentMark.tsx`): a press anywhere on the capsule opens
  * the island on its release, when the press began on the capsule, so a click
  * the browser drops (what was under the pointer changed between the press and
- * the release) still opens it; Stop and Resume take their own presses; and the
- * face the surface leaves, fading over the capsule, never takes the press. The
- * mark inside the whole panel is `DesktopAgentPage.test.tsx`'s.
+ * the release) still opens it; Stop, Resume and Send what you said take their
+ * own presses; and the face the surface leaves, fading over the capsule, never
+ * takes the press. The mark inside the whole panel is `DesktopAgentPage.test.tsx`'s.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -19,14 +19,15 @@ let expand: ReturnType<typeof vi.fn<() => void>>
 let stop: ReturnType<typeof vi.fn<() => Promise<void>>>
 let resume: ReturnType<typeof vi.fn<() => Promise<void>>>
 
-const panelFor = (run: 'running' | 'paused'): DesktopAgentPanel =>
-  ({ live: true, run, stopping: false, stop, resume }) as unknown as DesktopAgentPanel
+type HandsFreeFace = { holding: boolean; heard?: string | null; takeHeard: () => boolean }
+const panelFor = (run: 'running' | 'paused', handsFree: HandsFreeFace = { holding: false, takeHeard: () => false }): DesktopAgentPanel =>
+  ({ live: true, run, stopping: false, stop, resume, handsFree }) as unknown as DesktopAgentPanel
 const viewWith = (caption: string): IslandViewState =>
   ({ view: 'mark', expanded: false, ending: null, fading: false, caption, expand, collapse: () => {} }) as IslandViewState
 
-function MarkAt({ caption, run = 'running', mood = 'working', press }: { caption: string; run?: 'running' | 'paused'; mood?: 'working' | 'paused'; press?: CapsulePress }) {
+function MarkAt({ caption, run = 'running', mood = 'working', press, handsFree }: { caption: string; run?: 'running' | 'paused'; mood?: 'working' | 'paused'; press?: CapsulePress; handsFree?: HandsFreeFace }) {
   const own = useCapsulePress(expand)
-  return <Mark panel={panelFor(run)} view={viewWith(caption)} mood={mood} still press={press ?? own} />
+  return <Mark panel={panelFor(run, handsFree)} view={viewWith(caption)} mood={mood} still press={press ?? own} />
 }
 
 /** A primary press on *el*, released on *to* (the same element unless named), with no `click`: the browser's when it drops one. */
@@ -123,6 +124,33 @@ describe('Mark: a press on the capsule', () => {
     fireEvent.pointerCancel(word, { pointerId: 1 })
     release(word)
     expect(expand).not.toHaveBeenCalled()
+  })
+})
+
+describe('Mark: Send with the kept words while a hands-free utterance waits for a press', () => {
+  it('is one control in the ghost\'s place, named by Send and the words it sends; its press takes them and opens nothing', () => {
+    const takeHeard = vi.fn(() => true)
+    render(<MarkAt caption="Look at Calculator" handsFree={{ holding: true, heard: 'did you see the game', takeHeard }} />)
+    expect(screen.queryByTestId('desktop-agent-mark')).toBeNull()
+    const take = screen.getByTestId('desktop-agent-take-heard')
+    expect(take).toHaveAccessibleName('Send “did you see the game”')
+    expect(take).toHaveTextContent('Send “did you see the game”')
+    // The row holds the same controls as with the ghost: this one, and Stop.
+    expect(screen.getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-take-heard', 'desktop-agent-stop'])
+    pressDown(take)
+    release(take)
+    fireEvent.click(take)
+    expect(takeHeard).toHaveBeenCalledTimes(1)
+    expect(expand).not.toHaveBeenCalled()
+  })
+
+  it('is the ghost that opens the island when nothing waits', () => {
+    const takeHeard = vi.fn(() => true)
+    render(<MarkAt caption="Look at Calculator" handsFree={{ holding: false, takeHeard }} />)
+    expect(screen.queryByTestId('desktop-agent-take-heard')).toBeNull()
+    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
+    expect(takeHeard).not.toHaveBeenCalled()
+    expect(expand).toHaveBeenCalled()
   })
 })
 

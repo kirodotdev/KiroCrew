@@ -378,6 +378,24 @@ describe('KasBundleCard', () => {
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('agent.kas_bundle', false))
   })
 
+  it('shows no engine choice when the gateway runs KAS only on its own engine', async () => {
+    // A gateway that reports `engine_only` ignores agent.kas_bundle: there is no
+    // Kiro CLI engine to pick, so the card shows only the engine's own state.
+    kasBundleStatus.mockResolvedValue({
+      ...INSTALLED,
+      enabled: true,
+      engine_choice: 'engine',
+      choice_saved: true,
+      engine_only: true,
+    })
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByTestId('kas-bundle-installed-tick')
+    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
+    expect(screen.queryByTestId('kas-bundle-restart-note')).toBeNull()
+    expect(screen.queryByText(/Kiro CLI/)).toBeNull()
+    expect(patchConfig).not.toHaveBeenCalled()
+  })
+
   it("hands the agent the failed install request's own report", async () => {
     // The notice words the failure from the catalog, so it cannot find the
     // report by its text; the request's report must ride with the error.

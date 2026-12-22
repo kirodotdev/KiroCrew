@@ -10,7 +10,7 @@ page covers the failures the doctor reports but cannot fix by itself.
 kirocrew doctor
 ```
 
-Reports the resolved platform edition, the `kiro-cli` binary and login state,
+Reports the resolved platform edition, the KAS engine and the Kiro sign-in,
 git, the project directory, the agent config and its managed MCP entries,
 credentials, gateway status, and the embedding runtime and model file. Where a
 check fails it prints a specific fix command.
@@ -24,10 +24,12 @@ kirocrew doctor --bundle
 ```
 
 This writes a zip to `~/.kiro/crew/diagnostics/` holding the gateway logs (the
-current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`) and
-crash reports, `versions.txt` and `manifest.json`. Every text file in it passes
+current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`), the
+chat logs (`kiro-chat.log` and the per-process logs under `kiro-chat/`), crash reports,
+`versions.txt` and `manifest.json`, among other files. Every text file in it passes
 through the credential redaction first, and the command prints how many secrets it
-removed. Home-directory paths are shortened to `~` (on Windows also where they
+removed. Chat text and personal details such as e-mail addresses are kept, apart
+from the paths and names below. Home-directory paths are shortened to `~` (on Windows also where they
 are written with the 8.3 short name, such as `JONATH~1`), your login name becomes
 `<user>` wherever it stands as a word of its own (so a login that is also an
 ordinary word, such as `dev`, or the product's own name, as the `kirocrew` user
@@ -85,6 +87,18 @@ If Claude models appear in Kiro IDE only when a VPN or proxy
 is enabled, check whether Kiro Crew and its Gateway inherit
 the same proxy configuration.
 
+The desktop app reads a manual proxy set in Windows
+Settings > Network & internet > Proxy and gives it to the
+Gateway as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (with
+`localhost`, `127.0.0.1` and `::1` added), unless a proxy
+variable is already set. It reads only the manual proxy. With
+a setup script alone, a SOCKS-only proxy, or a bypass list
+`NO_PROXY` cannot express ("Don't use the proxy server for
+local (intranet) addresses", `*`, a wildcard such as `10.*`,
+or a name listed without its `*.` form, such as `example.com`
+without `*.example.com` or the reverse), it sets nothing; use
+the workaround below.
+
 For an HTTP-compatible local proxy, try this workaround:
 
 1. Enable your proxy and identify its local HTTP port.
@@ -116,29 +130,21 @@ installation with Kiro Pro. It does not establish the
 underlying root cause and may not resolve every model
 entitlement issue.
 
-### kiro-cli is not on PATH
+### Kiro is not signed in, or the engine does not start
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
-harness. With the default blank backend, the gateway runs the KAS harness
-through `kiro-cli`'s ACP relay when `kiro-cli` is installed and can sign in, and
-through Kiro Crew's own bundled KAS engine otherwise (the `route:` line under
-KAS backend in `kirocrew doctor` names which). A stored `kiro` pick needs `kiro-cli`: it uses the relay when `kiro-cli`
-offers v3, and `kiro-cli acp --agent <name>` when it does not. If you selected
-another ACP backend,
-`kirocrew doctor` reports that backend's executable and setup instead.
+harness. The default KAS harness, and a saved `kiro` pick, always run Kiro
+Crew's own bundled engine with Kiro Crew's own sign-in (the `route:` line under KAS backend in `kirocrew doctor` names the
+engine). If you selected another ACP backend, `kirocrew doctor` reports that
+backend's executable and setup instead.
 
 ```bash
-which kiro-cli   # should print a path; empty means it is not on PATH
+kirocrew kas whoami   # who Kiro Crew is signed in as
+kirocrew kas login    # sign in with a device code
+kirocrew kas install  # install the engine this release pins
 ```
 
-If that prints nothing, install `kiro-cli` per its docs and add its install
-location to your `PATH`. Then log in, which is separate from being installed:
-
-```bash
-kiro-cli login
-```
-
-`kirocrew doctor` reports the binary and the login state on separate lines, so
+`kirocrew doctor` reports the engine and the sign-in on separate lines, so
 check both.
 
 **macOS desktop app:** if a command resolves in Terminal but not inside the
@@ -150,15 +156,14 @@ for the recipe and how to persist it across reboots.
 To add only a few directories, a `PATH=` line in `~/.kiro/crew/.env` does it
 without touching launchd; see [Credentials](configuration.md#credentials).
 
-### Dashboard asks for sign-in but `kiro-cli` is already authenticated
+### Dashboard asks for sign-in on a host that signs in with an API key
 
-Typical on a headless host that authenticates `kiro-cli` with an API key rather
-than `kiro-cli login`. `kirocrew doctor` prints a signed-in state while the
+Typical on a headless host that signs in with `KIRO_API_KEY` rather than a
+device login. `kirocrew doctor` prints a signed-in state while the
 dashboard's setup gate still asks for a device login, and `/api/models` plus
 usage polling answer 503.
 
-The readiness probe forwards `KIRO_API_KEY` to `kiro-cli whoami`, but only from
-the **gateway's own** environment. Exporting it in a shell after the gateway is
+The engine reads `KIRO_API_KEY` only from the **gateway's own** environment. Exporting it in a shell after the gateway is
 running does not reach it, and neither launchd nor systemd passes the installing
 shell's environment to the service. Put it where the gateway reads it at boot:
 
@@ -181,11 +186,11 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
-Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
-`kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
-and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
-turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
-the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
+Kiro Agent's built-in engine uses the key while `agent.kas_api_key_sign_in` is on (the
+default) and no Kiro Crew sign-in is stored. If the setting is `false`, the Kiro account
+tab in Settings says so: turn it on with `kirocrew config set agent.kas_api_key_sign_in true`
+and restart the gateway. A `false` that a 0.17.0-rc.3 or older release wrote on its own is removed
+once when the configuration loads. A stored Kiro Crew sign-in is used first, even an expired one. When
 that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
 `kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the
 key as the sign-in, Sign out does not turn it off (it is not
@@ -444,8 +449,10 @@ If the probe above reports every server healthy but the tools are still absent i
 sessions — no `spawn_run`, no `cron_add`, no `learn_add` — and your Kiro account
 is a work account signed in through IAM Identity Center, your administrator has
 almost certainly allow-listed MCP servers through an MCP registry. In that mode
-kiro-cli connects only to servers marked `"type": "registry"`, and it drops the
-rest without an error. The local probe cannot see this because it spawns the
+the agent engine connects only to servers marked `"type": "registry"`, and it
+drops the rest without an error. Before registry mode is declared, a Kiro Agent
+chat whose required managed server the registry filters refuses to start and
+names that server instead. The local probe cannot see this because it spawns the
 servers directly.
 
 ```bash
@@ -468,9 +475,8 @@ as a pointer, `{"type": "registry"}`, and loads the real server from the registr
 when a session starts. Kiro Crew cannot read the registry, so the dashboard does
 not start or check that server itself.
 
-Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
-whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude backend do not load registry servers. On the KAS
+Kiro Crew passes the pointer on unchanged. To see whether it connected, ask an
+agent to use one of its tools. Sessions on the Claude backend do not load registry servers. On the KAS
 backend the engine starts the server once your organization's registry lists
 it, but only for an agent that loads it. The `kirocrew` agent does. Any other
 agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
@@ -485,18 +491,31 @@ show **Not verified** on the **MCP Servers** page while working perfectly in
 chat. Nothing is wrong with the server. The badge describes what the dashboard
 can see, not what the server can do.
 
-The Kiro CLI runs the OAuth flow and keeps the token in its own credential store;
-Kiro Crew never holds it. The dashboard's status probe therefore connects without a
-token, and the server answers `401`. That single answer covers two situations the
-dashboard cannot tell apart: a server nobody has authorized, and a server already
-authorized through the Kiro CLI. So it reports only what it knows.
+The agent engine runs the OAuth flow. On KAS, Kiro Crew keeps the resulting grant
+in its own encrypted vault (`agent.kas_persist_mcp_sign_in`, on by default; off, the
+grant stays in the engine's memory). The dashboard's status probe connects without
+a token, so the server answers `401`, and the page then checks separately whether a
+grant is held: it shows **Signed in** when one is, and **Sign-in required** when
+none is. **Sign-in unavailable** means the row cannot sign that entry in as it is set
+up (the row says why). **Not verified** means that check could not answer, for example because
+the entry sends its own headers or the vault could not be read; it does not
+tell you whether a chat can sign the server in. With persistence
+off, the page cannot see a grant held only in the engine's memory.
 
-To find out which one you have:
+To find out which one you have, first try one of the server's tools in a Kiro
+Agent chat: if it works, the server is authorized. If it fails, act on what the
+server's row on **MCP Servers** (or its card under **Settings → Connections**)
+shows:
 
-- If an agent can call that server's tools in chat, it is authorized and working.
-- If tool calls fail, use the server in chat once. The Kiro CLI starts the OAuth
-  flow on the `401` and Kiro Crew shows the consent link as a banner; approve it
-  there and the calls succeed.
+| The row or card shows | What to do |
+|---|---|
+| A card under **Settings → Connections** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
+| A note that Kiro Agent chats do not use a sign-in made there | Skip the row's buttons and sign in from the chat (last row). |
+| **Sign in again** | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the row can show it next to an **Error** such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Probe MCP servers** checks without a sign-in, so a server that answers it reads **Online** again, and one whose anonymous `tools/list` fails can keep showing that **Error**. |
+| **Sign-in required** with **Sign in** | Click **Sign in**. |
+| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers **Sign in again** once a tool call has been refused since the gateway started, so retry the tool once, then re-probe the row. A chat cannot renew this sign-in. |
+| **Sign-in unavailable** | The row cannot sign that entry in as it is set up; the row says why. |
+| No button and none of the above | Send a message in a Kiro Agent chat that names the server. A browser sign-in shows an **Authorize** banner; approve it, then try the tools again in that chat. An entry set to `oauth.mode: client-credentials` asks for no consent: check its configured client secret, then retry the tool. Other harnesses show no such banner. |
 
 A server that is genuinely broken reads **Error** with the reason next to it, not
 **Not verified**.

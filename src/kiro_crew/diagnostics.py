@@ -1161,7 +1161,10 @@ def _kiro_cli_version() -> str:
         if binary is None:
             if unpinned_exists:
                 return f"not pinned ({PATH_ONLY_INSTALL_NOTE})"
-            if kas_bundle.kas_bundle_route():
+            if (
+                kas_bundle.kas_selected_for_a_role()
+                and crewmate_harness.kiro_cli_outside_installation()
+            ):
                 # Absent AND not part of this installation: the selected harness
                 # runs Crew's own engine (``kas_engine:`` beside this line). A bare
                 # ``unavailable`` would read as the gap it is on the relay route.
@@ -1194,7 +1197,7 @@ def _kas_engine_version() -> str:
     from kiro_crew.agent_sdk import kas_bundle
 
     try:
-        if not kas_bundle.kas_bundle_route():
+        if not kas_bundle.kas_selected_for_a_role():
             return "not selected"
         engine = kas_bundle.installed_engine_label()
         pin = kas_bundle.host_pin_version()
@@ -1267,6 +1270,20 @@ _ALIGNMENT_NOT_CHECKED = (
 )
 
 
+def _machine_line() -> str:
+    """``versions.txt``'s ``machine:`` value: the process architecture, and on Windows
+    the host's beside it when they differ (``AMD64 (emulated on ARM64)``), the same
+    label the System page shows."""
+    machine = platform.machine()
+    if sys.platform != "win32":
+        return machine
+    # Lazy: this module loads in every chat helper server, whose module set is
+    # budgeted (test_mcp_helper_after_first_calls_budget), and only Windows needs it.
+    from kiro_crew.dashboard import system_windows_probes
+
+    return system_windows_probes.windows_machine_label(machine)
+
+
 def _versions_text(
     note: str, identity: release_channel.Provenance, version_alignment: str | None = None
 ) -> str:
@@ -1286,7 +1303,7 @@ def _versions_text(
         f"kas_engine: {_kas_engine_version()}",
         f"python: {platform.python_version()}",
         f"platform: {platform.platform()}",
-        f"machine: {platform.machine()}",
+        f"machine: {_machine_line()}",
         f"collected_at: {datetime.now(timezone.utc).isoformat()}",
         f"data_home: {config_dir()}",
     ]

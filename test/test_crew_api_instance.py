@@ -63,7 +63,7 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
     assert resp.headers["Crew-API-Version"] == "1.0"
     agent = {
         "input_modalities": ["text", "file"],
-        "structured_output": False,
+        "structured_output": True,
         "reasoning_summary": [],
     }
     assert json.loads(resp.body) == {

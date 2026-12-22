@@ -13,10 +13,12 @@ legitimate write still succeeds silently.
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextlib
 import errno
 import functools
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,10 +29,15 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 from source_corpus import candidate_sources, src_root
+from stall_dump_helpers import CRON_STACK, write_dump
+from test_cron_loop_stall_breaker import _ONE_SHOT_SLOT, _abandoned_marker, _held_through_start
 
+from kiro_crew import cron_inflight
 from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
 from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.messaging.commands import cron_remove_all_reply
+from kiro_crew.testing.wait import finished
 
 # One xdist worker for the whole module: the two ratchets at the bottom derive from
 # ONE module-cached scan of src/. Under `--dist loadgroup` an unmarked module is spread
@@ -326,6 +333,89 @@ def test_a_contended_due_scan_cannot_see_a_rejected_job(tmp_path: Path) -> None:
     assert [
         j.name for j in seen
     ] == [], f"the contended due-scan can see a rejected job: {[j.name for j in seen]}"
+
+
+def test_a_pending_breaker_tick_survives_a_denied_store_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store probe that raises while the breaker is pending still returns the cached jobs."""
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="hourly", message="m", every_secs=3600)
+    svc._breaker_deferred = True
+
+    @contextlib.contextmanager
+    def _denied(*_args: object, **_kwargs: object) -> Iterator[None]:
+        raise PermissionError(errno.EACCES, "denied")
+        yield  # pragma: no cover - unreachable, keeps this a generator
+
+    svc._file_lock = _denied  # type: ignore[method-assign]
+    exists = Path.exists
+
+    def _probe(path: Path, **kwargs: bool) -> bool:
+        if path == svc._path:
+            raise PermissionError(errno.EACCES, "denied")
+        return exists(path, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", _probe)
+    assert [j.id for j in svc._tick_scan_locked()] == [job.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blamed", [False, True], ids=["cut one-shot", "blamed one-shot"])
+async def test_a_store_moved_aside_during_the_retry_is_not_written_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blamed: bool
+) -> None:
+    """The store is held through start, and the first tick reads it; it is moved aside
+    before the breaker's retry takes the lock. The retry writes nothing back and keeps
+    the marker; once the store is back, the next tick parks the cut one-shot or pauses
+    the blamed one."""
+    monkeypatch.setattr(crash_dump_store, "pid_exists", lambda pid: False)
+    seed = CronService(base_dir=tmp_path)
+    job = seed.add_job(
+        name="release-step", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+    )
+    # The blamed run's gateway died in another PID namespace: its owner cannot be probed.
+    domain, pid = ("crew-7f3a/pid:[4026532001]", 1) if blamed else (None, 4_100_046)
+    dumps = tmp_path / "dumps"
+    dump = write_dump(dumps, pid, CRON_STACK, mtime=time.time(), domain=domain) if blamed else None
+    _abandoned_marker(
+        tmp_path, job.id, job.name, pid, _ONE_SHOT_SLOT + 5, run="asiderun", domain=domain
+    )
+    ran: list[str] = []
+    svc, held = await _held_through_start(tmp_path, dumps, monkeypatch, ran)
+    store, aside = seed._path, seed._path.with_name(seed._path.name + ".aside")
+    retry, moves = svc._apply_loop_stall_breaker, [True]
+
+    def moved_aside_first() -> str | None:
+        if moves:
+            moves.pop()
+            store.rename(aside)  # rename-ok: the operator moves the store aside
+        return retry()
+
+    monkeypatch.setattr(svc, "_apply_loop_stall_breaker", moved_aside_first)
+
+    async def tick() -> None:
+        await svc._on_timer()
+        runs = [c.task for c in svc._claims.values() if c.task is not None]
+        await finished(asyncio.gather(*runs), what="the runs the tick started")
+
+    try:
+        held.clear()
+        await tick()
+        assert moves == [] and not store.exists(), "the retry wrote the moved store back"
+        assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["asiderun"]
+        assert ran == [] and svc._breaker_deferred is True
+        aside.rename(store)  # rename-ok: the operator puts the store back
+        await tick()
+        assert ran == []
+        stored = CronService(base_dir=tmp_path).get_job(job.id)
+        assert stored is not None and (stored.enabled, stored.auto_paused) == (False, True)
+        if dump is not None:
+            assert dump.name in (stored.last_error or "")
+        else:
+            assert cron_inflight.read_markers(tmp_path) == []
+    finally:
+        await svc.stop()
 
 
 # ── NEGATIVE CONTROL 3: a healthy store must still append on BOTH add paths ──

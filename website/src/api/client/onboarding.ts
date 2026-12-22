@@ -47,13 +47,26 @@ export interface KiroPrerequisiteStatus {
    */
   lts_sign_in_only?: boolean
   /**
-   * LTS build only: the configured harness is KAS on Crew's own engine (the
-   * bundle route), which needs no kiro-cli. The setup screen then names why KAS
-   * cannot start (sandbox, agent specs, engine) and never offers Kiro CLI.
+   * Sent by an LTS build, and by any build where nothing runs kiro-cli: the
+   * configured harness is KAS on Crew's own engine (the bundle route), which
+   * needs no kiro-cli. The setup screen then names why KAS cannot start
+   * (sandbox, agent specs, engine) and never offers Kiro CLI.
    */
   kas_bundle_route?: boolean
   /** LTS build only, always false: no screen offers Kiro CLI or its sign-in. */
   kiro_cli_offered?: boolean
+  /**
+   * Any build: no harness this installation runs spawns kiro-cli, first run
+   * included, so no screen offers Kiro CLI, its update or its probe failure.
+   */
+  kiro_cli_unused?: boolean
+  /**
+   * A deployment policy denies every agent harness here: the listed floor is a
+   * placeholder whose spawn refuses, so no setup screen may show success.
+   */
+  policy_denies_every_harness?: boolean
+  /** The spawn's own refusal sentence, set with `policy_denies_every_harness`; shown verbatim. */
+  policy_refusal?: string
   /**
    * LTS build only: the status could not be read at all (the handler's
    * fallback), so its sandbox and spec facts are unknown.
@@ -218,6 +231,11 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * KAS runs only on Kiro Crew's own engine: the gateway ignores `agent.kas_bundle`,
+   * so the card offers no switch to Kiro CLI. Optional: an older gateway sends none.
+   */
+  engine_only?: boolean
+  /**
    * Whether the saved choice is not yet the engine that runs: the last KAS process
    * this gateway started took the other one, and keeps it until the gateway
    * restarts. False before the first one. Optional: an older gateway sends no such key.
@@ -228,6 +246,12 @@ export interface KasBundleStatus {
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
   sign_in_moves_to_engine?: boolean
+  /**
+   * Owner only: this install used Kiro CLI before the upgrade and the owner has not
+   * closed the one-time notice that Kiro Crew now runs its own engine. Optional: an
+   * older gateway sends none.
+   */
+  kiro_cli_removed_notice?: boolean
   /** The engine version this Kiro Crew release pins. */
   pinned_version: string
   /** The version the harness runs: the pin, unless the gateway's environment overrides it. */
@@ -271,6 +295,12 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * A deployment policy denies every agent harness here, so no chat can start;
+   * `policy_refusal` is the spawn's own sentence, shown verbatim.
+   */
+  policy_denies_every_harness?: boolean
+  policy_refusal?: string
   /**
    * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
    * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
@@ -622,6 +652,8 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/api-key/remove').then(j) as Promise<{ ok: boolean }>,
     kasBundleStatus: () => get('/api/kas-bundle').then(j) as Promise<KasBundleStatus>,
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
+    kiroCliRemovedNoticeDismiss: () =>
+      post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,
     onboardingImportScan: () =>
       get('/api/onboarding/import/scan').then(j) as Promise<AgentImportScanResponse>,
     onboardingImportApply: (body: AgentImportApplyRequest) =>

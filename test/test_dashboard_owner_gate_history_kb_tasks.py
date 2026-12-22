@@ -461,7 +461,11 @@ def test_read_route_list_covers_every_get_registration():
     app["knowledge_pipeline"] = MagicMock()
     kh.setup_knowledge_routes(app)
     registered = {r.resource.canonical for r in app.router.routes() if r.method == "GET"}
-    assert registered == {path for path, _ in READ_ROUTES}
+    # The knowledge tools' scope read takes the internal secret, not the owner gate
+    # (``knowledge_agent_context._internal_only``), so it is not an owner read.
+    internal_only = {"/api/knowledge/agent-scope"}
+    assert registered - internal_only == {path for path, _ in READ_ROUTES}
+    assert internal_only <= registered
 
 
 @pytest.mark.asyncio

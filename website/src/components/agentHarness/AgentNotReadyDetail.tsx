@@ -12,6 +12,7 @@ import { i18nT } from '../../i18n/t'
  */
 export type AgentNotReadyReason =
   | 'not_offered'
+  | 'policy_denied'
   | 'missing'
   | 'restart_required'
   | 'unverified'
@@ -72,6 +73,13 @@ export function AgentNotReadyDetail({
       return (
         <p className="text-[13px] leading-relaxed text-text">
           {i18nT('pages.developer.agentBackendTab.not_offered_by_this_build')}
+        </p>
+      )
+    case 'policy_denied':
+      // The server's own sentence, verbatim (as `sign_in_remedy`): the spawn's refusal.
+      return (
+        <p className="text-[13px] leading-relaxed text-text" role="status" data-testid="agent-policy-denied">
+          {probe.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}
         </p>
       )
     case 'missing':

@@ -135,10 +135,10 @@ export function ScopeSlider({ value: committed, onChange, onPick, label, disable
       {minStop && locked && (
         <p className="mt-1 flex items-center gap-1 text-[11px] text-muted" data-testid="deny-scope-min-lock">
           <Lock size={11} aria-hidden="true" />
-          {/* At the top stop there is no "or higher". */}
+          {/* Off stays allowed below the minimum; at the top stop there is no "and higher". */}
           {minStop === 'yolo'
-            ? i18nT('pages.settings.securityPanel.denyScope.min_lock_top', { stop: stopLabel(minStop) })
-            : i18nT('pages.settings.securityPanel.denyScope.min_lock', { stop: stopLabel(minStop) })}
+            ? i18nT('pages.settings.securityPanel.denyScope.min_lock_top', { off: stopLabel('off'), stop: stopLabel(minStop) })
+            : i18nT('pages.settings.securityPanel.denyScope.min_lock', { off: stopLabel('off'), stop: stopLabel(minStop) })}
         </p>
       )}
       {value === 'yolo' && (
@@ -161,16 +161,26 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
   const movable = rules.filter(hasMovableStop)
   // The server moves only the rules that are on; a rule left off stays off. Off turns them all off.
   const targeted = target === 'off' ? movable : movable.filter(r => r.scope !== 'off')
-  // The server raises each rule to the policy's lowest stop for it.
-  const moves = targeted.filter(r => r.scope !== atLeast(target, r.scope_min))
+  // The stop each rule shows after Apply, as the server reads it back (a rule that
+  // shares a pattern shows the strictest of them); an older gateway sends none, so
+  // the pick raised to the rule's own minimum stands in.
+  const after = (r: DeniedCommandRule | DeniedUserRule): DenyScopeStop | undefined =>
+    r.scope_after?.[target] ?? (targeted.includes(r) ? atLeast(target, r.scope_min) : r.scope)
+  const moves = rules.filter(r => after(r) !== r.scope)
+  // Apply stays open at zero: a rule's own stop can move while a stricter rule with
+  // its pattern keeps the row where it is, and the snapshot does not show own stops.
   const changed = moves.length
-  // Rules the policy holds above the pick, grouped by the stop they go to instead.
+  // Rules the policy holds above the pick, grouped by the stop they show instead:
+  // only a stop a policy minimum sets, so a line never names the policy for a stop
+  // it did not set. The server reads it for every rule a pattern names (a custom
+  // pattern can spell a built-in's id); an older gateway's rows fall back to the
+  // rules with the same pattern.
   const held = new Map<DenyScopeStop, number>()
   for (const r of moves) {
-    const to = atLeast(target, r.scope_min)
-    if (to !== target) held.set(to, (held.get(to) ?? 0) + 1)
+    const to = after(r)
+    const byPolicy = r.scope_after_held?.[target] ?? rules.some(o => o.pattern === r.pattern && o.scope_min === to)
+    if (to && to !== target && byPolicy) held.set(to, (held.get(to) ?? 0) + 1)
   }
-  const toTarget = changed - [...held.values()].reduce((a, b) => a + b, 0)
   const close = () => { setOpen(false); setAck(false); setPicked(false); setTarget(DEFAULT_DENY_STOP) }
   const apply = () => { onApply(target); close() }
   return (
@@ -188,7 +198,7 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
         footer={
           <>
             <Btn onClick={close}>{i18nT('pages.settings.securityPanel.cancel')}</Btn>
-            <Btn danger={target === 'off'} primary={target !== 'off'} disabled={busy || !picked || changed === 0 || (target === 'off' && !ack)} onClick={apply}>
+            <Btn danger={target === 'off'} primary={target !== 'off'} disabled={busy || !picked || (target === 'off' && !ack)} onClick={apply}>
               {i18nT('pages.settings.securityPanel.denyScope.apply_all', { stop: stopLabel(target) })}
             </Btn>
           </>
@@ -198,7 +208,8 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
         <p className="mt-3 text-[13px] text-text" data-testid="deny-scope-set-all-count">
           {i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
             phrase: stopPhrase(target),
-            changed: fmtNumber(toTarget),
+            // Every rule that changes, the held ones included; the held lines break it down.
+            changed: fmtNumber(changed),
             total: fmtNumber(rules.length),
             kept: fmtNumber(rules.length - changed),
           })}

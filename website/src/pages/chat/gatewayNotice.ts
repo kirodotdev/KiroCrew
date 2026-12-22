@@ -754,7 +754,12 @@ function legacyShape(raw: string, m?: ChatMessage): Shape | null {
     const match = entry.re.exec(content)
     if (!match) continue
     const token = entry.pendingWithRetryKind && m && isRetryNotice(m) ? entry.pendingWithRetryKind : entry.token
-    return { token, args: { ...(match.groups ?? {}) }, hiccupResume: entry.hiccupResume }
+    // A tool-limits row from before the token names no bot, so it reads as
+    // `picked` the way `toolLimitsArgs` reads a token row with no `member`. In a
+    // bot's own chat the renderer fills `member` in, and the row is the bot's.
+    const member = (m?.meta as { member?: unknown } | undefined)?.member
+    const picked = token === 'capability_tool_limits_unsupported' && !member ? { picked: 1 } : {}
+    return { token, args: { ...(match.groups ?? {}), ...picked }, hiccupResume: entry.hiccupResume }
   }
   const route = legacyKasSignedOutRoute(content)
   if (route === null) return null
@@ -767,7 +772,9 @@ function shapeOf(m: ChatMessage): Shape | null {
   const shape: Shape | null = isToken(token)
     ? {
         token,
-        args: meta?.notice_args && typeof meta.notice_args === 'object' ? (meta.notice_args as Args) : {},
+        args: token === 'capability_tool_limits_unsupported'
+          ? toolLimitsArgs(m.meta) ?? {}
+          : meta?.notice_args && typeof meta.notice_args === 'object' ? (meta.notice_args as Args) : {},
       }
     : legacyShape((m.content ?? '').trim(), m)
   if (!shape || NOTICE_FAMILIES[shape.token].role !== m.role) return null
@@ -803,27 +810,89 @@ export function installRemovedCanRestart(m: ChatMessage): boolean {
   return shape?.token === 'install_removed' && shape.args.restart === 1
 }
 
+/** True when *m* is a tool-limits refusal for a chat whose next new chat starts on
+ *  the Settings harness (`picked`, or a row that names no bot: `toolLimitsArgs`),
+ *  so its card opens Settings → Agent Harness. */
+export function toolLimitsOpensHarnessSetting(m: ChatMessage): boolean {
+  const shape = shapeOf(m)
+  return shape?.token === 'capability_tool_limits_unsupported' && shape.args.picked === 1
+}
+
 function copyOf({ token, args }: Shape): string {
   const vars = composedCardVars(token, args, copyVars(args))
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
     return i18nT(COUNTED_KEY[token as keyof typeof COUNTED_KEY], vars)
   }
-  if (token === 'eager_spawn_stopped') {
-    // The failure count sits mid-sentence ("failed to start N times in a row"),
-    // and "times" agrees with it grammatically (ru: раз / раза / раз). Pass a
+  if (token === 'eager_spawn_stopped' || token === 'tool_call_as_text_partial') {
+    // The count sits mid-sentence ("failed to start N times", "N earlier calls"),
+    // and its noun agrees with it grammatically (ru: раз / раза / раз). Pass a
     // numeric `count` so the catalog's plural keys pick the form — a bare
-    // {{failures}} in one fixed form reads "3 раз" in Russian. `count` must be a
+    // number in one fixed form reads "3 раз" in Russian. `count` must be a
     // number: a legacy row carries it as a captured string, so coerce.
-    const n = typeof args.failures === 'number' ? args.failures : Number(vars.failures)
+    const arg = token === 'eager_spawn_stopped' ? 'failures' : 'tool_calls'
+    const n = typeof args[arg] === 'number' ? args[arg] : Number(vars[arg])
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // Another session's message: its sender is told on its own transcript, so
+  // this chat's notice names no resend step.
+  if (token === 'queued_message_dropped' && args.from_session === 1) {
+    return i18nT('pages.chat.gatewayNotice.queued_message_dropped_other_session', vars)
+  }
+  if (token === 'capability_tool_limits_unsupported') return toolLimitsCopy(args, vars)
   // No restart can run from this gateway (`restart: 0`): the one step left is
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.
   if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
   if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
+}
+
+/**
+ * The `capability_tool_limits_unsupported` row's copy, naming no harness. A chat
+ * that picked its own harness keeps it, so the bot's setting is no fix there
+ * (`picked`). The card names the harnesses that can (`toolLimitsNamedText`).
+ */
+function toolLimitsCopy(args: Args, vars: Record<string, string>): string {
+  return args.picked === 1
+    ? i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', vars)
+    : i18nT(COPY_KEY.capability_tool_limits_unsupported, vars)
+}
+
+/** The `notice_args` of a tool-limits row's *meta*, or undefined on any other row.
+ *  A row that names no bot (`meta.member`) is read as `picked`: only a bot's chat
+ *  follows a bot's setting, and a row from before `picked` and `member` names
+ *  neither, so it gets the Agent Harness step and button. */
+function toolLimitsArgs(meta: ChatMessage['meta']): Args | undefined {
+  const m = meta as { notice?: unknown; notice_args?: unknown; member?: unknown } | undefined
+  if (m?.notice !== 'capability_tool_limits_unsupported') return undefined
+  const args = m.notice_args && typeof m.notice_args === 'object' ? (m.notice_args as Args) : {}
+  return m.member ? args : { ...args, picked: 1 }
+}
+
+/** The stored ids of the harnesses that can apply a tool-limits row's limits
+ *  (`notice_args.harnesses`, a JSON list); empty on any other row and on a row
+ *  from before the list. */
+export function toolLimitsHarnessIds(meta: ChatMessage['meta']): string[] {
+  const raw = toolLimitsArgs(meta)?.harnesses
+  if (typeof raw !== 'string') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s !== '') : []
+  } catch {
+    return []
+  }
+}
+
+/** A tool-limits row's copy naming *names* (joined "A, B, or C" in the reader's
+ *  language), or undefined when *names* is empty or *meta* is no such row's. */
+export function toolLimitsNamedText(meta: ChatMessage['meta'], names: readonly string[]): string | undefined {
+  const args = toolLimitsArgs(meta)
+  if (!args || !names.length) return undefined
+  const vars = { ...copyVars(args), harnesses: fmtList(names, { type: 'disjunction' }) }
+  return args.picked === 1
+    ? i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked_named', vars)
+    : i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_named', vars)
 }
 
 /** The organization rows' copy when the row names its identity provider. The

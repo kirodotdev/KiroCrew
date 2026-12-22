@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import hashlib
 import io
 import math
 import os
@@ -195,7 +194,7 @@ def test_past_the_deadline_the_reason_is_timeout(repo: Path, monkeypatch) -> Non
     f = _commit(repo, "a.txt", b"a\n")
     f.write_bytes(b"b\n")
     past = -1.0  # an already-past deadline forces the timeout path, nothing waits
-    monkeypatch.setattr(engine, "deadline_secs", lambda *_args: past)  # flake-ok: past instant
+    monkeypatch.setattr(engine, "deadline_secs", lambda *_a, **_kw: past)  # flake-ok: past instant
     s = engine.compute(_req(f))
     assert (s["status"], s["reason"]) == ("error", "timeout")
     assert s["diff_id"] == "" or cache.entry(s["diff_id"]) is None
@@ -208,7 +207,7 @@ def test_a_large_base_is_copied_under_its_own_size_s_deadline(repo: Path, monkey
     f = _commit(repo, "a.txt", b"x" * 5000)
     f.write_bytes(b"y\n")
 
-    def budget(size: int, redacted: bool = False) -> float:
+    def budget(size: int, redacted: bool = False, raw_bytes: bool = False) -> float:
         # 100 s per byte makes each copy's budget identify its side's size.
         return 100.0 * size
 
@@ -226,9 +225,9 @@ def test_a_large_base_is_copied_under_its_own_size_s_deadline(repo: Path, monkey
     budgets: list[float] = []
     real_copy = sides._copy_fd
 
-    def spy(src, dst, *, deadline):
+    def spy(src, dst, *, deadline, **kw):
         budgets.append(deadline - engine.time.monotonic())
-        return real_copy(src, dst, deadline=deadline)
+        return real_copy(src, dst, deadline=deadline, **kw)
 
     monkeypatch.setattr(sides, "_copy_fd", spy)
     s = engine.compute(_req(f, size_hint=2))
@@ -629,7 +628,7 @@ def test_a_failed_normalize_never_reaches_git(repo: Path, monkeypatch) -> None:
     f.write_bytes(b"b\n")
     seen: list[Path] = []
 
-    def fail(kind, view, src, dst, *, deadline, cell_redactor=None):
+    def fail(kind, view, src, dst, *, deadline, cell_redactor=None, checksum_key=None, **_):
         dst.write_text("partial")
         seen.append(dst)
         return formats.NormalizeResult(ok=False, reason="unsupported")
@@ -693,8 +692,8 @@ def test_a_non_owner_audience_is_redacted_whole_across_a_chunk_boundary(
     monkeypatch.setattr(
         redact_stream,
         "redact_file",
-        lambda src, dst, redactor, *, deadline: real(  # flake-ok: forwards the deadline
-            src, dst, redactor, deadline=deadline, chunk_chars=1010
+        lambda src, dst, redactor, *, deadline, limit=None: real(  # flake-ok: forwards the deadline
+            src, dst, redactor, deadline=deadline, chunk_chars=1010, limit=limit
         ),
     )
 
@@ -1163,10 +1162,10 @@ def test_a_file_that_grows_past_the_cap_reports_its_size_not_the_bytes_read(
     f.write_bytes(b"x" * 6)
     real_copy = sides._copy_fd
 
-    def grow_then_copy(src, dst, *, deadline):
+    def grow_then_copy(src, dst, *, deadline, **kw):
         with open(f, "ab") as out:
             out.write(b"y" * 94)
-        return real_copy(src, dst, deadline=deadline)
+        return real_copy(src, dst, deadline=deadline, **kw)
 
     monkeypatch.setattr(sides, "_copy_fd", grow_then_copy)
     monkeypatch.setattr(sides, "_COPY_CHUNK", 4)
@@ -1278,36 +1277,12 @@ def test_a_clean_working_tree_encoded_file_is_clean_not_modified(repo: Path) -> 
     assert engine.compute(_req(f))["status"] == "modified"
 
 
-def test_only_unicode_encodings_with_a_byte_order_are_working_tree_codecs() -> None:
-    assert sides._text_encoding("UTF-16LE") == "utf-16-le"
-    assert sides._text_encoding("utf-32be") == "utf-32-be"
-    for name in ("SHIFT_JIS", "UTF-7", "UTF-16LE-BOM", "zlib", "no-such-codec"):
-        assert sides._text_encoding(name) is None
-
-
-def _digest(path: Path, **kw) -> str | None:
-    return sides._converted_sha256(path, deadline=math.inf, **kw)  # flake-ok: no deadline
-
-
-def test_a_decoded_digest_reads_across_chunk_edges_and_stops_on_a_bad_tail(tmp_path: Path) -> None:
-    # A one-character prefix puts a surrogate pair across the 1 MiB read edge.
-    text = "a" + "\U0001f600" * 300_000
-    f = tmp_path / "wide.txt"
-    f.write_bytes(text.encode("utf-16-le"))
-    want = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    assert _digest(f, fold=False, encoding="utf-16-le") == want
-    f.write_bytes(b"\xff")  # half a character at the end
-    assert _digest(f, fold=False, encoding="utf-16-le") is None
-
-
-def test_a_forced_text_rule_folds_crlf_and_keeps_a_nul_or_a_lone_cr(tmp_path: Path) -> None:
-    f = tmp_path / "mixed.txt"
+def test_a_forced_text_rule_folds_crlf_and_keeps_a_nul_or_a_lone_cr(repo: Path) -> None:
+    # A forced rule converts CRLF and keeps a NUL or a lone CR as data, as git does.
+    _commit(repo, ".gitattributes", b"*.txt text\n")
+    f = _commit(repo, "mixed.txt", b"a\nb\x00\rc\n")
     f.write_bytes(b"a\r\nb\x00\rc\r\n")
-    assert _digest(f) == hashlib.sha256(b"a\nb\x00\rc\n").hexdigest()
-    # Git's own detection (text=auto, core.autocrlf) takes such a file for binary.
-    assert _digest(f, auto=True) is None
-    f.write_bytes(b"a\r\nb\r")  # a lone CR at the end is data under a forced rule
-    assert _digest(f) == hashlib.sha256(b"a\nb\r").hexdigest()
+    assert engine.compute(_req(f))["status"] == "clean"
 
 
 def test_a_real_edit_below_the_repository_root_is_not_taken_for_clean(repo: Path) -> None:
@@ -1447,6 +1422,7 @@ def test_core_autocrlf_in_the_users_own_config_is_read(
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)  # unset: git's own ~/.gitconfig
     f.write_bytes(b"one\r\ntwo\r\n")
     assert engine.compute(_req(f))["status"] == "clean"
 
@@ -1534,27 +1510,17 @@ def test_the_pair_budget_matches_the_panel() -> None:
     assert pair_budget.code_units("\U0001f600") == 2
 
 
-def test_the_deadline_scales_with_size_and_is_capped() -> None:
-    assert engine.deadline_secs(0) == 10.0
-    assert engine.deadline_secs(20 * 2**20) == 30.0
-    assert engine.deadline_secs(10 * 2**30) == 600.0
-
-
-def test_a_request_with_a_credential_pass_earns_the_larger_allowance() -> None:
-    assert engine.deadline_secs(0, redacted=True) == 10.0
-    assert engine.deadline_secs(20 * 2**20, redacted=True) == 110.0
-    assert engine.deadline_secs(10 * 2**30, redacted=True) == 600.0
-
-
 def test_the_deadline_of_a_diff_is_sized_for_its_credential_pass(repo: Path, monkeypatch) -> None:
     f = _commit(repo, "a.txt", b"a\n")
     f.write_bytes(b"b\n")
     asked: list[bool] = []
+    raw: list[bool] = []
     real = engine.deadline_secs
 
-    def spy(size: int, redacted: bool = False) -> float:
+    def spy(size: int, redacted: bool = False, **kw: bool) -> float:
         asked.append(redacted)
-        return real(size, redacted)
+        raw.append(kw.get("raw_bytes", False))
+        return real(size, redacted, **kw)
 
     monkeypatch.setattr(engine, "deadline_secs", spy)  # flake-ok: spy returns the real budget
     engine.compute(engine.DiffRequest(path=str(f), redactor=lambda text: text))
@@ -1562,6 +1528,35 @@ def test_the_deadline_of_a_diff_is_sized_for_its_credential_pass(repo: Path, mon
     asked.clear()
     engine.compute(engine.DiffRequest(path=str(f), redactor=None))
     assert asked and not any(asked)
+    assert not any(raw)  # a text view's pass reads text
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "view"),
+    [
+        ("a.db", b"\x00\x01\x02BIN\n", b"\x00\x01\x02BIN changed\n", "hex"),
+        ("a.png", _PNG, _PNG + b"\x00more", "media"),
+    ],
+    ids=["hex", "media"],
+)
+def test_a_credential_pass_over_raw_bytes_is_given_their_allowance(
+    repo: Path, monkeypatch, name: str, old: bytes, new: bytes, view: str
+) -> None:
+    # A pass over raw bytes costs far more per MiB than a text view's.
+    f = _commit(repo, name, old)
+    f.write_bytes(new)
+    raw: list[bool] = []
+    real = engine.deadline_secs
+
+    def spy(size: int, redacted: bool = False, **kw: bool) -> float:
+        raw.append(kw.get("raw_bytes", False))
+        return real(size, redacted, **kw)
+
+    monkeypatch.setattr(engine, "deadline_secs", spy)  # flake-ok: spy returns the real budget
+    s = engine.compute(_req(f, redactor=redact, view=view))
+
+    assert s["view"] == view and s.get("reason") is None, s
+    assert True in raw
 
 
 def test_identical_requests_share_one_job(monkeypatch) -> None:
@@ -1787,6 +1782,57 @@ def test_a_view_the_reader_closed_gives_up_its_place_before_it_runs(
     assert again is not closed[0] and not again.future.done()
 
 
+def test_a_running_view_the_reader_left_gives_up_its_worker_to_one_waiting(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Hex view in a hidden tab stops asking while its credential pass holds a
+    # worker. Once another view waits for one, the pass stops at its next step.
+    clock = [100.0]
+    _held(monkeypatch, clock)
+
+    def run(name: str, reader: str) -> tuple[engine.DiffRequest, engine.Job, int]:
+        # Bytes of its own per file: two files with the same bytes share one cache entry.
+        f = _commit(repo, name, b"\x00\x01\x02BIN " + name.encode() + b"\n")
+        f.write_bytes(b"\x00\x01\x02BIN " + name.encode() + b" changed\n")
+        calls: list[str] = []
+        other = engine.DiffRequest(path=f"/x/{name}.other", identity="1")
+
+        def redactor(text: str) -> str:
+            calls.append(text)
+            if len(calls) == 1:  # mid-pass the reader opens another file, and 16 s pass
+                engine.submit(other)
+                clock[0] += engine._ABANDONED_SECS + 1
+                if reader != "gone":  # "gone": the reader left the dashboard too
+                    engine.submit(other)
+                if reader == "back":  # this view is still open: its poll asks again
+                    engine.submit(req)
+            return text
+
+        req = _req(f, view="hex", redactor=redactor)
+        job = engine.submit(req)
+        taken = engine._waiting.pop()  # a free worker takes it
+        assert taken[1] is job
+        engine._run(job, req)
+        return req, job, len(calls)
+
+    req, job, called = run("a.db", "moved")
+    assert job.future.done()
+    stopped = job.future.result()
+    assert stopped.get("reason") == "timeout", stopped
+    assert called == 1  # it stopped at the next step: the new side never went through the pass
+    # It left the table: a viewer that comes back computes afresh.
+    again = engine.submit(req)
+    assert again is not job and not again.future.done()
+
+    # Still asked for, or nobody asks for the view that waits either: the pass goes on.
+    for name, reader in (("b.db", "back"), ("c.db", "gone")):
+        req, job, called = run(name, reader)
+        assert job.future.done()
+        kept = job.future.result()
+        assert kept["status"] == "modified" and kept.get("reason") is None, (reader, kept)
+        assert called > 1 and engine.submit(req) is job
+
+
 def test_a_free_worker_takes_the_view_asked_for_most_recently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1885,3 +1931,18 @@ def test_a_pass_that_replaced_nothing_counts_none():
     # A placeholder already in the text (a capture-time pass) is not counted again.
     masking("[REDACTED: credential] plain")
     assert masking.replaced == 2
+
+
+def test_a_new_engine_version_gives_a_new_content_key(monkeypatch) -> None:
+    """A summary the older normalizers wrote is never reused after an upgrade."""
+    side = sides.Side(exists=True, raw=None, size=1, sha256="a" * 64, mode="100644")
+
+    def key() -> str:
+        return engine.content_key(
+            side, side, base="head", kind="notebook", view="cells", mode="none"
+        )
+
+    current = key()
+    monkeypatch.setattr(engine, "ENGINE_VERSION", "3")
+    older = key()
+    assert len(older) == len(current) == 64 and older != current

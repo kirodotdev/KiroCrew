@@ -13,16 +13,15 @@ assumed field name there changes every fake here with it. Two kinds:
 ``python test/usage_limit_fakes.py write DIR`` writes one JSON file per fake into
 DIR: each 402 as a reply script for the packaged fake ACP backend
 (``KIROCREW_FAKE_ACP_SCRIPT``), which fails the first chat turn of every session
-with it; each usage body for ``kiro_crew.usage_limit_dev_fakes``; and ``kiro-cli``: the
-packaged fake ACP backend behind a launcher whose ``whoami`` names a fake signed-in
-account, so the credit refresh publishes the fake usage answer with no real
-sign-in (recipe: ``docs/guides/worktree-verification-recipes.md``). POSIX only.
+with it; each usage body for ``kiro_crew.usage_limit_dev_fakes``; and ``engine``: a
+fake KAS engine root (``kiro_crew.testing.fake_kas_engine``) that runs the packaged
+fake ACP backend, for ``KIROCREW_BUNDLED_KAS_DIR`` (recipe:
+``docs/guides/worktree-verification-recipes.md``).
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 import sys
 import time
 from datetime import datetime, timezone
@@ -49,8 +48,8 @@ KAS_LIMIT_ERROR_TYPE = "UsageLimitReachedError"
 FIVE_HOUR_MESSAGE = "You've reached your 5-hour usage limit."
 #: The request id every fake carries.
 REQUEST_ID = "dev-fake-request"
-#: What the fake ``kiro-cli whoami --format json`` prints: an account with an e-mail,
-#: which the credit refresh needs before it publishes a reading.
+#: The account the fake usage body names: an account with an e-mail, which the
+#: credit refresh needs before it publishes a reading.
 FAKE_WHOAMI = {"accountType": "BuilderId", "email": "dev-fake@example.com"}
 #: The user id the fake usage body names, the one the account panel offers to copy.
 FAKE_USER_ID = "d-0000000000.00000000-0000-0000-0000-dev0fake0000"
@@ -148,17 +147,9 @@ def write(directory: Path, now: float) -> dict[str, Path]:
         path = directory / name
         path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
         paths[name] = path
-    from kiro_crew.testing import fake_acp_backend
+    from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
 
-    launcher = directory / "kiro-cli"
-    launcher.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = whoami ]; then echo {shlex.quote(json.dumps(FAKE_WHOAMI))}; exit 0; fi\n'
-        f'exec {shlex.quote(sys.executable)} {shlex.quote(fake_acp_backend.__file__)} "$@"\n',
-        encoding="utf-8",
-    )
-    launcher.chmod(0o755)
-    paths["kiro-cli"] = launcher
+    paths["engine"] = fake_kas_engine_root(directory / "engine")
     return paths
 
 

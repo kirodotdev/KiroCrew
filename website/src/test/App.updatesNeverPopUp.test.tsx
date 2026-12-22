@@ -6,16 +6,19 @@
  * changelog and no remote-crew offer. The update lives in three places only:
  * the top-bar pill, the Settings nav dot and Settings > About.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
 import { i18nT } from '../i18n/t'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
+import { loadShellParts } from './shellLazyParts'
 import type { RootState } from '../store'
 import type { StatusData } from '../types'
+import { api } from '../api/client'
 import App from '../App'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
+vi.mock('../components/StartupModules', () => ({ default: () => null }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
 vi.mock('../providers/context', () => ({ useProvider: () => ({ id: 'acp' }) }))
@@ -95,13 +98,15 @@ function stateFor(status: Record<string, unknown>) {
   }
 }
 
-/** Mount the shell on `status` and wait until its launch reads have answered
- *  and the update pill has drawn, so anything the launch would open has had
- *  its chance. */
+beforeAll(async () => { await loadShellParts() }, 30_000)
+
+/** Mount the shell on `status` and wait until its lazy parts have mounted, its
+ *  launch reads have answered and the update pill has drawn, so anything the
+ *  launch would open has had its chance. */
 async function mountShell(status: Record<string, unknown>, { pill = true } = {}) {
   frame.current = status
   const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: stateFor(status) })
-  const { api } = await import('../api/client')
+  await act(async () => { await loadShellParts() })
   await waitFor(() => expect(api.status).toHaveBeenCalled())
   await act(async () => { await (api.status as ReturnType<typeof vi.fn>).mock.results.at(-1)!.value })
   // Chain: the status answers, then every mount-time query (apps, system, config, ...) answers.
@@ -129,7 +134,6 @@ describe('updates never pop up', () => {
 
   it.each(FRAMES)('%s: no dialog, overlay, changelog or remote offer; pill and nav dot show', async (_name, status) => {
     await mountShell(status)
-    const { api } = await import('../api/client')
     // The launch reads no release notes: nothing would show them.
     expect(api.changelog).not.toHaveBeenCalled()
     expect(api.instancesVersions).not.toHaveBeenCalled()

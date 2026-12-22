@@ -44,6 +44,7 @@ from kiro_crew.acp.client_claude_session import (
     _CLAUDE_PINNED_MODE,
     _CLAUDE_SCHEDULER_ASK_RULES,
     _claude_carries_gate_asks,
+    _claude_seed_text,
     _prepare_claude_credential_asks,
 )
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -524,7 +525,7 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     adopted = getattr(self, "_adopted_substitute_model", None)
     if adopted and self._model == adopted:
         data["model"] = adopted
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _claude_seed_text(data)
 
 
 def _substitution_retry_model(self: ClaudeAcpClient, substitute: str) -> str:

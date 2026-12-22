@@ -32,6 +32,7 @@ from test_members_roster_agent_missing import _declare
 
 from kiro_crew import crew_mode, crew_pause
 from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.testing.wait import await_until
 
 #: The fixtures these tests share with the conductor mode pause, the worker-report
 #: wake and the roster tests, registered here under the same names.
@@ -775,6 +776,74 @@ async def test_a_bot_turn_is_recorded_only_once_its_stop_shows_it_typed(routes, 
     assert resp.status == 500, resp.text
     assert json.loads(resp.text)["code"] == "pause_file_unsaved"
     assert BOT not in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_bot_turn_is_recorded_before_a_slower_stop_ends(routes, monkeypatch):
+    # The Bot's typed turn is written as soon as its own stop returns, so a restart
+    # while a worker's stop still runs keeps the Bot's Continue.
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    loop = asyncio.get_running_loop()
+    recorded = asyncio.Event()
+    real_pause = crew_pause.pause
+
+    def _spy_pause(root, tree, stopped):
+        out = real_pause(root, tree, stopped)
+        if BOT in stopped and not tree:
+            loop.call_soon_threadsafe(recorded.set)
+        return out
+
+    monkeypatch.setattr(crew_pause, "pause", _spy_pause)
+    real_stop = chat_handlers.stop_slot_turn
+    seen: list[bool] = []
+
+    async def _slow_worker_stop(state, slot, **kw):
+        if slot.key == "w1":
+            # The pause's stop swallows an expired wait, so the outcome is kept here.
+            try:
+                await await_until(recorded, what="the Bot's typed turn recorded")
+            except AssertionError:
+                seen.append(False)
+            else:
+                seen.append(True)
+        return await real_stop(state, slot, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _slow_worker_stop)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    assert seen == [True]
+    assert BOT in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_whose_early_write_fails_is_written_after_the_stops(routes, monkeypatch):
+    # A full pause file can refuse the early write until ``settle_stopped`` frees
+    # room; the typed turn is written again after it, as it was before.
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    real_pause = crew_pause.pause
+    refused: list[bool] = []
+
+    def _refuse_first_typed_write(root, tree, stopped):
+        if BOT in stopped and not tree and not refused:
+            refused.append(True)
+            raise OSError("the pause file would exceed its cap")
+        return real_pause(root, tree, stopped)
+
+    monkeypatch.setattr(crew_pause, "pause", _refuse_first_typed_write)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert refused == [True]
+    assert resp.status == 200, resp.text
+    assert BOT in crew_pause.record(BOT)["stopped"]
 
 
 @pytest.mark.asyncio

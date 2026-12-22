@@ -76,7 +76,7 @@ OFFICIAL_CATALOG_URL = f"{OFFICIAL_CATALOG_BASE}official-registry.json"
 #: contract it does not know.
 SUPPORTED_SCHEMA_VERSION = 1
 
-CACHE_TTL = 3600  # 1 hour
+CACHE_TTL = 60 * 60
 #: How long a FAILED fetch is remembered. Without this, an outage at
 #: ``apps.crew.kiro.dev`` costs every ``GET /api/apps/registry`` a fresh attempt
 #: and up to ``FETCH_TIMEOUT`` seconds of wall clock, for as long as the outage

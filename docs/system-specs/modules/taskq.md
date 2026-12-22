@@ -1230,8 +1230,12 @@ so the gateway's store, which reads the key at each open, reopens in it too. Wit
 `wal` or `delete`, `kirocrew doctor`'s diagnostic open keeps the mode the file is in
 and warns when it is not the key's (an empty file takes the key's); a file in the
 key's mode gets no note, so a forced `delete` does not fail doctor. A value saved
-after the gateway booted waits for its restart, a failed open in between included,
-except at doctor once the key is back at `auto`: doctor then detects, as on main.
+after the gateway booted waits for its restart, a failed open in between included.
+With the key back at `auto`, doctor detects, but its open never moves a file that has a
+mode into WAL, so it cannot flip the file under a gateway that holds it in DELETE (one
+that booted with `delete`, or one on another OS that reads the volume as a network one).
+It can still fail to open a file a gateway holds in WAL when it detects a network
+volume or cannot tell, since leaving WAL is refused while another connection holds the file.
 The store never refuses to open over the filesystem. `store.doctor_lines()` renders depth,
 oldest wait and the warnings for `kirocrew doctor` (`doctor_checks/workload.py` prints
 them under the task-store section).

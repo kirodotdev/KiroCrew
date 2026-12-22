@@ -501,7 +501,8 @@ def conditional_denies(spec: dict[str, Any]) -> list[str]:
     """The ``deniedCommands`` entries of *spec* that only Crew's gate checks, as
     written, for the Add abilities notice.
 
-    The gate checks them only in a command it can split into plain ones
+    The gate refuses a command line they match whole and a command of a plain
+    chain they name, and clears a command only when it splits into plain ones
     (``spec_denied_gate.shell_denies_match``), so the worker's gate refuses any
     other command that is not read-only while one is left. Kept apart from
     :func:`unjudged_denies`, which hold every such command.

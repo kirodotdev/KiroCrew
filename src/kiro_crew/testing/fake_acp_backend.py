@@ -10,8 +10,9 @@ newline-delimited stdio) that ``kiro_crew.acp.client.AcpClient`` drives:
     session/set_model -> {}
     session/prompt    -> stream update(s), then {stopReason: "end_turn"}
 
-Spawned as the KAS relay (``acp --agent-engine v3 ...``, the argv
-``kiro_crew.acp.kas_transport.build_kas_argv`` renders) it also reports every
+Spawned as KAS (Kiro Crew's own engine argv, ``... --transport=stdio ...``, through
+the launcher ``kiro_crew.testing.fake_kas_engine`` lays down; or the kiro-cli relay's
+``acp --agent-engine v3 ...``) it also reports every
 managed MCP server the host declared -- the session-level ``mcpServers`` array
 and the active ``_meta.kiro.customAgents`` entry's ``mcpServers`` block -- as
 ``connected`` through ``_kiro/mcp/status`` plus ``_kiro/tools/didChange``,
@@ -271,7 +272,8 @@ _SCRIPT_CHUNK_CHARS = 256 * 1024
 _SESSION_IDS = itertools.count(1)
 #: Opt-in session resume (module docstring), OFF unless this is non-empty. An
 #: env var the backend reads, plus a launcher module that sets it, because a
-#: ``pod_up`` throwaway instance takes only ``KIROCREW_KIRO_BIN`` as an override.
+#: ``pod_up`` throwaway instance takes only a fake engine root as an override
+#: (``fake_kas_engine.fake_kas_engine_root(dir, backend=<launcher>)``).
 RESUME_ENV = "KIROCREW_FAKE_ACP_RESUME"
 #: The turn being answered, ``{"sid", "prompt", "reply"}``; ``None`` between turns.
 _TURN: dict[str, Any] | None = None  # process-cache-ok: every session/prompt resets it first
@@ -355,10 +357,13 @@ def _native_delete(store: str, session_id: str) -> None:
     os.rmdir(record)
 
 
-# The KAS relay's engine flag (kas_transport.KAS_RELAY_ENGINE_FLAG; spelled here
-# so this module stays stdlib-only). Its presence in argv is what tells a KAS
-# spawn from a kiro-cli one, and only the KAS spawn reports MCP readiness.
+# The KAS relay's engine flag (kas_transport.KAS_RELAY_ENGINE_FLAG) and the
+# engine's own transport argument (kas_transport.KAS_BUNDLE_TRANSPORT_ARG), which
+# Kiro Crew's engine spawn passes (testing.fake_kas_engine); spelled here so this
+# module stays stdlib-only. Either in argv tells a KAS spawn from a kiro-cli one,
+# and only the KAS spawn reports MCP readiness.
 KAS_RELAY_FLAG = "--agent-engine"
+KAS_ENGINE_TRANSPORT_ARG = "--transport=stdio"
 _KAS_RELAY = False
 #: The one tool every reported managed server advertises; a non-empty catalog on
 #: the connected entry is the readiness barrier's exposure evidence.
@@ -1293,7 +1298,7 @@ def main() -> None:
     global _KAS_RELAY
 
     args = sys.argv[1:]
-    _KAS_RELAY = KAS_RELAY_FLAG in args
+    _KAS_RELAY = KAS_RELAY_FLAG in args or KAS_ENGINE_TRANSPORT_ARG in args
     if args == ["--version"]:
         print(FAKE_VERSION)
         return

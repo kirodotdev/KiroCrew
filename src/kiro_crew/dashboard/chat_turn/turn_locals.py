@@ -66,11 +66,6 @@ class _Flow(enum.Enum):
     CONTINUE = "continue"
 
 
-def _never_stopped(_turn: object) -> bool:
-    """The Stop check a turn has until the runner sets its own."""
-    return False
-
-
 class _ChatTurn:
     """One turn's inputs and the state its phases share; see the module docstring."""
 
@@ -127,11 +122,17 @@ class _ChatTurn:
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
     _card_origin: "bool"
+    _from_composer: "bool"
+    # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
+    _cron_fork_offered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
+    _goal_checkin: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
+    # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
+    _live_sender_key: "str"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -316,6 +317,11 @@ class _ChatTurn:
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
     _recovering_provider_artifact: "bool"
+    # Another sender's words were put in front of this turn's prompt (a history
+    # replay, a stopped turn's request, an interrupted request, queued notes or merge
+    # cards) or reached it while it ran, so the turn does not report as a sub-agent
+    # run's agent (``queue_drain.turn_reported_agent``).
+    _carries_others_words: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -370,6 +376,8 @@ class _ChatTurn:
     _stop_class: "StopClass"
     _stop_gen_at_entry: "int"
     _stop_gen_turn_start: "Any | int"
+    _stop_hook_calls: "list[tuple[str | None, dict]]"
+    _stop_hook_calls_left_out: int
     _stop_reason: "str"
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
@@ -422,16 +430,7 @@ class _ChatTurn:
     _turn_thought: "bool"
     _turn_tool_calls: "int"
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
-    # The ``tool.risk`` badges still being decided for this turn's calls, and the
-    # last one scheduled, which the next waits for so they are asked one at a
-    # time in call order (``decisions_hooks._schedule_tool_risk_badge``).
-    _tool_risk_badges: "set[Task[None]]"
-    _tool_risk_tail: "Task[None] | None"
-    #: Set when the turn's terminal event is a model's own end; only then does the
-    #: turn wait for its pending badges (``_settle_tool_risk_badges``).
-    _tool_risk_model_end: bool
-    #: The runner's Stop check (``_stop_pressed``), read when a queued call's turn comes.
-    _tool_risk_stopped: "Callable[[Any], bool]"
+    _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
@@ -522,11 +521,14 @@ class _ChatTurn:
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
         _card_origin: "bool",
+        _from_composer: "bool" = False,
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
+        _goal_checkin: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
+        _live_sender_key: "str" = "",
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -574,11 +576,15 @@ class _ChatTurn:
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
         self._card_origin = _card_origin
+        self._from_composer = _from_composer
+        self._cron_fork_offered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
+        self._goal_checkin = _goal_checkin
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
+        self._live_sender_key = _live_sender_key
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -607,12 +613,9 @@ class _ChatTurn:
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
+        self._carries_others_words = False
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
-        self._tool_risk_badges = set()
-        self._tool_risk_tail = None
-        self._tool_risk_model_end = False
-        self._tool_risk_stopped = _never_stopped
 
     @property
     def assistant_text(self) -> str:

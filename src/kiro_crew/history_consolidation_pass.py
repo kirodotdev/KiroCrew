@@ -1318,9 +1318,13 @@ async def _consolidate(
 
         # An empty or blank entry is the model's answer that nothing in the span
         # is worth a dated history line: write nothing, as the member store's
-        # ``apply_consolidation`` does. The marker still advances.
+        # ``apply_consolidation`` does. The marker still advances. An entry that
+        # is not UTF-8 encodable (a lone surrogate) is left out the same way:
+        # the history file is written as UTF-8, and the raise would fail the pass.
+        from kiro_crew.lesson_validation import utf8_encodable
+
         entry = result.get("history_entry")
-        if not member_memory and isinstance(entry, str) and entry.strip():
+        if not member_memory and isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
             stage = "history entry"
 
             # Offloaded to a worker thread: append_history takes a blocking
@@ -1399,8 +1403,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(prefs, "# User Preferences"):
                     self._logger.warning(
                         "Discarding implausible preferences_update from "
-                        "consolidation (missing '# User Preferences' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# User Preferences' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(prefs),
                     )
                 elif prefs.strip() != current_prefs.strip():
@@ -1431,8 +1435,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(projects, "# Active Projects"):
                     self._logger.warning(
                         "Discarding implausible projects_update from "
-                        "consolidation (missing '# Active Projects' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# Active Projects' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(projects),
                     )
                 elif projects.strip() != current_projects.strip():
@@ -1586,11 +1590,10 @@ async def _consolidate(
             except Exception:
                 self._logger.warning("Auto-skill detection failed for %s", key, exc_info=True)
 
-        # Autonomous lifecycle: age-based archival must run even when this
-        # pass created/approved no skill, otherwise skills never age out on
-        # their own (create/approve were the only triggers). Consolidation is
-        # the existing idle/periodic path; throttle to at most once/hour
-        # across all sessions so frequent consolidations don't rescan the set.
+        # Autonomous lifecycle: age-based archival must run even when this pass
+        # created/approved no skill, or skills never age out on their own. At most
+        # once an hour across all sessions; after a pass a cold catalog skipped,
+        # 5 minutes or more later (see run_skill_lifecycle).
         if (
             not member_memory
             and self._skills_loader is not None
@@ -1598,14 +1601,16 @@ async def _consolidate(
         ):
             self._last_lifecycle = _time.time()
             try:
-                await asyncio.to_thread(
+                counts = await asyncio.to_thread(
                     self._skills_loader.run_skill_lifecycle,
                     max_auto_skills=self._max_auto_skills,
                     stale_after_days=self._stale_after_days,
                     archive_after_days=self._archive_after_days,
                 )
+                if isinstance(counts, dict) and counts.get("catalog_incomplete") is True:
+                    self._last_lifecycle -= 3600 - 300
             except Exception:
-                self._logger.debug("Periodic skill lifecycle pass failed", exc_info=True)
+                self._logger.warning("Periodic skill lifecycle pass failed", exc_info=True)
             # The pending queue's TTL needs the same autonomous step, or an expired
             # candidate leaves only when someone opens the review list. The TTL is
             # read from config at call time, on the worker thread with the prune.

@@ -241,8 +241,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     crewBoardAction: (conductor: string, itemId: string, action: CrewBoardAction, reportId?: string) =>
       post('/api/crew-board/action', { conductor, item_id: itemId, action, ...(reportId ? { report_id: reportId } : {}) })
         .then(j) as Promise<CrewBoardActionResult>,
-    /** The worker guidance files one conductor chat is offered, read-only (the
-     *  `conductor_worker_guidance` preview; 404 while it is off). */
+    /** The worker guidance files one conductor chat is offered, read-only
+     *  (`worker_guidance.py`; 404 `guidance_off_in_lts` in the LTS edition). */
     workerGuidance: (conductor: string) =>
       get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`).then(j) as Promise<WorkerGuidanceState>,
   }

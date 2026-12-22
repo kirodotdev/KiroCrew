@@ -612,11 +612,20 @@ class CronService:
         self._last_mtime_ns: int = 0
         self._last_size: int = -1
         self._last_digest: bytes = b""
+        # Set by a save that changed the approval record while holding jobs a load
+        # could not check: later saves keep the fingerprint reset until a load runs.
+        self._vouch_recheck_owed: bool = False
         # Set when _load could not read the store, cleared on every load that
         # DID resolve (including a missing file and an honestly empty one).
         # _save consults it so a degraded-to-empty job list is never persisted
         # over a store that still holds records — see _save's refusal.
         self._load_failed: bool = False
+        # Set while a loop-stall breaker pass is pending: each pass sets it, and a
+        # marker sweep that runs to its end clears it, unless it kept a marker while
+        # the store could not be read or whose job lacks the park that run's cut
+        # calls for (_cut_unsettled). The first timer tick that reads the store runs
+        # the breaker again (_tick_scan_locked).
+        self._breaker_deferred: bool = False
         # Every job's run claim (its trigger and start stamp, the tracked task,
         # the in-flight marker token, the generation, the monotonic start the
         # reaper measures on and the jitter it allows for), the reaper's and
@@ -763,6 +772,8 @@ class CronService:
     _unack_job_locked = _job_writes._unack_job_locked
     record_continued_run_async = _job_writes.record_continued_run_async
     _record_continued_run_locked = _job_writes._record_continued_run_locked
+    record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
+    _record_crew_api_stop_locked = _job_writes._record_crew_api_stop_locked
     # Removing jobs: ``kiro_crew.cron_service.service.job_removal``.
     remove_job = _job_removal.remove_job
     remove_job_async = _job_removal.remove_job_async
@@ -796,6 +807,7 @@ class CronService:
     finish_session_key = _run_registry.finish_session_key
     _run_session_keys = _run_registry._run_session_keys
     active_session_keys = _run_registry.active_session_keys
+    job_session_keys = _run_registry.job_session_keys
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count

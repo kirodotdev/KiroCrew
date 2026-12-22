@@ -58,9 +58,18 @@ registers while a note is held records that agent (`SubagentInfo.parent_agent`),
 and the turn that hands the child's report back to the job's session is judged
 as it and notes it while it streams, as a scheduled turn does, so the profile
 bound to that agent stands in for the `cron` surface profile for that turn too,
-and may allow or refuse. A spawn under a `cron:` key with no noted turn
-streaming, such as one from a person's turn on the job's tab, is judged by the
-`cron` surface profile alone. A re-check that runs after the turn has ended (the
+and may allow or refuse. When the job shows in chat, that report turn runs as a
+queued turn of the job's dashboard tab: the queued completion carries the agent
+its child recorded, and the turn drained from it alone (or a verbatim retry of
+it) notes that agent while it streams, so its spawns are judged the same way. A
+card a person edits loses that agent, a turn whose prompt carries another
+sender's words (a cold start's history replay, a stopped turn's request, queued
+notes) notes none, and the note
+ends once other words reach the running turn (a steer, an answer to its question
+or prompt). A spawn under a
+`cron:` key with no noted turn streaming, such as one from a person's turn on
+the job's tab, is judged by the `cron` surface profile alone. A re-check that
+runs after the turn has ended (the
 one the gate makes when a child that waited in the queue drains, and the one at
 the start of a child that inherits its agent) reads the note of whatever turn
 then streams on the key (another scheduled turn, or another child's report
@@ -170,11 +179,14 @@ can reorder strictness or redefine matching):
   spelling with `_fold_windows_namespace` (the keystone's `_fold_windows_alias`
   less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
   `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
-  A loopback admin share (`\\localhost\C$\x`) opens `C:\x` too, and a deny
-  meets it as that path: `_match_path` folds it before and again after
-  anchoring the item (before, because Win32 `abspath` re-roots `\??\UNC\...`
-  under the CWD's drive; after, so a relative item under a loopback-share CWD
-  counts). The pattern is matched as written. The anchored item is also
+  An admin share on this machine, named through a loopback host or through
+  one of this machine's own names or addresses, in each notation Windows opens
+  (`\\localhost\C$\x`, `\\[::1]\C$\x`, `\\;LanmanRedirector\localhost\C$\x`,
+  `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
+  `_match_path` folds it before and again after anchoring the item
+  (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
+  drive; after, so a relative item under a loopback-share CWD counts). The
+  pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
   `\\localhost\[CD]$\x\**`, `\\?\UNC\localhost\C$\x\**`) meets everything it
@@ -503,9 +515,21 @@ every wheel apply checks the pin again under the update lock before downloading
   available version on stdout when an update is available, and exits non-zero
   when up to date; exit 0 with empty output is a failed check. `apply_command`
   exits 0 on success; non-zero means the apply failed and the install is intact.
+  What a command says is logged redacted, then cut. A check that exits
+  non-zero, or exits 0 with no version, and wrote to stderr logs the first 300
+  characters of it at INFO, on every such check. An apply that succeeds logs
+  the last 300 characters of its stdout at INFO, or only that its stdout
+  reached the 64 KiB the gateway keeps.
+  An apply that exits non-zero logs the first 500 characters of its stderr at
+  ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
-  the apply reported failed.
+  the apply reported failed. Both commands are waited for until they exit, not
+  until everything they started ends: their stdout and stderr each go to an
+  unlinked temporary file, not a pipe, so a command that exits 0 and leaves a
+  process running (`sleep 30 &`, an installer helper) gets its exit status as
+  the verdict, and
+  the process is left running with an output it can still write to.
   Applying needs both. They run unsandboxed as the gateway through a trusted
   `sh -c` with a system-only `PATH`, so name binaries absolutely. On Windows they
   never run (`_shell_exec_args` returns `None`), so a Windows host with a
@@ -2211,11 +2235,22 @@ enforcement chokepoint reads `current_context().governance`.
 Under *"secure by default, not by mandate"* there is **no compiled-in floor** —
 the entire posture is operator-editable. The only invariant is the
 **agent-vs-operator split**: the agent cannot edit the policy/profile files.
-This is enforced solely by adding them to `security._SENSITIVE_HOME_DIRS`
+This is enforced by adding them to `security._SENSITIVE_HOME_DIRS`
 (`~/.kiro/crew/security_policy.json`, `~/.kiro/crew/profiles`,
 `~/.kiro/crew/admission_policy.json`) — `is_sensitive_path` is the shared
-read+write gate across every surface. `assert_governance_paths_protected()` is a
-boot integrity check that fails closed if a refactor ever drops them.
+read+write gate across every surface. The file `KIROCREW_SECURITY_POLICY` or
+`KIROCREW_ADMISSION_POLICY` names, read as its loader reads it, is fenced with the
+home leaf it replaces (`security._POLICY_FILE_ENVS`): the read and write gates cover
+its resolved path, a missing file included, while every folder on the loader's own
+spelling exists and the value names no folder; while that spelling reaches an existing
+regular file (a missing name, a folder, or a `..` the kernel cannot walk, is left out
+until a later start finds a file there), an enforced
+harness's credential mask covers that path too, and the native sandbox seals it
+read-only as the loader spells it and resolved, as a file in the person's own folder:
+the entries on its path as written are guarded against rename, and an operator write
+exception that holds it stays writable around the seal.
+`assert_governance_paths_protected()` is a boot integrity check that fails closed
+if a refactor ever drops a home leaf or a variable from those tables.
 
 **`~/.kiro/agents/*.json` and `~/.kiro/settings/mcp.json` are on the WRITE-ONLY
 tier of the file-tool floor, and the shell route is open** — the split is
@@ -3809,6 +3844,15 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
 
+**Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
+capability row of the same data-only shape (`capability_default=True`; off in
+the LTS baseline, `BASELINE_CONTROLS`). It governs a Bot applying its own goal
+or milestone change without the owner's card, which happens only for a Bot its
+owner listed in `agents.<name>.self_apply` and only in one of its own check-in
+turns (`handlers/member_self_apply.py`, crew-mode spec). Consulted through
+`vet_and_audit(fail_closed=True)` before the write and again under the goal
+lock; a denying policy or an evaluation error leaves the card for the owner.
+
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):
 
@@ -4214,7 +4258,7 @@ seam. A policy pins the seam off MACHINE-WIDE with one object -- every surface, 
 **Which models, points and endpoints — three lists.** The row carries inner `models` (`identifier`), `points` (`identifier`) and `endpoints` (`host`) rulesets (RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix rows "Decision models", "Decision kinds" and "Decision endpoints"). `decide` asks `capability.targets_denied` once the lane and model are known and after the scrub (`scrub_reason`), so a model id the scrub refuses never reaches the SEL row: `points:<point>` always, and for the Jev lane, the one that sends to a decision provider, `models:<model id>` and `endpoints:<host>` for every reading of the provider endpoint's host (`governance_parts.matching.url_policy_hosts`: the host as the standard library, `urllib3` and `yarl` each read it, plain and with the host part percent-decoded, lower-cased, without a root dot or an IPv6 zone; an IP literal in canonical form; a non-ASCII name only in the forms the clients send (Python's `idna` codec for `urllib`, UTS #46 `xn--` for `urllib3` and `yarl`). A URL with no such reading is asked as `""`, which matches no entry: as for `network.egress`, an allow list is the hard bound, entries name ASCII hosts without a root dot and IPs in canonical form (an exact entry in any other form, or a glob with a character no reading holds, fails the policy load, `archetypes._refuse_unmatchable_host_entries`; an IP glob in a non-canonical numeric spelling is a known gap, #23734), and a deny list refuses the spellings it can name). The judge's LLM lane sends to the session's own model provider through the session runner, which picks the served model itself, so it is asked about its point only; `models` and `endpoints` do not bind it. Each item is evaluated and audited, never short-circuited (a check whose items all permit records them in one row, a denial in one row per item: [decisions](decisions.md), "Every evaluation is on record"); a refusal returns `None` and writes no decision row, like the capability refusal. The lists bind local presets too, as `capabilities.decisions` already does. A policy without these rulesets permits.
 
 ```json
-{"version": 1, "capabilities": {"decisions": {"scopes": {"models": {"mode": "allow", "allow": ["jev-latest"]}, "points": {"mode": "deny", "deny": ["tool.risk"]}}}}}
+{"version": 1, "capabilities": {"decisions": {"scopes": {"models": {"mode": "allow", "allow": ["jev-latest"]}, "points": {"mode": "deny", "deny": ["compaction.keep"]}}}}}
 ```
 
 **Which decision models: the `providers` list.** A fourth inner ruleset, `providers` (`identifier`), is the per-model allow list: every decision model the picker offers has its own entry, by its picker id (`decisions/capability.py::provider_id`: `jev` for the hosted provider, each local preset id (`plumb-4b`, `strands-decider-2b`, `laya`), `sagemaker`; "No model" is never asked). Each is an exact check, never a host parse: `jev` is the configured address equal to the hosted default endpoint, a preset is the address the provider route builds for it, `sagemaker` is the `sagemaker://` scheme. The ids are stable policy ids: they are the ids the picker stores, a policy names them, and renaming one would silently turn an allow or deny into a no-op, so `test_decisions_provider_allowlist.py` pins the list. An endpoint the owner wrote by hand has no id and is not governed by the list (the row's `enabled` off switch and the `endpoints` list still apply to it); an LTS build refuses it outright (below). Every check that reads the row for the CONFIGURED provider asks that provider's entry too, inside the same policy-generation bracket (`capability.is_decisions_denied(provider=...)`): the send path (`gate._consented_for`), the consent and provider writes (`403 decisions_capability_denied`), the consent carry, the SageMaker connection test and the local runtime's resume. So a model the list refuses is neither selectable nor used, whichever writer named it in `config.json`, and the recorded consent stays in place but inert. `GET /api/decisions/provider` reports the per-model answer as `provider_permitted`, and the picker draws a refused model greyed with the administrator's wording. Like `models` and `endpoints` it binds the decision provider only, not the judge's LLM lane. A ceiling without the list permits every model. The row's `enabled` stays the full off switch, for which the card draws a plain notice, about this dashboard only, in place of its controls. Detail: [decisions](decisions.md) section 7.2.
@@ -4369,6 +4413,44 @@ The Security panel picks the row up automatically (`api_governance_policy` itera
 
 **Which sites — the `sites` list.** An inner `sites` ruleset (`identifier` matcher) names the share destinations the dashboard may offer, by id: `x`, `linkedin`, `instagram` (the Instagram link the Wrapped share menu opens) and `native` (the device share panel, which can reach any app) (`social_share.SHARE_SITES`; RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix row "Share to sites"). `GET /api/dashboard/config` reports the permitted ids as the read-only `social_share_sites` (one audited `sites:<id>` row each, skipped when the entry itself is withdrawn). Each destination is offered only while its own id is in that list: the chat "Share as image" dialog draws only the X and LinkedIn buttons it permits, and the Wrapped share sheet draws X, LinkedIn and Instagram the same way and opens the device panel only when `native` and every other id are permitted, because that panel can reach any app (`permitted_sites()` drops `native` otherwise; copy and save stay local and need only the entry itself). Both ask the endpoint again after the card export and before they point the pre-opened tab at the site, so a list tightened while composing closes the tab instead. A failed read offers no site. A policy without the ruleset permits every site; one that lists only `x` and `linkedin` withholds the Instagram link and the device panel, and one that denies `x` withholds the device panel too.
 
+### Bot export and import — `capabilities.bot_share`
+
+A `.kirobot` file carries a Bot's rules, goals, cron jobs with their scripts and the
+skills its sender wrote. Exporting one moves that off the machine in a download;
+importing one creates an agent, with its rules and cron jobs, from a file the
+organisation did not author. Both are owner-only dashboard actions, and before this
+row neither was covered by any control. Governed by the `capabilities.bot_share`
+`SCOPE_CATALOG` capability row (`capability_default=True`, data-only shape -- no
+`CONTRACT_VERSION` or evaluator change). One row covers both directions on purpose:
+they move the same file in opposite directions, and a fleet that forbids one almost
+never wants the other.
+
+**Where it is enforced.** `dashboard/bot_share.py` resolves the row on the pinned
+`dashboard:ui` surface through `vet_and_audit`, FAIL-CLOSED, and every way of
+exporting a Bot or of raising or pressing an import card asks it before it does any
+work: `POST /api/members/{slug}/export` (preview and download alike, because the
+preview already reads what would leave) and its `export/lessons-draft` helper;
+`POST /api/members/import`, which raises the `crewmate.import` card; the apply step
+of that card, because the ceiling is read at boot and a card lives a day, so a card
+raised under one policy can be pressed under another; and `CrewmateSDK.propose`,
+the app path to the same card. A denial answers 403 `governance_denied` (an app
+gets a `CrewmateProposalError` with the same code) and writes a `governance_decision`
+audit row. The export and raise checks happen before the body is read or a copy is
+staged, so a refused fleet keeps nothing; a refused press leaves the card pending.
+The export check sits in `_owner_member`, after the owner gate, so a non-owner still
+gets the owner refusal first.
+
+**Editions.** An absent scope is permitted, so the `oss` edition and an ungoverned
+install are unchanged. The enterprise baseline (`BASELINE_CONTROLS`) turns the row
+off.
+
+**Not covered.** The dashboard still draws the Export and Import entries when the
+ceiling denies them; the user learns of the policy from the refusal. Hiding the
+entries is presentation and can follow the way `social_share_enabled` did. Undoing
+an import that was already applied is never refused, since leaving is not what the
+policy withdraws, and `GET /api/members/import/{sha256}/files` only shows the owner
+the copy they uploaded.
+
 ### Which ACP harness a deployment may select — `agent_backend`
 
 `agent.acp_backend` chooses the harness a session runs on (kiro-cli, KAS, and
@@ -4398,48 +4480,58 @@ at each reader.
 {"agent_backend": {"mode": "allow", "allow": ["claude"]}}
 ```
 
-means **also allow claude**, not **only claude**: `kiro` stays selectable because
-`acp_backends.GOVERNANCE_FLOOR_BACKEND` is never submitted to the scope at all,
-so no rule can remove it. The exclusive reading was rejected because it can empty
-the selectable set, and an install with **no startable harness cannot be repaired
-from the dashboard** — the trust-root `security_policy.json` is the one file the
-dashboard may not write (see
-[Self-protection](#self-protection-the-keystone)). The guarantee does not rest on
-the governance caller being careful either: `apply_selectable_denials` force-keeps
-the floor even when a caller names it in `denied`. The runtime half (re-narrowing the
-selectable backends when a policy is pushed while the gateway runs) is open in
+means **also allow claude**, not **only claude**: `kas`, the floor
+(`acp_backends.GOVERNANCE_FLOOR_BACKEND`), stays selectable, because an allow
+list that omits it does not remove it. The exclusive reading was rejected because
+it can empty the selectable set, and an install with **no startable harness cannot
+be repaired from the dashboard**: the trust-root `security_policy.json` is the one
+file the dashboard may not write (see
+[Self-protection](#self-protection-the-keystone)). The runtime half (re-narrowing
+the selectable backends when a policy is pushed while the gateway runs) is open in
 #19178; only the semantics is settled here.
 
-kiro-cli is the floor rather than KAS deliberately. KAS is not an independent
-harness — it is served by kiro-cli's own ACP relay
-(`acp/kas_transport.build_kas_argv`) — so a KAS floor would rest on the same
-binary while adding a second thing that can be absent. The floor has to be the
-member with the fewest preconditions of its own; revisit if KAS ever ships a
-binary of its own.
+KAS is the floor in every build, because the Kiro CLI harness is removed
+([decision 2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md)).
+A rule that names `kiro` names KAS, for allow and deny alike, per the maintainer
+ruling at
+https://github.com/kirodotdev/KiroCrew/issues/21843#issuecomment-7812521302. The
+one place it can change an answer is the floor's deny check:
+`agent_backend_governance._floor_explicitly_denied` asks the scope about both `kas`
+and `kiro` through the scope's own matcher, so a rule denies `kiro` in every
+spelling and pattern it already matched, logs a warning when `kiro` is the id it
+denied, and no policy document is rewritten. An allow of `kiro` changes nothing,
+since an allow list that omits the floor keeps it.
+Outside an LTS build (`acp_backends.floor_is_deniable`) an EXPLICIT deny of the
+floor removes it (`agent_backend_governance._floor_explicitly_denied`, which reads
+`Decision.explicit_deny`), so a policy that denied KAS by name before keeps
+denying it; an evaluation error keeps the floor. A floor kept although the scope
+did not permit it (an allow list that omits it, an evaluation error) is audited
+as `allowed` under its own rule `floor-kept` and layer `floor`, with a reason that
+says why it was kept, never with the refusing decision's fields; and `apply_selectable_denials`
+keeps it in the set whenever nothing else would be left, so every reader still
+gets a backend id. A floor kept that way although the policy denied it does not
+run: `agent_sdk.backends.floor_denied_by_policy()` is true and the KAS harness
+refuses every spawn with `FLOOR_DENIED_REFUSAL`. A choice that lands on a denied floor
+takes the first selectable harness in sorted order (`agent_sdk.backends._fallback_backend`).
+On a host the engine cannot run on (no build for its platform, a glibc below the
+floor) the gateway still starts and KAS stays selectable: a KAS session there is
+refused with the cause and the advice to pick another harness
+(`acp.kas_engine_install.host_unsupported_message`).
 
-That reasoning holds in an `oss` build. In an LTS build the floor is KAS
-(`acp_backends.governance_floor_backend()`, the LTS edition RFC
-[rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
-D6), and the baseline minimal set is `kas`, so the Kiro CLI harness needs a
-remote rule there. KAS has a route of its own, Crew's engine bundle
-(`acp/kas_bundle.py`), which is the "binary of its own" the paragraph above
-waits for. A KAS proven unable to start on the route it would take refuses the
-gateway start when the main backend runs KAS, and otherwise refuses each
-gateway session whose resolved backend is KAS (`lts_boot.require_kas_harness`,
-`lts_boot.refuse_unstartable_kas`); no session the provider factory builds
-falls back to the Kiro CLI harness. An LTS build has no automatic
-fallback to the Kiro CLI harness anywhere: the Kiro CLI harness runs only as an
-explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. One
-runtime outside the provider factory falls back to it in `oss` when its backend
-cannot serve it: the knowledge model pool, which never spawns KAS
-(`knowledge/llm_pool.py`). In an LTS build it refuses instead, before any process
-exists (`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend` cannot be read takes
-the build's floor, and refuses that KAS the same way.
+In an LTS build ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
+D6) no rule can remove the floor, and the baseline minimal set is `kas`. A KAS
+proven unable to start refuses the gateway start when the main backend runs KAS,
+and otherwise refuses each gateway session whose resolved backend is KAS
+(`lts_boot.require_kas_harness`, `lts_boot.refuse_unstartable_kas`). The
+knowledge model pool refuses there before any process exists
+(`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend`
+cannot be read takes the build's floor, and refuses that KAS the same way.
 
 **Enforced by RECOMPUTING the registry, not by a per-decision read.** This is the
 one scope here whose answer is materialised instead of resolved at each decision.
 `agent_backend_governance.narrow_selectable_backends()` iterates the BASELINE
-(`registered_backends()`), asks the scope about every non-floor member, and
+(`registered_backends()`), asks the scope about every non-floor member (and,
+outside LTS, whether the floor is explicitly denied), and
 assigns `baseline - denied` whole via `apply_selectable_denials`. One call site,
 **outside** `KiroCrewConfig.load()`:
 
@@ -4628,7 +4720,11 @@ the higher of its saved stop and this minimum, everywhere the stop is read.
 `PATCH /api/security/denied-commands/scope` refuses a named rule at a lower stop
 other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's own
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
-Settings slider uses to snap up and show a lock line. It never turns a rule on and
+Settings slider uses to snap up and show a lock line, and its `scope_after` (the
+stop the row shows once Set all rules moved every rule to each stop, the strictest
+of every rule with its pattern), which the Set all rules dialog counts by, and its
+`scope_after_held` (whether a policy minimum sets that stop, read for every rule the
+pattern names), which names the rules the policy holds. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of

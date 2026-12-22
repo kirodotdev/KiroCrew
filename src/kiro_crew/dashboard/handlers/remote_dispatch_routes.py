@@ -6,7 +6,8 @@ routes when the body (or, for the read, the query) carries ``crew``. Each call i
 mapped to the peer route RFC §1 names, all under ``api/chat``:
 
 ==========  ==========================================================
-create      ``POST api/chat/slots``, then ``PATCH api/chat/slots/{s}/title``
+create      ``POST api/chat/slots``; with a work item the title rides it,
+            otherwise ``PATCH api/chat/slots/{s}/title`` follows
 send        ``POST api/chat?ws=1`` ``{message, slot}``
 read        ``GET api/chat/slots/{s}?limit=N``
 stop        ``POST api/chat/slots/{s}/stop``
@@ -41,6 +42,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import weakref
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -437,6 +439,10 @@ def _manager(state: "DashboardState") -> Any:
 CREW_PEER_INCOMPATIBLE = "crew_peer_incompatible"
 #: The last version each crew reported, for :func:`incompatible_error`.
 _PEER_VERSIONS: dict[str, str] = {}
+#: When :func:`check_version` last read each crew's version (``time.monotonic``).
+_PEER_VERSION_READ_AT: dict[str, float] = {}
+#: How long a ``crew=`` read, stop, close or plain create reuses a known version.
+VERSION_REUSE_SECS = 60.0
 #: ``(crew, version)`` pairs already warned about: one log line per pair, not per call.
 _SKEW_WARNED: set[tuple[str, str]] = set()
 
@@ -448,6 +454,7 @@ async def check_version(mgr: Any, instance_id: str) -> str:
     version, and the call goes ahead: whether a route works is decided by calling
     it, and a reply that shows the crew lacks it is :func:`incompatible_error`.
     A crew that is down, or whose version cannot be read, is still refused.
+    :func:`handle_crew_call` skips this read when :func:`_version_fresh` holds.
     """
     try:
         ok, payload = await mgr.peer_capability(instance_id, "/api/version")
@@ -463,6 +470,7 @@ async def check_version(mgr: Any, instance_id: str) -> str:
     peer = payload.get("version") if isinstance(payload, dict) else ""
     peer = known_version(redact_peer_text(peer)[:64]) if isinstance(peer, str) else ""
     _PEER_VERSIONS[instance_id] = peer
+    _PEER_VERSION_READ_AT[instance_id] = time.monotonic()
     if not versions_compatible(kiro_crew.__version__, peer) and (
         (instance_id, peer) not in _SKEW_WARNED
     ):
@@ -476,6 +484,23 @@ async def check_version(mgr: Any, instance_id: str) -> str:
             CREW_PEER_INCOMPATIBLE,
         )
     return peer
+
+
+def _version_fresh(instance_id: str, verb: str, body: dict[str, Any]) -> bool:
+    """Whether a ``crew=`` call may reuse the crew's known version instead of reading it.
+
+    Only read, stop, close and a create with neither ``requires`` nor ``work_item``:
+    their own peer call refuses a down crew, and nothing changes before it. A send
+    always reads: its turn-origin floor must see the version the crew runs now.
+    """
+    if verb == "send" or body.get("requires") is not None or body.get("work_item") is not None:
+        return False
+    read_at = _PEER_VERSION_READ_AT.get(instance_id)
+    return (
+        bool(_PEER_VERSIONS.get(instance_id))
+        and read_at is not None
+        and time.monotonic() - read_at < VERSION_REUSE_SECS
+    )
 
 
 def skewed_reply(status: int, payload: Any) -> bool:
@@ -605,6 +630,9 @@ def _peer_error(status: int, payload: Any, what: str, *, crew: str) -> CrewCallE
     peer_code = f" ({str(code)[:64]})" if isinstance(code, str) and code else ""
     if status == 404:
         return CrewCallError(404, "crew_slot_not_found", f"{what}: the crew has no such session")
+    if status == 400 and code == "model_rejected":
+        # The crew judged a create's model as a local create does: the same refusal.
+        return CrewCallError(400, "model_rejected", f"{what}{detail}")
     return CrewCallError(
         502, "crew_peer_refused", f"{what}: the crew answered {status}{detail}{peer_code}"
     )
@@ -787,12 +815,21 @@ async def _create(
         create["agent_kind"] = agent_kind
     if fields["model"]:
         create["model"] = fields["model"]
+        # The crew judges it on the harness its new session runs on, as a local
+        # create judges one; a crew that predates the field stores it as written.
+        create["refuse_unserved_model"] = True
     work_item_id = ""
     if body.get("work_item") is not None:
         # Born bound (RFC §3). The peer binds the slot to its mailbox copy
         # and echoes the id; this hub records the pair once it did.
         from kiro_crew.dashboard.handlers import remote_ingest
 
+        # A bound create may carry the title: the crew pins it before the birth line
+        # that brings the worker back. Cut to the crew's 200 characters, as nothing
+        # here caps a title and the crew's create body caps at 64 KiB.
+        title = _outbound(fields["title"]).strip()[:200]
+        if title:
+            create["title"] = title
         slot, payload, bound = await remote_ingest.create_bound(
             state, mgr, board, instance_id, body.get("work_item"), create
         )
@@ -825,7 +862,8 @@ async def _create(
         "crew": instance_id,
         "title": fields["title"],
         "agent": payload.get("agent") if isinstance(payload.get("agent"), str) else fields["agent"],
-        "model": fields["model"],
+        # The pin the crew stored: an alias arrives as its harness's own id.
+        "model": payload.get("model") if isinstance(payload.get("model"), str) else fields["model"],
         "memory_mode": memory_mode,
     }
     if work_item_id:
@@ -839,7 +877,10 @@ async def _create(
         for name in ("patrol", "patrol_reason", "patrol_note"):
             if isinstance(payload, dict) and isinstance(payload.get(name), str):
                 result[name] = payload[name]
-    if fields["title"]:
+    # A plain create gets no birth line on the crew. In a private memory mode this
+    # rename's write is the session's first line, and that line keeps the mode when a
+    # send after a crew restart brings the session back.
+    if fields["title"] and not work_item_id:
         # The session exists from here on: a failed rename is reported beside its
         # key, never as a refusal that would hide a session the caller must close.
         try:
@@ -1216,7 +1257,8 @@ async def handle_crew_call(request: web.Request, verb: str, body: dict[str, Any]
             slot = await _fenced_target_or_item(
                 state, caller, board, instance_id, body.get("target"), verb
             )
-        await check_version(mgr, instance_id)
+        if not _version_fresh(instance_id, verb, body):
+            await check_version(mgr, instance_id)
         if verb == "create" and body.get("requires") is not None:
             from kiro_crew.dashboard.handlers import remote_placement
 

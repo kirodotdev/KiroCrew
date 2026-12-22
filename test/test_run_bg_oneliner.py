@@ -220,6 +220,50 @@ async def test_a_refused_session_is_sent_nothing_and_destroyed():
 
 
 @pytest.mark.asyncio
+async def test_the_prompt_gate_reaches_the_session_prompt_only_when_given():
+    """A caller's gate rides to the session's prompt, which asks it at the write."""
+    seen: list[dict] = []
+
+    class GatedSession(_FakeSession):
+        async def prompt(self, prompt, **kwargs):
+            seen.append(kwargs)
+            async for event in super().prompt(prompt, allow_image=kwargs["allow_image"]):
+                yield event
+
+    def gate():
+        return None
+
+    for given in (gate, None):
+        sess = GatedSession([SimpleNamespace(kind=EVENT_TEXT_CHUNK, text="reply")])
+        assert await run_bg_oneliner(_FakeSessions(sess), "p", prompt_gate=given) == "reply"
+
+    assert seen == [{"allow_image": False, "prompt_gate": gate}, {"allow_image": False}]
+
+
+@pytest.mark.asyncio
+async def test_the_provider_backed_session_hands_the_gate_to_its_stream():
+    from kiro_crew.session_background import _ProviderBgSession
+
+    streamed: list[dict] = []
+
+    class _Provider:
+        async def stream(self, message, **kwargs):
+            streamed.append(kwargs)
+            yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text="ok")
+
+    def gate():
+        return None
+
+    entry = SimpleNamespace(provider=_Provider(), semaphore=asyncio.Semaphore(1))
+    for given in (gate, None):
+        handle = _ProviderBgSession(entry)  # type: ignore[arg-type]
+        kwargs = {} if given is None else {"prompt_gate": given}
+        assert [e.text async for e in handle.prompt("p", allow_image=False, **kwargs)] == ["ok"]
+
+    assert streamed == [{"allow_image": False, "prompt_gate": gate}, {"allow_image": False}]
+
+
+@pytest.mark.asyncio
 async def test_image_paths_in_the_prompt_are_not_sent_as_attachments():
     """A one-liner quotes session history; a pasted screenshot's path in it must
     reach the builder as the history marker, never as a readable path it would

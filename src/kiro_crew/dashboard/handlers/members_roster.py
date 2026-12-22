@@ -395,7 +395,8 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
     # the correcting write is withheld.
     reconcile_stamp = None if cfg.degraded_sections else config_stamp
     if reconcile_stamp is None:
-        logger.warning(
+        # DEBUG: the config loader already warns about what it could not use.
+        logger.debug(
             "the agents config is %s, so this roster read reconciles no member/config; "
             "a read of a whole, parseable config does",
             "degraded to defaults" if cfg.degraded_sections else "unnamed by any content",

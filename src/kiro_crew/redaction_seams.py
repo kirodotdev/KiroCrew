@@ -163,6 +163,7 @@ SEAM_SITES: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "slack/format.py",
             "slack/handler.py",
             "slack/transport_dispatch.py",
+            "slack/wake_turns.py",
         ),
     }
 )
@@ -196,6 +197,13 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         "dashboard/crew_api_bot_wake_view.py": (
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"
+        ),
+        "dashboard/crew_api_chat_stream.py": (
+            "_full_scan: a tool's text the live record of a POST /v1/responses turn keeps "
+            "for the Crew API's answer, which is redacted whatever the setting, is redacted "
+            "before the record cuts it, and a text the chat's frame already cut keeps none of "
+            "what a stream redactor would hold back at the cut; the dashboard's own view is "
+            "unchanged"
         ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "

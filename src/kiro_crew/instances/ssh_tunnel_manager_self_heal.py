@@ -66,7 +66,7 @@ _RECOVER_WINDOW_SECS = 3600.0
 
 def _recover_backoff_secs(attempt: int, cap: float = _RECOVER_BACKOFF_MAX_SECS) -> float:
     """Exponential backoff before a self-heal rebuild, capped at *cap*. *attempt* is 1-based."""
-    base = _RECOVER_BACKOFF_BASE_SECS * (2 ** max(0, attempt - 1))
+    base = _RECOVER_BACKOFF_BASE_SECS * (2 ** min(max(0, attempt - 1), 32))
     return min(base, cap)
 
 

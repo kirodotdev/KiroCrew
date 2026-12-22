@@ -103,6 +103,7 @@ class TestRestartSlashCommand:
         orch.sessions = MagicMock()
         orch.sessions.close_all = AsyncMock()
         orch.dashboard_state = None
+        orch.subagent_mgr = None
         respond = AsyncMock()
         monkeypatch.setenv("INVOCATION_ID", "abc")
         with (
@@ -135,6 +136,7 @@ class TestRestartSlashCommand:
         orch.sessions = MagicMock()
         orch.sessions.close_all = AsyncMock()
         orch.dashboard_state = None
+        orch.subagent_mgr = None
         monkeypatch.setenv("INVOCATION_ID", "abc")
         order: list[str] = []
         monkeypatch.setattr(
@@ -164,6 +166,7 @@ class TestRestartSlashCommand:
 
         orch.sessions.close_all = AsyncMock(side_effect=_never_returns)
         orch.dashboard_state = None
+        orch.subagent_mgr = None
         respond = AsyncMock()
 
         with (
@@ -191,6 +194,7 @@ class TestRestartSlashCommand:
         orch.sessions = MagicMock()
         orch.sessions.close_all = AsyncMock()
         orch.dashboard_state = real_dashboard_state(tmp_path)
+        orch.subagent_mgr = None
         feed = open_feed(orch.dashboard_state)
         respond = AsyncMock()
         with (
@@ -216,6 +220,7 @@ class TestRestartSlashCommand:
         orch.sessions = MagicMock()
         orch.sessions.close_all = AsyncMock()
         orch.dashboard_state = MagicMock()
+        orch.subagent_mgr = None
         respond = AsyncMock()
         with (
             patch.dict("os.environ", {"INVOCATION_ID": "abc"}),

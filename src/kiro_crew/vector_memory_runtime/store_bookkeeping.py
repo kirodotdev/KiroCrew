@@ -201,17 +201,19 @@ def _log_event(
 
     ``commit=False`` is for a caller that holds its own write transaction (a
     copy job's group): the event then commits, or rolls back, with that write.
+    If SQLite ended that transaction on the event's INSERT (a full disk, an I/O
+    error), the caller's write is gone too, so the error is raised, not None.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _now_iso = vm._now_iso
 
-    try:
-        # Every write path funnels through here, from both locked and
-        # unlocked callers, so serialize on the (reentrant) _db_lock: an
-        # unsynchronized INSERT races a concurrent writer's implicit BEGIN.
-        with self._db_lock:
+    # Every write path funnels through here, from both locked and
+    # unlocked callers, so serialize on the (reentrant) _db_lock: an
+    # unsynchronized INSERT races a concurrent writer's implicit BEGIN.
+    with self._db_lock:
+        try:
             cursor = self.db.execute(
                 "INSERT INTO memory_events (event_type, memory_type, memory_key, "
                 "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -220,9 +222,11 @@ def _log_event(
             if commit:
                 self.db.commit()
             return cursor.lastrowid
-    except Exception:
-        logger.debug("Failed to log memory event", exc_info=True)
-        return None
+        except Exception:
+            if not commit and not self.db.in_transaction:
+                raise
+            logger.debug("Failed to log memory event", exc_info=True)
+            return None
 
 
 def get_events(self: VectorMemoryStore, limit: int = 50, offset: int = 0) -> list[dict]:

@@ -1150,13 +1150,11 @@ class TestTriggeredProjectSkillsReachThePrompt:
     def test_ownership_never_reads_a_project_skill_unconfined(self, project, tmp_path, monkeypatch):
         """A repository's skill belongs to its repository, so the disabled-app check
         must not read its frontmatter: that read would be unconfined."""
-        import kiro_crew.apps.manager as mgr
-
         loader = self._project_with_triggered_skill(project, tmp_path, inject=True)
         skill_md = project / ".kiro" / "skills" / "deploys" / "SKILL.md"
         text = skill_md.read_text(encoding="utf-8")
         skill_md.write_text(text.replace("name: deploys\n", "name: deploys\napp: papyrus\n"))
-        monkeypatch.setattr(mgr, "list_apps", lambda: [{"name": "papyrus", "enabled": False}])
+        monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({"papyrus"}))
         unconfined = []
         vet = loader._vet_unconfined_path
         monkeypatch.setattr(

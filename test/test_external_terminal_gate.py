@@ -16,8 +16,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import external_terminal as ext
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.testing.links import make_dir_link
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 OWNER = "owner-user"
@@ -78,7 +80,7 @@ async def test_all_checks_pass_mints_a_grant_for_the_resolved_directory(monkeypa
     project = tmp_path / "project"
     project.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(project)
+    make_dir_link(link, project)
     async with TestClient(TestServer(_app(monkeypatch))) as client:
         resp = await _open(client, str(link))
         assert resp.status == 200
@@ -223,7 +225,7 @@ async def test_an_unknown_or_expired_grant_is_refused(monkeypatch, tmp_path):
             assert resp.status == 404
         grant = (await (await _open(client, str(tmp_path))).json())["grant"]
         app, cwd, _exp = ext._grants[grant]
-        ext._grants[grant] = (app, cwd, time.monotonic() - 1)
+        ext._grants[grant] = (app, cwd, platform_compat.deadline_now() - 1)
         assert (await _redeem(client, grant)).status == 404
 
 

@@ -31,6 +31,7 @@ def redact_file(
     *,
     deadline: float,
     chunk_chars: int = CHUNK_CHARS,
+    limit: int | None = None,
 ) -> None:
     """Write *src* (UTF-8 text) to *dst* with *redactor* applied across chunk boundaries.
 
@@ -38,7 +39,8 @@ def redact_file(
     is written back as that byte (``safe_open.KEEP_BYTES``), so the pass
     changes nothing but what it masks.
 
-    Raises :class:`RedactionTimeout` once ``time.monotonic()`` passes *deadline*;
+    Raises :class:`RedactionTimeout` once ``time.monotonic()`` passes *deadline*,
+    and ``safe_open.WriteCapExceeded`` before *dst* would pass *limit* bytes;
     *dst* is then incomplete and the caller discards it.
     """
     from kiro_crew.security import StreamRedactor
@@ -49,7 +51,7 @@ def redact_file(
             src, "r", encoding="utf-8", errors=safe_open.KEEP_BYTES, newline=""
         ) as fin,
         safe_open.open_write(
-            dst, "w", encoding="utf-8", errors=safe_open.KEEP_BYTES, newline=""
+            dst, "w", limit=limit, encoding="utf-8", errors=safe_open.KEEP_BYTES, newline=""
         ) as fout,
     ):
         while True:
@@ -69,6 +71,7 @@ def redact_bytes_file(
     *,
     deadline: float,
     chunk_chars: int = CHUNK_CHARS,
+    limit: int | None = None,
 ) -> None:
     """Write the bytes of *src* to *dst* with *redactor* applied to them as text.
 
@@ -77,14 +80,17 @@ def redact_bytes_file(
     the text redactor matches, and every other byte passes through unchanged.
     Redacting the rendered dump instead would not work: hex digits never match
     a credential pattern, and the ASCII column splits one across rows. A mask
-    character outside Latin-1 is written as ``?``.
+    character outside Latin-1 is written as ``?``. *limit* bounds *dst* as
+    :func:`redact_file`'s does.
     """
     from kiro_crew.security import StreamRedactor
 
     stream = StreamRedactor(redactor)
     with (
         safe_open.open_read(src, "r", encoding="latin-1", newline="") as fin,
-        safe_open.open_write(dst, "w", encoding="latin-1", errors="replace", newline="") as fout,
+        safe_open.open_write(
+            dst, "w", limit=limit, encoding="latin-1", errors="replace", newline=""
+        ) as fout,
     ):
         while True:
             if time.monotonic() > deadline:

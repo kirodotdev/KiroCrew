@@ -187,11 +187,11 @@ RESOLVER_DEPTH = 1
 
 #: Modules known to satisfy the condition. The gate must find every one, or its
 #: report on the rest of the tree is UNKNOWN rather than clean. Each is core's own,
-#: never a built-in app's wheel copy, which leaves the package with its app. Two
-#: (``kas_build_default``, ``backend_tmp``) screen and then hand the name to
-#: ``atomic_write``, the use that only the one call hop finds.
+#: never a built-in app's wheel copy, which leaves the package with its app. One
+#: (``backend_tmp``) screens and then hands the name to ``atomic_write``, the use
+#: that only the one call hop finds.
 CONTROL_MODULES = (
-    "acp/kas_build_default.py",
+    "acp/kas_bundle.py",
     "acp/prompt_blocks.py",
     "apps/plugin_import.py",
     "dashboard/handlers/themes.py",

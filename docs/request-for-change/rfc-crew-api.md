@@ -400,7 +400,7 @@ The rule has three parts:
 | Other tool types | 400 `unsupported_tool_type` |
 | `tool_choice` | `auto` or `none`; any other value is 400 |
 | `store` | Only `true`; `false` is 400. Conversations always live in the user's Kiro Crew |
-| `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. A reply that does not match the schema fails the turn with `error.code` `structured_output_invalid` |
+| `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. Proposed amendment, 2026-12-18, in place of a failed turn with `structured_output_invalid`: the gateway does not rely on the reply's text. It gives the turn's session one tool, `submit_result`, whose input schema is the request's schema, and the prompt tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, an app's turn included: it only hands the result to this turn, so it is the one exception to "every tool call waits for the owner", for that tool on that turn alone. The answer's `output_text` is the last matching arguments, as JSON, each string redacted as reply text is (a result whose redaction would change a property name or break the schema is answered as the tool's error); the reply's own text is not sent. A turn that ends without a result is asked once more; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output. A schema outside the subset the gateway checks (at most 5 levels and 100 properties, and at most 64 KiB of schema and description together, a proposed limit; `oneOf`, `anyOf`, `$ref` and other keywords it cannot check) is 400 `invalid_request` |
 | `reasoning.summary` | Phase 2, off by default. Summaries only, never the raw reasoning |
 | `prompt` | 400 `unsupported_parameter`. It points to a prompt template stored at OpenAI, which Kiro Crew cannot fetch |
 | `include`, `truncation`, `service_tier`, `user`, `parallel_tool_calls`, `max_tool_calls`, `top_logprobs`, and other OpenAI fields the server does not know | Accepted and ignored; listed in `crew.ignored_parameters` |
@@ -577,7 +577,9 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `changed_since_preview`, `changed_since_apply`, `stale_revision`, `card_busy`, `file_pending_review`, `undo_incomplete` | Proposed, 2026-12-18: on `POST /v1/crew/owner/cards/{card_id}/decision`, what the card changes is no longer what it showed (nothing was written), what it wrote was changed afterwards (its undo is refused), the card was revised after the revision sent, another step of it is running, a step's write waits on a settings-file edit the owner has not reviewed, or an undo ran but what it removes is still there |
 | 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
+| 409 | `conflict_error` | `ambiguous_slug` | Owner tier only, proposed amendment, 2026-12-18: several Bots share the slug in the path of `/v1/crew/owner/bots/{slug}`; the `member` query parameter names the one meant |
 | 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |
+| 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
@@ -590,6 +592,7 @@ concurrency or wake limit was hit).
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
 | 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start |
+| 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
 
@@ -605,8 +608,9 @@ client turns the retry off or handles them itself:
 
 Two results are not HTTP errors:
 
-- `structured_output_invalid` is the reason on a turn's result. The request returns 200 and the
-  Response object has `status: failed`.
+- `output_schema_mismatch` is the reason on a turn's result (proposed amendment, 2026-12-18, in
+  place of `structured_output_invalid`): a `json_schema` turn that gave no result that matches its
+  schema. The request returns 200 and the Response object has `status: incomplete`.
 - A tool an app installed into the user's Kiro Crew can be removed, revoked by the app's site or
   paused. The MCP proxy then answers the tool call with a tool result that has `isError: true` and
   the same `type` and `code` pair: `tools_removed`, `tools_revoked_by_app`, `grant_paused` or
@@ -1209,6 +1213,10 @@ grant of kind `installed` when they are built. Slack messages, the App's configu
 inbound events follow as their own operations.
 
 #### 10.4 Moving App Kit onto the contract
+
+Proposed amendment (2026-12-18): the `installed_app_crew_api` Feature Preview, which carries
+10.2 and items 2 and 3 of 10.3, is on by default (its owner approved this on 2026-12-18), and
+the owner can still turn it off. The steps below ship behind a Feature Preview of their own.
 
 Every step of this section ships behind one Feature Preview that is off by default. While it is
 off, an installed App works exactly as before: the gateway creates no grant for it, and its

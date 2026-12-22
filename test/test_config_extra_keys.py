@@ -612,7 +612,10 @@ def _assert_retired_cpu_cost_and_layout_switch_dropped(cfgp) -> dict:
     assert "subagent_cpu_cost_cores" not in written["agent"]
     assert "subagent_max_turns" not in written["agent"]
     assert written["agent"]["subagent_stall_idle_secs"] == 300
-    assert written["dashboard"]["feature_previews"] == {"explore": True}
+    # A full save also writes the default-on preview; a settings patch does not.
+    previews = dict(written["dashboard"]["feature_previews"])
+    previews.pop("installed_app_crew_api", None)
+    assert previews == {"explore": True}
     return written
 
 
@@ -627,11 +630,30 @@ def test_the_retired_cpu_cost_and_layout_switch_load_and_drop_on_save(cfg_home, 
     assert "agent" not in cfg._extra_keys
     assert not hasattr(cfg.agent, "subagent_cpu_cost_cores")
     assert not hasattr(cfg.agent, "subagent_max_turns")
-    assert cfg.dashboard.feature_previews == {"explore": True}
+    assert cfg.dashboard.feature_previews == {"explore": True, "installed_app_crew_api": True}
     assert not [r for r in caplog.records if "subagent_cpu_cost_cores" in r.getMessage()]
 
     cfg.save()
     _assert_retired_cpu_cost_and_layout_switch_dropped(cfg_home)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_graduated_background_jobs_switch_loads_and_is_ignored(cfg_home, caplog, stored):
+    """KAS background jobs left Feature previews. A config that still stores the
+    ``kas_background_jobs`` switch, on or off, loads with no warning and no degraded
+    section, reads nothing from it, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"kas_background_jobs": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert "kas_background_jobs" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "kas_background_jobs" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "kas_background_jobs" not in written["dashboard"]["feature_previews"]
 
 
 @pytest.mark.asyncio

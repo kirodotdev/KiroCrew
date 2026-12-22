@@ -8,8 +8,8 @@ composer has always defaulted to. ``model.route`` answers how hard a chat turn i
 and maps that tier to a model id, and a refusal keeps the model the session was
 already on. ``memory.recall`` decides which of the memories vector similarity
 recalled are worth their place in the prompt, and a refusal injects the similarity
-top-k unchanged. ``tool.risk`` decides nothing and only annotates. Each adapter's
-refusal is the shipped behaviour, never a third outcome.
+top-k unchanged. Each adapter's refusal is the shipped behaviour, never a third
+outcome.
 
 The core package owns transport, sampling and diagnostic logging.
 
@@ -24,9 +24,9 @@ keystone ceiling exists to make checkable.
 
 :func:`as_text` is here for the same reason at a smaller scale: every function in
 this package that coerces an UNTYPED payload before a redactor can scan it --
-today ``compaction_keep.redacted``, ``memory_recall.scrubbed`` and
-``tool_risk.scrubbed`` -- calls it, and a second spelling of that coercion would
-be a second answer to what ``None`` sends.
+today ``compaction_keep.redacted`` and ``memory_recall.scrubbed`` -- calls it, and
+a second spelling of that coercion would be a second answer to what ``None``
+sends.
 
 Nothing here imports an adapter: the shared helpers are below the points, so a
 broken adapter cannot make another one unimportable.
@@ -63,9 +63,9 @@ def as_text(text: object) -> str:
     """*text* as a string, with ``None`` reading as empty rather than ``"None"``.
 
     Every function in this package that hands an UNTYPED payload to a redactor
-    calls this -- today ``compaction_keep.redacted``, ``memory_recall.scrubbed``
-    and ``tool_risk.scrubbed``, each annotating its text ``object`` because a
-    provider payload or a tool argument is whatever the caller had. A bare
+    calls this -- today ``compaction_keep.redacted`` and ``memory_recall.scrubbed``,
+    each annotating its text ``object`` because a provider payload or a tool input
+    is whatever the caller had. A bare
     ``str()`` would turn an absent field into the four characters ``None`` and put
     them on the wire.
 
