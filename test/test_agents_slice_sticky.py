@@ -6,7 +6,7 @@ off (a terminal ``kirocrew`` command, an app backend's child) writes main's
 once per process per login session. The pressure sampler of a gateway whose own
 answer lifts ``MemoryHigh`` puts ``infinity`` back, and one whose own ``MemoryMax``
 is lower puts that back: each only in its own direction, so two gateways never
-take turns. With the fabric off the sampler reads and calls exactly what main's
+take turns. A clean stop gives main's pair back. With the fabric off the sampler reads and calls exactly what main's
 does.
 
 ``systemctl`` is a recorder that writes what systemd would into a temp cgroup
@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ import pytest
 
 from kiro_crew import limits_off, platform_compat, sandbox, sandbox_cgroup, sandbox_slice
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.testing.wait import finished
 
 linux_only = pytest.mark.skipif(
     sys.platform != "linux", reason="the slice and os.sysconf are Linux-only"
@@ -74,7 +76,19 @@ class _Manager:
                 name = {"MemoryHigh": "memory.high", "MemoryMax": "memory.max"}.get(key)
                 if name:
                     (self.dir / name).write_text(_bytes(value) + "\n", encoding="utf-8")
-        return SimpleNamespace(returncode=rc, stdout="", stderr="" if rc == 0 else "boom")
+        stdout = self._shown() if argv[2] == "show" else ""
+        return SimpleNamespace(returncode=rc, stdout=stdout, stderr="" if rc == 0 else "boom")
+
+    def _shown(self) -> str:
+        values = {
+            key: (self.dir / name).read_text(encoding="utf-8").strip().replace("max", "infinity")
+            for key, name in (("MemoryHigh", "memory.high"), ("MemoryMax", "memory.max"))
+        }
+        return "".join(f"{key}={value}\n" for key, value in values.items())
+
+    def reads(self) -> tuple[str, str]:
+        high, mem_max = (self.dir / n for n in ("memory.high", "memory.max"))
+        return high.read_text(encoding="utf-8").strip(), mem_max.read_text(encoding="utf-8").strip()
 
     def take(self) -> list[list[str]]:
         calls, self.calls = self.calls, []
@@ -718,3 +732,97 @@ def test_a_starts_ceiling_log_is_mains_line_for_what_it_wrote(
         f"TasksMax={_TASKS}, was pids.max=max memory.max=max (per-scope ceilings unchanged)"
     ]
     assert _SYSTEMCTL not in lines[0]
+
+
+# -- a clean stop --
+
+
+def _stop(manager: _Manager) -> list[list[str]]:
+    """What a clean stop writes (``session_lifecycle_parts.fleet.close_all``)."""
+    from kiro_crew.sandbox_slice_fabric import give_back_main_pair
+
+    give_back_main_pair()
+    return [call for call in manager.take() if call[2] == "set-property"]
+
+
+@pytest.mark.parametrize("ram_gib", [8, 32])
+def test_rf_row_35_a_clean_stop_leaves_the_slice_as_main_writes_it(monkeypatch, tmp_path, ram_gib):
+    manager = _host(monkeypatch, tmp_path, ram_gib=ram_gib)
+    _as(monkeypatch, fabric=False)
+    _start(manager)
+    mains = manager.reads()
+    for name in _STATE[:5]:  # another process of the same user, with the fabric on
+        monkeypatch.setattr(sandbox_slice, name, None)
+    monkeypatch.setattr(sandbox_slice, "_SLICE_LIMITS_APPLIED", False)
+    monkeypatch.setattr(sandbox_slice, "_SLICE_MEMHIGH_DISABLED", False)
+    _as(monkeypatch, fabric=True)
+    _start(manager)
+    assert manager.reads() != mains
+    props = [f"MemoryHigh={_main_high(ram_gib)}"]
+    if ram_gib < 15:
+        props.append(f"MemoryMax={_main_max(ram_gib)}")
+    assert _stop(manager) == [[*_SET, *props]]
+    assert manager.reads() == mains
+    # The sampler's last tick puts nothing over it, and a second stop writes nothing.
+    assert _tick(manager) == []
+    assert _stop(manager) == []
+
+
+def test_rf_row_35_a_stop_leaves_what_someone_else_set(monkeypatch, tmp_path):
+    manager = _host(monkeypatch, tmp_path)
+    _as(monkeypatch, fabric=True)
+    _start(manager)
+    _write(manager, "memory.high", "9000M")
+    _write(manager, "memory.max", "9500M")
+    assert _stop(manager) == []
+
+
+def test_rf_row_35_a_stop_before_any_write_or_that_fails_is_quiet(monkeypatch, tmp_path, caplog):
+    manager = _host(monkeypatch, tmp_path)
+    _as(monkeypatch, fabric=True)
+    assert _stop(manager) == []
+    _start(manager)
+    manager.fails = "MemoryHigh="
+    with caplog.at_level(logging.WARNING, logger=sandbox_slice.logger.name):
+        _stop(manager)
+    assert "were not given back" in caplog.text
+
+
+def test_rf_row_35_a_spawn_after_a_stop_that_did_not_happen_applies_both(monkeypatch, tmp_path):
+    manager = _host(monkeypatch, tmp_path, ram_gib=8)
+    _as(monkeypatch, fabric=True)
+    _start(manager)
+    own = manager.reads()
+    _stop(manager)
+    _spawn(manager)
+    assert manager.reads() == own
+
+
+@pytest.mark.asyncio
+async def test_rf_row_35_a_silent_user_manager_does_not_hold_the_stop(monkeypatch):
+    from kiro_crew import sandbox_slice_fabric
+
+    release = threading.Event()
+    monkeypatch.setattr(sandbox_slice_fabric, "_STOP_WAIT_SECS", 0.0)
+    monkeypatch.setattr(sandbox_slice_fabric, "give_back_main_pair", release.wait)
+    try:
+        await finished(sandbox_slice_fabric.give_back_at_stop(), "the stop went on")
+        assert not release.is_set()
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", [True, False])
+async def test_rf_row_35_only_a_fabric_gateway_gives_back(monkeypatch, tmp_path, fabric):
+    """Off, ``close_all`` writes nothing, as on main."""
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    manager = _host(monkeypatch, tmp_path)
+    _as(monkeypatch, fabric=fabric)
+    _start(manager)
+    sessions = SessionManager(KiroCrewConfig())
+    await sessions.close_all()
+    assert manager.reads()[0] == _bytes(_main_high(32))
+    assert bool([c for c in manager.take() if c[2] == "set-property"]) is fabric

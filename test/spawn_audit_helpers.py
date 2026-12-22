@@ -1253,6 +1253,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Sandboxing it would also be circular: it CONFIGURES the cgroup
         # containment that agent spawns are wrapped in.
         "sandbox_slice.py::_ensure_agent_slice_memory_high",
+        # A clean stop of a gateway with the runtime fabric on (sandbox_slice_fabric): the
+        # slice's two memory lines read, and main's written back. As above: a trusted
+        # systemctl, the fixed kirocrew-agents.slice, and numbers sized from host RAM or the
+        # operator's config; nothing an agent chose.
+        "sandbox_slice_fabric.py::_slice_reads",
+        "sandbox_slice_fabric.py::give_back_main_pair",
         # Fixed `systemd-run --user --scope -p OOMPolicy=continue <true>` from
         # trusted system dirs; nothing agent-influenced.
         "sandbox_slice.py::probe_scope_oom_policy",

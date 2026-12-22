@@ -558,6 +558,11 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         # burst of sessions the next boot reports as crashed.
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
 
+    if runtime_fabric_on():  # after the records above, which a caller's deadline must not cut
+        from kiro_crew.sandbox_slice_fabric import give_back_at_stop  # noqa: PLC0415
+
+        await give_back_at_stop()
+
     # Provider shutdown can enqueue multiple blocking process-maintenance
     # jobs, so the fan-out stays bounded.
     close_sem = asyncio.Semaphore(constants.close_all_concurrency)

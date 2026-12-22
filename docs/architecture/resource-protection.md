@@ -929,13 +929,15 @@ itself and the injection works as described above.
    the slice reads it finite (`sandbox_slice_fabric.restore_own_slice_pair`), and a
    gateway with the fabric off writes its line only once per process per login session,
    so it never takes the line back while the other runs
-   (`test_e_two_gateways_do_not_take_turns`). And nothing puts that line back when the
-   gateway stops: the slice keeps `MemoryHigh=infinity` until a process with the fabric
-   off applies its line again (the first agent spawn of its next start, or of a new login
-   session). So a gateway run with the switch on beside an everyday gateway with it off
-   removes the off one's aggregate soft ceiling for the login session; the slice's hard
-   `MemoryMax` stays at main's value or lower. A reset at a clean stop would not cover a
-   killed gateway; a slice of each gateway's own is the real fix.
+   (`test_e_two_gateways_do_not_take_turns`). A clean stop gives main's pair back
+   (`sandbox_slice_fabric.give_back_main_pair`): `MemoryHigh`, and on a
+   host under 15 GiB `MemoryMax`, each only where the unit still reads what this gateway
+   wrote. So while a gateway with the switch on runs beside an everyday gateway with it
+   off, the off one has no aggregate soft ceiling; the slice's hard `MemoryMax` stays at
+   main's value or lower. A killed gateway gives nothing back, and the slice keeps
+   `MemoryHigh=infinity` until a process with the fabric off applies its line again (the
+   first agent spawn of its next start, or of a new login session). A slice of each
+   gateway's own would end both, and with them the one hard limit over all agents.
 
 ## Interaction notes
 
