@@ -183,7 +183,7 @@ class _EvictedAfterTheLook(dict):
 
 def test_a_row_evicted_between_the_look_and_the_read_is_matched_afresh(fabric, _floor_monkeypatch):
     before, after = _allow_server_then_hold("git/push")
-    cov.hook_held_grants(before, after, mcp_tool_names=_names)
+    asked = (before["rules"], after["rules"], {"git/push", "git/status"})
+    assert memo.held_grants(*asked) == ["@git/push"]
     _floor_monkeypatch.setattr(memo, "_HELD_GRANTS", _EvictedAfterTheLook(memo._HELD_GRANTS))
-    candidates = {f"{s}/{t}" for s, ts in TOOLS.items() for t in ts}
-    assert memo.held_grants(before["rules"], after["rules"], candidates) == ["@git/push"]
+    assert memo.held_grants(*asked) == ["@git/push"]

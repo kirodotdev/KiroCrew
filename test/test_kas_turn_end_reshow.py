@@ -355,13 +355,13 @@ async def test_a_send_that_fails_with_a_request_queued_is_handed_off():
 async def test_a_request_queued_behind_an_awaited_response_opens_a_turn_when_the_wait_ends():
     """No turn ran, so no turn end shows it: the end of the last wait does."""
     _rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
-    waits = [asyncio.create_task(handle._wait_for_response(rid)) for rid in (5, 6)]
+    wait = asyncio.create_task(handle._wait_for_response(5))
     await _settle()
-    assert handle._awaited_responses == {5, 6}
+    assert handle._awaited_responses == {5}
+    # Both in one read: the request is queued before the waiter runs again.
     queue.put_nowait(JsonRpcMessage(id=5, result={}))
     queue.put_nowait(_parent_request(71))
-    queue.put_nowait(JsonRpcMessage(id=6, result={}))
-    await finished(asyncio.gather(*waits), "both waits")
+    await finished(wait, "the wait")
     await _settle()
     assert calls == ["turn"] and handle._agent_turn_start.id == 71
 

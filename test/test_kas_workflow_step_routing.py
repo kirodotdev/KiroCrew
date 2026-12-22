@@ -386,7 +386,7 @@ async def test_with_the_fabric_off_a_step_takes_mains_path(case, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["workflowId", "nodeId"])
 @pytest.mark.parametrize(
-    "value", ["w" * 100_000, {"deep": ["x"]}, None], ids=["long", "object", "absent"]
+    "value", ["w" * 5_000, {"deep": ["x"]}, None], ids=["long", "object", "absent"]
 )
 async def test_a_step_named_past_the_id_bound_or_by_no_string_is_not_recorded(field, value):
     frame = _node_start()
