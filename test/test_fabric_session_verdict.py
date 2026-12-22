@@ -28,12 +28,6 @@ from kiro_crew.shared_crew import containment
 _SRC = Path(kiro_crew.__file__).resolve().parent
 _KEY = "chat-1-1"
 
-#: The slots no rule reads yet, each at a value its owner's rule will act on.
-_UNREAD = {
-    "registry_declared": True,
-    "org_rule_start": "hand_back",
-}
-
 
 @pytest.fixture(autouse=True)
 def engine_reads(monkeypatch):
@@ -186,10 +180,8 @@ def test_a_session_that_cannot_be_resumed_never_hibernates_early(resumable, earl
 
 def test_with_every_slot_unset_no_answer_restricts_anything():
     facts = SessionFacts()
-    assert (
-        facts.masks is None
-        and facts.engine_native is None
-        and all(getattr(facts, slot) is None for slot in _UNREAD)
+    assert facts == SessionFacts(
+        masks=None, registry_declared=None, org_rule_start=None, resumable=None, engine_native=None
     )
     assert verdict.join_refusal(facts) == ""
     assert verdict.may_join_shared_engine(facts) is True
@@ -197,13 +189,20 @@ def test_with_every_slot_unset_no_answer_restricts_anything():
     assert verdict.may_hibernate_early(facts) is True
 
 
-@pytest.mark.parametrize("slot", sorted(_UNREAD))
-def test_a_slot_without_a_rule_changes_no_answer(slot):
-    """The package that gives *slot* its rule drops the slot from ``_UNREAD``."""
-    facts = SessionFacts(**{slot: _UNREAD[slot]})
-    assert verdict.join_refusal(facts) == ""
-    assert verdict.http_replace_scope(facts) == "all"
-    assert verdict.may_hibernate_early(facts) is True
+@pytest.mark.parametrize(
+    ("declared", "start", "scope"),
+    [
+        (False, "pending", "all"),
+        (False, None, "all"),
+        (False, "hand_back", "control_plane"),
+        (True, "pending", "none"),
+        (True, "hand_back", "none"),
+    ],
+)
+def test_the_front_replaces_what_the_registry_and_the_kept_rule_leave_it(declared, start, scope):
+    facts = SessionFacts(registry_declared=declared, org_rule_start=start)
+    assert verdict.http_replace_scope(facts) == scope
+    assert verdict.may_join_shared_engine(facts) and verdict.may_hibernate_early(facts)
 
 
 # ── JOIN_REFUSALS, read from the source ──────────────────────────────────────────

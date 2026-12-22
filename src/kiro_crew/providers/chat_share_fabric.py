@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import fabric_session_verdict, runtime_ownership, turn_timing
-from kiro_crew.acp import chat_runtime_sharing_fabric
+from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
     KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
@@ -43,7 +43,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
-from kiro_crew.fabric_session_verdict import SessionFacts, Tri
+from kiro_crew.fabric_session_verdict import SESSION_ENGINE_NATIVE, SessionFacts, Tri
 from kiro_crew.providers import chat_share as main
 from kiro_crew.providers.chat_share import _PLACEMENT_ATTEMPTS, _UNIQUE_GENERATION_PREFIXES
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
@@ -268,8 +268,9 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # surface, and no key field observes it.
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
+        table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
+            placed = await table.acquire(
                 self.key,
                 self.session_key,
                 spawn_shared,
@@ -309,8 +310,18 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 self._spec_generation.startswith(_UNIQUE_GENERATION_PREFIXES)
                 or generation == self._spec_generation
             )
+            # Read last: a close answered during the reads leaves nothing to go back to.
+            resident = table.resident_engines(self.session_key)
             # A fact that now refuses a shared process, as the admission would have.
             refusal = fabric_session_verdict.join_refusal(facts)
+            # Back on the engine that may still hold its session: no other can serve it.
+            back = refusal == SESSION_ENGINE_NATIVE and any(
+                placed.runtime is engine for engine in resident
+            )
+            if back:
+                refusal = ""
+                # Held back there, so for its sub-agents the engine starts none.
+                facts = dataclasses.replace(facts, engine_native=Tri.NO)
             # Masks that appeared or went are another key; the tree itself does not move.
             masks_hold = facts.masks is Tri.UNKNOWN or bool(self.key.mask_tree) is (
                 facts.masks is Tri.YES
@@ -327,9 +338,9 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 if native or refusal:
                     # The spec changed after the admission read in a way that
                     # fixes the process (native subagents, tool surface), or a fact
-                    # read now refuses a shared one (masks unreadable, hard mode turned
-                    # on, an engine that starts MCP servers itself), so this session
-                    # takes a process nothing else can join.
+                    # read now refuses a shared one (masks unreadable, hard mode
+                    # turned on, an engine that starts MCP servers itself), so this
+                    # session takes a process nothing else can join.
                     why = "spec changed" if native else refusal
                     await main._kill_stranded(
                         await _settle_release(placed.lease),
@@ -340,6 +351,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 if placed.joined:
                     await self._admit_joiner(placed)
                     turn_timing.lap("place", "_admit_joiner")
+                if self._provider._client.backend == ACP_BACKEND_KAS:
+                    engine_native_leave.hold_back(placed.runtime, self.session_key, back)
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
@@ -873,15 +886,12 @@ async def resolve_chat_share(
         )
         _keep_facts(provider, facts)
         refusal = fabric_session_verdict.join_refusal(facts)
-    if refusal:
-        logger.warning(
-            "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",
-            refusal,
-            backend,
-            session_key,
-        )
-        main.record_refused(refusal, backend=backend)
-        setattr(provider, "_join_refusal", refusal)
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    # An engine that may still hold this session is the only one that can serve it, so an
+    # agent that now has the engine start MCP servers goes back there, those held back.
+    goes_back = refusal == SESSION_ENGINE_NATIVE and bool(table.resident_engines(session_key))
+    if refusal and not goes_back:
+        _refuse(provider, refusal, backend, session_key)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
     from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
@@ -928,7 +938,7 @@ async def resolve_chat_share(
 
     with arriving(backend):  # the per-process session cap judges this chat's backend
         cap = chat_runtime_cap(sharing_enabled=True, configured=configured_cap)
-    return ChatSharePlacement(
+    share = ChatSharePlacement(
         provider,
         work_dir=work_dir,
         agent=agent,
@@ -952,6 +962,22 @@ async def resolve_chat_share(
         project_seal=project_seal,
         kas_code_intelligence=code_intelligence,
     )
+    if goes_back and not table.goes_back(share.key, session_key, cap):
+        # That engine cannot take it (another key, full): refused as any other start.
+        _refuse(provider, refusal, backend, session_key)
+        return None
+    return share
+
+
+def _refuse(provider: AcpProvider, refusal: str, backend: str, session_key: str) -> None:
+    logger.warning(
+        "chat-runtime-sharing ineligible reason=%s backend=%s session=%s",
+        refusal,
+        backend,
+        session_key,
+    )
+    main.record_refused(refusal, backend=backend)
+    setattr(provider, "_join_refusal", refusal)
 
 
 async def _refuses_native_subagents(

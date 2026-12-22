@@ -97,13 +97,22 @@ def _task_runner(tmp_path):
     ("source", "names", "scoped"),
     [
         ("mcp", None, True),
-        ("cron", None, True),
+        ("cron", None, False),
+        ("cron", ["slack"], True),
         ("chat", None, False),
         ("dashboard", None, False),
         ("", None, False),
         ("dashboard", ["slack"], True),
     ],
-    ids=["task_run-tool", "cron-turn", "slash-task-run", "tasks-page", "unnamed", "named"],
+    ids=[
+        "task_run-tool",
+        "cron-turn",
+        "cron-turn-named",
+        "slash-task-run",
+        "tasks-page",
+        "unnamed",
+        "named",
+    ],
 )
 async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_default(
     tmp_path, monkeypatch, source, names, scoped, runtime_fabric_on

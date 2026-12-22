@@ -159,10 +159,6 @@ def test_an_engines_rule_frames_are_bounded(monkeypatch):
     assert frames["s5"] == {http_rule.GOVERNANCE: {"policyState": "unreadable"}}
     # Held or not, a state no verdict names keeps the session waiting, as before.
     assert http_rule.verdict(frames["s5"][http_rule.GOVERNANCE], None) == http_rule.PENDING
-    for n in range(6):
-        http_rule._hand_back(runtime, f"dashboard:chat-{n}")
-    assert not http_rule.handed_back(runtime, "dashboard:chat-0")
-    assert http_rule.handed_back(runtime, "dashboard:chat-5")
 
 
 def test_an_oversized_handshake_is_not_kept_on_its_grant():

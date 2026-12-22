@@ -3,9 +3,10 @@
 Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The share
 placement (``providers.chat_share_fabric``) asks :func:`join_refusal`, and a sub-agent or
 workflow step about to run on its parent chat's engine asks the same question through
-:func:`child_may_ride`. The idle sweep asks :func:`may_hibernate_early`
-(``session_hibernate``); :func:`http_replace_scope` has no caller yet. An answer decides
-only from the facts here; the checks a caller already makes stay with it
+:func:`child_may_ride`. The idle sweep (``session_hibernate``) asks
+:func:`may_hibernate_early` and the HTTP front's session setup asks
+:func:`http_replace_scope`. An answer decides only from the facts here; the checks a caller
+already makes stay with it
 (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
@@ -40,6 +41,14 @@ class Tri(enum.Enum):
     UNKNOWN = "unknown"
 
 
+#: Why a session gave up a shared engine mid-placement (``acp.engine_native_leave``).
+ENGINE_NATIVE_LEAVE: Final = "engine_native_leave"
+
+#: :func:`join_refusal`'s code for an engine that starts MCP servers itself. The one refusal
+#: a session goes past, and only back to the engine that may still hold it
+#: (``providers.chat_share_fabric``), with those servers held back.
+SESSION_ENGINE_NATIVE: Final = "session_engine_native"
+
 HttpScope = Literal["all", "control_plane", "none"]
 
 
@@ -62,14 +71,15 @@ class SessionFacts:
     * ``registry_declared``: whether the host declares an MCP registry. Owner: the
       HTTP front's session setup; decides the HTTP scope.
     * ``org_rule_start``: the organization's sandbox rule the placement starts from, one
-      of ``mcp_gateway.http_rule.VERDICTS``. Kept on the Crew session record. Owner:
-      the same setup; decides the HTTP scope.
+      of ``mcp_gateway.http_rule.VERDICTS`` (``http_rule.start_rule``, kept per chat
+      across a hibernation). Owner: the same setup; decides the HTTP scope.
     * ``resumable``: whether a later ``session/load`` can bring the session back
       (``session_hibernate.resumable``). Owner: the idle sweep; decides early hibernation.
     * ``engine_native``: whether the engine starts MCP servers of its own for the
       session, outside Crew's session scope (``agent_sdk.kas_engine_native``). UNKNOWN:
       unreadable, which counts as YES. Owner: the share placement; decides joining, and
-      whether a child rides its parent's engine (:func:`child_may_ride`).
+      whether a child rides its parent's engine (:func:`child_may_ride`). A re-injection
+      reads it again for a session on a shared engine (``acp.engine_native_leave``).
     """
 
     bound_work_dir: bool = False
@@ -112,8 +122,8 @@ JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
     RefusalRow("harness_version_unrecorded", None),
     RefusalRow("harness_below_recorded_floor", None),
     RefusalRow("session_masks_unreadable", None),
-    RefusalRow("session_engine_native", None),
     RefusalRow("shared_crew_hard_limits", None),
+    RefusalRow("session_engine_native", None),
 )
 
 
@@ -295,9 +305,15 @@ def http_replace_scope(facts: SessionFacts) -> HttpScope:
     """Which MCP entries the HTTP front may replace: ``"all"``, only Kiro Crew's own
     (``"control_plane"``), or ``"none"``.
 
-    ``"all"`` until ``registry_declared`` and ``org_rule_start`` have readers.
+    Under a declared MCP registry the engine drops every entry that is not a registry
+    pointer, and only a stdio entry can carry the mark, so nothing is replaced. A session
+    whose other servers were handed back to the engine keeps them as main's entries.
     """
-    return "all"
+    from kiro_crew.mcp_gateway.http_rule import HAND_BACK
+
+    if facts.registry_declared:
+        return "none"
+    return "control_plane" if facts.org_rule_start == HAND_BACK else "all"
 
 
 def may_hibernate_early(facts: SessionFacts) -> bool:

@@ -141,8 +141,8 @@ FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
     "harness_version_unrecorded",
     "harness_below_recorded_floor",
     "session_masks_unreadable",
-    "session_engine_native",
     "shared_crew_hard_limits",
+    "session_engine_native",
 )
 
 #: ``8-10`` holds the default per-process cap

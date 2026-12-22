@@ -56,6 +56,7 @@ from kiro_crew.mcp_gateway.http_front_events import (
     is_ask,
     sized,
 )
+from kiro_crew.mcp_gateway.http_front_stream import OUTCOME_UNKNOWN
 from kiro_crew.mcp_gateway.resource_holder import (
     _DAEMON_ERROR_CODE,
     _GONE_PREFIX,
@@ -671,7 +672,8 @@ class PerChatCopy:
         try:
             reply = await virtual.request(out)
         except ConnectionError:
-            return _error(msg.get("id"), f"the MCP server {self.server!r} ended mid-call")
+            lost = f"the MCP server {self.server!r} ended mid-call, so {OUTCOME_UNKNOWN}"
+            return _error(msg.get("id"), lost)
         finally:
             if callers is not None:
                 callers.pop(inner, None)

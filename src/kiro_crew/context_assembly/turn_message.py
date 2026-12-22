@@ -1160,6 +1160,13 @@ def build_message(
             producer_is_user_facing=directive_user_origin or person_turn,
         )
     )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.session_hibernate import return_note  # noqa: PLC0415 -- on only
+
+        if _note := return_note(session_key, has_history=resumed or not is_new_session):
+            parts.append(_note)
     turn_timing.segment("rails.parts")
     # The MCP servers this session cannot use yet, so the model waits for a server
     # that is still starting instead of saying it does not exist.

@@ -68,6 +68,51 @@ def _on_kas(agent: str, work_dir: str | Path | None, session_key: str) -> Tri:
         return Tri.UNKNOWN
 
 
+def without_engine_servers(
+    batch: list[dict[str, Any]], agent: str, spec: dict[str, Any], work_dir: str | Path | None
+) -> list[dict[str, Any]]:
+    """KAS's agent *batch* with nothing in it that has the engine start servers itself.
+
+    For a session that stays on a shared engine although :func:`engine_native` answers
+    YES (``acp.engine_native_leave``). Every stamped entry, *agent*'s and each registered
+    sub-agent's, reads as not opted in and not legacy, so the wire envelope excludes the
+    settings-file servers it does not declare (``kas_settings_mcp.finish_settings_mcp``);
+    the shadows Crew declared in their place leave with them. An agent the engine loads
+    from disk itself carries no stamp, so the session's sub-agent tool is denied it. Only
+    ever removes. A mandatory server cannot be held back; its list is the gateway's
+    environment, so such a session was never on a shared engine. Blocking.
+    """
+    from kiro_crew.acp.kas_subagent_targets import deny_refused_targets
+    from kiro_crew.subagent import spawn_allowlist
+
+    held = [_stamp_held_back(entry) for entry in batch]
+    if _mounts_a_subagent_tool(spec) and spawn_allowlist(spec) is None:
+        return deny_refused_targets(held, agent, _engine_roster(agent, spec, work_dir))
+    return held
+
+
+def _stamp_held_back(entry: Any) -> Any:
+    from kiro_crew.acp import kas_env_launch
+    from kiro_crew.acp.kas_settings_mcp import (
+        CREW_SETTINGS_MCP_KEY,
+        ENV_SHADOWS_KEY,
+        env_shadows,
+    )
+
+    stamp = entry.get(CREW_SETTINGS_MCP_KEY) if isinstance(entry, dict) else None
+    if not isinstance(stamp, dict) or not (stamp.get("optedIn") or stamp.get("legacy")):
+        return entry
+    out = {**entry, CREW_SETTINGS_MCP_KEY: {**stamp, "optedIn": False, "legacy": False}}
+    shadows = env_shadows(entry)
+    if shadows:
+        block = entry["mcpServers"]
+        # The launch files written for them belong to no registered entry now.
+        kas_env_launch.discard_batch([{"mcpServers": {n: block[n] for n in shadows}}])
+        out["mcpServers"] = {n: e for n, e in block.items() if n not in shadows}
+        out[CREW_SETTINGS_MCP_KEY].pop(ENV_SHADOWS_KEY)
+    return out
+
+
 def _session_spec(
     agent: str, work_dir: str | Path | None, session_key: str
 ) -> tuple[dict[str, Any], Path]:
@@ -203,4 +248,4 @@ def _is_crews_own(name: str) -> bool:
     return is_owned_agent_name(name) or is_mate_service_agent(name)
 
 
-__all__ = ["engine_native"]
+__all__ = ["engine_native", "without_engine_servers"]

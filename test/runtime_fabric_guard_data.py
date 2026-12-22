@@ -21,6 +21,7 @@ DRAFT_RED = False
 #: Any module whose last name part ends in ``_fabric`` (seam pattern d) counts too.
 FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.acp.child_spawn_record": "L3",
+    "kiro_crew.acp.engine_native_leave": "L5b-1",
     "kiro_crew.acp.joined_session_folder": "L6b",
     "kiro_crew.acp.kas_app_loader": "L5b-1",
     "kiro_crew.acp.kas_engine_native": "L5b-1",
@@ -513,6 +514,15 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.hook_runtime.tool_identity", "ToolCall.path_base_dir"),
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
+        ("kiro_crew.mate_capability_catalog", "lookup"),
+        # An app's backend keeps main's soft memory ceiling on.
+        ("kiro_crew.apps.backend", "_start_app_backend_body"),
+        # The one line a session that hibernated early is told on return.
+        ("kiro_crew.context_assembly.turn_message", "build_message"),
+        # A worker another session opened never reads as the owner's.
+        ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
+        # A worker reopened from history is labelled as its history row is.
+        ("kiro_crew.shared_crew.attribution", "_creator_claim"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),
@@ -746,6 +756,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_runner", "_run_chat"),
         ("kiro_crew.dashboard.chat_summary", "generate_session_summary"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_posttoken_transient"),
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_session_not_found"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_transient_retry"),
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),
@@ -815,7 +826,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
         # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
-        # On, a sign-in's end without success also closes that engine to new chats
+        # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
     }
@@ -1100,6 +1111,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/client_claude_session.py": "L5b-1",
     "src/kiro_crew/acp/client_mcp_array.py": "L5b-1",
     "src/kiro_crew/acp/client_permissions.py": "L6b",
+    "src/kiro_crew/acp/engine_native_leave.py": "L5b-1",
     "src/kiro_crew/acp/harness/kas.py": "L1",
     "src/kiro_crew/acp/harness/kas_projection.py": "L1",
     "src/kiro_crew/acp/harness/kas_spec_projection.py": "L1",

@@ -2647,8 +2647,8 @@ with the configured set: the broker is stopped and started with it
 daemon's environment from spawn (`daemon.launch.env_target_resolver`) and the
 overlays are written with it. The gateway keeps running. Chats attached to the old
 daemon get their in-flight routed calls failed with a retryable error after
-`DRAIN_SECS`; a call over the loopback front gets the same drain, then the ended
-session's error. Stubs for retained targets reconnect (`stub.py`) unless they have
+`DRAIN_SECS`; a call over the loopback front gets the same drain, then an
+error saying it may or may not have executed. Stubs for retained targets reconnect (`stub.py`) unless they have
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
@@ -3002,7 +3002,9 @@ answer with no `served` list (an older daemon) converts the control plane only.
 gatewayd always serves the control plane. It serves a person's server only when the
 shared backend that server's register would attach to is already up, asked without
 waiting (`pool.shared_backend_up`; a connection asking for its own backend, or one a
-hazard retreat sends to one, is never up): otherwise the session keeps that stub, so
+hazard retreat sends to one, is never up). A server kept one copy per chat is served
+that copy where the grant carries its engine's launch, and one whose hazard retreat
+cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
 its start waits for nothing new and a first open that fails gets the stub's own
 answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
 That stub starts the backend, so the next session finds it up. gatewayd opens no
@@ -3014,9 +3016,10 @@ http elements, but opens none of them ahead (`_open_ahead`), so the rule above h
 after a restart too.
 A server that is not Kiro Crew's gets main's answer under the organization's sandbox
 rule: each request on the front waits for the session's verdict (at most 20 s), is
-served only when no rule is in force, and is refused where main's engine would refuse
-it. Where the engine would start it inside Kiro's sandbox, the session's entries are
-sent again as main's before its turn. Kiro Crew's own servers (every
+served only when no sandbox is asked for. Where one is, running or not, the engine
+decides as on main: the session's entries are sent again as main's before its turn, and
+the chat keeps them so across a hibernation. A server that declares `waitForReady` stays
+its stub. Under a declared MCP registry the front replaces nothing. Kiro Crew's own servers (every
 `KIROCREW_BIN_MCP_SERVERS` name, the set main's rule path serves over its loopback web
 entries) never wait and are refused only where the engine could not read the rules,
 where main's start stops. The gateway names the verdict from the two rule
@@ -3054,7 +3057,7 @@ grant asks and opens before any request (is a server's backend up, is it kept on
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
 revoke, the sweep, room in a full table, a closed session's socket drain, the front's
-two-step stop). `http_front_stream.py` holds the GET event stream. The last four read
+two-step stop). `http_front_stream.py` holds the event streams: the GET, and what a held call's POST opens with. The last four read
 every name they share with the front, their own functions included, as
 `http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
 directly, and the budget its own counts), so a patch on `http_front` reaches them; new front code goes to the module
@@ -7111,7 +7114,9 @@ a process another agent founded runs on that founder's list
 keys its own agent and spec instead, so it never runs on another's list. An
 installed app's agent that has tools is projected onto KAS with `tool_search` added
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
-`harness.kas.resolve_projected_spec` and to a bound app spec), so an app's turn
+`harness.kas.resolve_projected_spec` and to a bound app spec), told by the file the spec
+was read from (`<app>--<agent>.json`, `kas_app_loader.registered_by_app`), never by the
+agent's name, which a person's own agent can share. So an app's turn
 joins the gateway's one pool of processes as a chat does: the loader reaches only
 tools the spec already grants.
 A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps

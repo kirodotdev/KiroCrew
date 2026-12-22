@@ -1129,7 +1129,12 @@ values stay Unattributed instead (`attribution._owner_fallback_for_slot`,
 channel-origin session (a `channel_origin` flag, a live channel session key, its
 persisted filename-stem spelling, the pre-migration bare Slack `thread_ts` stem, or
 a `linked_session_key` in any of those shapes), which a teammate may have started
-on Slack or Discord. The session
+on Slack or Discord. With the runtime fabric on, so does a session another session
+opened (`created_by` names one: `session_create`, `work_dispatch`), so a worker reads
+the same before and after a restart, in the history list and once reopened from it. A
+reopen does not take `created_by` back as ownership; its label, and the trigger it
+names, then come from the claim on `_saved_created_by` (`attribution._creator_claim`),
+which no gate reads. The session
 list's `mine` filter includes legacy sessions for the owner (under any of the
 owner's ids, `owner.viewer_ids`), `unattributed` excludes them, and People counts
 them to the owner.
