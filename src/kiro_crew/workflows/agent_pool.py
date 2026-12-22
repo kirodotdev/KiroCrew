@@ -312,7 +312,7 @@ class _WorkflowSessionWorker:
         if not self._holds_slot:
             from kiro_crew.workflow_memory_fabric import claim_turn
 
-            await claim_turn(self._key, self._budget_parent)
+            await claim_turn(self._sessions, self._key, self._budget_parent)
             self._holds_slot = True
         try:
             return await self._send(prompt, timeout)

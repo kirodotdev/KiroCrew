@@ -441,7 +441,9 @@ start that shares its parent's process is judged for that process's backend, not
 default, at the gate, the pump's pick and the release alike (`fairness_fabric._judged_backend`):
 on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
 (`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
-the pick passes over it while held without re-entering the gate. A shared row refilled from the
+the pick passes over it while held without re-entering the gate. No start's floor is lifted
+while the host is at or below main's danger line (`fabric_engine_capacity.EngineCapacity.below_line`,
+Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
 store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
 parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
