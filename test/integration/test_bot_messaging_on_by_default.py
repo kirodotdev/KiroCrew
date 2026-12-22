@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -18,7 +18,7 @@ UNKNOWN = "/v1/crew/bot-messaging/conversations/no-such-conversation/messages"
 
 
 async def _get(gw, path: str) -> tuple[int, dict]:
-    resp = await gw.request("GET", path, timeout=10.0)
+    resp = await gw.request("GET", path, timeout=FALLBACK_TIMEOUT_SECS)
     try:
         return resp.status, json.loads(await resp.read() or b"{}")
     finally:
