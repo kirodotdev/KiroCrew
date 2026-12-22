@@ -63,7 +63,7 @@ describe('listedGrantsConsent', () => {
   it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
     expect(listedGrantsConsent('crew-app', {
       pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
-    })).toEqual({ pods: ['pinnedCheckouts'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [] })
+    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [] })
   })
 
   it('sends back the hosts entry only when the dialog shows the hosts box', () => {
