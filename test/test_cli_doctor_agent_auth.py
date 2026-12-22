@@ -532,6 +532,7 @@ class TestDoctorKasBundle:
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)" in out
+        assert "  preload:     --require " in out  # the key-signed launch's extra flag
         assert "kept but unused" not in out
         assert "Kiro Crew vault" not in out
         assert "not signed in" not in out

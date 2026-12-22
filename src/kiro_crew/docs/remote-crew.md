@@ -624,8 +624,9 @@ kirocrew restart
 With the setting `false`, Kiro Crew's own engine ignores the key and a chat asks for a
 Kiro sign-in. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
-removes it). On this route the agent's own commands can read the key, so anyone
-who can chat on the Crew can read it.
+removes it). On this route the agent's commands do not inherit the key, but they
+run as the same user as the engine and can read its process environment, so anyone
+who can chat on the Crew can still read it.
 
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
