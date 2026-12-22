@@ -344,8 +344,9 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
 
     No dashboard chat shows either session, so the turn the engine was sent first
     gets it, whatever order the sessions registered in, and the same state picks the
-    same session every time. Two flows (two folders' connections of the server) both
-    go there, each marked to replace the card shown before it."""
+    same session every time. A second open flow is another chat's connection, so it goes
+    to the holder of the next turn, and the fourth, with every holder shown one, goes to
+    the first again, marked to replace the card shown before it."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]), ("s3", ["remote"]))
     key = _key()
@@ -363,12 +364,33 @@ async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabr
 
     await runtime._answer_open_external_url(5, _lazy("flow-1"))
     await runtime._answer_open_external_url(6, _lazy("flow-2"))
+    await runtime._answer_open_external_url(7, _lazy("flow-3"))
+    await runtime._answer_open_external_url(8, _lazy("flow-4"))
 
-    assert replies == [("result", 5, {"success": True}), ("result", 6, {"success": True})]
-    shown = _frames(runtime, "s2")
-    assert [f.params["sessionId"] for f in shown] == ["s2", "s2"]
-    assert [f.params.get("replacesLink") for f in shown] == [True, True]
-    assert _frames(runtime, "s1") == [] and _frames(runtime, "s3") == []
+    assert replies == [("result", n, {"success": True}) for n in (5, 6, 7, 8)]
+    shown = {sid: _frames(runtime, sid) for sid in ("s1", "s2", "s3")}
+    assert {sid: len(frames) for sid, frames in shown.items()} == {"s1": 1, "s2": 2, "s3": 1}
+    assert [f.params.get("replacesLink") for f in shown["s2"]] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_an_ended_sign_in_no_longer_passes_its_holder_over(runtime_fabric_on, monkeypatch):
+    """The first holder's sign-in is over, so its next one is shown there again."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "work:item-1"), (key, "work:item-2"))
+    _turn_running(runtime, "s1", 41)
+    _turn_running(runtime, "s2", 42)
+    _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy("flow-1"))
+    await settle_mid_session_sign_in(
+        runtime, {"serverName": "remote", "success": True, "oauthFlowId": "flow-1"}
+    )
+    await runtime._answer_open_external_url(6, _lazy("flow-2"))
+
+    assert _frames(runtime, "s2") == []
 
 
 @pytest.mark.asyncio

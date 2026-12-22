@@ -18,12 +18,12 @@ lease on it was taken under a ``ChatRuntimeKey`` whose ``trust_scope`` names the
 gateway's one sharing pool (``chat_runtime_sharing_fabric.share_principal_of``), and a
 child, a workflow step or a chat's background session joins its own chat's process.
 So when every live lease on the runtime carries one trust scope, every session there,
-seen or not, is in that pool, and the engine holds one connection of a remote server
-for the sessions that declare it alike in one folder (``kas_mcp_session_scope``
-scopes only stdio servers), one more per other folder, each keeping the sign-in
-under one key (the server's URL, headers and OAuth config). A sign-in finished from
-any of them serves them all. This holds on a Shared Crew gateway as on one person's:
-the owner and every admitted teammate share engines as one person's chats do.
+seen or not, is in that pool. The engine keeps one connection to such a server per
+chat, a child on its parent's (``kas_mcp_session_scope``), and every one of them keeps
+the sign-in under one key (the server's URL, headers and OAuth config). A sign-in
+finished from any of them serves them all: the others read it at their next 401. This
+holds on a Shared Crew gateway as on one person's: the owner and every admitted
+teammate share engines as one person's chats do.
 
 Which chat is shown the link: one whose turn is running and whose MCP report holds
 the server (``server_claim`` ``held``). The 401 came from a call, and a turn's call
@@ -32,6 +32,9 @@ runs while the engine owes that session the prompt's answer
 chat and its own worker), the one a dashboard chat shows comes first (its chat
 installed the session's consent hook, so the card is drawn where the person looks),
 then the turn the engine was sent first (the lowest unanswered prompt request id).
+Two chats that call at once meet the 401 on two connections, which open two flows: a
+holder already shown another open flow of the server is passed over while one that was
+not is running (:func:`flow_open`), so each chat gets a card, as on an engine of its own.
 A re-sent link of a flow already shown stays with the session it went to while that
 session lives and holds the server: the engine made a new code verifier, so only the
 newest link can finish the sign-in, and moving it would leave the first card dead.
@@ -53,9 +56,11 @@ slot check runs after this, in main's code.
 What this cannot tell, all within one pool: the chat shown the link may be a
 teammate's on a Shared Crew gateway, as it may be another of the owner's chats; a
 view's call between turns of an idle chat meets the 401 while another chat's turn
-holding the server runs, and that other chat is shown the card; two folders' connections that both meet the 401 open
-two flows, both shown in the one chat picked, whose later card replaces the earlier,
-so the earlier connection's held call waits for its own attempt to end; a turn ended
+holding the server runs, and that other chat is shown the card; which of two chats'
+cards finishes which chat's held call, when both called at once; more open flows than
+running holders (a chat and its worker both on one connection need one), whose later
+card replaces the earlier in the chat picked, so the earlier flow's held call waits for
+its own attempt to end; a turn ended
 by Crew without the engine's answer (a cancel never acknowledged, a stalled tool, the
 turn ceiling) still reads as running.
 
@@ -93,6 +98,7 @@ import logging
 from collections.abc import Hashable
 from typing import TYPE_CHECKING
 
+from kiro_crew.acp.kas_mcp_lazy_sign_in import flow_open
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 
 if TYPE_CHECKING:
@@ -138,7 +144,13 @@ def turn_holder(
     ]
     if not running:
         return "", refusal
-    chosen = min(running, key=lambda session_id: _pick_order(self, session_id))
+    chosen = min(
+        running,
+        key=lambda session_id: (
+            flow_open(self, session_id, server_name),
+            *_pick_order(self, session_id),
+        ),
+    )
     logger.info(
         "Mid-session MCP sign-in link for %s goes to session %s, of %d whose turn "
         "runs on this one-pool engine and holds it; main's rule refused it: %s",

@@ -55,6 +55,7 @@ _CONTAINERS = (
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
     ("kiro_crew.fabric_session_create", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.fabric_session_create", "_EDGE_LANDED"),
+    ("kiro_crew.mcp_remote_session_fabric", "_SESSIONLESS"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.backend_record", "_WRITER"),
     ("kiro_crew.mcp_gateway.backend_record", "_ASKS"),

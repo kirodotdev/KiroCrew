@@ -1,4 +1,4 @@
-"""Keep each KAS session's user stdio MCP servers its own on a shared engine process.
+"""Keep each KAS session's user MCP servers its own on a shared engine process.
 
 KAS 0.66.117 starts ONE process for a stdio server that two sessions of the same
 engine process declare identically (name, command, args, env), and closes it with
@@ -18,7 +18,20 @@ same session names the same scope. What is never scoped:
   already carries a per-session identity: a gateway broker stub or a managed
   server stamped with the session's token (``STUB_SESSION_TOKEN_ENV``). The gateway
   decides whether those share, by the caller block;
-* a remote (``url``) server, which is no process of the engine's.
+* a remote (``url``) server that keeps no session
+  (:func:`kiro_crew.mcp_remote_session_fabric.keeps_no_session`), below.
+
+KAS shares a remote server's connection by the same rule, and with it the server's
+``Mcp-Session-Id``: one chat's login and state on a server that keeps them per session
+were another chat's (three chats, one id; one id each on an engine of their own). So a
+remote server gets the same ``env`` entry. KAS counts an http entry's ``env`` in the
+digest it shares connections by (``connectionConfigDigest``) and sends it nowhere, and
+leaves it out of the digest a sign-in is stored under (``connectionHash``: the url, the
+headers and the OAuth config), so every chat's connection reads the one stored sign-in.
+A header or a query parameter would split the connection too, and would lose the
+sign-in. The session array has no ``env`` for an http element and needs none: the only
+ones there are the gateway's own (``mcp_gateway.http_session``), each with its session's
+token in a header.
 
 A session that sits on its parent's process (a ``spawn_run`` sub-agent, a workflow
 step on its chat's process) is scoped by its root chat's key instead
@@ -26,7 +39,7 @@ step on its chat's process) is scoped by its root chat's key instead
 where the engine dedupes them across a chat and its children; KAS still keeps
 different folders apart. Two chats keep two scopes.
 
-Every scoped server is then handed to KAS through the lazy launcher
+Every scoped stdio server is then handed to KAS through the lazy launcher
 (:mod:`kiro_crew.acp.kas_mcp_lazy_launch`) in its session mode, unless its env opts
 out (``KIROCREW_MCP_LAZY=off``). The server still starts with the session, for its
 handshake and lists. Before its first call that may keep state, the launcher stops
@@ -44,11 +57,12 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew import mcp_remote_session_fabric
 from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
-#: The env entry that makes one session's stdio declaration differ from another's.
+#: The env entry that makes one session's declaration of a server differ from another's.
 SESSION_SCOPE_ENV = "KIROCREW_MCP_SESSION_SCOPE"
 
 
@@ -123,6 +137,17 @@ def _is_stdio(entry: Mapping[str, Any]) -> bool:
     return isinstance(command, str) and bool(command) and not entry.get("url")
 
 
+def _keeps_a_session(entry: Mapping[str, Any]) -> bool:
+    """Whether *entry* names a ``url`` and may keep state per session.
+
+    KAS starts an entry that names a ``command`` too as a process, whatever the url says.
+    """
+    url = entry.get("url")
+    if not isinstance(url, str) or not url:
+        return False
+    return bool(entry.get("command")) or not mcp_remote_session_fabric.keeps_no_session(url)
+
+
 def _scoped_element(element: dict[str, Any], scope: str) -> dict[str, Any]:
     """An ACP session-array element (``env`` is a list of ``{name, value}``)."""
     raw = element.get("env")
@@ -145,12 +170,10 @@ def _scoped_element(element: dict[str, Any], scope: str) -> dict[str, Any]:
 
 def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
     """A ``customAgents`` ``mcpServers`` entry (``env`` is a mapping)."""
-    if (
-        not isinstance(entry, dict)
-        or name in MANAGED_MCP_SERVER_NAMES
-        or not _is_stdio(entry)
-        or kas_mcp_lazy_launch.is_wrapped(entry)
-    ):
+    if not isinstance(entry, dict) or name in MANAGED_MCP_SERVER_NAMES:
+        return entry
+    remote = _keeps_a_session(entry)
+    if not remote and (not _is_stdio(entry) or kas_mcp_lazy_launch.is_wrapped(entry)):
         return entry
     env = entry.get("env")
     env = dict(env) if isinstance(env, dict) else {}
@@ -159,6 +182,8 @@ def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
     env[SESSION_SCOPE_ENV] = scope
     out = dict(entry)
     out["env"] = env
+    if remote:
+        return out
     return _lazy(out, env, kas_mcp_lazy_launch.MODE_SESSION)
 
 
@@ -174,7 +199,7 @@ def scope_stdio_servers(
     mcp_servers: list[dict[str, Any]],
     session_key: str,
 ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
-    """*custom_agents* and *mcp_servers* with every unscoped stdio server scoped.
+    """*custom_agents* and *mcp_servers* with every unscoped user server scoped.
 
     Copies what it changes: the agent batch and the array may be cached and
     shared with another session. An empty *session_key* scopes nothing, since

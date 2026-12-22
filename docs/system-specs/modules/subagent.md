@@ -6789,7 +6789,7 @@ Decision + lifecycle:
   pooled and may place it on any process of the pool, the chat's own included
   ([workflows](workflows.md)). The engine dedupes user MCP servers
   across sessions by config and resolved cwd. On a process several chats share,
-  each session's user stdio servers carry a scope (`acp/kas_mcp_session_scope.py`),
+  each session's user servers, stdio and remote, carry a scope (`acp/kas_mcp_session_scope.py`),
   and a child placed on its parent's process takes its root chat's scope
   (`share_parent_scope`, called before its `session/new`), so in the same folder it
   joins its parent chat's servers as on main and never another chat's. Pinned by

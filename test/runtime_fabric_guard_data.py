@@ -445,6 +445,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_crew_log", "run_mcp_server"),
         ("kiro_crew.mcp_debug", "run_mcp_server"),
         ("kiro_crew.mcp_discovery_managed", "managed_tool_names_for_policy"),
+        # On, a remote handshake's session id, or none, is noted for the per-chat scope.
+        ("kiro_crew.mcp_discovery_remote", "_probe_remote"),
         ("kiro_crew.mcp_secrets", "run_mcp_server"),
         ("kiro_crew.mcp_shared_dispatch", "_run_stdio_dispatch_loop"),
         ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
