@@ -15,7 +15,7 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from kiro_crew import cpu_lane, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
@@ -27,6 +27,8 @@ from kiro_crew.start_priority import StartPriority
 if TYPE_CHECKING:
     from kiro_crew.session import LLMProvider, SessionManager
 
+#: A late start's adopter, handed back with the signature it came with.
+_Adopter = TypeVar("_Adopter", bound=Callable[..., Coroutine[Any, Any, bool]])
 
 #: The task whose ``get_or_create`` holds a budget claim, and the keys it holds. A
 #: won-race retry re-enters ``get_or_create`` for the same key from the same task;
@@ -318,9 +320,7 @@ def bind_throttle(key: str, provider: Any) -> None:
     AGENT_BUDGET.bind_throttle(key, throttle_key_of(provider))
 
 
-def binding_adopter(
-    adopt: Callable[[Any], Coroutine[Any, Any, bool]], info: Any, key: str
-) -> Callable[[Any], Coroutine[Any, Any, bool]]:
+def binding_adopter(adopt: _Adopter, info: Any, key: str) -> _Adopter:
     """A shared sub-agent start's *adopt*, which also binds *key*'s slot
     (:func:`bind_throttle`) when the run took the late session."""
 
@@ -330,7 +330,7 @@ def binding_adopter(
             bind_throttle(key, info._late_start_provider)
         return adopted
 
-    return adopt_and_bind
+    return cast(_Adopter, adopt_and_bind)
 
 
 async def try_acquire(manager: SessionManager, key: str) -> bool:
