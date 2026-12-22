@@ -5379,18 +5379,22 @@ one it goes with the dashboard chat's own transcript, without one with the chann
 chat's. Closing a chat never releases its link.
 
 Removing a session row or a deleted chat's link queues the removal with the first
-snapshot ticket that can contain it. Inbound routing and competing claims still
-see the pending inbound owner until that snapshot or a newer one lands. A new
-binding on the same key takes precedence. Unlink by location only clears stored
-bindings. The successful write releases the inbound-unbind audit and the
+snapshot ticket that can contain it. Until that snapshot or a newer one lands, the
+pending inbound owner still occupies the conversation for competing claims, but takes
+no turn: its binding, mute included, is already gone from memory, so inbound routing
+refuses the message and asks for a resend (`InboundResolution.releasing`), and settles
+nothing. A new binding on the same key takes precedence. Unlink by location only clears
+stored bindings. The successful write releases the inbound-unbind audit and the
 channel's detach notice.
 The delete routes wait for pending removals before answering. An unrelated dirty
 map alone does not require a save. A failed save returns 503
 `channel_link_release_unsaved` and keeps the removal and its notice pending for
-the next write, including a retry after the last transcript is gone. Whenever a
-transcript was removed, the dashboard refreshes history even if the save failed.
-The 503 response reports that removal separately in `deleted` for one transcript
-or `cleared` for a bulk clear.
+the next write. Only a delete that names the removal's own transcript answers 503 for
+it, also when repeated after that transcript is gone; any other delete retries the
+write and reports its own outcome. Whenever a transcript was removed, the dashboard
+refreshes history even if the save failed. The 503 response reports that removal
+separately in `deleted` for one transcript or `cleared` for a bulk clear; the dashboard
+then drops the row and its prompt stash and says that only the link is unsaved.
 
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or

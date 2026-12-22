@@ -11859,6 +11859,8 @@
       "could_not_delete_cron_store_busy": "„{{title}}“ konnte nicht gelöscht werden: Der Cron-Speicher ist belegt, deshalb konnten die Cron-Jobs dieser Sitzung nicht geprüft werden. Versuche es gleich noch einmal.",
       "could_not_delete_cron_store_unreadable": "„{{title}}“ konnte nicht gelöscht werden: Der Cron-Speicher konnte nicht gelesen werden, deshalb konnten die Cron-Jobs dieser Sitzung nicht geprüft werden. Repariere den Cron-Speicher und lösche dann erneut.",
       "could_not_delete_this_session": "„{{title}}“ konnte nicht gelöscht werden.",
+      "deleted_session_channel_link_unsaved": "„{{title}}“ wurde gelöscht, aber die Kanalverknüpfung kann nach einem Neustart wieder da sein. Sende dann in diesem Kanal den Unlink-Befehl.",
+      "deleted_sessions_channel_link_unsaved": "Die Kanalverknüpfung einer gelöschten Sitzung kann nach einem Neustart wieder da sein. Sende dann in diesem Kanal den Unlink-Befehl.",
       "could_not_delete_closed_sessions": "Die älteren Sitzungen konnten nicht gelöscht werden. Drücke „Leeren“, um es noch einmal zu versuchen.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "Die älteren Sitzungen konnten nicht gelöscht werden: Der Cron-Speicher konnte nicht gelesen werden, deshalb konnten ihre Cron-Jobs nicht geprüft werden. Repariere den Cron-Speicher und lösche dann erneut.",
       "closed_sessions_not_deleted_one": "{{count}} ältere Sitzung wurde nicht gelöscht.",

@@ -356,9 +356,9 @@ def clear_mirror_links_at(
     return self._session_map.clear_mirror_links_at(link, reason=reason)
 
 
-def history_delete_pending(self: SessionManager) -> bool:
-    """Whether a history delete owes a session-map write, including a failed one."""
-    return self._session_map.history_delete_pending()
+def pending_history_deletes(self: SessionManager) -> tuple[str, ...]:
+    """The session-map keys whose removal owes a write, including a failed one."""
+    return self._session_map.pending_history_deletes()
 
 
 async def aflush(self: SessionManager) -> None:

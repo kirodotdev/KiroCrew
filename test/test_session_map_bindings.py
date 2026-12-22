@@ -127,7 +127,6 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "has_hint": ("function", False, "1eda252b53bd", "session_map"),
     "has_sid": ("function", False, "1eda252b53bd", "session_map"),
     "has_mirror_row": ("function", False, "1eda252b53bd", "session_map_links"),
-    "history_delete_pending": ("function", False, "a6632a57e602", "session_map"),
     "is_mirror_paused": ("function", False, "8f19901e86b9", "session_map_links"),
     "is_slack_paused": ("function", False, "1eda252b53bd", "session_map_links"),
     "mapped_sid": ("function", False, "f1d40e624ae4", "session_map"),
@@ -140,6 +139,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "mirror_claim_blockers": ("function", False, "1d8651fc9ebe", "session_map_links"),
     "mirror_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
     "mirror_rows": ("function", False, "cdf684221ac6", "session_map_links"),
+    "pending_history_deletes": ("function", False, "9d5ab4ea1828", "session_map"),
     # The counter the slots projection keys its link memo on.
     "mutation_generation": ("function", False, "fa6cfecd5574", "session_map"),
     "privacy_flagged_entries": ("function", False, "d9cba8aba682", "session_map"),

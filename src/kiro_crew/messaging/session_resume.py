@@ -208,11 +208,14 @@ class InboundResolution:
 
     ``key`` collapses "no owner" and "two owners" into one ``None`` -- right for
     ROUTING, wrong for the user: one means the link is gone, the other that it cannot
-    be chosen between. ``ambiguous`` keeps them apart.
+    be chosen between. ``ambiguous`` keeps them apart. ``releasing`` marks an owner whose
+    deleted binding, its mute included, is gone from memory but not yet from the disk: it
+    still occupies the conversation and can take no turn.
     """
 
     key: str | None
     ambiguous: bool
+    releasing: bool = False
 
 
 @dataclass(frozen=True)
@@ -671,7 +674,11 @@ class SessionBinder:
         """Resolve this conversation's inbound owner, keeping "none" and "many" apart."""
         matches = self.sessions.find_mirror_sessions(link, inbound_only=True)
         if len(matches) == 1:
-            return InboundResolution(key=matches[0], ambiguous=False)
+            return InboundResolution(
+                key=matches[0],
+                ambiguous=False,
+                releasing=not self.sessions.has_mirror_row(matches[0]),
+            )
         if matches:
             logger.error(
                 "%s resume: ambiguous inbound bindings for a conversation; routing denied",
@@ -787,6 +794,8 @@ class SessionBinder:
                     settle=SETTLE_NOTHING,
                     observed=resolution,
                 )
+            if resolution.releasing:
+                return self._changing_refusal(resolution)
             if resolution.key is None:
                 if expected is None or expected.retired:
                     return RoutingDecision()
@@ -832,12 +841,17 @@ class SessionBinder:
             "%s resume: a conversation kept changing owner; refusing this message",
             self.channel_type,
         )
+        return self._changing_refusal()
+
+    def _changing_refusal(self, observed: InboundResolution | None = None) -> RoutingDecision:
+        """Refuse one message without settling anything, so a resend is decided afresh."""
         return RoutingDecision(
             refusal=(
                 f"🔗 This {self.copy.conversation_noun}'s link is changing right now, so "
                 "your message was NOT processed. Send it again in a moment."
             ),
             settle=SETTLE_NOTHING,
+            observed=observed,
         )
 
     async def settle(

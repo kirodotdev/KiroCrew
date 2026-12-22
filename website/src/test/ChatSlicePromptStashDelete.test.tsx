@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { configureStore } from '@reduxjs/toolkit'
 
-import chatReducer, { deleteHistorySession, fetchHistory } from '../store/chatSlice'
+import chatReducer, { clearHistorySessions, deleteHistorySession, fetchHistory } from '../store/chatSlice'
 import dashboardReducer, { addSlotOptimistic } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import instancesReducer from '../store/instancesSlice'
@@ -17,6 +17,7 @@ import { addStashEntry, loadPromptStash, makeStashEntry } from '../utils/promptS
 
 const apiMock = vi.hoisted(() => ({
   chatSlots: vi.fn(),
+  clearSessions: vi.fn(),
   deleteChatSlot: vi.fn(),
   deleteSession: vi.fn(),
   sessions: vi.fn(),
@@ -114,5 +115,67 @@ describe('deleteHistorySession and the prompt stash', () => {
     expect(chat(store).history.map(row => row.key)).toEqual(['h2'])
     expect(chat(store).undeletableHistory).toBeNull()
     expect(loadPromptStash(slot).map(entry => entry.text)).toEqual(['keep this draft'])
+  })
+})
+
+// The gateway removes the transcript first and saves the channel link's release
+// after it. When only that save fails, the 503 still reports what was deleted.
+describe('a delete whose channel link release was not saved', () => {
+  const unsaved = (result: Record<string, unknown>) => Object.assign(new Error('unavailable'), {
+    status: 503,
+    body: JSON.stringify({ ok: false, error: 'not saved', code: 'channel_link_release_unsaved', ...result }),
+  })
+
+  it('drops the row and its stash, and names the title the row had', async () => {
+    apiMock.sessions.mockResolvedValueOnce({
+      sessions: [{ key: 'dashboard_chat-1', title: 'Planning notes' }, { key: 'h2' }],
+      has_more: false,
+    })
+    apiMock.sessions.mockResolvedValue({ sessions: [{ key: 'h2' }], has_more: false })
+    expect(addStashEntry('chat-1', makeStashEntry('deleted draft', []))).toBe(true)
+    const store = makeStore()
+    await store.dispatch(fetchHistory(false))
+    apiMock.deleteSession.mockImplementation(async () => {
+      // The gateway's history refresh can land before its answer does.
+      await store.dispatch(fetchHistory(false))
+      throw unsaved({ deleted: true })
+    })
+
+    await store.dispatch(deleteHistorySession('dashboard_chat-1'))
+
+    expect(chat(store).history.map(row => row.key)).toEqual(['h2'])
+    expect(loadPromptStash('chat-1')).toEqual([])
+    expect(chat(store).undeletableHistory).toEqual({
+      key: 'dashboard_chat-1', title: 'Planning notes', code: 'channel_link_release_unsaved',
+    })
+  })
+
+  it('drops the row without waiting for a refresh, and keeps a stash this delete did not own', async () => {
+    apiMock.sessions.mockResolvedValue({ sessions: [{ key: 'dashboard_chat-1' }, { key: 'h2' }], has_more: false })
+    apiMock.deleteSession.mockRejectedValue(unsaved({ deleted: false }))
+    expect(addStashEntry('chat-1', makeStashEntry('newer draft', []))).toBe(true)
+    const store = makeStore()
+    await store.dispatch(fetchHistory(false))
+
+    await store.dispatch(deleteHistorySession('dashboard_chat-1'))
+
+    expect(chat(store).history.map(row => row.key)).toEqual(['h2'])
+    expect(loadPromptStash('chat-1').map(entry => entry.text)).toEqual(['newer draft'])
+  })
+
+  it('keeps the counts of a Delete all', async () => {
+    apiMock.clearSessions.mockRejectedValue(unsaved({
+      cleared: 3, skipped: 0, failed: 1, undeletable: [{ id: 'h9', code: 'cron_store_busy' }],
+    }))
+    const store = makeStore()
+
+    await store.dispatch(clearHistorySessions())
+
+    expect(chat(store).undeletableHistory).toEqual({
+      key: '',
+      title: '',
+      code: 'channel_link_release_unsaved',
+      bulk: { left: 2, cleared: 3, rows: [{ key: 'h9', title: '', code: 'cron_store_busy' }] },
+    })
   })
 })

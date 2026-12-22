@@ -12120,6 +12120,8 @@
       "could_not_delete_cron_store_busy": "Impossibile eliminare \"{{title}}\": l’archivio cron è occupato, quindi non è stato possibile verificare i suoi job cron. Riprova tra un momento.",
       "could_not_delete_cron_store_unreadable": "Impossibile eliminare \"{{title}}\": non è stato possibile leggere l’archivio cron, quindi non è stato possibile verificare i suoi job cron. Ripara l’archivio cron, poi elimina di nuovo.",
       "could_not_delete_this_session": "Impossibile eliminare \"{{title}}\".",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" è stata eliminata, ma il suo collegamento al canale può tornare dopo un riavvio. Se succede, invia il comando unlink in quel canale.",
+      "deleted_sessions_channel_link_unsaved": "Il collegamento al canale di una sessione eliminata può tornare dopo un riavvio. Se succede, invia il comando unlink in quel canale.",
       "could_not_delete_closed_sessions": "Impossibile eliminare le sessioni più vecchie. Premi «Cancella» per riprovare.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "Impossibile eliminare le sessioni più vecchie: non è stato possibile leggere l’archivio cron, quindi non è stato possibile verificare i loro job cron. Ripara l’archivio cron, poi elimina di nuovo.",
       "closed_sessions_not_deleted_many": "{{count}} sessioni più vecchie non sono state eliminate.",

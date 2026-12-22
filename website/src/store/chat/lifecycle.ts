@@ -20,7 +20,7 @@ import { mergePreservedPastes } from '../../utils/pasteTokens'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import { writePrefill } from '../../utils/navIntent'
-import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
+import { CHANNEL_LINK_RELEASE_UNSAVED_CODE, type HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import { removePromptStashKeys, snapshotPromptStash } from '../../utils/promptStash'
 import { stripDashboardSessionPrefixes } from '../../monitoring/automation'
 import { entryActivityOpen, type ChatState } from './state'
@@ -544,6 +544,35 @@ function stashOwnerSlot(key: string): string | null {
   return slotChannelNamespace(slot) ? null : slot
 }
 
+/** The JSON object a failed history delete answered with; `{}` when it had none. */
+function deleteErrorBody(e: unknown): Record<string, unknown> {
+  const body = (e as { body?: unknown } | null)?.body
+  if (typeof body !== 'string') return {}
+  try {
+    const parsed: unknown = JSON.parse(body)
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+/** What a finished "Delete all" left behind and removed, from its answer's body. */
+function bulkDeleteOutcome(
+  outcome: Record<string, unknown>, history: SessionInfo[],
+): NonNullable<HistoryDeleteRefusal['bulk']> {
+  const undeletable = Array.isArray(outcome.undeletable) ? outcome.undeletable : []
+  // Every entry counts as left behind; only one with an id can be named.
+  const rows = undeletable.flatMap(row => {
+    const { id, code } = (row ?? {}) as { id?: unknown; code?: unknown }
+    if (typeof id !== 'string' || !id) return []
+    const title = history.find(s => s.key === id)?.title ?? ''
+    return [{ key: id, title, code: typeof code === 'string' ? code : '' }]
+  })
+  const failed = typeof outcome.failed === 'number' && outcome.failed > 0 ? outcome.failed : 0
+  const cleared = typeof outcome.cleared === 'number' && outcome.cleared > 0 ? outcome.cleared : 0
+  return { left: failed + undeletable.length, cleared, rows }
+}
+
 /** Delete a history row. A refusal REJECTS WITH A VALUE rather than throwing:
  *  `api.deleteSession` throws an `ApiError` on any non-2xx, and the thunk
  *  boundary's `miniSerializeError` keeps string fields only, so a rethrow
@@ -551,7 +580,8 @@ function stashOwnerSlot(key: string): string | null {
  *  (see utils/thunkError). The payload carries what the notice renders from:
  *  the row's key and title, plus the gateway's machine-readable `code` (`''`
  *  when the body carried none -- a dropped connection, a 5xx). The title is
- *  read from `history` HERE, while the row is still there to read. */
+ *  read from `history` before the request: a 503 for an unsaved channel link
+ *  follows a delete that did happen, and its history refresh can land first. */
 export const deleteHistorySession = createAsyncThunk<
   string,
   string,
@@ -567,6 +597,7 @@ export const deleteHistorySession = createAsyncThunk<
     // Listed before the DELETE: only the deleted session's own entries are
     // cleared, never one stashed while the request was in flight.
     const stashKeys = slot ? await snapshotPromptStash(slot) : []
+    const title = (getState() as { chat: ChatState }).chat.history.find(s => s.key === key)?.title ?? ''
     try {
       const response = await api.deleteSession(key) as { ok?: unknown }
       if (response?.ok === true) await removePromptStashKeys(stashKeys)
@@ -575,8 +606,10 @@ export const deleteHistorySession = createAsyncThunk<
       // Duck-typed on `body`, not `instanceof ApiError`, so a mocked transport
       // (`Object.assign(new Error(), { status, body })`) reads the same way.
       const body = (e as { body?: unknown } | null)?.body
-      const title = (getState() as { chat: ChatState }).chat.history.find(s => s.key === key)?.title ?? ''
       const code = parseErrorCode(typeof body === 'string' ? body : undefined) ?? ''
+      if (code === CHANNEL_LINK_RELEASE_UNSAVED_CODE && deleteErrorBody(e).deleted === true) {
+        await removePromptStashKeys(stashKeys)
+      }
       const report = findReport(e instanceof Error ? e.message : '')
       const refusal: HistoryDeleteRefusal = { key, title, code }
       return rejectWithValue(report ? { ...refusal, report } : refusal)
@@ -585,9 +618,10 @@ export const deleteHistorySession = createAsyncThunk<
 )
 
 /** The Older Sessions "Delete all". It rejects with a value in BOTH failure
- *  shapes, so the same `undeletableHistory` notice narrates them: a refused
- *  request (`api.clearSessions` throws on any non-2xx, nothing was deleted),
- *  and a 200 whose body says `ok: false` because some rows stayed on disk.
+ *  shapes, so the same `undeletableHistory` notice narrates them: a request
+ *  that threw (`api.clearSessions` does on any non-2xx) and a 200 whose body
+ *  says `ok: false` because some rows stayed on disk. A throw deleted nothing,
+ *  unless its body lists `undeletable`: then the clear ran and is counted.
  *  Titles are read from `history` HERE, before the refresh drops the rows
  *  that did go. */
 export const clearHistorySessions = createAsyncThunk<
@@ -606,23 +640,17 @@ export const clearHistorySessions = createAsyncThunk<
       const errBody = (e as { body?: unknown } | null)?.body
       const code = parseErrorCode(typeof errBody === 'string' ? errBody : undefined) ?? ''
       const report = findReport(e instanceof Error ? e.message : '')
-      const refusal: HistoryDeleteRefusal = { key: '', title: '', code, bulk: { left: null, cleared: 0, rows: [] } }
+      const outcome = deleteErrorBody(e)
+      const bulk = Array.isArray(outcome.undeletable)
+        ? bulkDeleteOutcome(outcome, (getState() as { chat: ChatState }).chat.history)
+        : { left: null, cleared: 0, rows: [] }
+      const refusal: HistoryDeleteRefusal = { key: '', title: '', code, bulk }
       return rejectWithValue(report ? { ...refusal, report } : refusal)
     }
-    const outcome = (body ?? {}) as { ok?: unknown; cleared?: unknown; failed?: unknown; undeletable?: unknown }
+    const outcome = (body ?? {}) as Record<string, unknown>
     if (outcome.ok !== false) return
     const history = (getState() as { chat: ChatState }).chat.history
-    const undeletable = Array.isArray(outcome.undeletable) ? outcome.undeletable : []
-    // Every entry counts as left behind; only one with an id can be named.
-    const rows = undeletable.flatMap(row => {
-      const { id, code } = (row ?? {}) as { id?: unknown; code?: unknown }
-      if (typeof id !== 'string' || !id) return []
-      const title = history.find(s => s.key === id)?.title ?? ''
-      return [{ key: id, title, code: typeof code === 'string' ? code : '' }]
-    })
-    const failed = typeof outcome.failed === 'number' && outcome.failed > 0 ? outcome.failed : 0
-    const cleared = typeof outcome.cleared === 'number' && outcome.cleared > 0 ? outcome.cleared : 0
-    return rejectWithValue({ key: '', title: '', code: '', bulk: { left: failed + undeletable.length, cleared, rows } })
+    return rejectWithValue({ key: '', title: '', code: '', bulk: bulkDeleteOutcome(outcome, history) })
   },
 )
 
@@ -632,8 +660,8 @@ export const historyNoticeReducers = {
    *  in flight, and forgetting it would let an older resume's late answer
    *  re-open a notice the user just closed. */
   clearUnresumableResume(state: ChatState) { state.unresumableResume = null },
-  /** Dismiss the refused-delete notice. The row stays in `history`: nothing
-   *  was deleted, and the user retries from the sidebar as before. */
+  /** Dismiss the refused-delete notice. It changes no row: one that was not
+   *  deleted stays in `history`, and the user retries from the sidebar. */
   clearUndeletableHistory(state: ChatState) { state.undeletableHistory = null },
 }
 
@@ -940,9 +968,14 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       state.undeletableHistory = null
     })
     .addCase(deleteHistorySession.rejected, (state, action) => {
-      // The row is deliberately NOT filtered out: the gateway kept the file,
-      // so the sidebar must keep the row. Only the notice changes.
-      if (action.payload) state.undeletableHistory = action.payload
+      // A refused row is deliberately NOT filtered out: the gateway kept the file,
+      // so the sidebar must keep the row. An unsaved channel link is not a refusal:
+      // the file is gone, and so is the row.
+      if (!action.payload) return
+      state.undeletableHistory = action.payload
+      if (action.payload.code === CHANNEL_LINK_RELEASE_UNSAVED_CODE) {
+        state.history = state.history.filter(s => s.key !== action.meta.arg)
+      }
     })
     // "Delete all" shares the notice: a new attempt clears the last one, and a
     // refused or partial clear sets it. The caller refetches history either way.

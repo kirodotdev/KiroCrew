@@ -636,9 +636,9 @@ class SessionMap:
         self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
 
-    def history_delete_pending(self) -> bool:
-        """Whether a removed session row or channel link still needs a durable write."""
-        return bool(self._pending_deletes)
+    def pending_history_deletes(self) -> tuple[str, ...]:
+        """The keys whose removed session row or channel link still needs a durable write."""
+        return tuple(key for _, key, _, _ in self._pending_deletes.copy())
 
     def mutation_generation(self) -> int:
         """A counter that moves after every in-memory mutation of this map.

@@ -5131,6 +5131,8 @@
       "could_not_delete_cron_store_busy": "Could not delete \"{{title}}\": the cron store is busy, so its cron jobs could not be checked. Try again in a moment.",
       "could_not_delete_cron_store_unreadable": "Could not delete \"{{title}}\": the cron store could not be read, so its cron jobs could not be checked. Repair the cron store, then delete again.",
       "could_not_delete_this_session": "Could not delete \"{{title}}\".",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" was deleted, but its channel link may come back after a restart. If it does, send the unlink command in that channel.",
+      "deleted_sessions_channel_link_unsaved": "A deleted session's channel link may come back after a restart. If it does, send the unlink command in that channel.",
       "could_not_delete_closed_sessions": "Could not delete the older sessions. Press Delete all to try again.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "Could not delete the older sessions: the cron store could not be read, so their cron jobs could not be checked. Repair the cron store, then delete again.",
       "retry_delete_all": "To retry, press Delete all again.",

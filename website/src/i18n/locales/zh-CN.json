@@ -11598,6 +11598,8 @@
       "could_not_delete_cron_store_busy": "无法删除“{{title}}”：定时任务存储正忙，无法检查它拥有的定时任务。请稍后重试。",
       "could_not_delete_cron_store_unreadable": "无法删除“{{title}}”：无法读取定时任务存储，无法检查它拥有的定时任务。请先修复定时任务存储，然后再删除。",
       "could_not_delete_this_session": "无法删除“{{title}}”。",
+      "deleted_session_channel_link_unsaved": "“{{title}}”已删除，但其频道关联可能在重启后恢复。如果恢复，请在该频道中发送 unlink 命令。",
+      "deleted_sessions_channel_link_unsaved": "已删除会话的频道关联可能在重启后恢复。如果恢复，请在该频道中发送 unlink 命令。",
       "could_not_delete_closed_sessions": "无法删除较早的会话。请点击“清除”重试。",
       "could_not_delete_closed_sessions_cron_store_unreadable": "无法删除较早的会话：无法读取定时任务存储，无法检查它们拥有的定时任务。请修复定时任务存储后再删除。",
       "closed_sessions_not_deleted_other": "{{count}} 个较早的会话未删除。",

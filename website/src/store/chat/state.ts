@@ -456,6 +456,8 @@ export interface ChatState {
    *  `unresumableResume` above and rendered at the same site. The row is still
    *  in `history` -- nothing was deleted -- so without this the click looked
    *  dead: `api.deleteSession` throws on any non-2xx and nothing narrated it.
+   *  One code is no refusal: `channel_link_release_unsaved` follows a delete that
+   *  happened, so its row is gone and only the notice remains.
    *  Raw facts, not a sentence: the render site localizes from `code` (see
    *  utils/historyDeleteRefusal) while `report` keeps the API journal context
    *  for ErrorNotice's agent hand-off. Cleared on dismiss or on the next attempt. */

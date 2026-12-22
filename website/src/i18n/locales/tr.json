@@ -12625,6 +12625,8 @@
       "could_not_delete_cron_store_busy": "“{{title}}” silinemedi: zamanlanmış görev deposu meşgul olduğu için oturumun zamanlanmış görevleri denetlenemedi. Biraz sonra yeniden deneyin.",
       "could_not_delete_cron_store_unreadable": "“{{title}}” silinemedi: zamanlanmış görev deposu okunamadığı için oturumun zamanlanmış görevleri denetlenemedi. Zamanlanmış görev deposunu onarın, ardından yeniden silin.",
       "could_not_delete_this_session": "“{{title}}” silinemedi.",
+      "deleted_session_channel_link_unsaved": "“{{title}}” silindi, ancak kanal bağlantısı yeniden başlatmadan sonra geri gelebilir. Gelirse o kanalda unlink komutunu gönderin.",
+      "deleted_sessions_channel_link_unsaved": "Silinen bir oturumun kanal bağlantısı yeniden başlatmadan sonra geri gelebilir. Gelirse o kanalda unlink komutunu gönderin.",
       "could_not_edit_and_resend": "Düzenlenip yeniden gönderilemedi",
       "could_not_fork_session": "Bu oturum çatallanamadı",
       "could_not_generate_title": "Başlık oluşturulamadı",

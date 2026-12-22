@@ -12120,6 +12120,8 @@
       "could_not_delete_cron_store_busy": "Não foi possível excluir \"{{title}}\": o armazenamento de cron está ocupado, então não foi possível verificar suas tarefas cron. Tente novamente em instantes.",
       "could_not_delete_cron_store_unreadable": "Não foi possível excluir \"{{title}}\": não foi possível ler o armazenamento de cron, então não foi possível verificar suas tarefas cron. Repare o armazenamento de cron e exclua novamente.",
       "could_not_delete_this_session": "Não foi possível excluir \"{{title}}\".",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" foi excluída, mas o vínculo dela com o canal pode voltar após uma reinicialização. Se voltar, envie o comando unlink nesse canal.",
+      "deleted_sessions_channel_link_unsaved": "O vínculo de uma sessão excluída com o canal pode voltar após uma reinicialização. Se voltar, envie o comando unlink nesse canal.",
       "could_not_delete_closed_sessions": "Não foi possível excluir as sessões antigas. Pressione “Limpar” para tentar novamente.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "Não foi possível excluir as sessões antigas: não foi possível ler o armazenamento de cron, então não foi possível verificar suas tarefas cron. Repare o armazenamento de cron e exclua novamente.",
       "closed_sessions_not_deleted_many": "{{count}} sessões antigas não foram excluídas.",

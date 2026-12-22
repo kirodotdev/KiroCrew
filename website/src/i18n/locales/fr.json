@@ -12120,6 +12120,8 @@
       "could_not_delete_cron_store_busy": "Impossible de supprimer « {{title}} » : le stockage cron est occupé, ses tâches cron n’ont donc pas pu être vérifiées. Réessayez dans un instant.",
       "could_not_delete_cron_store_unreadable": "Impossible de supprimer « {{title}} » : le stockage cron n’a pas pu être lu, ses tâches cron n’ont donc pas pu être vérifiées. Réparez le stockage cron, puis supprimez à nouveau.",
       "could_not_delete_this_session": "Impossible de supprimer « {{title}} ».",
+      "deleted_session_channel_link_unsaved": "« {{title}} » a été supprimée, mais son lien avec le canal peut revenir après un redémarrage. Dans ce cas, envoyez la commande unlink dans ce canal.",
+      "deleted_sessions_channel_link_unsaved": "Le lien avec le canal d’une session supprimée peut revenir après un redémarrage. Dans ce cas, envoyez la commande unlink dans ce canal.",
       "could_not_delete_closed_sessions": "Impossible de supprimer les sessions plus anciennes. Appuie sur « Effacer » pour réessayer.",
       "could_not_delete_closed_sessions_cron_store_unreadable": "Impossible de supprimer les sessions plus anciennes : le stockage cron n’a pas pu être lu, leurs tâches cron n’ont donc pas pu être vérifiées. Répare le stockage cron, puis supprime à nouveau.",
       "closed_sessions_not_deleted_many": "{{count}} sessions plus anciennes n'ont pas été supprimées.",

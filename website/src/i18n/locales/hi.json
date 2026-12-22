@@ -11859,6 +11859,8 @@
       "could_not_delete_cron_store_busy": "\"{{title}}\" हटाया नहीं जा सका: Cron स्टोर व्यस्त है, इसलिए इसके Cron जॉब जाँचे नहीं जा सके। थोड़ी देर में दोबारा कोशिश करें।",
       "could_not_delete_cron_store_unreadable": "\"{{title}}\" हटाया नहीं जा सका: Cron स्टोर पढ़ा नहीं जा सका, इसलिए इसके Cron जॉब जाँचे नहीं जा सके। Cron स्टोर ठीक करें, फिर दोबारा हटाएँ।",
       "could_not_delete_this_session": "\"{{title}}\" हटाया नहीं जा सका।",
+      "deleted_session_channel_link_unsaved": "\"{{title}}\" हटा दिया गया, लेकिन इसका चैनल लिंक रीस्टार्ट के बाद वापस आ सकता है। ऐसा हो तो उस चैनल में unlink कमांड भेजें।",
+      "deleted_sessions_channel_link_unsaved": "हटाए गए सत्र का चैनल लिंक रीस्टार्ट के बाद वापस आ सकता है। ऐसा हो तो उस चैनल में unlink कमांड भेजें।",
       "could_not_delete_closed_sessions": "पुराने सत्र हटाए नहीं जा सके। फिर से कोशिश करने के लिए सब हटाने वाला बटन दबाओ।",
       "could_not_delete_closed_sessions_cron_store_unreadable": "पुराने सत्र हटाए नहीं जा सके: Cron स्टोर पढ़ा नहीं जा सका, इसलिए उनके Cron जॉब जाँचे नहीं जा सके। Cron स्टोर ठीक करो, फिर दोबारा हटाओ।",
       "closed_sessions_not_deleted_one": "{{count}} पुराना सत्र हटाया नहीं गया।",

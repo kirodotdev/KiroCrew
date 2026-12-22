@@ -11598,6 +11598,8 @@
       "could_not_delete_cron_store_busy": "「{{title}}」を削除できませんでした。Cron ストアがビジー状態のため、所有する Cron ジョブを確認できませんでした。しばらくしてからもう一度お試しください。",
       "could_not_delete_cron_store_unreadable": "「{{title}}」を削除できませんでした。Cron ストアを読み取れなかったため、所有する Cron ジョブを確認できませんでした。Cron ストアを修復してから、もう一度削除してください。",
       "could_not_delete_this_session": "「{{title}}」を削除できませんでした。",
+      "deleted_session_channel_link_unsaved": "「{{title}}」は削除されましたが、チャンネルとのリンクが再起動後に戻ることがあります。戻った場合は、そのチャンネルで unlink コマンドを送信してください。",
+      "deleted_sessions_channel_link_unsaved": "削除したセッションのチャンネルとのリンクが、再起動後に戻ることがあります。戻った場合は、そのチャンネルで unlink コマンドを送信してください。",
       "could_not_delete_closed_sessions": "以前のセッションを削除できませんでした。もう一度試すには「クリア」を押してください。",
       "could_not_delete_closed_sessions_cron_store_unreadable": "以前のセッションを削除できませんでした。Cron ストアを読み取れなかったため、それらの Cron ジョブを確認できませんでした。Cron ストアを修復してから、もう一度削除してください。",
       "closed_sessions_not_deleted_other": "以前のセッション {{count}} 件が削除されませんでした。",

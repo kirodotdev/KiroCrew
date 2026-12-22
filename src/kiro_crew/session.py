@@ -792,7 +792,7 @@ class SessionManager:
     replace_mirror_link_if = _links.replace_mirror_link_if
     clear_slack_link_if = _links.clear_slack_link_if
     clear_mirror_links_at = _links.clear_mirror_links_at
-    history_delete_pending = _links.history_delete_pending
+    pending_history_deletes = _links.pending_history_deletes
     aflush = _links.aflush
     set_mirror_paused = _links.set_mirror_paused
     is_mirror_paused = _links.is_mirror_paused
