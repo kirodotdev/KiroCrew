@@ -462,6 +462,10 @@ def record(state: Any) -> bool:
 
 #: Room the envelope (version, kind, MAC) and JSON spacing take beside the entries.
 _ENVELOPE_ROOM = 1024
+#: The body's ``version`` for rows written under this release's rule: an entry that
+#: is not kept carries its own clean wake mark. An older body's row that is not kept
+#: is report-only, and its ``wake_clean`` is never read (:func:`_parse_chats`).
+_CHATS_VERSION = 2
 
 
 def _row(h: HeldMode) -> dict[str, Any]:
@@ -501,7 +505,7 @@ def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
     """The record body for *held*; ``None`` (no record) when no chat is recorded."""
     if not held:
         return None
-    return {"chats": [_row(h) for h in sorted(held)]}
+    return {"version": _CHATS_VERSION, "chats": [_row(h) for h in sorted(held)]}
 
 
 def expect_record(state: Any) -> None:
@@ -682,8 +686,12 @@ def _read_legacy(path: Path) -> str | None:
         os.close(fd)
 
 
-def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
-    """The entries of a record's ``chats`` list. Only a *signed* record can keep a mode."""
+def _parse_chats(chats: Any, *, signed: bool, versioned: bool = False) -> tuple[HeldMode, ...]:
+    """The entries of a record's ``chats`` list. Only a *signed* record can keep a mode.
+
+    *versioned*: the body carries :data:`_CHATS_VERSION`, so a row that is not kept
+    may carry a clean mark. In an older body only a kept row does.
+    """
     if not isinstance(chats, list):
         return ()
     held: dict[HeldMode, None] = {}
@@ -698,6 +706,7 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         # owner's kept chat comes back clean, and an entry that is not kept needs the key.
         # A Bot's wake takes no Trust whatever its mark says (``wake_follows_chat_mode``).
         clean = signed and bool(session) and chat.get("wake_clean", keep) is True
+        clean = clean and (keep or versioned)
         # An unsigned legacy record only ever names Trust or Reads. An empty mode is
         # a signed entry kept for its clean wake mark alone.
         modes = _RECORDED_MODES if signed else _MODE_LABELS
@@ -762,7 +771,13 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
         legacy = _take_legacy()
         if kept_grants.boot_verdict() == kept_grants.VERDICT_KEPT:
             body = kept_grants.read_record(kept_grants.CHATS_RECORD, _RECORD_KIND)
-            signed = _parse_chats(body.get("chats"), signed=True) if body else ()
+            signed = (
+                _parse_chats(
+                    body.get("chats"), signed=True, versioned=body.get("version") == _CHATS_VERSION
+                )
+                if body
+                else ()
+            )
             # The signed record is this release's; a legacy one only adds notices.
             known = {entry.key for entry in signed}
             held = signed + tuple(entry for entry in legacy if entry.key not in known)

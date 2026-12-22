@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -189,7 +190,7 @@ async def test_a_bots_chat_gets_its_clean_mark_back_and_its_wakes_still_ask(
 
 def test_a_signed_entry_with_no_mode_carries_only_its_clean_mark() -> None:
     def parse(chat: dict, *, signed: bool = True):
-        return chat_trust_restart._parse_chats([chat], signed=signed)
+        return chat_trust_restart._parse_chats([chat], signed=signed, versioned=True)
 
     [entry] = parse({"key": KEY, "mode": "", "session": "s", "keep": True, "wake_clean": True})
     # Nothing to keep: no mode comes back, only the mark.
@@ -201,6 +202,29 @@ def test_a_signed_entry_with_no_mode_carries_only_its_clean_mark() -> None:
     assert parse({"key": KEY, "mode": "", "session": "", "wake_clean": True}) == ()
     # An unsigned legacy record keeps no mark.
     assert parse({"key": KEY, "mode": "", "session": "s", "wake_clean": True}, signed=False) == ()
+
+
+@pytest.mark.asyncio
+async def test_an_older_records_report_only_row_restores_no_clean_mark(
+    home: Path,  # noqa: F811
+) -> None:
+    before = await _boot(home)
+    session = chat_trust_restart._session_of(before.get_slot(KEY))
+    await _settle(before)
+    # A pending lost-mode report as an older release saved it: no body version, and
+    # the clean mark of the kept entry it replaced left on a row that is not kept.
+    row = {"key": KEY, "mode": "trust", "session": session, "keep": False}
+    body = {"chats": [{**row, "owner_set": False, "own_pick": False, "wake_clean": True}]}
+    written = kept_grants.commit_then_publish(
+        kept_grants.CHATS_RECORD, "chats", lambda: body, lock=threading.Lock(), still=lambda: True
+    )
+    assert written is True
+
+    after = await _boot(home)
+    try:
+        assert after.get_slot(KEY)._wake_foreign_wrote is True
+    finally:
+        await _settle(after)
 
 
 def test_the_record_stays_inside_its_read_bound_and_keeps_every_mode() -> None:
