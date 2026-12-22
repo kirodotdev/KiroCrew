@@ -836,7 +836,7 @@ def engine_shares_now() -> bool:
     )
     from kiro_crew.config import live
 
-    # shortcut: an engine keyed by work folder (macOS) may still share within one
+    # shortcut: an engine keyed by work folder (macOS, Windows) may still share within one
     # folder; it is priced whole until the claim knows its folder's engine.
     if last_kas_ready("") is not True or "work_dir" not in KAS_PER_SESSION_FIELDS:
         return False

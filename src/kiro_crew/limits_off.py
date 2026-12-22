@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import sys
 import threading
 from typing import Final, Iterator
 
@@ -74,8 +75,12 @@ CPU_LANE: Final = "cpu_lane"
 #: pacer's posture and the automatic xdist worker cap seeded into an agent's children
 #: (a stored ``resource_limits.xdist_auto_cap`` is kept). macOS reports little "available" memory while its
 #: compressor and file cache still have room, so these held work back on a Mac with
-#: memory to spare.
+#: memory to spare. Windows keeps it (:data:`HOST_MEMORY_LIFTS`).
 HOST_MEMORY: Final = "host_memory"
+#: Whether :data:`HOST_MEMORY` is lifted on this platform. Not on Windows: an
+#: allocation past the commit limit fails there in whichever process asks next, the
+#: gateway included, and no slice over all agents stands behind these readings.
+HOST_MEMORY_LIFTS: Final = sys.platform != "win32"
 #: The per-agent-scope task ceiling (cgroup ``TasksMax``, 8192 by default): one KAS
 #: process serving about 100 sessions, each with its MCP servers, passes it.
 PROCESS_CAP: Final = "process_cap"
@@ -452,12 +457,14 @@ def lifted(name: str) -> bool:
     a gateway whose chats share processes (:func:`_backend_shares`); a gateway on
     Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's
     limits. With the runtime fabric off: :data:`FABRIC_ONLY` lifted, everything else
-    in force, as on main.
+    in force, as on main. :data:`HOST_MEMORY` stays in force on Windows.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():
         return name in FABRIC_ONLY
+    if name == HOST_MEMORY and not HOST_MEMORY_LIFTS:
+        return False
     if name in OFF_BY_DEFAULT and (_shares() or (name in COUNT_LIFTS and _refused_by_structure())):
         return True
     return name in START_OFF_BY_DEFAULT and _shares()
