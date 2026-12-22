@@ -111,12 +111,14 @@ Start from every override the release has now, including any given with
 `--set`, then upgrade with that whole file:
 
 ```bash
-values="$(mktemp)"
-helm get values <release> --namespace <namespace> -o yaml > "$values"
-# Edit "$values": keep your overrides, drop image.digest, image.tag and
-# kiroCliBin unless you mean to keep them.
-helm upgrade <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
-  --namespace <namespace> --reset-values -f "$values"
+# In the editor, keep your overrides and drop image.digest, image.tag and
+# kiroCliBin unless you mean to keep them. Each step runs only when the one
+# before it succeeded, so a failed export never reaches --reset-values.
+values="$(mktemp)" &&
+  helm get values <release> --namespace <namespace> -o yaml > "$values" &&
+  "${EDITOR:-vi}" "$values" &&
+  helm upgrade <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
+    --namespace <namespace> --reset-values -f "$values"
 ```
 
 - An override missing from that file takes the new chart's default. A
