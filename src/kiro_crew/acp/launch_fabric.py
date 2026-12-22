@@ -18,7 +18,8 @@ from kiro_crew.start_priority import StartPriority
 
 def no_person_waits(host: Any) -> bool:
     """Whether the engine *host* launches serves no person: a runtime built for
-    background work, or a start that is not a person's (``PRIORITY``, ``PERSON_PLACEMENT``)."""
+    background work, or a start that is not a person's (``PRIORITY``, ``PERSON_PLACEMENT``:
+    a person's own chat sets the second whatever turn starts it)."""
     if getattr(host, "_background_qos", False) is True:
         return True
     return (

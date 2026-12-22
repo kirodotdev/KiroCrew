@@ -228,6 +228,10 @@ class _Founding(_main._Founding):
 def _person_start(session_key: str = "") -> bool:
     """Whether the running start is a person's (``cpu_lane.PRIORITY`` or ``PERSON_PLACEMENT``).
 
+    The class is the chat's, not the turn's: a person's own chat is a person's start
+    whatever turn wakes it (:meth:`FabricRuntimeOwnership.is_person_chat`, which its claim
+    puts in ``PERSON_PLACEMENT``). A chat no person opened is one for a turn a person sent.
+
     A workflow step or a spawn_run sub-agent (``runtime_spread.is_busy_key``) is never
     one, even when it starts inside a person's turn and so inherits its priority.
 
@@ -266,6 +270,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._reaping: dict[str, asyncio.Task[None]] = {}
         #: The budget reading the last background floor founding went at (:meth:`_price_founding`).
         self._floor_at: float | None = None
+        #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
+        #: None until a dashboard binds it.
+        self.person_chats: Callable[[str], bool] | None = None
+
+    def is_person_chat(self, session_key: str) -> bool:
+        """Whether *session_key* is a chat a person opened, whatever turn starts it now."""
+        return self.person_chats is not None and self.person_chats(session_key)
 
     # -- writes --
 
@@ -333,9 +344,11 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         # placement: its live engine would keep owning the session.
         self._drop_dead()
         await self._await_reap(session_key)
+        from kiro_crew import cpu_lane
         from kiro_crew.agent_budget import AGENT_BUDGET, LIMIT_TTL_SECS
 
-        person = _person_start(session_key)
+        # By key too: a restart inside a turn runs after its claim reset the flag.
+        person = _person_start(session_key) or self.is_person_chat(session_key)
         held: float | None = None  # the reading a founding was first held past the room at
         while True:
             self._drop_dead()
@@ -425,7 +438,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         # A launch with room is a place a waiting start may now join.
         self._wake_place_waiters()
         try:
-            runtime = await spawn()
+            if person:  # the launch reads the same class (``launch_fabric.no_person_waits``)
+                flag = cpu_lane.PERSON_PLACEMENT.set(True)
+            try:
+                runtime = await spawn()
+            finally:
+                if person:
+                    cpu_lane.PERSON_PLACEMENT.reset(flag)
             # A runtime whose engine cannot host several chats (a KAS start that
             # fell back to a queueing engine under the sharing preview) is published
             # closed to joins: its founder keeps it, every waiter and later arrival
@@ -477,7 +496,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             notify_start_queue(logger, lambda: clock[1](waited_ms, START_QUEUE_START_PLACE))
 
     def _mint(  # type: ignore[override]  # takes the fabric's entry
-        self, entry: _Entry, session_key: str, *, cap: int, joined: bool, held: float | None = None
+        self,
+        entry: _Entry,
+        session_key: str,
+        *,
+        cap: int,
+        joined: bool,
+        held: float | None = None,
     ) -> Acquisition:
         if held is not None:  # a start held past the room leaves by joining
             self._log_founding("joined", entry.key, entry.person, None)

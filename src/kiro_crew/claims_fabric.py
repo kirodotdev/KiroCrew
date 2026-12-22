@@ -15,15 +15,17 @@ import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import cpu_lane, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.runtime_ownership import table
 from kiro_crew.session_parts.policy import BACKGROUND_AGENT, BACKGROUND_KEY
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
     from kiro_crew.session import LLMProvider, SessionManager
 
 
@@ -100,7 +102,8 @@ async def _budget_claim(
     start's class: FOREGROUND for a conductor's own start, else *start_priority*.
     *cold_start* answers False for a claim on a session whose process still runs, which
     the start pause never holds; it is asked only then. *person_placement* changes only
-    the engine class. With the runtime fabric off it does nothing at all, as main's
+    the engine class, which is a person's too for a person's own chat whatever turn
+    starts it (``FabricRuntimeOwnership.is_person_chat``). With the runtime fabric off it does nothing at all, as main's
     claim path has none of it: no probe, no pause, no budget, no class.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -151,7 +154,9 @@ async def _budget_claim(
         (marks.add if priority == PRIORITY_PERSON else marks.discard)(budget_key)
         keys = outer[1] if mine and outer is not None else frozenset()
         token = _BUDGET_CLAIM.set((weakref.ref(task), keys | {budget_key}))
-    placed = cpu_lane.PERSON_PLACEMENT.set(person_placement)  # every claim, as PRIORITY
+    own_chat = cast("FabricRuntimeOwnership", table()).is_person_chat(key)
+    # Every claim, as PRIORITY.
+    placed = cpu_lane.PERSON_PLACEMENT.set(person_placement or own_chat)
     try:
         yield lane_priority
     except BaseException:
