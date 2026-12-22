@@ -1146,9 +1146,12 @@ class LazyServer:
             elif method == _CANCELLED:
                 self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
             elif method in _LIST_CHANGED:
-                stale = _LIST_CHANGED[method]
-                for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
+                stale = [k for k in self.lists if k.split("\0", 1)[0] in _LIST_CHANGED[method]]
+                for list_key in stale:
                     self.lists.pop(list_key, None)
+                if stale and self.backend is backend:
+                    # The client may not ask again, and a new session is declared by the file.
+                    self._recheck_lists(backend, stale)
             self._watch_sooner()
         self.send_raw(line)
 
@@ -1158,9 +1161,10 @@ class LazyServer:
             return
         result = msg["result"]
         self.lists_checked_at = self.clock()
-        same = self._holds(list_key, result)
+        # One not held was dropped by the server's own notification, which the client has.
+        announced = list_key not in self.lists or self._holds(list_key, result)
         self._keep_list(list_key, result)
-        if same:
+        if announced:
             return
         note = _CHANGED_NOTE.get(list_key.split("\0", 1)[0])
         if note:
