@@ -112,6 +112,7 @@ import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
+import { RemoveMemoryChoiceField, useRemoveMemory } from './RemoteCrewPanelRemoveMemory'
 import { LaunchFormCard, PrereqCard } from './RemoteCrewPanelSetupCards'
 import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
@@ -325,6 +326,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null)
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
+  // What Remove does with the crew's memory in the Kiro account.
+  const removeMemory = useRemoveMemory()
   // Only one crew is editable at a time: two open forms on the same list would
   // let the user save conflicting ports without ever seeing the clash.
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -822,7 +825,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     onSettled: reloadInstances,
   })
   const removeMutation = useMutation({
-    mutationFn: async (id: string) => { await api.disconnectInstance(id).catch(() => {}); await api.removeInstance(id) },
+    // The crew deletes its own memory over the connection, so that runs before
+    // the disconnect. An erase that stops throws, and the crew stays listed.
+    mutationFn: async (id: string) => { await removeMemory.run(id); await api.disconnectInstance(id).catch(() => {}); await api.removeInstance(id) },
     onMutate: () => setActionErr(null),
     onSuccess: (_r, id) => {
       dispatch(removeWarm(id))
@@ -831,7 +836,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       setDiagReport(null)
       setConfirmRemoveId(null)
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => {
+      if (!removeMemory.stopped(e)) setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }))
+    },
     onSettled: reloadInstances,
   })
   const diagnoseMutation = useMutation({
@@ -1601,7 +1608,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   onStart={(tag, coords) => startMutation.mutate({ tag, coords })}
                   onDelete={(tag, coords) => deleteMutation.mutate({ tag, coords })}
                   onRequestDelete={tag => setConfirmDeleteTag(tag)}
-                  onRequestRemove={id => setConfirmRemoveId(id)}
+                  onRequestRemove={id => { removeMemory.reset(); setConfirmRemoveId(id) }}
+                  removeMemory={confirmRemoveId === inst.id ? <RemoveMemoryChoiceField crewId={inst.id} {...removeMemory.field} /> : null}
                   editing={editingId === inst.id}
                   blocked={editBlockedId === inst.id}
                   onEdit={id => {

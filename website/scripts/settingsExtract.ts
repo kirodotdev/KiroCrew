@@ -303,6 +303,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'RemoteCrewPanelCrewRow.tsx': 'instances',
   'RemoteCrewPanelSetupCards.tsx': 'instances',
   'RemoteCrewPanelCustomType.tsx': 'instances',
+  'RemoteCrewPanelRemoveMemory.tsx': 'instances',
   'RemoteCrewPanelSections.tsx': 'instances',
   'RemoteCrewPanelResources.tsx': 'instances',
   'RemoteCrewPanelRestartBanner.tsx': 'instances',

@@ -234,6 +234,7 @@ export function CrewRow({
   onDelete,
   onRequestDelete,
   onRequestRemove,
+  removeMemory = null,
   onEdit,
   onEditSaved,
   editDraft,
@@ -274,6 +275,8 @@ export function CrewRow({
   onDelete: (tag: string, coords: CloudCoords) => void
   onRequestDelete: (tag: string | null) => void
   onRequestRemove: (id: string | null) => void
+  /** The choice about this crew's memory in the Kiro account, while Remove asks. */
+  removeMemory?: ReactNode
   onEdit: (id: string | null) => void
   onEditSaved: (updated: InstanceView) => void
   /** Unsaved work for THIS crew, held by the panel so it survives unmount. */
@@ -578,6 +581,7 @@ export function CrewRow({
         ) : null}
       </div>
     </div>
+    {!isCloud && confirmRemove && removeMemory}
     {/* Below the row header, and shown collapsed too: why the gateway could not
         ask this crew's box whether it is signed in. Not a badge: nobody checked
         that its chats fail. */}
