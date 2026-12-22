@@ -32,6 +32,11 @@ from kiro_crew.edition_locks import runtime_fabric_on
 logger = logging.getLogger(__name__)
 
 
+#: Past this many opened chats, or noted bindings, those of closed chats are forgotten;
+#: one opened again is noted again.
+_MAX_OPENED = 4096
+
+
 def _opened(state: Any) -> set[str]:
     opened = getattr(state, "_person_opened_slots", None)
     return opened if isinstance(opened, set) else set()
@@ -40,10 +45,6 @@ def _opened(state: Any) -> set[str]:
 def _bound(state: Any) -> set[str]:
     bound = getattr(state, "_work_bound_slots", None)
     return bound if isinstance(bound, set) else set()
-
-
-#: From this many noted bindings on, a new one first drops those of closed chats.
-_BOUND_PRUNE_AT = 4096
 
 
 def _keep_open(state: Any, keys: set[str]) -> None:
@@ -75,7 +76,7 @@ def note_bound(state: Any, slot_key: str) -> None:
         return
     bound = getattr(state, "_work_bound_slots", None)
     if isinstance(bound, set) and slot_key:
-        if len(bound) >= _BOUND_PRUNE_AT:
+        if len(bound) >= _MAX_OPENED:
             _keep_open(state, bound)
         bound.add(slot_key)
 
@@ -172,8 +173,9 @@ def note_person_opened(state: Any, slot_key: object) -> None:
         )
     if slot is None:
         return  # marked opened by the first focus that finds the slot
-    _keep_open(state, opened)
     opened.add(slot_key)
+    if len(opened) > _MAX_OPENED:
+        _keep_open(state, opened)
     if getattr(slot, "running", False):
         return  # a running turn summarizes at its own end
 

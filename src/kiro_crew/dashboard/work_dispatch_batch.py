@@ -377,21 +377,42 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
     return template, specs
 
 
+def redacted(specs: list[dict[str, Any] | str]) -> list[dict[str, Any] | str]:
+    """*specs* with the credentials and exfiltration URLs out of each text. BLOCKING.
+
+    The seed's own delivery chain (``sanitize_outbound``), applied before the specs are
+    stored, so the file and the transcript hold the same text.
+    """
+    from kiro_crew.dashboard.chat_delivery import sanitize_outbound
+
+    texts = ("title", "session_title", "seed")
+    return [
+        (
+            spec
+            if isinstance(spec, str)
+            else {**spec, **{k: sanitize_outbound(spec[k]) for k in texts if k in spec}}
+        )
+        for spec in specs
+    ]
+
+
 def store_specs(
     board: Path, batch_id: str, template: dict[str, Any], started: dict[str, Any]
 ) -> None:
-    """Keep the batch's session template and each item's seed. BLOCKING.
+    """Keep the batch's session template and each item's titles and seed. BLOCKING.
 
     Written before the items are created, under the ids they are then created with,
     and once more after them when some create was refused, to the ones that exist.
     Read again only by ``retry_unbound``: the queue is in memory, so after a gateway
     restart this file is where an unstarted item's seed still is. A seed no item
-    records is never started.
+    records is never started. The acceptance is not kept: the item holds it, and a
+    start reads none. *started* is :func:`redacted`'s.
     """
     directory = board / BATCH_DIR
     directory.mkdir(parents=True, exist_ok=True)
     session = {k: template[k] for k in SESSION_FIELDS if k in template}
-    payload = {"session": session, "items": started}
+    kept = {i: {k: v for k, v in s.items() if k != "acceptance"} for i, s in started.items()}
+    payload = {"session": session, "items": kept}
     path = directory / f"{batch_id}.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload), encoding="utf-8")
@@ -1188,7 +1209,8 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     or came back holding no turn. The worker's session is restored from its history
     (the create recorded it before the bind). One that holds a turn is resumed as a
     restored worker is (``worker_recovery``'s ``restart`` resume, its own bound); one
-    with none is sent its stored seed again, behind :data:`RESEED_PREFACE`, as the
+    with none is sent its stored seed again, behind :data:`RESEED_PREFACE` (left out when
+    the two pass one message's limit: the seed goes whole), as the
     conductor, past the restart pass's session gate and fence and the conductor's tool
     gate's explicit rules (:data:`_RESEED_STOPS`), and recorded in ``starts.log``
     first, so at ``worker_recovery.max_tries()`` starts it is not sent again. It
@@ -1241,6 +1263,12 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
             why = _REFUSAL_WORDS.get(why, why)
         if why:
             return why
+        from kiro_crew.dashboard.session_control_parts.session_messaging import (
+            MAX_SEND_MESSAGE_CHARS,
+        )
+
+        seed = str(stored[1].get("seed") or "")
+        prefaced = RESEED_PREFACE + seed
         async with STARTS.lane():
             async with STARTS.record_lane():  # appended by one start at a time, as _start_one's
                 noted = await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id)
@@ -1251,7 +1279,7 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
                     state,
                     caller_session_key=conductor_key,
                     target=worker,
-                    message=RESEED_PREFACE + str(stored[1].get("seed") or ""),
+                    message=prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed,
                     caller_fenced=fence,
                 )
             except Exception as exc:  # noqa: BLE001 - named on the item's report

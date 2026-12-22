@@ -224,7 +224,7 @@ def tool_event(event: Any) -> None:
     """
     if not _tt.ENABLED:
         return
-    from kiro_crew.acp._dispatch_parts.tool_call_provenance import liveness_key
+    from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
 
     call_id = liveness_key(getattr(event, "tool_call_id", ""))
     kind = getattr(event, "kind", "")

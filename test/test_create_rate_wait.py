@@ -514,3 +514,29 @@ def test_a_refused_create_whose_caller_closed_still_gives_its_place_back(tmp_pat
 
     asyncio.run(run())
     assert _bucket(lead.key) == 0
+
+
+@pytest.mark.parametrize("ahead", [0.0, 250.0], ids=["room too late", "room in time"])
+def test_a_tool_calls_create_never_waits_past_the_call(ahead):
+    """A session opened after its ``session_create`` call ended has nobody who knows it:
+    room the call cannot live to see is refused at once, nearer room is waited for."""
+    fake = _FakeTime()
+
+    async def run() -> bool:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        fake.now += ahead
+        session_create_fabric.wait_as_a_tool_call()
+        return await rl.wait_for_create(
+            rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=fake.sleep
+        )
+
+    assert asyncio.run(run()) is bool(ahead)
+    assert fake.slept <= rlf.TOOL_CALL_WAIT_SECS and bool(fake.slept) is bool(ahead)
+
+
+def test_the_wait_fits_the_post_and_the_post_fits_the_tool_call():
+    from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
+    from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
+
+    assert rlf.TOOL_CALL_WAIT_SECS < CREATE_TIMEOUT_SECS < KIRO_CLI_MCP_TIMEOUT_MS / 1000

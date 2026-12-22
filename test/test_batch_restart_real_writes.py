@@ -113,7 +113,7 @@ class _Gateway:
         self.closed.append(target)
 
 
-def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True) -> list[str]:
+def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True, seed: str = "do") -> list[str]:
     """The conductor's batch call, made while its session is live; the stop starts none.
 
     With *stop* false the gateway keeps running and the batch's starts run.
@@ -142,7 +142,7 @@ def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True) -> list[str]:
                     "title": "w {{n}}",
                     "acceptance": {"kind": "human_approval"},
                     "agent": "kirocrew-worker",
-                    "seed": "do {{n}}",
+                    "seed": seed + " {{n}}",
                     "items": [{"n": str(i)} for i in range(n)],
                 },
             )
@@ -366,3 +366,58 @@ def test_a_decide_on_an_item_that_never_existed_is_answered_unknown(monkeypatch)
     body = {"action": "decide", "item_id": "it_00000000", "decision": "work_dispatch: x"}
     status, payload = asyncio.run(batch_fabric._batch_record(gateway.state, CONDUCTOR, body))
     assert payload.get("code") == wl.CODE_UNKNOWN_ITEM, (status, payload)
+
+
+def test_a_minted_id_already_taken_is_never_given_to_a_batch_item(monkeypatch) -> None:
+    """Two items on one id would start the second seed under the first one's title."""
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    taken = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="already here", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    minted = iter(["it_000000b0", taken, "it_00000001", "it_00000001", "it_00000002"])
+    monkeypatch.setattr(wl, "mint_item_id", lambda: next(minted))
+    assert set(_dispatch(gateway, 2)) == {taken, "it_00000001", "it_00000002"}
+    stored = batch.stored_specs(wl.conductor_dir(CONDUCTOR))
+    assert {i: spec["seed"] for i, (_s, spec) in stored.items()} == {
+        "it_00000001": "do 0",
+        "it_00000002": "do 1",
+    }
+
+
+def test_the_stored_batch_holds_no_credential(monkeypatch) -> None:
+    from kiro_crew.dashboard.chat_delivery import sanitize_outbound
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    token = github_classic()
+    assert token not in sanitize_outbound(f"use {token}")
+    gateway = _Gateway(monkeypatch)
+    _dispatch(gateway, 1, seed=f"use {token}")
+    (path,) = (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).glob("*.json")
+    text = path.read_text(encoding="utf-8")
+    assert token not in text and "use " in text and "acceptance" not in text
+
+
+@pytest.mark.parametrize("rebound", [False, True], ids=["free", "on a new item"])
+def test_a_settle_closes_only_a_worker_still_its_own(monkeypatch, rebound) -> None:
+    """The close landed and the worker took a new item before its chat was closed."""
+    import json
+
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+
+    def item() -> str:
+        made = wl.apply_conductor_action(
+            CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
+        )["item"].item_id
+        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=made, worker_session_key="chat-101-w")
+        return made
+
+    old = item()
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
+    if rebound:
+        item()
+    reply = web.json_response({"item": wl.read_work_item(CONDUCTOR, old).to_dict()})
+    resp = asyncio.run(batch_fabric._close_worker_chat(gateway.state, CONDUCTOR, old, reply))
+    assert json.loads(resp.text)["worker_closed"] == ("worker_rebound" if rebound else True)
+    assert gateway.closed == ([] if rebound else ["chat-101-w"])

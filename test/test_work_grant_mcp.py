@@ -440,6 +440,7 @@ async def test_closing_the_item_drops_the_grant(records, delivered):
     grant._live_worker = lambda state, key: (_worker_slot(), WORKER_KEY)  # type: ignore[assignment]
     try:
         await grant.drop_grants(MagicMock(), WORKER_KEY)
+        await asyncio.sleep(0)  # the reload's own task
     finally:
         grant._live_worker = original  # type: ignore[assignment]
 
@@ -511,6 +512,7 @@ async def test_a_revive_while_its_item_is_open_keeps_the_grant_and_the_close_wit
     grant._live_worker = lambda state, key: (_worker_slot(), HIST)  # type: ignore
     try:
         await grant.drop_grants(MagicMock(), WORKER_KEY)
+        await asyncio.sleep(0)  # the reload's own task
     finally:
         grant._live_worker = original  # type: ignore[assignment]
 
@@ -801,6 +803,7 @@ async def test_dropping_grants_on_a_reload_host_says_servers_were_removed(
     monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(backend), key))
 
     await grant.drop_grants(MagicMock(), WORKER_KEY)
+    await asyncio.sleep(0)  # the reload's own task
 
     assert len(rows) == 1 and "to add" not in rows[0]
     assert rows == [grant.WITHDRAWN_ROW]

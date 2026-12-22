@@ -13241,7 +13241,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session Create Rate",
-      "help": "Sessions one caller may create per 5 minutes (0-10000). A create past it waits for room instead of failing, and a work_dispatch create for an item on the caller's own work ledger is not counted. 0 turns the window off. Takes effect on the next create; no restart. Read only with the runtime_fabric feature preview on; with it off the window is a fixed 20, every create counts, and a create past it is refused.",
+      "help": "Sessions one caller may create per 5 minutes (0-10000). A create past it waits up to a minute for room, then fails, and a work_dispatch create for an item on the caller's own work ledger is not counted. 0 turns the window off. Takes effect on the next create; no restart. Read only with the runtime_fabric feature preview on; with it off the window is a fixed 20, every create counts, and a create past it is refused.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 20
