@@ -162,7 +162,7 @@ Instead of Jev, decisions can be answered by an open-weight model running on you
 | Strands Decider 2B | about 84% | about 69% | about 12 GB | 48 GB total | about 0.6 s, up to 12 s |
 | Laya | about 67% | about 47% | about 6 GB | 24 GB total | about 0.2 s, up to 0.5 s |
 
-"Accuracy vs Jev" is how many of Jev's correct answers the model also got right on the 231 public items of [JevBench](https://github.com/fstandhartinger/jevbench), measured on a 10-core CPU with no GPU. The card recommends a model only on a machine with at least four times its memory, so running it leaves the rest for your other sessions; below 24 GB it recommends hosted Jev.
+"Accuracy vs Jev" is how many of Jev's correct answers the model also got right on the 231 public items of [JevBench](https://github.com/fstandhartinger/jevbench), measured on a 10-core CPU with no GPU. On a Mac with Apple silicon each model runs on the Mac's GPU when it can, which is usually faster than the CPU times in the table. The card recommends a model only on a machine with at least four times its memory, so running it leaves the rest for your other sessions; below 24 GB it recommends hosted Jev.
 
 A running local model keeps its memory the whole time, not only while it answers, and the card says how much. That memory is gone for everything else on the machine: when free memory runs low Kiro Crew runs fewer subagents at once, and other software you have open can slow down. Pick **No model** to give it back.
 

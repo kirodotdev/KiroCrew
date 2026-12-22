@@ -1,4 +1,4 @@
-"""Serve Laya on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Laya for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch
 and laya, which Kiro Crew does not depend on. The weights are a directory the
@@ -7,6 +7,7 @@ gateway already downloaded and verified, so nothing here reaches the network.
 
 import argparse
 import asyncio
+import gc
 import os
 import sys
 import threading
@@ -166,6 +167,7 @@ async def _reply(send: Any, status: int, body: bytes) -> None:
 import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi.responses import PlainTextResponse  # noqa: E402
+from laya.mcp.device import agent_device, router_agent  # noqa: E402
 from laya.router import Router  # noqa: E402
 from laya.serve import create_app  # noqa: E402
 
@@ -177,10 +179,54 @@ parser.add_argument("--weights", required=True)
 parser.add_argument("--port", type=int, required=True)
 args = parser.parse_args()
 
-# Only the English checkpoint is downloaded; a Router naming the others would
-# reach for the network the first time a request routed to one.
-router = Router(models={"english": args.weights}, device="cpu", max_loaded=1)
-router.preload(["english"])
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _build_router(weights: str, device: str) -> Any:
+    # Only the English checkpoint is downloaded; a Router naming the others would
+    # reach for the network the first time a request routed to one.
+    router = Router(models={"english": weights}, device=device, max_loaded=1)
+    router.preload(["english"])
+    return router
+
+
+def _load_router(weights: str) -> Any:
+    device = _model_device()
+    try:
+        router = _build_router(weights, device)
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"laya: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        router = None
+    if router is None:
+        _release_mps()
+        device = "cpu"
+        router = _build_router(weights, device)
+    landed = agent_device(router_agent(router, "english"))
+    if device != "cpu" and landed == "cpu":
+        _release_mps()
+    device = landed or device
+    print(f"laya device={device}", file=sys.stderr, flush=True)
+    return router
+
+
+router = _load_router(args.weights)
 app = create_app(router)
 
 
