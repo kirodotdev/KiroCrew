@@ -437,7 +437,8 @@ def test_a_signed_out_release_after_a_stop_that_found_no_wait_starts_nothing(
         await finished(asyncio.gather(*[t for t in asyncio.all_tasks() if t not in skip]), what)
 
     async def main() -> None:
-        assert rec.stop_waits(worker, False) is None  # no wait yet: the mark only
+        told = rec.stop_waits(worker, False)
+        assert told is not None and await told is None  # no wait yet: the mark only
         await settled("the Stop's tell")
         dead[0] = True  # the death is in the transcript by the time the poll releases it
         picked = rec.due[worker.key] = (float("inf"), "signed_out", "")

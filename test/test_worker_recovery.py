@@ -958,7 +958,8 @@ def test_a_stop_that_found_no_wait_still_stops_the_resume_scheduled_after_it(mon
         await finished(asyncio.gather(*[t for t in asyncio.all_tasks() if t is not here]), what)
 
     async def main() -> tuple[list[str], int]:
-        assert rec.stop_waits(worker, False) is None  # no wait: the route says "not running"
+        told = rec.stop_waits(worker, False)
+        assert told is not None and await told is None  # no wait: the route says "not running"
         await settled("the tell")
         told = (list(rung), len(filed))
         picked = rec.due[worker.key] = (float("inf"), "restart", "")
@@ -1062,3 +1063,57 @@ def test_a_stop_whose_tell_was_cancelled_is_not_answered_as_saved(monkeypatch) -
         return await saved
 
     assert asyncio.run(run()) is False
+
+
+def test_a_stop_during_a_signed_out_start_is_told_to_the_item(monkeypatch) -> None:
+    """The start handed its sign-out to the bell's choke point; the Stop changes why."""
+    from kiro_crew.dashboard import chat_runner
+
+    _bound_item()
+    seen: list[str] = []
+
+    async def dead(self, turn, reason, detail, note):
+        seen.append(reason)
+
+    monkeypatch.setattr(wr._Recovery, "on_dead_turn", dead)
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda _t: True)
+    turn = _turn(
+        WORKER,
+        client=None,
+        died_notice="chat_stopped_signed_out",
+        _session_stop_gen_at_entry=0,
+    )
+    tasks: list[asyncio.Task[Any]] = []
+    monkeypatch.setattr(wr, "_track", lambda _s, task: tasks.append(task))
+
+    async def main() -> bool:
+        assert wr.retries_start(turn, "signed out")
+        took = wr.takes_dead_turn(turn, "chat_stopped_signed_out")
+        await asyncio.gather(*tasks)
+        return took
+
+    assert asyncio.run(main()) is True and seen == ["stopped"]
+
+
+def test_a_dead_turn_whose_item_cannot_be_read_is_tried_again(monkeypatch) -> None:
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    slot = rec.state._slots["w"]
+    rec.state._slots[slot.key] = slot
+    real, down = wl.read_work_item, [True]
+
+    def read(*args: Any, strict: bool = False, **kw: Any) -> Any:
+        if down[0]:
+            if strict:
+                raise OSError("ledger down")
+            return None
+        return real(*args, strict=strict, **kw)
+
+    monkeypatch.setattr(wl, "read_work_item", read)
+    rec._ensure_running = lambda: None  # type: ignore[method-assign]
+    turn = _turn(WORKER, state=rec.state, slot=slot)
+    assert wr._may_resume(WORKER), "a start keeps a worker whose item it cannot read"
+    asyncio.run(rec.on_dead_turn(turn, "runtime_died", "", "chat_stopped_error"))
+    assert slot.key in rec.due and rung == []

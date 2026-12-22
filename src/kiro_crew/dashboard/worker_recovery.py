@@ -46,7 +46,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
@@ -287,6 +287,15 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     return conductor_key, item_id, item
 
 
+def _may_resume(session_key: str) -> bool:
+    """Whether a bound session's item may be resumed; one that cannot be read may, since
+    ``_resume`` reads it again and tries later. BLOCKING."""
+    try:
+        return open_item(session_key, strict=True) is not None
+    except Exception:  # noqa: BLE001 - see the docstring
+        return True
+
+
 def holding(state: Any, slot: Any) -> bool:
     """Whether a throttle hold keeps *slot*'s queue from draining right now. No IO."""
     rec = getattr(state, _ATTR, None)
@@ -383,37 +392,42 @@ class _Recovery:
         logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
         self._ensure_running()
 
-    def stop_waits(self, slot: Any, held: bool) -> asyncio.Future[bool] | None:
+    def stop_waits(self, slot: Any, held: bool) -> Awaitable[bool | None] | None:
         """A Stop on the idle chat: drop every wait of *slot* (*held*: its held retry was
         dropped) and tell the Stop once, through ``_resume`` with reason ``stopped``.
-        ``None`` when *slot* had no wait, else whether the row it marks was saved."""
+        ``None`` when there is nothing to tell, else whether the row it marks was saved; a
+        first press that found no wait answers ``False`` or ``None``, never ``True``."""
         name = slot.key
         self.holds.pop(name, None)
         # Left even when no wait is found: a resume scheduled after it reads it (``_claim``).
         turns = getattr(slot, "_turns_started", 0)
         fresh, self.stop_turns[name] = self.stop_turns.get(name) != turns, turns
-        if self.due.pop(name, None) is None and name not in self.signed_out and not held:
-            if fresh:  # a death being read, if bound: told now, on disk; the stat off the loop
-                told = asyncio.get_running_loop().create_task(
-                    self._tell_stop_if_bound(name, _session_key(slot), _last_error_text(slot))
-                )
-                _track(self.state, told)
+        waited = self.due.pop(name, None) is not None or name in self.signed_out or held
+        if waited:
+            self.signed_out.discard(name)
+            self._left_sign_in_wait(name)
+        elif not fresh:
             return None
-        self.signed_out.discard(name)
-        self._left_sign_in_wait(name)
         saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        # With no wait, a death still being read, if bound: told now, on disk.
+        tell = self._resume if waited else self._tell_stop_if_bound
         task = asyncio.get_running_loop().create_task(
-            self._resume(name, "stopped", _last_error_text(slot), None, saved)
+            tell(name, "stopped", _last_error_text(slot), None, saved)
         )
         _track(self.state, task)
         # Its tell may end before any mark (no dead turn to mark): nothing to save. One
         # a gateway stop cancelled saved nothing.
         task.add_done_callback(lambda done: _answer(saved, not done.cancelled()))
-        return saved
+        return saved if waited else self._if_unsaved(saved)
 
-    async def _tell_stop_if_bound(self, name: str, key: str, detail: str) -> None:
-        if await asyncio.to_thread(is_bound, key):
-            await self._resume(name, "stopped", detail)
+    @staticmethod
+    async def _if_unsaved(saved: asyncio.Future[bool]) -> bool | None:
+        return None if await saved else False
+
+    async def _tell_stop_if_bound(self, name: str, *told: Any) -> None:
+        slot = self.state._slots.get(name)
+        if slot is not None and await asyncio.to_thread(is_bound, _session_key(slot)):
+            await self._resume(name, *told)
 
     def hold(self, name: str, until: float) -> None:
         self.holds[name] = until
@@ -935,7 +949,7 @@ class _Recovery:
     async def on_dead_turn(self, turn: Any, reason: str, detail: str, note: str | None) -> None:
         """Schedule a resume for a bound worker's dead turn, or ring the bell after all."""
         slot = turn.slot
-        found = await asyncio.to_thread(open_item, turn.session_key)
+        found = await asyncio.to_thread(open_item, turn.session_key, strict=True)
         if found is None:
             if reason == "start_failed":
                 from kiro_crew.dashboard.setup_failure_report import record_setup_failure
@@ -1049,9 +1063,10 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
         return False
     from kiro_crew.dashboard.chat_runner import _stop_pressed
 
+    parks = reason == "signed_out"  # the start's own hand-over (``retries_start``)
     if hasattr(turn, "_session_stop_gen_at_entry") and _stop_pressed(turn):
         reason = "stopped"  # a turn a Stop ended is not resumed: the bell and a report
-    if getattr(turn, "client", None) is None and (reason != "signed_out" or not auto_resume_on()):
+    if getattr(turn, "client", None) is None and not (parks and auto_resume_on()):
         rec = getattr(turn.state, _ATTR, None)
         name = turn.slot.key
         if rec is None or name not in rec.starts_taken:
@@ -1149,12 +1164,12 @@ async def stop_held(state: Any, slot: Any) -> bool | None:
     dropped, else whether the row that carries the Stop is on disk (answered after it)."""
     from kiro_crew.dashboard import transient_resume
 
-    rec = getattr(state, _ATTR, None)
-    if rec is not None and (settled := transient_resume.stop(rec, slot)):
+    rec = recovery(state)  # made here at the latest: a Stop before any death is kept too
+    if settled := transient_resume.stop(rec, slot):
         return True if settled is True else await settled  # an unbound chat's pending resume
-    on_stop = rec.held_stops.pop(slot.key, None) if rec else None
+    on_stop = rec.held_stops.pop(slot.key, None)
     dropped = on_stop is not None and _stopped_since_hold(lambda: on_stop(True), slot)
-    saved = rec.stop_waits(slot, dropped) if rec is not None else None
+    saved = rec.stop_waits(slot, dropped)
     return await saved if saved is not None else (True if dropped else None)
 
 
@@ -1234,7 +1249,7 @@ async def resume_after_start(state: Any) -> None:
         ),
     )
     if bound:
-        eligible = await asyncio.to_thread(lambda: [name for name, key in bound if open_item(key)])
+        eligible = await asyncio.to_thread(lambda: [n for n, key in bound if _may_resume(key)])
         rec = recovery(state)
         for name in eligible:
             rec.schedule(name, "restart", "", STARTUP_DELAY_SECS + random.uniform(0, 10))
