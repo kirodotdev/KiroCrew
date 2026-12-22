@@ -266,6 +266,7 @@ class _SlowScript:
     def __init__(self, clock: ManualClock, slow: set[str], secs: float) -> None:
         self.clock, self.slow, self.secs = clock, slow, secs
         self.timeouts: list[float] = []
+        self.shipped = mcp_work._skill_script("accept_eval").TIMEOUT_SECS
 
     def _run_bounded(self, args: Any, **kwargs: Any) -> None:
         self.timeouts.append(kwargs["timeout"])
@@ -277,7 +278,7 @@ class _SlowScript:
     def evaluate_document(self, doc: dict[str, Any]) -> tuple[dict[str, Any], int]:
         item_id = doc["items"][0]["id"]
         try:
-            self._run_bounded([item_id], timeout=300)
+            self._run_bounded([item_id], timeout=self.shipped)
         except subprocess.TimeoutExpired:
             return {"results": [{"id": item_id, "verdict": "error", "evidence": "300s"}]}, 0
         return {"results": [{"id": item_id, "verdict": "pass", "evidence": "ok"}]}, 0
@@ -325,7 +326,7 @@ def test_outside_a_ledger_call_the_evaluator_keeps_its_own_timeout():
     script = _SlowScript(ManualClock(), set(), 0.0)
     assert mcp_work_eval.bounded(mcp_work_eval.bounded(script)) is script
     script.evaluate_document({"items": [{"id": "x"}]})
-    assert script.timeouts == [300]
+    assert script.timeouts == [script.shipped]
 
 
 def test_the_shipped_evaluator_runs_every_command_through_the_bounded_seam(monkeypatch):
