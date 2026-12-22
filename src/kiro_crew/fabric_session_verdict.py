@@ -152,9 +152,9 @@ def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
     """
     if facts is None or facts.masks is not Tri.YES:
         return ""
-    from kiro_crew.acp.chat_runtime_sharing import share_tree_root_of
+    from kiro_crew.agent_sdk.chat_runtime_sharing import share_tree_placement_of
 
-    return share_tree_root_of(session_key)
+    return share_tree_placement_of(session_key)[0]
 
 
 def join_refusal(facts: SessionFacts) -> str:

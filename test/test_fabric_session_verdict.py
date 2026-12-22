@@ -110,7 +110,9 @@ def test_an_edition_without_the_method_masks_nothing(monkeypatch):
 
 @pytest.mark.parametrize("masks", [None, Tri.NO, Tri.UNKNOWN, Tri.YES])
 def test_only_a_masked_session_keys_its_tree(monkeypatch, masks):
-    monkeypatch.setattr(chat_runtime_sharing, "share_tree_root_of", lambda key: f"root-of-{key}")
+    monkeypatch.setattr(
+        chat_runtime_sharing, "share_tree_placement_of", lambda key: (f"root-of-{key}", True)
+    )
     tree = verdict.mask_tree(SessionFacts(masks=masks), _KEY)
     assert tree == (f"root-of-{_KEY}" if masks is Tri.YES else "")
     assert verdict.mask_tree(None, _KEY) == ""
