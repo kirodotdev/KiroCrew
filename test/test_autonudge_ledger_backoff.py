@@ -29,6 +29,7 @@ from kiro_crew.autonudge import (
     NudgeLoop,
 )
 from kiro_crew.monitoring.models import MonitorState
+from kiro_crew.testing.wait import default_timeout
 
 
 @pytest.fixture
@@ -230,7 +231,8 @@ async def test_a_persons_fire_now_right_after_a_failure_runs_one_cycle(
     svc, _nosleep, ledger_patrol, count, paid
 ):
     """A person's press at a failure count whose deferral is not paid yet fires a cycle;
-    it pays that count's deferral, so the next scheduled tick does not fire again."""
+    it pays that count's deferral, so the next scheduled tick does not fire again. It
+    defers nothing, so it sends no notice: the next deferral sends the one still owed."""
     loop = await _armed(svc)
     svc._cancel_timer(loop.id)
     delays, events, fired = _recorded(svc)
@@ -243,10 +245,49 @@ async def test_a_persons_fire_now_right_after_a_failure_runs_one_cycle(
     await _tick(svc, loop)  # the tick the press armed
 
     assert len(fired) == 1
-    assert svc._ledger_backoff_paid[loop.id] == count - 5
     assert svc._loops[loop.id].active is True
+    assert [ev for ev, _id in events if ev == "backing_off"] == []
+    await _tick(svc, loop)  # the press paid this count: it fires, nothing is deferred
+    assert len(fired) == 2
+
+    await _fail(svc, loop)
+    delays.clear()
+    await _tick(svc, loop)
+    assert delays == [min(600 * 2 ** (count - 4), 3600)] and len(fired) == 2
     notices = [ev for ev, _id in events if ev == "backing_off"]
     assert notices == (["backing_off"] if count == 5 else [])
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_lands_while_the_board_is_read_ends_the_back_off(
+    svc, _nosleep, ledger_patrol, monkeypatch
+):
+    """The streak is read again after the board: a turn that landed meanwhile cleared it,
+    so the wake is not deferred and no record is left to refuse a worker's push."""
+    from kiro_crew.autonudge_service import firing
+
+    loop = await _armed(svc)
+    svc._cancel_timer(loop.id)
+    delays, events, fired = _recorded(svc)
+    svc._loops[loop.id].consecutive_failed_cycles = 5
+    aio = asyncio.get_running_loop()
+
+    async def landed() -> None:
+        svc.notify_cycle_landed(SLOT)
+
+    def board(_key):  # off the loop: the turn lands on it before this read answers
+        asyncio.run_coroutine_threadsafe(landed(), aio).result(default_timeout())
+        return True
+
+    monkeypatch.setattr(firing, "_ledger_has_open_items", board)
+    await _tick(svc, loop)
+
+    assert len(fired) == 1 and loop.id not in svc._ledger_backoff_paid
+    assert svc._loops[loop.id].active is True
+    assert [ev for ev, _id in events if ev == "backing_off"] == []
+    push = await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0)
+    assert push[1:] == ("", 200)
     await _stop_and_drain(svc)
 
 

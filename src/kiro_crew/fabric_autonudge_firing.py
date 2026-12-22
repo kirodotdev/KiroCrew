@@ -32,22 +32,33 @@ async def ledger_backoff(
     ``None``: under the bound or not such a patrol, so it stands down as on main.
     ``True``: this wake is deferred by the loop's interval doubled per failure past the
     bound, at most :data:`LEDGER_BACKOFF_MAX_SECS`, and the first deferral of a streak
-    tells the person (event ``backing_off``). ``False``: this count already paid its
-    deferral, so the cycle fires. A landed cycle clears the streak and the record.
+    seen from its start tells the person (event ``backing_off``). ``False``: this count
+    already paid its deferral, so the cycle fires. A landed cycle clears the streak and
+    the record.
 
     *manual*: a person pressed Fire now. That tick fires (``False``) and pays this
-    count's deferral, so the person's press is never the one that waits.
+    count's deferral, so the person's press is never the one that waits. It defers
+    nothing, so it tells nothing: a record of ``~past`` (negative) is a count a press
+    paid while the notice is still owed, and the next deferral sends it.
     """
-    if past < 0 or svc._ledger_backoff_paid.get(loop.id) == past:
+    paid = svc._ledger_backoff_paid.get(loop.id)
+    if past < 0 or paid in (past, ~past):
         return None if past < 0 else False
+    failed = loop.consecutive_failed_cycles
     watched = loop.active and svc._observes_work_ledger(loop)
     if not (watched and await asyncio.to_thread(has_open_items, loop.slot_key)):
         return None
-    svc._ledger_backoff_paid[loop.id] = past
-    if past == 0:
-        svc._emit("backing_off", loop)
+    # The streak as it is now: a turn may have landed while the board was read.
+    past += loop.consecutive_failed_cycles - failed
+    if past < 0:
+        return None
+    owed = past == 0 or (paid is not None and paid < 0)
     if manual:
+        svc._ledger_backoff_paid[loop.id] = ~past if owed else past
         return False
+    svc._ledger_backoff_paid[loop.id] = past
+    if owed:
+        svc._emit("backing_off", loop)
     # The exponent stops at 12: 4096 intervals is already far past the one-hour cap.
     delay = min(loop.idle_secs * 2 ** min(past, 12), LEDGER_BACKOFF_MAX_SECS)
     # The deadline moves with the deferral, persisted and announced: a dashboard left
