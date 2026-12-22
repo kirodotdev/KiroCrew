@@ -2808,7 +2808,7 @@ against sweep completeness, and are torn down at `close_all`.
   a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
   records its last activity, and `expire_hibernated` fires
   `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
-  has passed, unless the
+  has passed (one a turn was already admitted onto waits for a later sweep), unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`
