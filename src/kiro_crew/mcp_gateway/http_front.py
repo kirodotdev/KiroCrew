@@ -111,6 +111,7 @@ from kiro_crew.mcp_gateway.http_front_stop import (  # noqa: F401
     apply_revoke,
     begin_stop,
     stop,
+    stopping,
     sweep_gone,
 )
 from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
@@ -119,6 +120,7 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _next_event,
     call_event,
 )
+from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
 
 logger = logging.getLogger(__name__)
 
@@ -1172,6 +1174,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     done, _ = await asyncio.wait({call}, timeout=plain)
     headers = {"Mcp-Session-Id": session.session_id} if session.session_id in grant.sessions else {}
     if done:
+        if isinstance(call.exception(), ConnectionError):
+            return _refuse(request, 503)  # stopping: closed unanswered, for the next daemon
         return web.json_response(call.result(), headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
     # request that sends no response headers within its own timeout (300 s in KAS's
@@ -1204,6 +1208,8 @@ async def _answer(session: "_VirtualSession", msg: dict[str, Any]) -> dict[str, 
     try:
         return await session.request(msg)
     except ConnectionError:
+        if msg.get("method") in CONNECT_METHODS and stopping():
+            raise  # it changed nothing: the engine connects again (``mcp_reattempt``)
         error = {"code": -32603, "message": f"the MCP session ended, so {OUTCOME_UNKNOWN}"}
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
 

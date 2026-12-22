@@ -229,3 +229,38 @@ async def test_a_stop_with_nothing_in_flight_and_an_idle_stream_open_is_prompt(d
         daemon.stop_event.set()
         await finished(daemon.task, "the clean stop")
         events.release()
+
+
+@pytest.mark.asyncio
+async def test_a_list_the_stop_cuts_is_closed_unanswered(daemon, monkeypatch):
+    """An engine's connect asks again after a closed connection; an error would end it."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+
+    monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", 0.0)
+    async with aiohttp.ClientSession() as http:
+        headers = await _session(http, daemon)
+        ask = {"jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {"name": "hold"}}
+        call = asyncio.ensure_future(http.post(_url(daemon), json=ask, headers=headers))
+        await finished(daemon.held.wait(), "the list reaching its server")
+        daemon.stop_event.set()
+        with pytest.raises(aiohttp.ServerDisconnectedError):
+            await finished(call, "the list's end")
+        await finished(daemon.task, "the clean stop")
+
+
+@pytest.mark.asyncio
+async def test_the_front_stops_taking_work_before_the_spawn_gate_closes(daemon, monkeypatch):
+    """So a connect the closed gate meets is left for the next daemon, not refused."""
+    from kiro_crew.mcp_gateway.admission import Admission
+
+    seen: list[bool] = []
+    real_close = Admission.close
+
+    async def _close(self: Admission) -> None:
+        seen.append(http_front.stopping())
+        await real_close(self)
+
+    monkeypatch.setattr(Admission, "close", _close)
+    daemon.stop_event.set()
+    await finished(daemon.task, "the clean stop")
+    assert seen == [True]

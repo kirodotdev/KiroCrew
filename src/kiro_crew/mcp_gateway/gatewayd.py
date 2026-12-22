@@ -1197,6 +1197,14 @@ async def run_gatewayd(
         # (releasing its permit as neutral) and every host charge is dropped.
         # Doing this before the accept loop stops means no waiter is admitted
         # into a spawn that the pool teardown below would immediately reap.
+        fabric = runtime_fabric_on()
+        if fabric:
+            # The HTTP front takes no new work either; drained below, then torn down.
+            # Marked before the gate closes: a connect the closed gate meets is then
+            # left for the next daemon, not refused.
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.begin_stop()
         with contextlib.suppress(Exception):
             await admission.close()
         # Stop accepting first, but do NOT await wait_closed() yet: since
@@ -1205,12 +1213,6 @@ async def run_gatewayd(
         # connected -- the drain and cancel below are what let it return.
         if server is not None:
             server.close()
-        fabric = runtime_fabric_on()
-        if fabric:
-            # The HTTP front takes no new work either; drained below, then torn down.
-            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
-
-            await gatewayd_fabric.begin_stop()
 
         # Phase 1: let outstanding CLIENT WORK finish. The wait condition is
         # deliberately "some backend still owes a response", NOT "the connection

@@ -249,6 +249,9 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
     }
     async with self._inbox_lock:
         inboxes = dict(self._stub_inboxes)
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- no name to mirror
+
+    fabric = runtime_fabric_on()
     for fid, pending in list(self._pending_requests.items()):
         if pending.stub_uuid == _APPS_STUB_SENTINEL:
             # Wake a parked ui:// fetch immediately so its coroutine falls
@@ -258,6 +261,12 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
             if fut is not None and not fut.done():
                 fut.set_exception(BackendGone(f"backend gone: {reason}"))
             continue
+        if fabric:
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            asked = "initialize" if pending.stub_uuid == "__init__" else pending.method
+            if gatewayd_fabric.leaves_to_next_daemon(asked):
+                continue
         if pending.stub_uuid == "__init__":
             # Each queued initialize waiter gets its own rejection so
             # the originating stub sees an error against its own id.

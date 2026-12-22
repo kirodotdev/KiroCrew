@@ -18,6 +18,7 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
 from kiro_crew.sandbox import (
     CANONICAL_TEMP_KEYS,
     declared_temp_refusal_reasons,
@@ -62,6 +63,7 @@ async def start_front(
             return False
         return bool(observed_retreat(PoolKey.from_register(register)))
 
+    http_front._STATE["stopping"] = False
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
         platform_compat.raise_nofile_soft_limit(65536)  # gatewayd's own: the front's cap
@@ -78,6 +80,16 @@ async def begin_stop() -> None:
     """The HTTP front takes no new work; its calls in flight drain with the stubs'."""
     with contextlib.suppress(Exception):
         await http_front.begin_stop()
+
+
+def leaves_to_next_daemon(method: Any) -> bool:
+    """Whether this daemon is stopping and *method* is one an engine's connect sends.
+
+    Such a request is left unanswered: its connection then closes, and the stub sends it
+    again to the next daemon (``stub_connect_fabric``). An error would end the connect,
+    and the engine never starts that server again for the session.
+    """
+    return http_front.stopping() and method in CONNECT_METHODS
 
 
 async def stop() -> None:
