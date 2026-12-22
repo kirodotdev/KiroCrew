@@ -4,7 +4,8 @@
   queue-wait bound counts only the time it could have started (row 17);
 * an engine has one price, and a person's turn on an engine of its own is charged it without
   waiting for it (row 34);
-* a server a worker was given adds that server's cost, never a whole slot (row 57).
+* a server a worker was given adds that server's cost, never a whole slot (row 57);
+* a task's steps keep main's cap where its harness takes no lift (row 65).
 """
 
 from __future__ import annotations
@@ -255,3 +256,28 @@ async def test_rf_row_57_a_granted_server_adds_its_own_cost():
     for n in range(held):
         budget.release(f"w{n}")
     assert budget.in_use == 0 and budget.lean_held == 0
+
+
+# -- row 65: a task's steps, by where the task runs --
+
+
+@pytest.mark.parametrize(("backend", "cap"), [("kas", 1_000_000), ("claude", 3)])
+@pytest.mark.asyncio
+async def test_rf_row_65_a_task_on_another_harness_keeps_mains_step_cap(monkeypatch, backend, cap):
+    from kiro_crew import worker_mcp_selection
+    from kiro_crew.taskrunner_parts import run_steps_fabric
+
+    asked: list[str] = []
+
+    def runs_on(_cfg, key):
+        asked.append(key)
+        return backend
+
+    monkeypatch.setattr(worker_mcp_selection, "runs_on", runs_on)
+    monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
+    monkeypatch.setattr(limits_off, "gateway_lifted", lambda *a, **k: True)
+    monkeypatch.setattr(run_steps_fabric, "_host_safe_parallel_cap", lambda cfg: 3)
+    run = SimpleNamespace(task_id="t1")
+    assert await run_steps_fabric.steps_cap(run, 1_000_000) == cap
+    assert asked == ["taskrunner:t1:runtime"]
+    assert await run_steps_fabric.steps_cap(run, 2) == 2  # a lower explicit cap stands
