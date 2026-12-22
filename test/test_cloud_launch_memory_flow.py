@@ -3,7 +3,8 @@
 import json
 
 import pytest
-from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state, pin_posix_host
+from cloud_handler_test_host import pin_posix_host
+from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state
 
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.dashboard import handlers_cloud as hc
