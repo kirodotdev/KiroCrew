@@ -430,8 +430,9 @@ def record(state: Any) -> bool:
         with writer.lock:
             with writer.commit:
                 gen = writer.gen
+                every = _held_or_pending(state, writer)
                 # Only what fits is written, so ``written`` names only what is on disk.
-                held = _fit(_held_or_pending(state, writer))
+                held = _fit(every)
                 if held == writer.written:
                     return True
 
@@ -448,6 +449,12 @@ def record(state: Any) -> bool:
                 still=lambda: writer.gen == gen,
                 on_rename=_committed,
             )
+            if outcome is True and len(every) > len(held):
+                # Once per record saved: those chats come back marked and ask.
+                logger.warning(
+                    "Kept chats record: left out %d clean wake marks to stay inside its size bound",
+                    len(every) - len(held),
+                )
             if outcome is False:
                 with writer.commit:
                     if writer.written is held:

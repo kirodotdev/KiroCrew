@@ -242,19 +242,38 @@ def test_the_record_stays_inside_its_read_bound_and_keeps_every_mode() -> None:
     assert 0 < len(body["chats"]) < 501
 
 
+async def _trust_beside_a_mark_that_does_not_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A booted Trust chat beside a clean chat with no mode, with room for Trust alone."""
+    data = _two_chats(tmp_path, monkeypatch, OTHER)
+    before = await _boot(data)
+    before.get_slot(KEY)._trust = True
+    before.get_slot(OTHER)._wake_foreign_wrote = False
+    trusted = chat_trust_restart._held_now(before)
+    room = sum(len(json.dumps(chat_trust_restart._row(h))) + 2 for h in trusted if h.mode)
+    monkeypatch.setattr(kept_grants, "_MAX_RECORD_BYTES", chat_trust_restart._ENVELOPE_ROOM + room)
+    return data, before
+
+
+@pytest.mark.asyncio
+async def test_a_saved_record_logs_once_how_many_clean_marks_it_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    data, before = await _trust_beside_a_mark_that_does_not_fit(tmp_path, monkeypatch)
+    caplog.set_level("WARNING", logger=chat_trust_restart.__name__)
+    before._flush_dirty_slots()
+    # Unchanged since: no second write, so no second line.
+    before._flush_dirty_slots()
+    lines = [r.getMessage() for r in caplog.records if "clean wake marks" in r.getMessage()]
+    assert lines == ["Kept chats record: left out 1 clean wake marks to stay inside its size bound"]
+    await _settle(before)
+
+
 @pytest.mark.asyncio
 async def test_a_write_to_a_mark_left_out_of_the_record_keeps_the_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data = _two_chats(tmp_path, monkeypatch, OTHER)
-    before = await _boot(data)
-    before.get_slot(KEY)._trust = True
+    data, before = await _trust_beside_a_mark_that_does_not_fit(tmp_path, monkeypatch)
     left_out = before.get_slot(OTHER)
-    left_out._wake_foreign_wrote = False
-    # Room for the Trust entry alone: the clean mark does not fit.
-    trusted = chat_trust_restart._held_now(before)
-    room = sum(len(json.dumps(chat_trust_restart._row(h))) + 2 for h in trusted if h.mode)
-    monkeypatch.setattr(kept_grants, "_MAX_RECORD_BYTES", chat_trust_restart._ENVELOPE_ROOM + room)
     before._flush_dirty_slots()
     assert OTHER not in _entries(data) and _entries(data)[KEY]["mode"] == "trust"
     # Someone else writes in the chat the record never held clean: nothing to revoke.
