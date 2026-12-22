@@ -7171,7 +7171,8 @@ a drop-in replacement for `AcpClient`.
 With the runtime fabric on, sessions of different session trees share a runtime, except
 where the edition hides or seals directories for a session: the masks belong to the
 process, so such a session shares only inside its own tree, and one whose masks cannot be
-read gets a runtime of its own ([runtime-ownership](runtime-ownership.md), "The session
+read gets a runtime of its own, as every session does under Shared Crew's
+`hard_limits` ([runtime-ownership](runtime-ownership.md), "The session
 verdict"). A KAS session whose engine would start MCP servers itself (its agent opts in to
 `mcp.json`, for one) gets a runtime of its own too: such a server has no per-chat scope.
 

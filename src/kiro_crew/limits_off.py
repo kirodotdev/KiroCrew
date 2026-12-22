@@ -298,6 +298,7 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
         return None
     _reentry.active = True
     try:
+        from kiro_crew import fabric_session_verdict
         from kiro_crew.agent_sdk.chat_runtime_sharing import (
             SHARING_ON_BY_DEFAULT,
             chat_runtime_sharing_enabled,
@@ -310,6 +311,9 @@ def _backend_refusal(backend: str, unknown_ready: bool = True, pin: str = "") ->
         if backend not in SHARING_ON_BY_DEFAULT:
             return None
         cfg = live.adopted()
+        if fabric_session_verdict.hard_limits_in_memory():
+            # Shared Crew's hard mode places every chat alone, on main's limits.
+            return "shared_crew_hard_limits"
         ready = last_kas_ready(pin)
         return chat_sharing_ineligible_reason(
             session_key=_DEFAULT_WORKER_KEY,

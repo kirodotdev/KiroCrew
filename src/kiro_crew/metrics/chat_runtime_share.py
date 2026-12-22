@@ -139,6 +139,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
 FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
     "session_masks_unreadable",
     "session_engine_native",
+    "shared_crew_hard_limits",
 )
 
 #: ``8-10`` holds the default per-process cap
