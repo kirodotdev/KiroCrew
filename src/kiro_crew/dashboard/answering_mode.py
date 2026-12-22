@@ -48,6 +48,12 @@ class Answer:
     #: Whether the mode passes a deny rule too: a messaging channel's run gets no such pass.
     passes_rules: bool = True
 
+    @property
+    def with_no_chat(self) -> bool:
+        """Whether a mode answers and no chat is behind it: a scheduled job's Trust or the
+        gateway's YOLO. A chat's own is its stored policy's and its approver's to answer."""
+        return bool(self.mode) and self.chat is None
+
     def passes(self, key: str | None) -> str:
         """What passes the unlocked deny rule *key* with no card: the mode, when the rule's
         stop is below it, :data:`SESSION`, or ``""``. Blocking: it reads config and the
@@ -204,9 +210,7 @@ def of_session(
         return NOTHING if slot is None else Answer(chat_mode(state, slot, granted=True), slot)
     launch = step_launch(session_key, state)
     if launch is not None:
-        if launch.lender is None:
-            return NOTHING
-        return of_session(state, launch.lender, started=launch.follows)
+        return launch.answer()
     channel = is_channel_session_key(session_key)
     crews = not channel
     if session_key.startswith("cron:"):

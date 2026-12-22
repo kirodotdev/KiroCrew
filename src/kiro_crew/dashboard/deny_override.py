@@ -742,7 +742,13 @@ def asking_for_run(info: Any, state: Any = None) -> contextlib.AbstractContextMa
     """Within it, an approver answers for the sub-agent run *info* (:data:`RUN_FOLLOWS`)."""
     root = answering_mode.followed_session(info, state)
     takes = answering_mode.run_takes_mode(info, root)
-    return _reset_after(RUN_FOLLOWS.set(root if takes and root else ""))
+    return asking_for_session(root if takes and root else "")
+
+
+def asking_for_session(root: str) -> contextlib.AbstractContextManager[None]:
+    """Within it, an approver answers for work that follows the session *root*, ``""`` for
+    work no mode may answer (:data:`RUN_FOLLOWS`)."""
+    return _reset_after(RUN_FOLLOWS.set(root))
 
 
 def live_dashboard_state(state: Any = None) -> Any:

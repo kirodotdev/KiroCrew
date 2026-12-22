@@ -2328,14 +2328,18 @@ its agents before then refuses the mode. So:
 The match is on the owner marker, never the name alone: a hand-authored agent
 that merely ends in `--readonly` stays listed and spawnable.
 
-Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
+Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins. Rungs
+1-4 are `admission/start_rungs.admitting_rung`, which a workflow the model starts
+under the `interactive` and `reads` approval modes climbs too
+([workflows](workflows.md), HTTP surface):
 1. **YOLO mode**: skips approval, runs immediately
 2. **Per-spawn `approval_mode="auto"`**: skips approval, runs immediately
 3. **Parent trusted**: parent session has `approval_policy="auto"` (set by
    dashboard trust toggle) → skips approval, runs immediately. For a sub-agent
    parent, see `turn_session.approval_policy_of` (step 1 of the `parent_policy`
    chain below). A scheduled job on Trust counts too, one its Bot lends it included,
-   which no stored policy carries (`turn_session.parent_mode_starts_spawn`)
+   which no stored policy carries (`turn_session.job_mode_starts`; for a workflow
+   start, its launch's `answering_mode.Answer.with_no_chat`)
 4. **`hooks.auto_approve_subagent_spawn`**: skips approval, runs immediately
 
 A run a non-owner's channel turn started, continued or steered, or one under such

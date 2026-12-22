@@ -30,7 +30,10 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
 
 _T = TypeVar("_T")
 
@@ -76,6 +79,14 @@ class RunLaunch:
         ):
             return None
         return self.session_key
+
+    def answer(self) -> Answer:
+        """What answers for the run's steps now (``answering_mode.of_session``)."""
+        from kiro_crew.dashboard import answering_mode
+
+        if self.lender is None:
+            return answering_mode.NOTHING
+        return answering_mode.of_session(self.state, self.lender, started=self.follows)
 
 
 #: The launch of the run whose step's turn is streaming in this context.
@@ -180,6 +191,11 @@ def _launches_of(state: Any) -> RunLaunches | None:
     port = getattr(getattr(state, "workflow_service", None), "_session_port", None)
     launches = getattr(port, "launches", None)
     return launches if isinstance(launches, RunLaunches) else None
+
+
+def launch_read(state: Any, session_key: str) -> RunLaunch:
+    """The launch of a run *session_key* starts now (:meth:`RunLaunches.read`)."""
+    return (_launches_of(state) or RunLaunches(state)).read(session_key)
 
 
 def step_launch(session_key: str, state: Any = None) -> RunLaunch | None:

@@ -1999,6 +1999,74 @@ caller class:
   loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
   govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
   the same way.
+- **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
+  routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
+  sub-agent spawn ladder while the gateway's approval mode
+  (`DashboardState.gateway_approval_mode`: `--approval`, else
+  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
+  `start_api_server`; each sets it on its state as soon as it builds it, before its
+  runner serves a request) is `interactive` or `reads`
+  (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
+  route's body, memory-scope and folder checks and before admission reserves
+  capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
+  the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with the
+  launch the start makes (`workflow_step_mode.launch_read`: the session it follows and
+  whether the asking turn follows that session's mode) and the owner's-grants mark read
+  as `POST /api/spawn` reads it (both when the request arrives,
+  `workflow_start_ask.read_arrival`), and the lineage root `spawn_impl` derives
+  (`start_rungs.lineage_root`: a `subagent:` caller's line starts at its live
+  record's root): YOLO, a trusted session (an `auto` approval policy, which a cron
+  job set to `auto` gives its session, or the live Trust of the scheduled job that asks,
+  one its Bot lends it included), `hooks.auto_approve_subagent_spawn`. A start
+  a non-owner's channel turn asks for (`messaging.owner_grants.dispatch_withheld`)
+  climbs none of the three, and its prompt is asked under that mark
+  (`owner_grants.asked_about`), so the approver's YOLO and Trust answers skip it, as
+  for its spawn. Past them, one prompt through
+  the manager's `_on_spawn_approval` with request id `workflow:<hex>` and title
+  `workflow_run(<preview>)` or `workflow_rerun_subtree(<preview>)`
+  (`spawn_preview.spawn_approval_reason`: redacted, screened, clipped); the Telegram
+  and Discord cards read that call and ask "Approve workflow start?"
+  (`spawn_approval_delivery.prompt_heading`). The preview is
+  what would run (the source, the intent, `/workflow <ref> [input]`, or the run and
+  call to rerun from with any edited source), followed by ` args=<JSON>` when the
+  body carries a non-empty `args` object, since the routes hand it to the run and a
+  task plan with no `input` takes `args.input`; the suffix is inside the one
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  CRLF in that text as a line break before it calls the helper, and a lone carriage
+  return still hides the text. A step session (`wf:`, `wf-pool:`,
+  `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card
+  shows in the chat that started the run. The approver answers for the session the start
+  follows (`deny_override.asking_for_session`, `""` for none), so that chat's Trust or
+  YOLO answers a step's start with no card, as its spawns'. The prompt stays open as long as a spawn's does (the callback's
+  own window). The wait holds no MCP worker: the start is parked in
+  `workflow_start_ask._PARKED` under its request id, and the route answers
+  `202 {"code": "workflow_start_pending", "approval": <id>}` as soon as the prompt has
+  started (that first request comes from the MCP dispatch worker, so it waits on no
+  person; a prompt the callback decided before its first wait answers in it).
+  The tool's parked step (`mcp_tools/workflows._StartStep`, a `DeferredTool`) posts the
+  same body again with `approval: <id>`; each of those waits one `ASK_WAIT_SLICE_SECS`
+  slice, and the route answers pending until the prompt is decided, and on a yes runs that request
+  on to admission and start, so its own checks run again; the approval is spent
+  then. A parked start is bound to the asking session, the route and a hash of the
+  start's own fields: any other collect, a second collect, or one after a restart
+  answers 403 `workflow_start_not_approved`. `withdraw: true` with the id (the
+  step's `cancel`) drops it and cancels the prompt. A body carrying `approval` or
+  `withdraw` is answered from `_PARKED` before the mode is read, so under any mode
+  an id the process does not hold answers 403 and a collect or a withdrawal never
+  starts a run of its own. A decided start nobody collects
+  is dropped after `START_ASK_KEEP_SECS`. At most `MAX_PARKED_STARTS` (64) starts are
+  parked at once, open or decided and not yet collected; checked after the last
+  await before the insert, so concurrent starts cannot pass it, a start that would
+  park past it answers 429 `workflow_start_busy` with a warning in the operator log, and the
+  parked ones stay collectable and withdrawable. A denial, a host decline, a failed
+  callback, a cancelled prompt, no manager or no callback answers 403
+  `workflow_start_not_approved`, and `SpawnApprovalUnreachable` answers 403
+  `workflow_start_unanswerable`. Neither reply names a setting; the operator log
+  line does. An approved
+  start is admitted and run like any other, and its steps keep their own approval
+  policy. Under `auto` and `yolo` a start without those two fields, and for every
+  dashboard-user and app caller any start, returns from the check at once. Pinned by `test/test_workflow_start_ask.py` and, through
+  the launch routes, `test/test_workflow_start_ask_routes.py`.
 - **App-owned callers** are refused on every workflow route that runs
   `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
   `dashboard_user_required` and an error that says why: an app token, and an
@@ -2379,7 +2447,21 @@ write, so a subagent cannot inherit an ancestor session and inject completion
 into the parent's chat. Saved-definition, ad-hoc `source` and `intent` runs all
 refuse before HTTP when strict identity is unavailable, even if the lenient
 resolver finds an ancestor session. Authoring, cancellation and subtree reruns
-use the same strict identity rule. `workflow_status` reports the same
+use the same strict identity rule. When a start route answers
+`workflow_start_pending` (the start asks a person first, HTTP surface), the three
+`workflow_run` spellings and `workflow_rerun_subtree` return a `DeferredTool`
+(`_StartStep`, phase `waiting_for_approval`) that collects it one slice per step
+with the same body plus `approval`, so no MCP worker waits on the person; each
+step sends its collect first and its keepalive after, so a cancel that lands during
+the keepalive is seen before another collect. A cancelled call withdraws the
+prompt, and six failed round-trips in a row end the call and withdraw it; a call
+sends at most one withdraw, and a cancel sends it from a short-lived thread, so the
+dispatch loop's thread waits on it only when no thread can start. A call that loses a round-trip's reply
+and then, with no pending answer since, ends without a start (refused, giving up,
+or abandoned by the tool server) says the outcome is unknown and points at
+`workflow_list`, since the lost reply may have started the run, and so does a call
+whose first post's reply is lost; a pending answer proves nothing started, so a
+refusal after one stands. `workflow_status` reports the same
 `agent_error_count` and `partial_result_count` the `[Workflow completion event]`
 reports, each appended only when it is a positive integer and naming the
 `workflow_result` field that holds the detail, so a `finished` run whose agent
@@ -2446,6 +2528,15 @@ event log via `sel().log_tool_invocation` with `source="workflow"`,
 
 `result_hash` is a 16-hex-char sha256 prefix of the JSON-serialized result, never
 the raw data.
+
+The start check above writes one more row per decision, before any run exists:
+`source="workflow"`, `tool_name` `workflow_run` or `workflow_rerun_subtree`, the
+caller's session as identity, and `outcome` `auto_approved_workflow_start`
+(`metadata.reason` is the rung: `yolo`, `parent_trusted`, `tool_calls_gated`),
+`approved_workflow_start`, or `rejected_workflow_start` (`reason` `denied`,
+`withdrawn`, `approval_undeliverable`, `approval_failed`,
+`no_approval_mechanism`, `too_many_pending`). A decision the host made with nobody asked reads
+`host:<cause>` (`HostSpawnDecision.cause`) instead of `approved` or `denied`.
 
 The sink is injectable (`audit=`), and every sink is wrapped by
 `_guarded_audit` so a **raising** sink can never break a run: `_default_audit`

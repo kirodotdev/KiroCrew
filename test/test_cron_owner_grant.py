@@ -242,14 +242,14 @@ async def test_a_sub_agents_ordinary_call_follows_the_bots_grant(tmp_path, run_u
 
 @pytest.mark.usefixtures("close_subagent_managers", "healthy_host_memory", "ample_host_free_memory")
 def test_a_bots_job_starts_its_sub_agent_with_no_prompt(tmp_path, run_under):  # noqa: F811
-    from kiro_crew.subagent_manager.turn_session import parent_mode_starts_spawn
+    from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
     bot = _BotJob(tmp_path / "store")
     run = run_under(bot.session, "normal")
     manager = run.state.subagents
-    assert parent_mode_starts_spawn(manager, run.info) is True
+    assert job_mode_starts(manager, run.info) is True
     run.info.app = "made-up"  # a run an app started follows no mode
-    assert parent_mode_starts_spawn(manager, run.info) is False
+    assert job_mode_starts(manager, run.info) is False
     run.info.app = ""
     bot.config = _config("normal")
-    assert parent_mode_starts_spawn(manager, run.info) is False
+    assert job_mode_starts(manager, run.info) is False

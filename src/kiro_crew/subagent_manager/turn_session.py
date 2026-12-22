@@ -212,20 +212,15 @@ def mode_answers_with_no_chat(state: Any, info: SubagentInfo) -> bool:
     from kiro_crew.dashboard import answering_mode
 
     followed = answering_mode.followed_session(info, state)
-    answer = answering_mode.of_run(state, info, followed)
-    return bool(answer.mode) and answer.chat is None
+    return answering_mode.of_run(state, info, followed).with_no_chat
 
 
-def parent_mode_starts_spawn(manager: Any, info: SubagentInfo) -> bool:
-    """Whether the spawn *info* starts with no prompt on its parent's Trust: the parent's
-    stored ``"auto"`` (:func:`parent_auto_starts_spawn`), or the mode of the scheduled job
-    behind it, which a stored policy does not carry when the job's Bot lends it."""
+def job_mode_starts(manager: Any, info: SubagentInfo) -> bool:
+    """Whether the spawn *info* starts with no prompt on the mode of the scheduled job behind
+    it (:func:`mode_answers_with_no_chat`), which its parent's stored policy does not carry
+    when the job's Bot lends it."""
     from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
 
-    if parent_auto_starts_spawn(
-        manager, info.parent_session_key, info.root_session_key, info._deny_follows_chat_mode
-    ):
-        return True
     state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
     return bool(info.parent_session_key) and mode_answers_with_no_chat(state, info)
 

@@ -96,6 +96,10 @@ need a pattern of their own.
 `workflow_run`, the tool the agent starts a dynamic workflow with, is one of
 those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
 approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
+Under the gateway's `interactive` and `reads` approval modes the start itself asks
+first, as a sub-agent spawn does: a workflow the agent starts or reruns waits for
+one approval card unless YOLO, Trust on that chat, a cron job set to `auto` or
+`hooks.auto_approve_subagent_spawn` lets it start.
 
 In interactive mode you can approve a call once, trust that exact command, trust
 a command pattern, trust read-only commands, or trust everything for the

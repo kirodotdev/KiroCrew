@@ -3240,8 +3240,10 @@ decision as a `{channel_type: bool | null}` map (`true` = permitted, `false` =
 denied by policy, `null` = governance evaluation transiently FAILED → the UI shows
 "policy status unavailable", NOT "Off by admin"), for example (illustrative, not
 the full member list) `{"slack": true, "discord": false, "telegram": false}`. It calls
-`governance_permits("channels", <member>, session_key=HOST_SESSION_KEY,
-fail_closed=True)` per member, reading `Decision.permitted`
+`governance_permits_each("channels", <members>, session_key=HOST_SESSION_KEY,
+fail_closed=True)` once, which resolves the ceiling and profile one time (one read of
+the profiles folder, not one per member) and judges each member as
+`governance_permits` would, reading `Decision.permitted`
 (default-missing-to-`False`); a fail-closed **evaluation-error** Decision (marked
 by `rule == "default"` + a "governance error" reason) is surfaced as `null` rather
 than `false`, so a transient failure is never mislabeled as an explicit admin
@@ -5267,7 +5269,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
   the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
-  `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
+  `resolve_active_scope`, `governance_permits`, `governance_permits_each`,
+  `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
   `vet_and_audit`.
 - `security/paths_lists.py` — `_SENSITIVE_HOME_DIRS` keystone entries.

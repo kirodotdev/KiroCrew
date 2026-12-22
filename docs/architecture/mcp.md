@@ -8064,7 +8064,15 @@ submission finishes; each step is one bounded POST, `_SubAgentsStep` drops its
 member list once every member is submitted, and a `spawn_run` that is cancelled
 or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
-digest closes without the stuck-wave sweep.
+digest closes without the stuck-wave sweep. `workflow_run` and
+`workflow_rerun_subtree` park the same way while a start waits on its approval
+card (`mcp_tools/workflows._StartStep`, one collect slice per step, each step's
+collect sent before its keepalive). Its `cancel` and its `abandon` withdraw the
+card, at most once per call and from a short-lived thread, so the loop's thread
+waits on it only when no thread can start; `abandon` returns `None` (nothing has started) unless a
+collect's reply was lost with no pending answer since, when it answers that the
+outcome is unknown, since the lost reply may have started the run. A lost reply to
+the first post answers the same.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
