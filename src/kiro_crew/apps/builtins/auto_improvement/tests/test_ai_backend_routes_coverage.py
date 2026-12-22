@@ -815,6 +815,35 @@ class TestSessions:
         assert "evil" not in record
         assert store.load_session("pr-o_r-1") == record
 
+    async def test_concurrent_saves_of_one_key_keep_both_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        store.save_session("pr-o_r-1", {"title": "t"})
+        real_read = store.read_json_for_rewrite
+        # Expiry raises BrokenBarrierError, so a lock that serializes the saves ends the wait
+        # at once for the reader that holds it; the bound only caps the unlocked case.
+        both_read = threading.Barrier(2, timeout=2)  # flake-ok: expiry is the passing case
+
+        def _read_then_wait(path, default):
+            value = real_read(path, default)
+            try:
+                both_read.wait()  # both saves hold the same old record before either writes
+            except threading.BrokenBarrierError:
+                pass  # serialized saves: the second read waits for the first write
+            return value
+
+        monkeypatch.setattr(store, "read_json_for_rewrite", _read_then_wait)
+        await asyncio.gather(
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"slot_key": "s1"}),
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"status": "open"}),
+        )
+        monkeypatch.setattr(store, "read_json_for_rewrite", real_read)
+        record = store.load_session("pr-o_r-1")
+        assert record is not None
+        assert (record.get("slot_key"), record.get("status")) == ("s1", "open")
+
     async def test_saving_under_an_unsafe_key_is_a_400(self) -> None:
         response = await routes._handle_save_session(
             _request("PUT", match_info={"key": "bad/key"}, body={"slot_key": "s"})
