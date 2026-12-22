@@ -334,6 +334,9 @@ class TestOtherDrivers:
 _BLOCKED = "'{app}' is a blocked target for computer use ({reason})."
 _PROMPT = AppRef(name="SecurityAgent", pid=5001, bundle_id="com.apple.SecurityAgent")
 _PROMPT_REASON = "it asks the operator to grant a permission or sign in as an administrator"
+_TERMINAL = "com.apple.Terminal"
+_TERMINAL_REASON = "a terminal runs typed commands outside the agent's sandbox"
+_GHOSTTY = AppRef(name="Ghostty", pid=5002, bundle_id="com.mitchellh.ghostty", window_id=8805)
 
 
 class TestABuiltInRowReachesEveryCheck:
@@ -379,7 +382,9 @@ class TestABuiltInRowReachesEveryCheck:
         assert _BLOCKED.format(app=helper.bundle_id, reason=_PROMPT_REASON) in reply
         assert "launched " not in reply
 
-    @pytest.mark.parametrize(("program", "reason"), [("consent.exe", _PROMPT_REASON)])
+    @pytest.mark.parametrize(
+        ("program", "reason"), [("consent.exe", _PROMPT_REASON), ("cmd.exe", _TERMINAL_REASON)]
+    )
     def test_a_window_a_launch_just_opened_is_checked(self, register, program, reason) -> None:
         # The name the launch resolved names no row; the opened window's program file does.
         image = SYSTEM32 + "\\" + program
@@ -389,6 +394,25 @@ class TestABuiltInRowReachesEveryCheck:
         reply = _call(TOOL_LAUNCH_APP, {"app": opened.name})
         assert _BLOCKED.format(app=opened.bundle_id, reason=reason) in reply
         assert "launched " not in reply and opened not in fake.apps
+
+    def test_a_targeted_tool_on_a_terminal_is_refused_unless_admitted(self, keystone, register):
+        self._fake(register)
+        refusal = _BLOCKED.format(app=_TERMINAL, reason=_TERMINAL_REASON)
+        assert refusal in _call(TOOL_GET_STATE, {"app": _TERMINAL})
+        assert refusal in _call(TOOL_LAUNCH_APP, {"app": "Terminal"})
+        keystone(allowed=(_TERMINAL,))
+        assert refusal not in _call(TOOL_GET_STATE, {"app": _TERMINAL})
+
+    def test_the_terminal_row_reaches_both_launch_checks(self, keystone, register) -> None:
+        fake = self._fake(register, _GHOSTTY)
+        raw = _BLOCKED.format(app="xterm", reason=_TERMINAL_REASON)
+        assert raw in _call(TOOL_LAUNCH_APP, {"app": "xterm"})
+        assert not any(name == "launch_app" for name, _ in fake.calls)
+        resolved = _BLOCKED.format(app=_GHOSTTY.bundle_id, reason=_TERMINAL_REASON)
+        assert resolved in _call(TOOL_LAUNCH_APP, {"app": "Ghostty"})
+        # No entry admits a launch target; "ghostty" only lets the raw name pass the list.
+        keystone(allowed=(_GHOSTTY.bundle_id, "ghostty"))
+        assert resolved in _call(TOOL_LAUNCH_APP, {"app": "Ghostty"})
 
 
 class TestTheListLeavesBlockedTargetsOut:
@@ -413,3 +437,7 @@ class TestTheListLeavesBlockedTargetsOut:
         assert self._pids(keystone, register, allowed=("dev.kirocrew.fake.files",)) == {4101}
         listed = self._pids(keystone, register, denied=("fake login",))
         assert 4102 not in listed and 4101 in listed
+
+    def test_a_terminal_is_listed_only_when_the_allow_list_admits_it(self, keystone, register):
+        assert 4103 not in self._pids(keystone, register)
+        assert self._pids(keystone, register, allowed=("com.apple.Terminal",)) == {4103}

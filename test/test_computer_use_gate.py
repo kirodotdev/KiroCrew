@@ -230,12 +230,14 @@ class TestBuiltInAppRefusalsAreNotHere:
         # The gate's only per-app question is a shape check, and it passes the prompt.
         assert gate.app_is_disclosable(bundle_id=prompt.bundle_id, display_name=prompt.name)
 
-    def test_a_terminal_is_no_longer_refused_by_policy(self):
+    def test_a_terminal_is_refused_by_policy_not_by_the_gate(self):
         from kiro_crew.computer_use import policy
         from kiro_crew.computer_use.types import AppRef, PolicyConfig
 
         term = AppRef(name="Terminal", pid=1, bundle_id="com.apple.Terminal")
-        assert policy.check_app(term, PolicyConfig()) is None
+        assert policy.check_app(term, PolicyConfig()) is not None
+        # The gate's only per-app question is a shape check, and it passes the terminal.
+        assert gate.app_is_disclosable(bundle_id=term.bundle_id, display_name=term.name)
 
 
 class TestNothingInTreeStillCallsThisGateFailClosed:

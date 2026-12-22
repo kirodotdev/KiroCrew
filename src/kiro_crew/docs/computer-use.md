@@ -1142,6 +1142,27 @@ runs the downloaded driver, so there is nothing to install or restart (see
   covered: a prompt another program shows (GNOME's own sign-in prompt is one), and
   a prompt whose program Kiro Crew cannot read (on Linux one another account runs,
   on Windows one it is not allowed to open).
+- **An open terminal is refused.** The agent cannot read or type into Terminal,
+  iTerm2, Windows Terminal, PowerShell, GNOME Terminal and the other terminals Kiro
+  Crew knows by name. A line typed there runs as you, outside the agent's sandbox,
+  and the agent has its own shell for that work. To let the agent use one that is
+  open, add its identifier from the list below to `allowed_apps`, exactly as
+  written. A list that is not empty also limits the agent to the apps on it, and
+  no entry lets the agent start one of these. A refusal can show a longer name than
+  the identifier, such as `gnome-terminal-server` for `gnome-terminal`. A terminal
+  inside another app, such as an editor's terminal panel, is not covered, and
+  neither is one whose program Kiro Crew cannot read (on Linux one another account
+  runs, such as one started with `sudo`; on Windows one it may not open). The
+  identifiers: on macOS `com.apple.Terminal`, `com.googlecode.iterm2`,
+  `com.mitchellh.ghostty`, `net.kovidgoyal.kitty`, `com.github.wez.wezterm`,
+  `org.alacritty`, `dev.warp.Warp`, `co.zeit.hyper`; on Windows
+  `windowsterminal.exe`, `openconsole.exe`, `conhost.exe`, `cmd.exe`,
+  `powershell.exe`, `powershell_ise.exe`, `pwsh.exe`, `mintty.exe`, `git-bash.exe`,
+  `git-cmd.exe`, `bash.exe`, `sh.exe`, `wsl.exe`; on Linux `gnome-terminal`,
+  `org.gnome.Terminal`, `kgx`, `org.gnome.Console`, `ptyxis`,
+  `app.devsuite.Ptyxis`, `konsole`, `org.kde.konsole`, `xterm`, `uxterm`,
+  `xfce4-terminal`, `mate-terminal`, `lxterminal`, `qterminal`, `tilix`,
+  `com.gexperts.Tilix`, `urxvt`, `rxvt`, `alacritty`, `wezterm`.
 - **Apps are started by name only.** The agent can launch an app by the name the
   system shows for it, such as Calculator. A path or a web address is refused on
   every platform, before anything is looked up. A command line is never run

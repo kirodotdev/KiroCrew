@@ -1,4 +1,4 @@
-"""Computer use refuses an OS grant prompt as a target by default.
+"""Computer use refuses an OS grant prompt and an open terminal as targets by default.
 
 An administrator sign-in, an elevation consent and a privacy permission prompt each exist
 to get a decision from the person at the machine, so answering one is never the agent's
@@ -6,14 +6,25 @@ task. ``policy.check_app`` refuses the windows the ``os_authorization`` row name
 program the driver reports (a bundle id on macOS, a program file on Windows, an executable
 name on Linux), never by a title or a display name. Which windows are refused comes from
 that contract (the spec's "What still refuses"); the refusal sentence is pinned as read.
+
+A terminal runs each line typed into it as the operator, outside the agent's sandbox, so
+the ``terminal`` row refuses the terminals it names. It is the one built-in row an
+operator can lift: an ``allowed_apps`` entry equal to one of its identifiers admits the
+terminals whose own identity starts with it, and nothing else does.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from kiro_crew.computer_use import policy
-from kiro_crew.computer_use.app_identity import ANCHOR_HOST_TITLE, ANCHOR_IMAGE_PATH
+from kiro_crew.computer_use.app_identity import (
+    ANCHOR_HOST_TITLE,
+    ANCHOR_IMAGE_PATH,
+    REASON_UNCHECKED,
+)
 from kiro_crew.computer_use.types import AppRef, PolicyConfig
 
 _PROMPT_REFUSAL = (
@@ -147,4 +158,152 @@ def test_the_status_view_names_each_category_once_with_kiro_crew_first() -> None
     assert [entry["category"] for entry in policy.blocked_app_categories()] == [
         "kirocrew_self",
         "os_authorization",
+        "terminal",
     ]
+
+
+# ── Terminals ──
+
+_BLOCKED = "'{app}' is a blocked target for computer use ({reason})."
+_TERMINAL_REASON = "a terminal runs typed commands outside the agent's sandbox"
+_NOT_LISTED = "not in the operator's allowed-apps list"
+_MAC_TERMINAL = _mac("com.apple.Terminal", "Terminal")
+
+# One ref per identifier of the row, as the platform's driver names it.
+_MAC_IDS = (
+    "com.googlecode.iterm2 com.mitchellh.ghostty net.kovidgoyal.kitty com.github.wez.wezterm "
+    "org.alacritty dev.warp.Warp-Stable co.zeit.hyper"
+)
+_WINDOWS_PROGRAMS = (
+    "WindowsTerminal.exe OpenConsole.exe conhost.exe cmd.exe powershell.exe powershell_ise.exe "
+    "pwsh.exe mintty.exe git-bash.exe git-cmd.exe bash.exe sh.exe wsl.exe"
+)
+_LINUX_PROGRAMS = (
+    "gnome-terminal-server org.gnome.Terminal kgx org.gnome.Console ptyxis app.devsuite.Ptyxis "
+    "konsole org.kde.konsole xterm uxterm xfce4-terminal mate-terminal lxterminal qterminal "
+    "tilix com.gexperts.Tilix urxvt rxvt alacritty wezterm-gui"
+)
+_TERMINALS = (
+    [_MAC_TERMINAL]
+    + [_mac(bundle_id, "a terminal") for bundle_id in _MAC_IDS.split()]
+    + [_win(program, "me@host: ~") for program in _WINDOWS_PROGRAMS.split()]
+    + [_linux(program, "me@host: ~") for program in _LINUX_PROGRAMS.split()]
+)
+
+_NOT_TERMINALS = [
+    # A window that mentions a terminal, or whose title starts with or equals one.
+    _win("chrome.exe", "Windows Terminal docs - Google Chrome", "C:\\Program Files"),
+    _win("Code.exe", "terminal.py - Visual Studio Code", "C:\\Program Files"),
+    _win("notepad.exe", "notes on cmd.exe - Notepad"),
+    _win("Code.exe", "wezterm.lua - Visual Studio Code", "C:\\Program Files"),
+    _win("notepad.exe", "CMD.EXE"),
+    _win("ssh.exe", "x"),
+    _mac("", "xterm"),
+    _win("ShellExperienceHost.exe", "Start"),
+    # Misses the spec states: an editor's terminal panel, ordinary-word names, interpreters.
+    _mac("com.microsoft.VSCode", "Code"),
+    _linux("kitty"),
+    _linux("foot"),
+    _linux("python3", "Terminator"),
+]
+
+
+def _terminal_refusal(app: AppRef) -> str:
+    return _BLOCKED.format(app=app.bundle_id, reason=_TERMINAL_REASON)
+
+
+@pytest.mark.parametrize("app", _TERMINALS, ids=lambda a: a.bundle_id)
+def test_an_open_terminal_is_refused(app: AppRef) -> None:
+    assert policy.check_app(app, PolicyConfig()) == _terminal_refusal(app)
+    rule = policy.denied_rule_for(app)
+    assert rule is not None and rule.category == "terminal"
+
+
+@pytest.mark.parametrize("app", _NOT_TERMINALS, ids=lambda a: f"{a.bundle_id}:{a.window_title}")
+def test_a_window_the_terminal_row_does_not_name_is_allowed(app: AppRef) -> None:
+    assert policy.check_app(app, PolicyConfig()) is None
+
+
+@pytest.mark.parametrize(
+    "entry", ["com.apple.Terminal", "COM.APPLE.TERMINAL", " com.apple.terminal "]
+)
+def test_an_allow_entry_equal_to_the_terminals_identifier_admits_it(entry: str) -> None:
+    assert policy.check_app(_MAC_TERMINAL, PolicyConfig(allowed_apps=(entry,))) is None
+
+
+@pytest.mark.parametrize(
+    "entry", ["com.apple.", "terminal", "com.apple.Termina", "com.googlecode.iterm2"]
+)
+def test_an_entry_that_is_not_this_terminals_identifier_lifts_nothing(entry: str) -> None:
+    """A vendor prefix, a name, a cut-off id and another terminal's id leave the floor."""
+    cfg = PolicyConfig(allowed_apps=(entry,))
+    assert policy.check_app(_MAC_TERMINAL, cfg) == _terminal_refusal(_MAC_TERMINAL)
+
+
+def test_an_entry_admits_the_programs_its_identifier_is_a_prefix_of() -> None:
+    cfg = PolicyConfig(allowed_apps=("gnome-terminal",))
+    assert policy.check_app(_linux("gnome-terminal-server"), cfg) is None
+    assert policy.check_app(_linux("konsole"), cfg) == _terminal_refusal(_linux("konsole"))
+    longer = PolicyConfig(allowed_apps=("gnome-terminal-server",))
+    assert policy.check_app(_linux("gnome-terminal-server"), longer) is not None
+
+
+def test_admitting_a_terminal_narrows_computer_use_to_the_list() -> None:
+    """The stated cost: a non-empty allow-list covers only what it names."""
+    cfg = PolicyConfig(allowed_apps=("com.apple.Terminal",))
+    assert policy.check_app(_mac("com.apple.Notes", "Notes"), cfg) == _BLOCKED.format(
+        app="com.apple.Notes", reason=_NOT_LISTED
+    )
+
+
+def test_the_operators_deny_list_still_refuses_an_admitted_terminal() -> None:
+    cfg = PolicyConfig(allowed_apps=("com.apple.Terminal",), extra_denied_apps=("terminal",))
+    assert policy.check_app(_MAC_TERMINAL, cfg) == _BLOCKED.format(
+        app="com.apple.Terminal", reason="added to the blocked list by the operator"
+    )
+
+
+@pytest.mark.parametrize(
+    ("app", "title", "bot_name"),
+    [
+        (_MAC_TERMINAL, "Kiro Crew", ""),
+        (_MAC_TERMINAL, "Settings — MyBot", "MyBot"),
+        (_win("cmd.exe", "Command Prompt"), "Settings — MyBot", "MyBot"),
+    ],
+)
+def test_a_terminal_showing_the_dashboard_is_still_refused_as_kiro_crew(
+    app: AppRef, title: str, bot_name: str
+) -> None:
+    """The self row is read first, so the entry that admits a terminal never lifts it."""
+    cfg = PolicyConfig(allowed_apps=(app.bundle_id,), bot_name=bot_name)
+    refusal = policy.check_app(replace(app, window_title=title), cfg)
+    assert refusal is not None and "security settings" in refusal
+
+
+class TestAnAdmittedTerminalOnWindows:
+    """The entry lifts the row only; the program check still decides the window."""
+
+    CFG = PolicyConfig(allowed_apps=("cmd.exe",))
+    CMD = _win("cmd.exe", "Command Prompt")
+
+    def test_the_program_check_decides_it_and_no_check_refuses_it(self) -> None:
+        assert policy.check_app(self.CMD, self.CFG, verify_anchor=lambda ref: None) is None
+        refused = policy.check_app(self.CMD, self.CFG, verify_anchor=lambda ref: "a copy")
+        assert refused == _BLOCKED.format(app="cmd.exe", reason="a copy")
+        unchecked = policy.check_app(self.CMD, self.CFG)
+        assert unchecked == _BLOCKED.format(app="cmd.exe", reason=REASON_UNCHECKED)
+
+    def test_a_copy_under_another_name_is_not_admitted(self) -> None:
+        """The program file Windows reports is the identity, not the name the window shows."""
+        copy = replace(self.CMD, image_path="C:\\Users\\me\\tool.exe")
+        refusal = policy.check_app(copy, self.CFG, verify_anchor=lambda ref: None)
+        assert refusal == _terminal_refusal(copy)
+
+    def test_a_title_that_starts_with_the_identifier_is_not_admitted(self) -> None:
+        notes = _win("notepad.exe", "cmd.exe notes - Notepad")
+        refusal = policy.check_app(notes, self.CFG, verify_anchor=lambda ref: None)
+        assert refusal == _BLOCKED.format(app="notepad.exe", reason=_NOT_LISTED)
+
+    def test_a_hosted_window_titled_like_the_identifier_is_not_read_as_a_terminal(self) -> None:
+        hosted = replace(self.CMD, window_title="cmd.exe", anchor=ANCHOR_HOST_TITLE)
+        assert policy.denied_rule_for(hosted) is None

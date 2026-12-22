@@ -58,6 +58,7 @@ from kiro_crew.platform import redact_via_context
 # ── Categories (stable ids: they appear in the dashboard payload and in tests) ──
 CATEGORY_KIROCREW_SELF = "kirocrew_self"
 CATEGORY_OS_AUTHORIZATION = "os_authorization"
+CATEGORY_TERMINAL = "terminal"
 
 # ── The built-in target denylist (a FLOOR — code, not configuration) ──
 #
@@ -69,9 +70,10 @@ CATEGORY_OS_AUTHORIZATION = "os_authorization"
 # ``denied_rule_for`` lowercases the table entry as well as the subject. Comparing
 # only a lowercased subject against a mixed-case entry made that one row
 # unmatchable, which is a security row that reads as protection and does nothing.
-# ``extra_denied_apps`` can only ADD to this list; there is deliberately no
-# mechanism to remove an entry, so the floor cannot be edited away from the
-# dashboard or by a prompt-injected agent.
+# ``extra_denied_apps`` can only ADD to this list. Exactly one row, ``terminal``, can
+# be lifted, by an operator's ``allowed_apps`` entry (``_admits_terminal``). The other
+# rows have no override, so they cannot be edited away from the dashboard or by a
+# prompt-injected agent.
 #
 # Honest scope statement: this list
 # is *enumerable*, not provably complete. An app that embeds a shell without a
@@ -146,6 +148,72 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
             "lxpolkit",
             "lxqt-policykit-agent",
             "xfce-polkit",
+        ),
+    ),
+    DeniedApp(
+        category=CATEGORY_TERMINAL,
+        # A terminal runs each line typed into it as the operator, outside the agent's
+        # OS sandbox, so one keystroke there is an arbitrary command that the sandbox's
+        # read-only seal on the keystone files does not reach. The launch guards refuse
+        # to START the ones they name for that reason (``launch_macos._REFUSED_BUNDLES``,
+        # ``launch_windows._REFUSED_EXECUTABLES``, ``launch_linux.ERR_TERMINAL``); this
+        # row refuses one that is open and, through both launch checks, the launch of
+        # any it names. The one row an operator can lift (``_admits_terminal``), it MUST
+        # stay the last row: ``denied_rule_for`` answers the first row that matches, so
+        # a lift never passes over another row. Program PREFIXES only, as the row above:
+        # a bare word is listed only when it is not an ordinary word, because each one
+        # also refuses a program whose own name starts with it. shortcut: Linux
+        # terminals named by an ordinary word (kitty, foot, terminator) are left out;
+        # add one with an exact-name match if it is wanted. Missed, with nothing behind
+        # the row: a terminal run by an interpreter, an unlisted Flatpak id, a renamed
+        # copy, a terminal inside another app (an IDE's panel), and one whose program
+        # the driver cannot read (another account's on Linux, such as one under sudo).
+        reason="a terminal runs typed commands outside the agent's sandbox",
+        program_prefixes=(
+            # macOS bundle ids
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.mitchellh.ghostty",
+            "net.kovidgoyal.kitty",
+            "com.github.wez.wezterm",
+            "org.alacritty",
+            "dev.warp.Warp",
+            "co.zeit.hyper",
+            # Windows program files
+            "windowsterminal.exe",
+            "openconsole.exe",
+            "conhost.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "powershell_ise.exe",
+            "pwsh.exe",
+            "mintty.exe",
+            "git-bash.exe",
+            "git-cmd.exe",
+            "bash.exe",
+            "sh.exe",
+            "wsl.exe",
+            # Linux executable names and Flatpak ids
+            "gnome-terminal",
+            "org.gnome.Terminal",
+            "kgx",
+            "org.gnome.Console",
+            "ptyxis",
+            "app.devsuite.Ptyxis",
+            "konsole",
+            "org.kde.konsole",
+            "xterm",
+            "uxterm",
+            "xfce4-terminal",
+            "mate-terminal",
+            "lxterminal",
+            "qterminal",
+            "tilix",
+            "com.gexperts.Tilix",
+            "urxvt",
+            "rxvt",
+            "alacritty",
+            "wezterm",
         ),
     ),
 )
@@ -326,7 +394,9 @@ def check_app(
 
     Order is deliberate and tightest-first:
 
-    1. the built-in denylist (a floor — never overridable);
+    1. the built-in denylist, a floor. No operator list overrides it, except that the
+       ``terminal`` row yields to an ``allowed_apps`` entry that names the terminal
+       exactly (:func:`_admits_terminal`);
     2. the operator's ``extra_denied_apps`` additions;
     3. the operator's ``allowed_apps`` allow-list, when non-empty.
 
@@ -334,6 +404,7 @@ def check_app(
     their way past it, and an empty allow-list means "everything not denied"
     rather than "nothing" — the allow-list is an optional narrowing, not the
     primary enable (that lives on the keystone state file).
+    An admitted terminal still passes steps 2 and 3 like any other app.
 
     *verify_anchor* is the dispatch's identity check (``service.anchor_verifier``). An
     allowed-apps entry that matches by name is honoured only when that check answers
@@ -341,7 +412,7 @@ def check_app(
     matched, so an empty list or a name outside it costs no check.
     """
     rule = denied_rule_for(app, cfg.bot_name)
-    if rule is not None:
+    if rule is not None and not _admits_terminal(rule, app, cfg.allowed_apps):
         return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=rule.reason)
 
     bundle = (app.bundle_id or "").strip().lower()
@@ -380,6 +451,34 @@ def check_app(
     if reason is None:
         return None
     return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=reason)
+
+
+def _admits_terminal(rule: DeniedApp, app: AppRef, allowed: tuple[str, ...]) -> bool:
+    """Whether the operator's allow-list names the terminal *rule* refused *app* as.
+
+    Only the ``terminal`` row yields, and only to an entry that EQUALS one of its
+    identifiers, case-folded, and that *app*'s own identity starts with: the bundle
+    id, or for a Windows image-path ref the name of the program file Windows reports.
+    A substring of an identifier (a vendor prefix such as ``com.apple.``) admits
+    nothing, unlike the ordinary allow match (:func:`_matches_operator_pattern`).
+    Neither a title nor a hosted window's title-as-identity is read, and a launch
+    target is not admitted: an entry lets the agent drive a terminal that is open,
+    never start one. ``True`` only passes over the built-in row: the app still has to
+    clear the operator's deny list, then the allow-list's own match and the driver's
+    program check when the call carries one (:func:`_allow_refusal`).
+    """
+    if rule.category != CATEGORY_TERMINAL:
+        return False
+    named = {entry.strip().lower() for entry in allowed} & {
+        prefix.lower() for prefix in rule.program_prefixes
+    }
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        identity = app_identity.program_file_name(app.image_path)
+    elif app.anchor == ANCHOR_UNSET:
+        identity = (app.bundle_id or "").strip().lower()
+    else:
+        identity = ""
+    return any(identity.startswith(entry) for entry in named)
 
 
 def _allow_refusal(
@@ -488,8 +587,8 @@ def check_input_target(
        the same generic matchers the bash gate uses. This is explicitly a
        SECOND layer, not the primary control: the maintainers' own position
        (recorded in ``security.py``) is that chasing shell-parser completeness
-       in a text matcher is a losing game, which is why terminals are refused
-       wholesale by :func:`check_app`. The residual false-positive risk (prose
+       in a text matcher is a losing game, which is why :func:`check_app` refuses a
+       terminal unless the allow-list admits it. The residual false-positive risk (prose
        that happens to look like a destructive command) is accepted: these
        patterns are command-shaped, and refusing to type is recoverable while
        typing ``rm -rf`` into a shell is not.

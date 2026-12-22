@@ -342,7 +342,7 @@ def _cmd_doctor(*, as_json: bool) -> None:
 
     if report["blocked_apps"]:
         print()
-        print("Always-blocked targets (built in, not configurable):")
+        print("Built-in blocked targets (allowed_apps can admit a terminal, nothing else):")
         for entry in report["blocked_apps"]:
             print(f"  - {entry['category']}: {entry['reason']}")
 

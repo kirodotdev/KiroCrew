@@ -1325,9 +1325,10 @@ class PolicyConfig:
     ``allowed_apps`` is an optional allow-list (empty = every app that is not
     denied). An entry matches a name, and on Windows it covers a window only when the
     program file Windows reports for it is installed where this account cannot change
-    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist;
-    there is deliberately no mechanism to remove a built-in entry, so the
-    floor in ``policy.py`` cannot be edited away from the dashboard.
+    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist.
+    Exactly one built-in row, ``terminal``, can be lifted, by an entry that equals one
+    of its identifiers (``policy._admits_terminal``); the other rows have no override,
+    so the rest of the floor in ``policy.py`` cannot be edited away from the dashboard.
 
     ``bot_name`` is the one field that does not come from the keystone: it is
     ``dashboard.bot_name`` from ``config.json``, the name the dashboard puts in its

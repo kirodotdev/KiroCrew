@@ -235,7 +235,7 @@ class TestDoctorCommand:
         with pytest.raises(SystemExit):
             cu_cli.run_computer(["doctor"])
         out = capsys.readouterr().out
-        assert "Always-blocked targets (built in, not configurable):" in out
+        assert "Built-in blocked targets (allowed_apps can admit a terminal, nothing else):" in out
         assert "  - password managers: holds secrets" in out
 
     @pytest.mark.parametrize(

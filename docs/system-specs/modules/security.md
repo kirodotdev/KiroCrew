@@ -7810,8 +7810,9 @@ Three controls carry the weight instead:
    self-escalation loop. Which other categories the floor holds, and which apps it
    leaves readable and drivable, is owned by [computer-use](computer-use.md)
    (*What still refuses* and *What no longer refuses*).
-   The list is operator-EXTENSIBLE (`extra_denied_apps` can only ADD)
-   and never operator-shrinkable. There is no enterprise force-pin on top:
+   The list is operator-EXTENSIBLE (`extra_denied_apps` can only ADD) and not
+   operator-shrinkable, except that its `terminal` row yields to an `allowed_apps`
+   entry equal to one of its identifiers. There is no enterprise force-pin on top:
    `PolicyConfig.from_state` reads only `allowed_apps` / `extra_denied_apps`, so
    the shipped entries plus the operator's own additions are the whole list.
 2. **The secure-SUBROLE check**, and it must be the subrole. A real macOS password
