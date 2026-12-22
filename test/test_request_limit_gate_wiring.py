@@ -67,9 +67,9 @@ def gate(monkeypatch):
         rlg.uninstall()
 
 
-def _raised(frame: dict) -> AcpError:
+def _raised(frame: dict, backend: str = "kas") -> AcpError:
     with pytest.raises(AcpError) as info:
-        _raise_acp_error(frame, None, backend="kas")
+        _raise_acp_error(frame, None, backend=backend)
     return info.value
 
 
@@ -77,6 +77,13 @@ def test_the_live_frame_reports_one_throttle(gate):
     err = _raised(_LIVE_FRAME)
     assert err.user_rate_limit is True and err.throttle is True
     assert gate.throttles_total == 1 and gate.cool_remaining() > 0
+
+
+def test_another_harness_reporting_the_frame_does_not_cool_kiro(gate):
+    """The frame still reads as the per-user limit, but only a gated backend feeds the gate."""
+    err = _raised(_LIVE_FRAME, backend="claude")
+    assert err.user_rate_limit is True and err.throttle is True
+    assert gate.throttles_total == 0 and gate.cool_remaining() == 0
 
 
 def test_a_model_throttle_is_not_reported(gate):

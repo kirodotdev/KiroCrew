@@ -1465,7 +1465,7 @@ def _raise_acp_error(
     _data_kind = classify_provider_error(raw_data, data=raw_data_field).kind
     err.model_unavailable = bool(err.transient) and _data_kind == PROVIDER_ERROR_MODEL_UNAVAILABLE
     _frame_text = f"{raw_data_field} {raw_message_field}"
-    err.user_rate_limit = _url.pace_user_rate_limit(err.throttle, _frame_text)
+    err.user_rate_limit = _url.pace_user_rate_limit(err.throttle, _frame_text, backend)
     if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
         note_user_rate_limit()  # pauses the dashboard's background one-liners
     # The claude adapter's overflow rides in ``message`` (anchored, _RE_ADAPTER_INPUT_TOO_LONG)

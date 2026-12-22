@@ -65,18 +65,21 @@ def user_rate_limit_in_force() -> bool:
     return at is not None and monotonic() - at < USER_RATE_LIMIT_PAUSE_SECS
 
 
-def pace_user_rate_limit(throttle: bool, text: str) -> bool:
+def pace_user_rate_limit(throttle: bool, text: str, backend: str = "") -> bool:
     """Whether a frame with this *throttle* verdict and *text* is the per-user limit.
 
-    Each one that is goes to the process's request limit gate
-    (``acp.request_limit_gate``), which slows every Kiro session in the process at
-    once instead of letting each session retry into the same limit. The minute the
-    background one-liners pause is separate: ``_raise_acp_error`` starts it with
+    The answer is the frame's alone, whatever *backend* sent it. Only one that a
+    gated *backend* (``request_limit_gate.GATED_BACKENDS``) sent goes to the
+    process's request limit gate, which slows every Kiro session in the process at
+    once instead of letting each session retry into the same limit: another
+    harness's 429 says nothing about Kiro's limit. The minute the background
+    one-liners pause is separate: ``_raise_acp_error`` starts it with
     :func:`note_user_rate_limit`, on Kiro CLI and KAS only.
     """
     hit = bool(throttle) and is_user_rate_limit(text)
     if hit:
-        from kiro_crew.acp.request_limit_gate import note_throttle
+        from kiro_crew.acp.request_limit_gate import GATED_BACKENDS, note_throttle
 
-        note_throttle()
+        if (backend or "") in GATED_BACKENDS:
+            note_throttle()
     return hit
