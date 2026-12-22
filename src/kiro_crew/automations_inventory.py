@@ -83,6 +83,9 @@ class StoreReport:
     path: str
     state: str = STORE_OK
     error: str = ""
+    #: The read was refused for lack of permission (a file or a folder above it),
+    #: so the fix is access, not the file's contents.
+    access_denied: bool = False
     rows: list[AutomationRow] = field(default_factory=list)
 
 
@@ -142,6 +145,11 @@ def _report(
         raw = _read_bytes(path)
     except OSError as exc:
         report.state, report.error = STORE_UNREADABLE, _text(f"{type(exc).__name__}: {exc}")
+        if not report.path and exc.filename:
+            # Locating failed: name what it could not reach, so the page names
+            # something to fix.
+            report.path = _text(exc.filename)
+        report.access_denied = isinstance(exc, PermissionError)
         return report
     if raw is None:
         report.state = STORE_MISSING
@@ -173,8 +181,14 @@ def _cron_owner(job: Any) -> str:
         return f"check-in ({managed.split(':', 1)[0][len('goal-'):]})"
     if managed:
         return f"managed ({managed})"
-    created = getattr(job, "created_by", "") or ""
-    return created or getattr(job, "member_id", "") or "user"
+    # Who made it, as session control decides: an app, the Bot that called
+    # ``cron_add``, else the session that holds it. ``member_id`` only picks who
+    # runs it, so it is never the owner.
+    for name in ("created_by", "owner_member_id", "session_key"):
+        value = getattr(job, name, "") or ""
+        if value:
+            return str(value)
+    return "user"
 
 
 def _cron_target(job: Any) -> str:
@@ -660,6 +674,7 @@ def collect(
                 "path": r.path,
                 "state": r.state,
                 "error": r.error,
+                "access_denied": r.access_denied,
                 "rows": len(r.rows),
             }
             for r in reports

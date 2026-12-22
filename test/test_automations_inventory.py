@@ -635,3 +635,38 @@ def test_an_open_link_built_from_a_credential_is_dropped(stores) -> None:
     assert secret not in json.dumps(payload)
     # A plain identifier keeps its link.
     assert all(r["open"] for r in _by_source(payload)["cron"] if r["id"] != ids["checkin"])
+
+
+@pytest.mark.parametrize(
+    "fields, owner",
+    [
+        ({"session_key": "slack:C1:123"}, "slack:C1:123"),
+        ({"session_key": "slack:C1:123", "member_id": "other-bot"}, "slack:C1:123"),
+        ({"owner_member_id": "scout", "session_key": "slack:C1:123"}, "scout"),
+        ({"created_by": "app:demo", "session_key": "s"}, "app:demo"),
+        ({"member_id": "other-bot"}, "user"),
+    ],
+)
+def test_a_job_s_owner_is_who_made_it_never_who_runs_it(tmp_path, fields, owner) -> None:
+    home = tmp_path / "home"
+    CronService(base_dir=home).add_job(name="j", message="m", every_secs=600)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    doc["jobs"][0].update(fields)
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["owner"] == owner
+
+
+def test_a_refused_lookup_names_what_it_could_not_reach(stores, monkeypatch) -> None:
+    from kiro_crew.cron_service import store_location
+
+    home, workspace, _ = stores
+
+    def _denied(store_dir):
+        raise PermissionError(13, "Permission denied", str(store_dir / "cron"))
+
+    monkeypatch.setattr(store_location, "store_path", _denied)
+    (cron,) = [s for s in inv.collect(home, workspace)["stores"] if s["source"] == "cron"]
+    assert cron["state"] == inv.STORE_UNREADABLE and cron["access_denied"] is True
+    assert cron["path"].endswith("cron")
