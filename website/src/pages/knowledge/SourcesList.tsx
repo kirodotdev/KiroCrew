@@ -5,11 +5,13 @@ import { Upload, Circle, FolderSync, FolderOpen, X, RefreshCw, AlertCircle, Chec
 import { api, type AwsConsentStatus } from '../../api/client'
 import AwsConsentGate from '../../components/AwsConsentGate'
 import BedrockKbLiveChip from './BedrockKbLiveChip'
+import SimpleSelect from '../../components/SimpleSelect'
+import { AudienceLabel, addAudienceBot, sourceInAudience, type AudienceBot } from './audience'
 import IgnorePatternsEditor from './IgnorePatternsEditor'
 import { Badge, Btn, EmptyState, ContentSkeleton, Input } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import { uiLocation } from '../../uiLocations/uiLocation'
-import { knowledgeApi } from './api'
+import { knowledgeApi, type KnowledgeApiError } from './api'
 import { formatRelativeDate, FALLBACK_SUPPORTED_FORMATS } from './helpers'
 import { parseSourceProps, shouldShowWordCount, syncStatusLabel, ingestionStatusLabel, displaySyncStatus } from './knowledgeUtils'
 import { fmtCompact, fmtList, fmtNumber } from '../../i18n/format'
@@ -292,7 +294,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/retry`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
       // The row's failed count and indexed figure come from the sources list.
       queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -303,7 +305,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/skip`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => {
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
       // The row's failed count and indexed figure come from the sources list.
       queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -311,6 +313,12 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   })
 
   if (!data || data.total === 0) return null
+
+  // A file_being_read refusal is true only while that file is read,
+  // so its notice ends once the list no longer shows the file reading.
+  const showsNotice = (m: { error: Error | null; variables: string | undefined }) =>
+    (m.error as KnowledgeApiError | null)?.code !== 'file_being_read'
+    || data.files.some(f => f.file_path === m.variables && f.status === 'scanning')
 
   const pct = Math.round((data.done / data.total) * 100)
   const scanning = data.files.find(f => f.status === 'scanning')
@@ -371,13 +379,13 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       ))}
       {/* No hand-off: the ignore-pattern box just above holds an unsaved
           pattern draft, which navigating to the chat would discard. */}
-      {retryMutation.isError && (
+      {retryMutation.isError && showsNotice(retryMutation) && (
         <ErrorNotice
           message={retryMutation.error?.message}
           testId="source-file-retry-error"
         />
       )}
-      {skipMutation.isError && (
+      {skipMutation.isError && showsNotice(skipMutation) && (
         <ErrorNotice
           message={skipMutation.error?.message}
           testId="source-file-skip-error"
@@ -387,8 +395,20 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   )
 }
 
-export default function SourcesList({ onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
-  onIngest: (files: File[]) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
+export interface AddAudienceDraft {
+  open: boolean
+  handledFailure?: IngestionJob
+}
+
+export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, audienceDraft: pageDraft, onShowAddChange, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+  /** The page's audience picker: which sources show, and where the form's For starts. */
+  audience?: string; audienceBots?: AudienceBot[]
+  /** The form's For value, when the page holds it (see `addFor` below). */
+  addFor?: string; setAddFor?: (v: string) => void
+  audienceDraft?: React.MutableRefObject<AddAudienceDraft>
+  /** Told when the add form opens or closes, and closed when this list unmounts. */
+  onShowAddChange?: (open: boolean) => void
+  onIngest: (files: File[], bot: string | undefined) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
   // accept filter and the advertised copy cannot desync).
@@ -408,6 +428,41 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   // The MB figure is rounded for display, so the pre-check uses the exact bytes.
   const maxUploadBytes = maxUploadMb === null ? null : servedUploadMb(dashCfg?.knowledge_upload_max_bytes)
   const [showAdd, setShowAdd] = useState(false)
+  // The page's notices hand off to the chat only while no draft is open.
+  useEffect(() => {
+    onShowAddChange?.(showAdd)
+    return () => onShowAddChange?.(false)
+  }, [showAdd, onShowAddChange])
+  // Whom a new source is for ('' is Global), held by the page so a tab switch
+  // that remounts this list keeps it. Set only when a closed form opens: by
+  // the person, to the page picker's own value, never from the loaded bot
+  // list, so it does not depend on when that list arrives; by a failed upload
+  // (the effect below), to that upload's choice. While the form is open only
+  // the person changes it, never an async result.
+  // A name that is no bot is refused by the server at save, and the form shows
+  // that refusal. Without the page's pair (a list rendered on its own) the
+  // list holds it itself.
+  const [ownFor, setOwnFor] = useState('')
+  const ownDraft = useRef<AddAudienceDraft>({ open: false })
+  const draft = pageDraft ?? ownDraft
+  const addFor = pageFor ?? ownFor
+  const setAddFor = setPageFor ?? setOwnFor
+  // The bot list only fills the choices. A value it does not hold (the list is
+  // still loading, or the name is no bot) stays a choice, shown by its name.
+  const addForUnlisted = addFor !== '' && !audienceBots.some(b => b.name === addFor)
+  const addForOptions = ['', ...audienceBots.map(b => b.name), ...(addForUnlisted ? [addFor] : [])]
+  const addForLabels = [i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label), ...(addForUnlisted ? [addFor] : [])]
+  const openAdd = () => {
+    if (!showAdd) {
+      draft.current.open = true
+      setAddFor(addAudienceBot(audience) ?? '')
+    }
+    setShowAdd(true)
+  }
+  const closeAdd = () => {
+    draft.current.open = false
+    setShowAdd(false)
+  }
   // A file over the ceiling is refused here, before any request; the rest of
   // the drop still uploads (each file is its own request). The panel stays open
   // when anything was refused: the refusal and the upload rows live in it.
@@ -418,13 +473,30 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     const big = maxUploadBytes === null ? [] : files.filter(f => f.size > maxUploadBytes)
     const ok = files.filter(f => !big.includes(f))
     setUploadRefusal(big.length ? i18nT('pages.knowledge.sourcesList.file_too_large', { name: fmtList(big.map(f => f.name)), max: maxUploadMb }) : '')
-    if (ok.length) onIngest(ok)
-    if (!big.length) setShowAdd(false)
+    if (ok.length) onIngest(ok, addFor || undefined)
+    if (!big.length) closeAdd()
   }
   // A file the server refused (an unsupported format, say) is known only once
-  // the drop has closed the panel, so a failed upload row opens it again.
-  const uploadFailed = ingestionJobs.some(j => j.status === 'error')
-  useEffect(() => { if (uploadFailed) setShowAdd(true) }, [uploadFailed])
+  // the drop has closed the panel, so a new failed upload row opens a closed
+  // form with that upload's choice. An open form is left as it is.
+  const failedUpload = ingestionJobs.find(j => j.status === 'error')
+  useEffect(() => {
+    if (!failedUpload) {
+      // A remount with no failed row shows the form closed; say so, so a
+      // later failure counts it as closed.
+      if (!showAdd) draft.current.open = false
+      return
+    }
+    if (draft.current.handledFailure !== failedUpload) {
+      draft.current.handledFailure = failedUpload
+      if (!draft.current.open) {
+        setAddFor(failedUpload.bot ?? '')
+        draft.current.open = true
+      }
+    }
+    // On a tab remount, show the existing retry form unless the person closed it.
+    if (draft.current.open) setShowAdd(true)
+  }, [draft, failedUpload, setAddFor, showAdd])
   // Files and folders share one view (#26892): files upload at once, and a
   // folder opens the watched-folder form below the drop zone.
   const [addType, setAddType] = useState<'local' | 'url' | 'bedrock_kb'>('local')
@@ -484,7 +556,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     setAddKbRegion(target.region)
     setAddKbProfile(target.profile)
     setAddKbProfileCommitted(target.profile)
-    setShowAdd(true)
+    openAdd()
     setConsentNudge(true)
     setConsentFocusTick(n => n + 1)
   }
@@ -519,7 +591,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     })
   }
 
-  const { data: sources = [], isLoading: loading } = useQuery({
+  const { data: allSources = [], isLoading: loading } = useQuery({
     queryKey: ['knowledge-sources'],
     queryFn: () => knowledgeApi<Source[]>('/sources'),
     // Auto-refresh when any source has a pending sync status
@@ -529,18 +601,20 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       return false
     },
   })
+  // The rows the audience picker shows; every source still drives the polling.
+  const sources = allSources.filter(s => sourceInAudience(s, audience))
 
   // Invalidate items/graph when sync completes
   const wasSyncingRef = useRef(false)
   useEffect(() => {
-    const isSyncing = sources.some(s => displaySyncStatus(s) === 'syncing')
+    const isSyncing = allSources.some(s => displaySyncStatus(s) === 'syncing')
     if (wasSyncingRef.current && !isSyncing) {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
     }
     wasSyncingRef.current = isSyncing
-  }, [sources, queryClient])
+  }, [allSources, queryClient])
 
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set())
   // A failed Sync by source id, so the row that failed shows its own notice.
@@ -611,12 +685,12 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       // nudge by the typed-vs-committed check.
       if (res.status === 'pending_confirmation') {
         setPendingConfirm({ id: res.id, uri: addUri, fileCount: res.file_count ?? 0 })
-        setShowAdd(false); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
+        closeAdd(); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
         setAddKbIds(''); setAddKbRegion(''); setAddKbProfile('')
         setAddKbProfileCommitted(''); setConsentNudge(false)
         queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       } else {
-        setShowAdd(false); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
+        closeAdd(); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
         setAddKbIds(''); setAddKbRegion(''); setAddKbProfile('')
         setAddKbProfileCommitted(''); setConsentNudge(false)
         queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -641,7 +715,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   const resetAdd = addMutation.reset
   useEffect(() => { if (!showAdd) resetAdd() }, [showAdd, resetAdd])
   useEffect(() => { if (addKbConsentGranted) resetAdd() }, [addKbConsentGranted, resetAdd])
-  const existingFolder = addMutation.data?.status === 'exists' ? sources.find(s => s.id === addMutation.data?.id) : undefined
+  const existingFolder = addMutation.data?.status === 'exists' ? allSources.find(s => s.id === addMutation.data?.id) : undefined
 
   const confirmMutation = useMutation({
     mutationFn: (id: string) => knowledgeApi(`/sources/${id}/confirm`, { method: 'POST' }),
@@ -770,6 +844,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       // sources list is readable by every authenticated caller, so a default
       // that copied the pasted spelling would put that id on a shared page.
       const firstKbId = kbIds[0].slice(kbIds[0].lastIndexOf('/') + 1)
+      // A remote knowledge base is always Global, so it carries no audience.
       addMutation.mutate({
         // No uri: the server derives the row's bedrock-kb:// handle (its
         // dedup key) from the validated config; the connector reads
@@ -785,6 +860,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     const uri = addType === 'url' ? addUri.trim() : addUri
     const sourceType = addType === 'url' ? 'url' : 'local_folder'
     const body: Record<string, unknown> = { name: addName || uri, source_type: sourceType, uri }
+    if (addFor) body.audience_bot = addFor
     if (sourceType === 'local_folder') {
       const props: Record<string, unknown> = { recursive: addRecursive }
       if (addIgnorePatterns.trim()) props.ignore_patterns = addIgnorePatterns.split('\n').map(s => s.trim()).filter(Boolean)
@@ -808,7 +884,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   }, [])
   const openFolder = (folder: { name: string; path: string }) => {
     const usable = folder.path !== '' && sameHostRef.current
-    setShowAdd(true); setFolderOpen(true)
+    openAdd(); setFolderOpen(true)
     setAddUri(usable ? folder.path : ''); setFolderNeedsPath(!usable)
     if (folder.name) setAddName(folder.name)
   }
@@ -851,7 +927,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
         {i18nT('pages.knowledge.sourcesList.include_subdirectories_recursive')}
       </label>
       <div className="flex gap-2 justify-end">
-        <button onClick={() => setShowAdd(false)} className="px-3 py-1.5 text-xs border border-border rounded-md text-text">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
+        <button onClick={closeAdd} className="px-3 py-1.5 text-xs border border-border rounded-md text-text">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
         {/* Busy uses `aria-disabled` plus the guard in handleAdd, NOT `disabled`,
             which leaves the tab order and drops a keyboard user's focus while
             the add runs. The empty-path validation stays native disabled: it is
@@ -899,7 +975,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
           // and a site added in a terminal shows up without a reload.
           queryClient.invalidateQueries({ queryKey: ['knowledge-config'] })
           setFolderOpen(false); setFolderNeedsPath(false)
-          setShowAdd(true)
+          openAdd()
         }} className="px-3 py-1.5 text-[13px] bg-accent text-accent-fg rounded-md hover:bg-accent/80" {...uiLocation('knowledge.add-source')}>{i18nT('pages.knowledge.sourcesList.add_source')}</button>
       </div>
 
@@ -920,6 +996,21 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
           </RadioChipGroup>
           {/* A fetched page is stored in the default namespace, and a remote KB
               holds no items at all, so neither offers a namespace picker. */}
+          {/* A remote knowledge base is always Global, so it has no choice here. */}
+          {addType !== 'bedrock_kb' && (
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-[12px] text-muted shrink-0" id="knowledge-add-for-label">{i18nT('pages.knowledge.audience.add_for')}</span>
+              <SimpleSelect
+                style={{ minWidth: 'min(180px, 100%)', maxWidth: '100%' }}
+                options={addForOptions}
+                optionLabels={addForLabels}
+                truncateLabels
+                value={addFor}
+                onChange={setAddFor}
+                aria-label={i18nT('pages.knowledge.audience.add_for')}
+              />
+            </div>
+          )}
           {addType === 'local' && <NamespacePicker value={uploadNamespace} onChange={setUploadNamespace} namespaces={namespaces} />}
           {addType === 'bedrock_kb' ? (
             <>
@@ -998,7 +1089,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                 <div role="status" className={`text-[11px] text-right ${consentNudge ? 'text-warn' : 'text-muted'}`}>{i18nT('pages.knowledge.sourcesList.confirm_account_to_enable')}</div>
               )}
               <div className="flex gap-2 justify-end">
-                <Btn type="button" onClick={() => setShowAdd(false)}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
+                <Btn type="button" onClick={closeAdd}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
                 {/* `busy` keeps the button focusable with `aria-disabled`+
                     `aria-busy` and swallows the press while the add runs, NOT
                     `disabled`, which drops a keyboard user's focus. The field and
@@ -1072,7 +1163,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                 </>}
               </div>
               <div className="flex gap-2 justify-end">
-                <Btn type="button" onClick={() => setShowAdd(false)}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
+                <Btn type="button" onClick={closeAdd}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
                 {/* Nothing can be fetched from a site that is not listed, so the
                     button waits for it. `busy` keeps it focusable with
                     `aria-disabled`+`aria-busy` and swallows the press while the
@@ -1185,6 +1276,8 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                   </div>
                 )}
                 <div className="text-[11px] text-muted flex items-center gap-1.5 min-w-0">
+                  <AudienceLabel source={s} bots={audienceBots} />
+                  <span aria-hidden="true">·</span>
                   <TruncatedText full={s.uri ? `${s.source_type} · ${s.uri}` : s.source_type} />
                   {s.source_type === 'local_file'
                     ? <span className="inline-flex items-center gap-0.5 text-ok shrink-0" title={i18nT('pages.knowledge.sourcesList.auto_watches_for_file_changes_every_5_min')}><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} />{i18nT('pages.knowledge.sourcesList.auto')}</span>

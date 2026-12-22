@@ -180,7 +180,8 @@ can reorder strictness or redefine matching):
   less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
   `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
   An admin share on this machine, named through a loopback host or through
-  one of this machine's own names or addresses (`\\localhost\C$\x`,
+  one of this machine's own names or addresses, in each notation Windows opens
+  (`\\localhost\C$\x`, `\\[::1]\C$\x`, `\\;LanmanRedirector\localhost\C$\x`,
   `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
   `_match_path` folds it before and again after anchoring the item
   (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's

@@ -1,6 +1,6 @@
 """The reserved keys a server's declared ``env`` may still carry.
 
-:func:`kiro_crew.env.sanitize_spec_env` drops the ``KIROCREW_`` namespace from a declared
+:func:`kiro_crew.env_spec.sanitize_spec_env` drops the ``KIROCREW_`` namespace from a declared
 ``env``: it carries the caller identity our authorization checks read. The keys here
 tell Kiro Crew how to launch the server and name no caller, so no check reads them.
 """

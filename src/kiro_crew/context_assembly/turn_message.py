@@ -227,8 +227,9 @@ def build_message(
     admit it. The default ``False`` matches the applier's: a cron, a wake,
     a sub-agent, a peer send or a slot-less channel turn is not offered it.
     ``True``, or a *slack_sender* that is not a trusted bot's post, also keeps the
-    turn's request as the one the lessons re-sent after a compaction rank by
-    (``store_admission.lesson_query``). A trusted bot's post is not one a person sent.
+    turn's request as the one a later turn that matches no skill ranks its preferences
+    and lessons by (``store_admission.lesson_query``). A trusted bot's post is not one a
+    person sent.
     *person_turn* says a person sent it on any surface (a channel's own person test);
     it only leaves the agent budget's waiting line out, and grants nothing.
 
@@ -520,6 +521,28 @@ def build_message(
                 if _dashboard_notice:
                     parts.append(_dashboard_notice + "\n\n")
 
+    # What a resume's re-send, a re-send after a compaction and the per-message read rank
+    # preferences and lessons by, and what the session start ranks by on a turn that
+    # matches no skill. A turn that matches skills ranks by its span (or a transform
+    # hook's output); one that matches none (a runner continuation, a sub-agent report, a
+    # queued entry the runner wrote such as an MCP resource wake) by the last request a
+    # person sent on a dashboard slot or from a Slack door, or by nothing when none is
+    # kept. A turn no person sent that matches skills (a loop's wake, a trusted bot's
+    # Slack post) ranks by its own text and keeps nothing. Only a new conversation starts
+    # the record again: a resume or a replayed history continues the one it had. An
+    # incognito turn keeps no record.
+    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
+    _lesson_query = _store_admission.lesson_query(
+        self,
+        None if blocks_reads else session_key,
+        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
+        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
+        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
+        matches_skills=skill_trigger_text != "",
+        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
+        fresh=is_new_session and not resumed and not compressed_history,
+    )
+
     # A slim resume of a transcript compacted since its last re-injection: the
     # restored history lost the session start, so the post-compaction parts below
     # bring it back, as they do on a warm turn.
@@ -610,9 +633,12 @@ def build_message(
         ):
             parts.append(_session_head.agent_prompt_block(block_prompt))
         # Recall ranks the user's own span, never the context a dispatcher put in
-        # front of it. Before any hook rewrite: the dashboard starts this same
-        # query's embed and memory reads ahead of the build, before hooks run.
-        _recall_query = _turn.recall_query(text, user_text_range)
+        # front of it, and a turn that matches no skill ranks by ``_lesson_query``.
+        # The span ranks before any hook rewrite: the dashboard starts its embed and
+        # memory reads ahead of the build, before hooks run.
+        _recall_query = (
+            _turn.recall_query(text, user_text_range) if skill_trigger_text != "" else _lesson_query
+        )
         with ctx._prompt_build_embedding_deadline(bool(text), query=_recall_query):
             session_ctx = self.build_session_context(
                 session_key,
@@ -765,11 +791,7 @@ def build_message(
                             memory_store=memory_store,
                             model_window=model_window,
                             essentials=_essentials,
-                            query_text=(
-                                hook_result.text
-                                if hook_result.action == ctx.HOOK_MODIFY
-                                else text[user_text_range[0] : user_text_range[1]]
-                            ),
+                            query_text=_lesson_query,
                             held=_resume_rules
                             + session_ctx
                             + _resume_member
@@ -938,25 +960,6 @@ def build_message(
         blocks_reads=blocks_reads,
         minimal_context=minimal_context,
         context_groups=store_groups,
-    )
-
-    # A re-send after a compaction ranks by the turn's span (or a transform hook's
-    # output) on a turn that matches skills, and on one that matches none (a runner
-    # continuation) by the last request a person sent on a dashboard slot or from a
-    # Slack door. A wake, a trusted bot's Slack post or another producer's turn ranks by
-    # its own text and keeps nothing. Only a new conversation starts the record again: a
-    # resume or a replayed history continues the one it had. An incognito turn keeps no
-    # record.
-    _hook_modified = hook_result.action == ctx.HOOK_MODIFY
-    _lesson_query = _store_admission.lesson_query(
-        self,
-        None if blocks_reads else session_key,
-        hook_result.text if _hook_modified else text[user_text_range[0] : user_text_range[1]],
-        # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
-        request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
-        matches_skills=skill_trigger_text != "",
-        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
-        fresh=is_new_session and not resumed and not compressed_history,
     )
 
     # Post-compaction re-injection: the skills index was lost when the
@@ -1238,24 +1241,18 @@ def build_message(
     # block's budget left out; a slim resume still gets none.
     # For every agent, like the session-start lessons block, and never for a
     # temporary session.
-    # Matched against the user's own text (the ``user_text_range`` slice,
-    # or a transform hook's output), never the context a dispatcher
-    # prefixed to the turn: every pick is recorded as shown, so a match on
-    # a prefixed notice would withhold the lesson from the later turn the
-    # user actually types about it.
+    # Matched against ``_lesson_query``, never the context a dispatcher
+    # prefixed to the turn or the words of a turn that matches no skill:
+    # every pick is recorded as shown, so a match on those would withhold the
+    # lesson from the later turn the user actually types about it.
     if (
         _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
         and not minimal_context
         and not blocks_reads
         and session_key
     ):
-        user_turn_text = (
-            hook_result.text
-            if hook_result.action == ctx.HOOK_MODIFY
-            else text[user_text_range[0] : user_text_range[1]]
-        )
         turn_lessons = self._turn_lessons_block(
-            user_turn_text,
+            _lesson_query,
             session_key,
             workspace=workspace,
             memory_store=memory_store,

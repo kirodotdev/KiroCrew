@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _broadcast_turn_stats,
         _last_reply_row,
+        _note_turn_billed,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
         _turn_effort,
@@ -231,6 +232,8 @@ async def _record_abnormal_turn_usage(
     if billing is None or turn._turn_usage_persisted:
         return
     _usage, _elapsed_ms = billing
+    # Before the write, which can fail or be cancelled.
+    _note_turn_billed(turn, _usage)
     if await _persist_abnormal_turn_usage(
         slot,
         turn.client,

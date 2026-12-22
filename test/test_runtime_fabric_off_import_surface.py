@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -25,29 +26,34 @@ _MAIN_SHARING_ALL = [
 ]
 
 
-def _star(module: str) -> dict[str, object]:
-    namespace: dict[str, object] = {}
-    exec(f"from {module} import *", namespace)  # noqa: S102 - the import under test
-    namespace.pop("__builtins__", None)
-    return namespace
+def _star(module: str, tmp_path: Path) -> dict[str, object]:
+    """What ``from <module> import *`` binds, in a module file of its own."""
+    user = tmp_path / "star_user.py"
+    user.write_text(f"from {module} import *\n", encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("star_user", user)
+    assert spec is not None and spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    before = set(vars(loaded))
+    spec.loader.exec_module(loaded)
+    return {k: v for k, v in vars(loaded).items() if k not in before and k != "__builtins__"}
 
 
 def _off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
-def test_off_the_agent_sdk_sharing_facade_lists_mains_names_and_star_imports(monkeypatch):
+def test_off_the_agent_sdk_sharing_facade_lists_mains_names_and_star_imports(monkeypatch, tmp_path):
     _off(monkeypatch)
     from kiro_crew.agent_sdk import chat_runtime_sharing as facade
 
     assert facade.__all__ == _MAIN_SHARING_ALL
-    assert sorted(_star(facade.__name__)) == sorted(_MAIN_SHARING_ALL)
+    assert sorted(_star(facade.__name__, tmp_path)) == sorted(_MAIN_SHARING_ALL)
     with pytest.raises(AttributeError, match=f"module '{facade.__name__}' has no attribute"):
         facade.SHAREABLE_ORIGINS  # noqa: B018 - main's module lacks it too
 
 
 def test_on_the_agent_sdk_sharing_facade_adds_the_fabric_names_and_star_imports(
-    runtime_fabric_on,
+    runtime_fabric_on, tmp_path
 ):
     from kiro_crew.acp import chat_runtime_sharing_fabric as fabric
     from kiro_crew.agent_sdk import chat_runtime_sharing as facade
@@ -55,7 +61,7 @@ def test_on_the_agent_sdk_sharing_facade_adds_the_fabric_names_and_star_imports(
     names = facade.__all__
     assert names[: len(_MAIN_SHARING_ALL)] == _MAIN_SHARING_ALL
     assert set(names) == set(_MAIN_SHARING_ALL) | set(facade._OWNED)
-    star = _star(facade.__name__)
+    star = _star(facade.__name__, tmp_path)
     assert star["SHAREABLE_ORIGINS"] is fabric.SHAREABLE_ORIGINS
 
 

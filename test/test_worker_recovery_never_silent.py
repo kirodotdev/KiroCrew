@@ -216,7 +216,11 @@ def test_a_start_the_recovery_took_is_forgotten_once_its_resume_runs(monkeypatch
     asyncio.run(rec._resume("w", "start_failed", ""))
     assert resumed and "w" not in rec.starts_taken
     turn = SimpleNamespace(
-        state=rec.state, session_key=WORKER, slot=SimpleNamespace(key="w"), client=None
+        state=rec.state,
+        session_key=WORKER,
+        slot=SimpleNamespace(key="w"),
+        client=None,
+        worker_bound=True,
     )
     assert wr.takes_dead_turn(turn, "chat_stopped_connection_dropped") is False
 
@@ -499,7 +503,7 @@ def _start_fails(monkeypatch, *, real_unit: bool):
     turn.died_notice = "chat_stopped_error"
 
     async def main() -> None:
-        sfr.note_turn_failure(turn, "MCP timeout")
+        await sfr.note_turn_failure(turn, "MCP timeout")
         seams._notify_turn_died(turn, "chat_stopped_error")
         await finished(asyncio.gather(*tracked), "asyncio.gather(*tracked)")
 

@@ -2754,6 +2754,7 @@
     },
     "sidePanelLayout": {
       "more_below": "More below",
+      "resize_section_list": "Resize section list",
       "update_available": "update available"
     },
     "sideSheet": {
@@ -3767,7 +3768,6 @@
     },
     "computerUseLive": {
       "live": "Live · read-only",
-      "last_screenshot": "Last screenshot",
       "reason_secure_field": "Paused: password field",
       "reason_walk_incomplete": "Paused: window too large",
       "reason_window_unavailable": "Paused: window unavailable",
@@ -3781,7 +3781,7 @@
       "reason_not_driving": "Stopped: agent idle",
       "reason_consent_pending": "Waiting for first screenshot",
       "reason_stalled": "Stopped: capture too slow",
-      "reason_busy": "Stopped: other chat is live",
+      "reason_busy": "Starts when another chat's live view ends.",
       "reason_disabled": "Stopped: Computer Use off",
       "reason_live_off": "Stopped: live view off",
       "reason_unsupported": "Not available here",
@@ -5194,6 +5194,10 @@
         "no_prompt_yet": "No prompt has been sent in this session yet.",
         "retry": "Retry",
         "starting": "Opening a new draft session…"
+      },
+      "cronForkHint": {
+        "fork": "Continue in new chat",
+        "hint": "This scheduled job's chat has limited permissions. A new chat uses your usual ones."
       }
     },
     "chatPage": {
@@ -9216,6 +9220,8 @@
       },
       "remoteControlCard": {
         "title": "Remote Control",
+        "endpoint_id": "Endpoint ID",
+        "copy_endpoint_id": "Copy endpoint ID",
         "on": "Remote Control is on. Your Kiro account can reach {{productName}} from your other devices.",
         "not_connected": "Remote Control is on but not connected. If you set it up since {{productName}} last started, restart {{productName}}. If the Tunnel tile on Overview shows an error, that error says why. If Remote Control uses this Crew’s Kiro sign-in, it needs a current company SSO sign-in. Sign in with your company SSO from Settings → Kiro account.",
         "connecting": "Remote Control is on and connecting. No restart is needed.",

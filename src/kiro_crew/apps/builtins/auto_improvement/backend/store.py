@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,10 @@ from kiro_crew.apps.manager import app_data_dir
 from kiro_crew.atomic_write import read_json_or, replace_with_retry
 
 logger = logging.getLogger(__name__)
+
+#: Serializes ``save_session``'s read-merge-write: two PUTs for one key run on
+#: separate worker threads and would otherwise each drop the other's fields.
+_SESSION_LOCK = threading.Lock()
 
 APP_NAME = "auto-improvement"
 
@@ -344,10 +349,11 @@ def save_session(key: str, patch: dict[str, Any]) -> dict[str, Any]:
     A merge rather than a write so a caller can touch one field (e.g. bump
     ``updated_at`` on resume) without having to resend the whole record.
     """
-    # A damaged record is kept aside, never silently rebuilt over.
-    current = read_json_for_rewrite(session_path(key), {"key": key})
-    current.update({k: v for k, v in patch.items() if v is not None})
-    write_json_atomic(session_path(key), current)
+    with _SESSION_LOCK:
+        # A damaged record is kept aside, never silently rebuilt over.
+        current = read_json_for_rewrite(session_path(key), {"key": key})
+        current.update({k: v for k, v in patch.items() if v is not None})
+        write_json_atomic(session_path(key), current)
     return current
 
 

@@ -91,7 +91,11 @@ def report_throttle(exc: BaseException, signal: Any, *, slot_key: str, account: 
 
     # New agent turns wait while the account is throttled; a person goes first.
     if not teach_from_throttle(exc, key=slot_key, account=account, signal=signal):
+        # The service's own limit holds every account; the account's own, that one.
+        own = getattr(exc, "user_rate_limit", False) is True
         AGENT_BUDGET.note_throttle(
+            key=slot_key,
+            account=account if own else "",
             retry_after=(None if signal.retry_at is None else float(signal.retry_at) - time.time()),
         )
     try:

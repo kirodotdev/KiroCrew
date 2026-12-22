@@ -555,3 +555,25 @@ async def test_a_body_that_raises_or_is_cancelled_still_destroys_the_session(
             raise failure
     destroy.assert_awaited_once()
     assert leases == ["given back"]
+
+
+@pytest.mark.asyncio
+async def test_the_turn_is_marked_as_one_nobody_waits_on(monkeypatch) -> None:
+    """As main's ``background_turn``: its turns get no ``slow_first_visible``."""
+    from kiro_crew.tracing import turn_anomalies
+    from kiro_crew.tracing.turns import _current_task
+
+    _turn_deps(monkeypatch, None, billed=False)
+    async with pbt.person_background_turn(
+        _person(AsyncMock()),
+        "sessions",
+        task="consolidation",
+        agent=None,
+        crew_log_owner="owner",
+        crew_log_kind="memory_consolidation",
+        crew_log_session_key="dashboard:chat-1",
+        usage_key="usage-key",
+        record_crew_log=MagicMock(),
+    ):
+        assert turn_anomalies._NOBODY_WAITS.get() is _current_task()
+    assert turn_anomalies._NOBODY_WAITS.get() is None

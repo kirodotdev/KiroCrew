@@ -60,6 +60,7 @@ READERS = {
     ("cli.py", "main"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
+    ("dashboard/handlers_channel.py", "_load_presets"): "default",
     ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",
     ("embeddings_settings.py", "_read_memory_config"): "default",
     ("knowledge/llm_pool.py", "_read_config"): "default",
@@ -472,6 +473,26 @@ def test_the_overlay_rows_are_empty_from_an_unreadable_config() -> None:
     ]
     with _unreadable(config):
         assert tailnet_mobile._overlay_overrides(["a.b"]) == []
+
+
+def test_the_import_reads_an_unreadable_overlay_as_absent(tmp_path: Path) -> None:
+    """The onboarding import's overlay check: unreadable, it shadows nothing, as on load."""
+    from kiro_crew import onboarding_apply
+
+    overlay = _write(tmp_path / "config.local.json", {"timezone": "Europe/Berlin"})
+    assert onboarding_apply._overlay_document(tmp_path) == {"timezone": "Europe/Berlin"}
+    with _unreadable(overlay):
+        assert onboarding_apply._overlay_document(tmp_path) == {}
+
+
+def test_the_channel_presets_are_the_built_ins_from_an_unreadable_config() -> None:
+    from kiro_crew.dashboard import handlers_channel
+
+    presets = [{"id": "team", "label": "Team", "agents": [{"role": "lead"}]}]
+    config = _crew_config({"channel_presets": presets})
+    assert handlers_channel._load_presets() == presets
+    with _unreadable(config):
+        assert handlers_channel._load_presets() == handlers_channel._DEFAULT_PRESETS
 
 
 def test_the_shared_merged_reader_reads_an_unreadable_file_as_absent_unless_strict() -> None:

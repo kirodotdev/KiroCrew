@@ -29,8 +29,8 @@ What a run is:
   starts keeps a ``failed`` ``Response`` under that id, so the id reads why. When a gate
   refuses a manual run, or the run stops or fails before :func:`fire` takes the id,
   ``last_run`` has no ``response``: only the id the ``202`` answered reads the ``failed``
-  ``Response``. A run that is stopped (Cancel run, a reap, a gateway stop) keeps its
-  ``failed`` ``Response`` under its id, but ``last_run`` still names the run before it.
+  ``Response``. A run that is stopped (Cancel run, a reap, the cron deadline, a gateway
+  stop) keeps its ``failed`` ``Response`` under its id, and ``last_run`` names it.
 
 shortcut: no ``X-Crew-Quota-*`` and no ``skipped_quota``: per-grant quota is not built.
 Add the quota check before the turn starts once it is.
@@ -152,10 +152,11 @@ class ScheduleRuns:
     #: creates at once cannot both take the last place.
     create_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     #: The refusal each queued one-shot's last automatic attempt ended on, by cron job
-    #: id, while nothing else has happened to it, and whether its Response was kept: a
-    #: retry ending the same way writes no history row, and no Response once one was kept.
-    #: Memory only: after a restart the first refusal writes its row again.
-    refused: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    #: id, whether its Response was kept, the cron claim of the run that was to write the
+    #: streak's history row, and that attempt's run generation: the next run ending the
+    #: same way writes no row once that claim's row is written, and no Response once one
+    #: was kept. Memory only: after a restart the first refusal writes its row again.
+    refused: dict[str, tuple[str, bool, Any, int | None]] = field(default_factory=dict)
     _tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def expect(self, job_id: str) -> str | None:
@@ -497,7 +498,9 @@ async def _turn(
                         "Crew API schedule run in no conversation: %s", type(exc).__name__
                     )
         # Every Response of the run names the conversation it ran in.
-        answering = _Answering(response_id, answering.created_at, parsed, conversation_id)
+        answering = _Answering(
+            response_id, answering.created_at, parsed, conversation_id, slot=slot
+        )
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
         # The gateway wrote the prompt and no person typed it. A grant's row is a
@@ -688,7 +691,8 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
     failure (``CronJob.record_failure``) unless a person stopped it; a run refused for
     its grant is a policy denial (``fire_time_denied``) and counts none; a skipped one
     leaves the last run's outcome as it was (``run_skipped``). A run the cron service
-    cancels keeps a ``failed`` Response under its id and re-raises the cancel."""
+    cancels keeps a ``failed`` Response under its id, is the schedule's last run with
+    status ``error``, and re-raises the cancel."""
     claim = cron_svc._claims.get(job.id) if cron_svc is not None else None
     runs = runs_of(state)
     # Only the manual run that ``POST .../run`` claimed takes its promise: a scheduled
@@ -819,10 +823,21 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             and job.schedule.kind == "at"
             and (claim is None or claim.trigger != "manual")
         )
-        # The streak's history row is written once; its Response is written until one
-        # is kept, so a failed write is tried again and still writes no second row.
-        quiet = automatic_refusal and refused_before is not None and refused_before[0] == summary
-        saved_before = quiet and refused_before is not None and refused_before[1]
+        # A repeat is the same refusal on this run's own predecessor: any other run
+        # between (a skip or a denial, before this function included) drew a generation.
+        # The streak writes its Response until one is kept and its history row until the
+        # cron service wrote one, so a failed write of either is tried again.
+        generation = claim.generation if claim is not None else None
+        repeat = (
+            automatic_refusal
+            and refused_before is not None
+            and refused_before[0] == summary
+            and generation is not None
+            and refused_before[3] == generation - 1
+        )
+        streak_row = refused_before[2] if repeat and refused_before is not None else None
+        quiet = streak_row is not None and streak_row.history_written
+        saved_before = repeat and refused_before is not None and refused_before[1]
         if refusal_message is None or not saved_before:
             if refusal_message is not None:
                 kept = await _keep_refused(
@@ -840,13 +855,19 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
                 job.quiet_run = quiet
                 if automatic_refusal:
                     # Bounded by the live jobs: an entry whose schedule was removed
-                    # (deleted, revoked) never fires again to clear its own.
+                    # another way (the Schedule page, the CLI, the removal after an
+                    # ended grant) never fires again to clear its own.
                     crons = getattr(state, "crons", None)
                     get_job = getattr(crons, "get_job", None)
                     if callable(get_job):
                         for gone in [key for key in runs.refused if get_job(key) is None]:
                             del runs.refused[gone]
-                    runs.refused[job.id] = (summary, bool(saved_before or kept))
+                    # A quiet repeat keeps the claim whose row the streak has; any
+                    # other run's row is its own, which the cron service tries to
+                    # write once this returns.
+                    row_run = streak_row if quiet else claim
+                    saved = bool(saved_before or kept)
+                    runs.refused[job.id] = (summary, saved, row_run, generation)
                 return None
             elif final["status"] != "cancelled":
                 # The turn ran and failed: one failure toward auto-pause and backoff. A
@@ -859,6 +880,8 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
     try:
         return await run()
     except BaseException as ended:
+        # This run's end, stamped before the keep below awaits.
+        ended_at = time.time()
         # The promise is already taken, so the route's settle() keeps nothing: the id
         # the caller was answered must still read why the run ended.
         stopped = isinstance(ended, asyncio.CancelledError)
@@ -884,10 +907,20 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             kept = await asyncio.shield(keep())
         except Exception as exc:  # noqa: BLE001 - the run's own end propagates
             logger.warning("Crew API schedule run %s not kept: %s", response_id, type(exc).__name__)
-        if not stopped:
-            # A stopped run's record is not merged, so its outcome is not written:
-            # last_run stays the previous run's.
-            set_outcome(job, response_id if kept else "", ok=False)
+        kept_id = response_id if kept else ""
+        if cron_svc is not None and claim is not None and claim.taken:
+            # Cancel run and the reaper file the run's terminal record themselves, so
+            # the run's own merge never lands this outcome: the store gets it here.
+            try:
+                await asyncio.shield(
+                    cron_svc.record_crew_api_stop_async(job.id, kept_id, ended_at, claim.claimed_at)
+                )
+            except Exception as exc:  # noqa: BLE001 - the run's own end propagates
+                logger.warning(
+                    "Crew API schedule %s outcome not saved: %s", job.id, type(exc).__name__
+                )
+        else:
+            set_outcome(job, kept_id, ok=False)
         raise
 
 

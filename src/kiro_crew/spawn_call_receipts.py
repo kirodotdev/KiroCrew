@@ -28,6 +28,8 @@ import threading
 from collections import OrderedDict
 from collections.abc import Iterable
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 #: How many reported replies, and how many calls, are kept until a release takes them.
 RECEIPTS_CAP = 1024
 
@@ -58,6 +60,10 @@ def valid_digest(value: object) -> bool:
 
 def reply_digest(text: str) -> str:
     """The SHA-256 of a reply's text, as both ends compute it."""
+    if runtime_fabric_on():
+        from kiro_crew.spawn_reply_cut_fabric import cut_as_kas  # noqa: PLC0415 -- on only
+
+        text = cut_as_kas(text)
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 

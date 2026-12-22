@@ -17,6 +17,7 @@ from test_mcp_shared_deferred_tools import _LoopHarness, _tools_call_named
 import kiro_crew.mcp_shared as mcp_shared
 import kiro_crew.mcp_shared_dispatch as mcp_shared_dispatch
 from kiro_crew import platform_compat
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -66,6 +67,11 @@ def _run_parked(monkeypatch, clock, every: float) -> tuple[_Ticker, list[tuple[i
         mcp_shared, "_WORKER_WAIT_SECS", _CAP
     )  # flake-ok: served by the manual clock
     clock.install(monkeypatch, mcp_shared_dispatch)
+    if runtime_fabric_on():
+        # The fabric's half of the loop reads its own ``time`` binding.
+        from kiro_crew import mcp_shared_dispatch_fabric
+
+        clock.install(monkeypatch, mcp_shared_dispatch_fabric)
     ticker = _Ticker(clock, every)
     idle_waits: list[tuple[int, float]] = []
     real = mcp_shared._frame_within

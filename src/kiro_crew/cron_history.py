@@ -713,15 +713,17 @@ class CronHistoryStore:
                 cut -= 1
             record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
-    async def append(self, record: CronRunRecord) -> None:
-        """Write record to job file and index."""
+    async def append(self, record: CronRunRecord) -> bool:
+        """Write record to job file and index. True once the row is written."""
         self._fit(record)
         if not self._enabled:
-            return
+            return False
         try:
             await asyncio.to_thread(self._append_sync, record)
         except OSError as exc:
             self._degrade("append", exc)
+            return False
+        return True
 
     def append_sync(self, record: CronRunRecord) -> bool:
         """Synchronous :meth:`append`, for a worker-thread caller. True once the row is written.

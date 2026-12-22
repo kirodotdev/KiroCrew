@@ -1,10 +1,10 @@
-"""Computer-use live view (PiP) — relay the frame the agent already captured.
+"""Computer-use live view — relay the frame the agent already captured.
 
 The desktop the agent drives may not be the desktop the operator is sitting at
 (a cloud Mac, a headless-ish session over a reverse SSH tunnel, or simply another
 Space). The dashboard is the only window onto it, so this module mirrors the
-JPEG that :mod:`capture_macos` **already encoded** for the model into a floating
-``ComputerUseLiveView`` panel. The relay adds no capture of its own: no second
+JPEG that :mod:`capture_macos` **already encoded** for the model into the chat's
+``ComputerUseLiveCard``. The relay adds no capture of its own: no second
 ``CGWindowListCreateImage`` call, no timer, no full-screen grab. One frame per
 tool-call capture, and only when that capture already happened.
 
@@ -72,7 +72,7 @@ from kiro_crew.loopback_http import loopback_urlopen
 
 logger = logging.getLogger(__name__)
 
-# WS event name the dashboard ``ComputerUseLiveView`` panel listens for.
+# WS event name the dashboard's ``ComputerUseLiveCard`` listens for.
 COMPUTER_USE_FRAME_EVENT = "computer_use_frame"
 
 # Loopback ingress that rebroadcasts one frame. Registered in

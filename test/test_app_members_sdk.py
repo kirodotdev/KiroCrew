@@ -1026,6 +1026,13 @@ def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
             {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
         ),
         ({"cost_usd": 0.25}, {"cost_usd": 0.25}),
+        # A bad dollar cost is left out on its own.
+        ({"cost_usd": float("nan"), "credits": 1.5}, {"credits": 1.5}),
+        (
+            {"cost_usd": True, "output_tokens": 5},
+            {"input_tokens": 0, "output_tokens": 5, "total_tokens": 5},
+        ),
+        ({"cost_usd": -0.25}, None),
         ({}, None),
     ],
 )

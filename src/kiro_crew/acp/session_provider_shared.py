@@ -273,13 +273,15 @@ def note_unconfirmed_teardown(
         )
 
 
-def close_after_unconfirmed_close(runtime: Any) -> None:
+def close_after_unconfirmed_close(runtime: Any, session_key: str, session_id: str) -> None:
     """Close *runtime* to new chats after a co-tenant's close went unconfirmed.
 
     An unconfirmed ``session/close`` (a timeout, a stalled stdin) may leave the
     session resident, so counting its returned lease as free room would oversell
     the process. Closed, it keeps its holders and dies with the last of them
-    (``RuntimeOwnership.close_to_joins``). Never raises.
+    (``RuntimeOwnership.close_to_joins``). *session_key*'s next start goes back to it
+    (``FabricRuntimeOwnership.note_unconfirmed_close``): KAS refuses a prompt for a
+    session another engine still holds. Never raises.
     """
     pid = getattr(runtime, "pid", None)
     if not isinstance(pid, int):
@@ -287,7 +289,9 @@ def close_after_unconfirmed_close(runtime: Any) -> None:
     try:
         from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 
-        if table().close_to_joins(pid):
+        fabric = cast("FabricRuntimeOwnership", table())
+        fabric.note_unconfirmed_close(pid, session_key, session_id)
+        if fabric.close_to_joins(pid):
             record_reclaimed("unconfirmed_close")
     except Exception:  # noqa: BLE001 - teardown never raises
         logger.debug("AcpSessionProvider.shutdown: close to joins failed", exc_info=True)
@@ -364,7 +368,7 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
             # no room: the process takes no new chat and drains instead. A handle
             # with no id never had a session there.
             if runtime_fabric_on() and sid:
-                close_after_unconfirmed_close(self._runtime)
+                close_after_unconfirmed_close(self._runtime, self._session_key or "", sid)
         lease = self._runtime_lease
         if lease is not None:
             if runtime_fabric_on():

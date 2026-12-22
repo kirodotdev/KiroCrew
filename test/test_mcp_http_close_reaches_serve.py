@@ -22,7 +22,7 @@ from typing import Any, Optional
 import mcp_http_memory_wire as wire
 import pytest
 
-from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front, http_rule
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until
 
@@ -103,6 +103,7 @@ async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
     session.events = _Recording(http_front._MAX_QUEUED_EVENTS)
@@ -279,6 +280,7 @@ async def test_a_close_while_open_waits_for_ready_ends_the_open(
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
     opening = asyncio.ensure_future(session.open(daemon.serve))
@@ -365,6 +367,7 @@ async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.Monkey
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
     with pytest.raises(ConnectionError):
