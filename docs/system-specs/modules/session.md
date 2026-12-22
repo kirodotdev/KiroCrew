@@ -2758,7 +2758,7 @@ against sweep completeness, and are torn down at `close_all`.
   and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
   cron, task or workflow run, a sub-agent) unless it is continuable. Its next start
   skips `session/load`, so ending it early would lose what it was told. A
-  background session on a shared process waits longer than on its own because there
+  background session leaves a shared process later than one of its own because there
   it holds a few MB, while leaving costs a `session/close` on the busy node
   thread and coming back a `session/load` through the start queues. The 60 s is not
   0: the clock counts backend frames only up to one window past the last turn, so
