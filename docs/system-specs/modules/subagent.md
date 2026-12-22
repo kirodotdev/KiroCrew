@@ -5534,7 +5534,9 @@ when the parent's own call already returned every member it carries:
   `completed` results that end with that tag. Antigravity
   confirms neither reply, so its chat is woken once more for each child it already
   read. KAS cuts each string of a tool result on the ACP wire from 30,000 UTF-16 units
-  on, to its first 500, `...[truncated N chars]...` and its last 500, so with the fabric
+  on, to its first 500, `...[truncated N chars]...` and its last 500 (an MCP result's own
+  text is `rawOutput.response`; `message` and `content` then hold the notice the model
+  gets), so with the fabric
   on `reply_digest` hashes a reply that long in that form on both ends
   (`spawn_reply_cut_fabric.cut_as_kas`), whether the harness reports it cut or whole. The
   form still names one call: the head holds the first child's run id, the tail a status

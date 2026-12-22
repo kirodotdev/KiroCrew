@@ -422,6 +422,17 @@ def _cut_by_kas(text: str) -> str:
     return f"{chars(units[:head])}\n...[truncated {tail - head} chars]...\n{chars(units[tail:])}"
 
 
+def _kas_long_frame(text: str) -> dict[str, Any]:
+    """KAS's frame for an MCP result it cut to *text*: ``rawOutput.response`` alone holds
+    it. ``message`` and ``content`` hold what the model was given, a notice that names the
+    file KAS saved the whole result to."""
+    notice = 'The output from "spawn" exceeded the 30,000-char limit; here is a preview'
+    frame = _result_frame(KAS, text)
+    frame["rawOutput"]["message"] = notice
+    frame["content"] = [{"type": "content", "content": {"type": "text", "text": notice}}]
+    return frame
+
+
 def _long_child(aid: str) -> str:
     return f"{aid} " + "0123456789" * 120
 
@@ -435,7 +446,8 @@ async def _woken_long(
     )
     assert len(tool.reply_text()) > 30_000
     _run_on(monkeypatch, backend)
-    frame = _result_frame(backend, cut(tool.reply_text()))
+    text = cut(tool.reply_text())
+    frame = _result_frame(backend, text) if text == tool.reply_text() else _kas_long_frame(text)
     return await _channel_parent([tool], reports=[[frame]])
 
 
@@ -513,7 +525,7 @@ async def test_rf_row_b51_a_long_status_read_kas_cuts_wakes_only_without_its_rep
     frame = _cut_by_kas(text)
     assert len(frame) < 1_100
 
-    seen = await _channel_parent([tool], reports=[_status_frames(KAS, frame)])
+    seen = await _channel_parent([tool], reports=[[_kas_long_frame(frame)]])
 
     assert seen["injected"] == ([] if own else ["child0"])
     assert seen["delivered"] == 1
