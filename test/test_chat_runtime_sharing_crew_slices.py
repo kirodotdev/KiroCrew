@@ -200,5 +200,7 @@ def test_an_unreadable_config_counts_as_hard_limits(config, monkeypatch):
     monkeypatch.setattr(live, "adopted", broken)
     monkeypatch.setattr(sections, "load_shared_crew_config", broken)
     assert fabric_session_verdict.hard_limits_in_memory() is True
-    facts = fabric_session_verdict.facts_at_placement(OWNER_CHAT, remote_workspace=False)
+    facts = fabric_session_verdict.facts_at_placement(
+        OWNER_CHAT, remote_workspace=False, backend=ACP_BACKEND_KAS, agent="kirocrew", work_dir=None
+    )
     assert fabric_session_verdict.join_refusal(facts) == "shared_crew_hard_limits"

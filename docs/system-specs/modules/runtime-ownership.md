@@ -71,7 +71,7 @@ reads the name. New work goes to the owner of its responsibility:
 
 `RuntimeOwnership.acquire(key, session_key, spawn, cap=...)` returns an
 `Acquisition`. Placement prefers the runtime this session key last landed on while
-it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`.
+it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`. The runtime it last landed on also needs fewer than `START_BURST` starts in flight, as any other does: chats that hibernated on one engine and come back together spread over engines instead of queueing on its one node thread (`_pick`).
 Room means an entry not closed to joins (`RuntimeOwnership.close_to_joins` by pid,
 or `close_runtimes_to_joins` for each runtime object a test accepts) with fewer than `cap` leases, AND that no lease on that runtime is this
 session key's own (`_Entry.admits`). A runtime lives while at least one lease is
@@ -113,13 +113,24 @@ waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). A KAS host is 
 subagent-arm rule: under load a close outlives that bound while KAS still ends the
 session, and the rule sent every later sub-agent to a process of its own.
 
+**A session whose close went unconfirmed goes back to its engine.** The engine may still
+hold it, and KAS refuses a prompt for a session another engine process holds ("loaded in
+another program"), so a wake placed elsewhere would fail every turn until the old engine's
+last lease went. `close_after_unconfirmed_close` records the session key and id on the
+engine's entry (`FabricRuntimeOwnership.note_unconfirmed_close`), and `_pick` sends that
+key's next start back there first, whatever closed the engine to joins, its start burst, its
+age or its class, a new conversation included. The cap and the pool key still hold, a second
+start of the session never shares its process, and the record lapses with the engine's end or
+a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
+other. No other chat joins that engine.
+
 **Long turns spread by count.** A session that runs one long turn, a workflow step (`wf-pool:`, `wf:`, `wf-unpooled:`) or a spawn_run sub-agent (`subagent:`), counts against its engine for as long as it holds its lease (`runtime_spread`): an engine takes `BUSY_PER_ENGINE` (2) of them before the next founds another, up to `cpus // 4` engines of a key, and past that each joins the engine holding the fewest. 100 workers dispatched one after another otherwise landed 64 to an engine, whose node thread then left the next workers' MCP servers unconnected past the 180-270 s readiness bound.
 
 **An engine ceiling by host memory.** The start burst founds an engine for every `START_BURST` starts in flight, but not past `engine_ceiling()` engines of one key and class, launches included: a quarter of host memory at `ENGINE_MIB` (200 MB) each, at least four (40 on 32 GiB, about 300 on 247 GiB). At the ceiling a person's start joins the engine, or the launch, holding the fewest sessions; any other start (a worker, a step, a pre-warm) waits for a place, never refused. The ceiling counts engines open to joins (`FabricRuntimeOwnership._engines`): an engine closed to joins (any of the drain cases above) drains outside it, and its close wakes the starts waiting for a place, so while draining engines keep their last leases the live total can be past the ceiling. A 32 GiB Linux host at 2000 chats had founded 115 engines (23.8 GB) and the agents slice's `MemoryMax` killed 33 of them.
 
 **A founding priced on the agent budget's room.** Beside the ceiling, a worker's start founds an engine only while `ENGINE_FOUND_MB` (512 MB: an 8 GB host's respawn founded KAS engines of 347-578 MiB, most near 510 within 15 s) fits the agent budget's live room (`AgentBudget.founding_room_mb`: the width less what is held), one room that session claims draw on too, across every key and class. A founding narrows the width (`note_founding`, below the floor if need be) and stays charged for `WARM_SECS`; one that publishes nothing gives its charge back. Past the room a start waits where it waits at the ceiling (the lease table refuses nothing), joining the engine with the fewest when it is a step or sub-agent that spreads by count, and looks again at any place event, an engine's end, or once the next budget reading is due (`reading_due_in`). A person's start is never held and is still charged; while the room is short a key and class with no live or launching engine founds one, so held starts have an engine to join, but at most one such floor founding host-wide per budget reading (keys grow with agents, workspaces, models and unique-key starts, so K of them wait about K x 30 s); a floor founding that fails still spends that reading's; a start of a key with no engine, held by that one-floor pacing, founds anyway once held for `RuntimeOwnership.FLOOR_HOLD_READINGS` (40) readings, 40 x `LIMIT_TTL_SECS` = 1,200 s, which the ~31 s reading cadence makes about 1,209-1,240 s (a key that has an engine still waits on the room). The reason is the 1,800 s start-queue cap, not the startup deadline: the held wait is paused queue time (below), and without the bound the 59th no-engine key would pass the cap and be ended. So with more than 40 no-engine keys and the room short, the keys past the fortieth found together at about 1,200-1,240 s, the same K engines, and the lease table refuses nobody. Every wait in `acquire` for a place (past the room, at the ceiling, on an engine mid-burst, `_wait_for_a_place`) is start-queue time: all three park in `_park`, which counts each wait once, on every way out (woken, at its bound, cancelled, raised) and with or without a clock, in the turn's `start_place_wait_ms` (`turn_timing_fabric.place_wait`). A place event on any key wakes every parked start, so the log takes a start's waits summed, once, as it leaves `acquire` (placed, cancelled or raised): from `START_QUEUE_LOG_MIN_MS` (100 ms), one `session_cold_start stage=queue_wait queue=start_place wait_ms=... waits=<parks>` INFO line a start, as main's start permit logs one (`_log_place_waits`); a pre-warm's `wait_for_place_change()`, which no start is queued on, counts nothing. `acquire(clock=...)` takes the start's `on_gate_queued` / `on_gate_acquired` (chat sharing passes the provider's) and pauses the sub-agent start clock across each wait, so a held start is not reaped as `startup_timeout`; a start queued for start permits more than 1,800 s in all (`_START_QUEUE_MAX_SECS`) is still ended by the reaper as `start_queue_saturated` ("Never started: start queues saturated"), and its parent gets that failure. Waiting on a launch in flight is not paused: it is the founder's spawn, bounded by its own handshakes; each founding decision logs one INFO line `founding=<floor|priced|person|held|joined|released_floor|released_priced|released_bound> key=<digest> class=... room_mb=... after_mb=...`, the key only as a sha256 digest of its repr, never a field; a registration lease (keyed by its running runtime) founds nothing; with no free reading or the budget off nothing is held and no founding is recorded. A grant leaves `_held` only through `AgentBudget._pop_held`, which takes its warm charge with it (a top-up placeholder's moves to the claim that took its slot). On an 8 GB host about 20 reset sessions had founded 10 engines (4.7-5.3 GB) against 2,813 MB free above the reserve.
 
-**People and background on their own engines.** A start a person waits on (`cpu_lane.PRIORITY` FOREGROUND, set by the session claim) is placed only on a shared process founded for a person's start, and a background start (a spawn_run worker, a workflow step, a pre-warm) only on one founded for background work (`_Entry.person`, `_Founding.person`, `join_place_free` too). One KAS engine answers every session's start and turn on one node thread, so a person's chat beside 100 starting workers waited 14 s for `session/new` and 13 s for its first event, against 3 s alone. People share their engines as before. A start for the dashboard owner about to type also takes a person's engine while its queue order, budget class and overdraft stay BACKGROUND: their return to a saved chat (`focus_resume`) and the respawn after their own `/clear` (`cpu_lane.PERSON_PLACEMENT`, set by the claim). Only the owner's focus and a person's typed `/clear` set it, one start per chat each; an agent's `/clear`, a bulk Resume and a restored queue entry do not. Every claim sets the flag, True or False, as it sets `PRIORITY`, so a task made inside a reopen's claim does not carry it to a later start. A pre-warm predicts its place (`join_place_free`, read before its claim) in the class its claim will place it in: `_eager_spawn` sets its own task's `PRIORITY` and `PERSON_PLACEMENT` from its start priority and `focus_resume` before it asks, so a person's reopen is never admitted as a join it will not make, nor waits for a founding permit it does not need. With the runtime fabric off (`edition_locks.runtime_fabric_on`) chats share only under main's ACP runtime sharing preview, and neither class nor founding acts, every engine takes the one `CPUWeight`, and a person's `/clear` respawn is scheduled as before (no `focus_resume`, `slash_commands._answer_slash_for_harness`); the owner's return to a saved chat keeps the `focus_resume` it always had.
+**People and background on their own engines.** A start a person waits on (`cpu_lane.PRIORITY` FOREGROUND, set by the session claim) is placed only on a shared process founded for a person's start, and a background start (a spawn_run worker, a workflow step, a pre-warm) only on one founded for background work (`_Entry.person`, `_Founding.person`, `join_place_free` too). One KAS engine answers every session's start and turn on one node thread, so a person's chat beside 100 starting workers waited 14 s for `session/new` and 13 s for its first event, against 3 s alone. People share their engines as before. The class is the chat's, not the turn's: a chat a person opened in the dashboard (`person_chats_fabric.is_person_chat`: USER origin, no creator, no app) takes a person's engine whatever turn starts it, at that turn's queue order, so a cron notification or a sub-agent completion that wakes a person's hibernated chat does not leave it on a background engine. The lease table asks by session key (`FabricRuntimeOwnership.is_person_chat`, bound to the dashboard's tabs at start), and the claim puts the answer in `cpu_lane.PERSON_PLACEMENT`, which the launch (`launch_fabric.no_person_waits`: the CPU weight and the park hook) and the pre-warm's prediction read too. A cron's own session, a worker an agent opened and an app's tab keep the class of the turn that starts them. A start for the dashboard owner about to type also takes a person's engine while its queue order, budget class and overdraft stay BACKGROUND: their return to a saved chat (`focus_resume`) and the respawn after their own `/clear` (`cpu_lane.PERSON_PLACEMENT`, set by the claim). On a chat no person opened, only the owner's focus and a person's typed `/clear` set it, one start per chat each; an agent's `/clear`, a bulk Resume and a restored queue entry do not. Every claim sets the flag, True or False, as it sets `PRIORITY`, so a task made inside a reopen's claim does not carry it to a later start. A pre-warm predicts its place (`join_place_free`, read before its claim) in the class its claim will place it in: `_eager_spawn` sets its own task's `PRIORITY` and `PERSON_PLACEMENT` from its start priority and `focus_resume` before it asks, so a person's reopen is never admitted as a join it will not make, nor waits for a founding permit it does not need. With the runtime fabric off (`edition_locks.runtime_fabric_on`) chats share only under main's ACP runtime sharing preview, and neither class nor founding acts, every engine takes the one `CPUWeight`, and a person's `/clear` respawn is scheduled as before (no `focus_resume`, `slash_commands._answer_slash_for_harness`); the owner's return to a saved chat keeps the `focus_resume` it always had.
 
 **The table in use.** `runtime_ownership.table()` returns the lease table callers use,
 chosen per call. With the runtime fabric off it is `RUNTIME_OWNERSHIP`, main's instance
@@ -225,7 +236,9 @@ runtime the chat holds a lease on, only when the runtime's trust scope is in the
 `share_principal_of` names for the chat, and only when main's background backend for
 the turn is KAS. The task gets one fresh background-agent session with an empty MCP array, which
 is destroyed with its record when the task ends, and the lease goes back (the last
-holder's release ends the process). A `background_turn` there first runs the `_bg`
+holder's release ends the process). The lease counts toward the engine's cap while it is
+held, but it is no start in flight and leaves the cap of the engine's last placement: a
+background session has no MCP server to connect, which is what `START_BURST` guards. A `background_turn` there first runs the `_bg`
 path's after-start tool-free read and rewrite gate, judged for the background agent
 (`agent_specs.session_spec_declares_zero_tools`), and destroys the session when it is
 not confirmed. Any other case, and any failed start or check, takes the
@@ -309,7 +322,8 @@ holds one placement's facts in `SessionFacts` and answers three questions from t
 `join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
 MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
 the callers already make and replaces none of them. The share placement
-(`providers.chat_share_fabric`) asks `join_refusal` and the idle sweep
+(`providers.chat_share_fabric`) asks `join_refusal`, a sub-agent or a workflow step asks
+the same question through `child_may_ride` (below), and the idle sweep
 (`session_hibernate`) asks `may_hibernate_early`; `http_replace_scope` has no caller yet.
 The share placement reads the facts off the event loop, since an edition's masks may read the
 filesystem, keeps them on the provider for that one placement, and reads them again after
@@ -326,10 +340,90 @@ config counting as on: `shared_crew_hard_limits`, because hard mode promises eac
 its person's slice and a shared engine runs in the instance slice), and `masks`: masks that cannot be
 read refuse (`session_masks_unreadable`: the session starts its own process, where the
 spawn's own resolution refuses it as on main), and masks that were read key the tree
-(`mask_tree`, above). A remote workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
+(`mask_tree`, above). It fills `engine_native` too: whether the engine starts MCP servers
+itself for the session, which refuses (`session_engine_native`). A remote workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
 `all`. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
 code for the same refusal; `test_fabric_session_verdict.py` reads the codes from the
 source, so a code missing from the table fails.
+
+**An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
+(`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
+its mandatory list, carries no scope, and KAS runs one process for every session of an
+engine that asks for the same server in the same folder, so two chats on one engine
+would drive one browser. `acp.kas_engine_native.engine_native` answers YES when
+`ASBX_KIRO_MANDATORY_MCPS` names a server; when the session's agent opts in to
+`mcp.json` or its file keeps the earlier behaviour (the `optedIn` and `legacy` fields of
+its settings stamp); or when an agent its native sub-agent tool can start does. A target
+Crew registers is judged by its own stamp fields. With no `availableAgents` list the
+engine's own roster answers: an agent it loads from disk carries no stamp, and the engine
+starts the `mcp.json` servers for it whatever its file states, so one such agent on disk
+is enough. A listed target Crew would refuse to register counts too. An input that cannot
+be read counts as YES; an agent no file defines counts as NO, since its start is refused.
+Only KAS is asked: every other harness answers NO and keeps main's seam for its own
+servers. A registry-class `mcp.json` entry is no condition of its own, because the engine
+does not start it while the opt-in is off. None of the agents Crew ships answers YES.
+The spec is read at the admission and again after the acquisition; the agent budget
+charges such a session one slot, not an engine's weight, because the claim is granted
+before the agent file is read.
+
+A sub-agent and a workflow step take their parent chat's engine without a placement of
+their own. When other chats may be on that engine, `child_may_ride` refuses it when
+`engine_native` is YES for the parent or for the child, and the child starts on an engine
+of its own, as main's does for every child of a chat on a shared process. On an engine
+that serves the parent's chat alone every child rides, as on main. The run reads the
+child's agent file off the event loop before it plans its start
+(`turn_session.start_kwargs`, `shared_nodes`); a spawn that is only being priced has not
+read it and is priced as sharing, and the start then takes a dedicated start's weight
+(`_ensure_dedicated_start_priced`). `spawn_continue` needs no question: a continued run is
+a kept run, which never shares. Pinned by `test_kas_engine_native.py`.
+
+**A chat on a shared engine whose agent turns to such servers.** A config change is
+applied at the session's next turn ([acp-client](acp-client.md), the MCP re-injection).
+On a shared KAS engine that turn first reads `engine_native` again, and only it, off the
+event loop and before anything is closed (`acp.engine_native_leave.settle_engine_native`).
+NO goes on as main. On YES or an unreadable answer:
+
+- **No live work: the chat leaves.** The session is closed with its record kept and the
+  turn raises `EngineNativeLeave`, an `AcpError` marked `session_unknown` whose
+  `session_lost_reason` is `engine_native_leave`. The lost-session recovery
+  ([session](session.md)) resets the provider, which returns the lease, and runs the
+  turn again; that start reads the same agent file, is refused `session_engine_native`,
+  opens an engine of its own and loads the same session id. Nothing swaps the runtime
+  inside the provider, so its lease, its shared mark and its hibernation limit are the
+  ones a normal start sets. On the dashboard the leave does not spend the turn's one
+  lost-session retry.
+- **Live work: the change applies in place.** Live work is what the idle sweep holds a
+  session for: attached sub-agents, background work its harness launched, an armed
+  monitor loop, a remote workspace, an injection on its way
+  (`session_hibernate.holds_live_work`, bound to the lease table by the dashboard; nobody
+  to ask counts as live work). Nothing is queued and no turn runs on the old set: main's
+  close and load run on the same engine, so a server the change removed or muted is gone
+  in that turn, and the servers the engine would start itself are held back
+  (`engine_native_deferred`, kept on the engine's harness by session key). While it is
+  set `kas_projection.project` stamps the agent and every registered sub-agent
+  `optedIn: false` and `legacy: false`, drops the shadows Crew declared for those
+  servers, and denies the sub-agent tool each agent the engine loads from disk itself
+  (`kas_engine_native.without_engine_servers`). They start at the session's next
+  placement, on its own engine. A session whose surface does not re-run a lost turn (a
+  workflow step, a consolidation) takes this arm too.
+- **The close goes unanswered.** The engine may still hold the session, and KAS refuses
+  its prompts from any other engine, so nothing is loaded elsewhere:
+  `close_after_unconfirmed_close` closes the engine to joins and records the session, the
+  turn is refused with the change still pending, as main refuses one it could not
+  compose. A later turn asks for the close again. A new start (a restart whose own close
+  went unanswered too) goes back to the same engine although `session_engine_native`
+  refuses a shared one: `resolve_chat_share` passes that one refusal when the lease table
+  sends the start to an engine that may still hold the session
+  (`FabricRuntimeOwnership.resident_engines`, `goes_back`), and the placement reads both
+  again before it confirms. The engine's own servers are held back there from before the
+  load is projected (`engine_native_leave.hold_back`, the mark above), so the session's
+  `engine_native` fact is NO for its sub-agents. A change such a chat meets there while the
+  close is still unanswered (its first turn may bring one, `http_rule`'s hand-back) is
+  applied in place, so its turns are not refused over and over. Once a close is answered,
+  the next start opens an engine of its own. An engine that ended, is full or has another pool key takes
+  nobody back, and the refusal stands.
+
+Pinned by `test_engine_native_leave.py`.
 
 `limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
 on the `session/new` gates, the cold-start permits or the spawn admission),

@@ -642,6 +642,9 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         "acp/kas_deny_cli_forms.py",
         # The KAS spawn's deferral gate: the preview on keeps every MCP tool loaded.
         "acp/kas_engine_loader.py",
+        # The fabric's read of the person's own agents this mount registers: one the
+        # engine starts MCP servers for keeps the chat off a shared engine.
+        "acp/kas_engine_native.py",
         "acp/kas_native_batch.py",
         # A spawn_run run approved as its founding chat is, with the preview on.
         "acp/kas_parent_grants.py",

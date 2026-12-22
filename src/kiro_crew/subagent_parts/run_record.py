@@ -826,6 +826,9 @@ class SubagentInfo:
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
     _placement_reason: str = ""
+    # Runtime fabric only: what the run's start read of its agent for the sharing check
+    # (``fabric_session_verdict.child_facts``); ``None`` before it, and off.
+    _engine_native_facts: Any = None
     # The run's completed-ending CLAIM, a one-shot token like ``_finalized``:
     # taken synchronously by a whole answer (a successful complete event,
     # post-processed into ``result``) when no stop got there first (``done``,

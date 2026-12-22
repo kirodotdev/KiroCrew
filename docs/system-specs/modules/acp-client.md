@@ -2775,6 +2775,13 @@ session), evicts and the load goes out. Once the hook has closed the session it
 answers "send" to every later call, so a fallback retry that recomposes the load
 cannot keep the closed session even when its compose equals the old digest.
 
+With the runtime fabric on, a session on a shared engine is asked one question before any
+of this: whether its agent now has the engine start MCP servers itself. If so the session
+leaves for an engine of its own through the lost-session recovery, or, with live work,
+takes the change here with those servers held back
+(`acp.engine_native_leave`; [runtime-ownership](runtime-ownership.md), "A chat on a shared
+engine whose agent turns to such servers").
+
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
 (`default`, `acceptEdits`, `plan`, ...) rather than agent names. A claude
@@ -7173,7 +7180,8 @@ where the edition hides or seals directories for a session: the masks belong to 
 process, so such a session shares only inside its own tree, and one whose masks cannot be
 read gets a runtime of its own, as every session does under Shared Crew's
 `hard_limits` ([runtime-ownership](runtime-ownership.md), "The session
-verdict").
+verdict"). A KAS session whose engine would start MCP servers itself (its agent opts in to
+`mcp.json`, for one) gets a runtime of its own too: such a server has no per-chat scope.
 
 Both transports share one parser — `acp/_dispatch.py` and its owners in
 `acp/_dispatch_parts/` (`parse_session_update`, `build_permission_event`,

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.runtime_ownership import table
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
@@ -37,14 +37,19 @@ def place_sem() -> PrioritySemaphore:
 
 
 @contextlib.asynccontextmanager
-async def start_place(priority: StartPriority, focus_resume: bool) -> AsyncIterator[bool]:
-    """Wait for this pre-warm's place; yields True when it joins a shared process, and
-    gives back the permit it took otherwise."""
+async def start_place(
+    priority: StartPriority, focus_resume: bool, slot: Any = None
+) -> AsyncIterator[bool]:
+    """Wait for the place of *slot*'s pre-warm; yields True when it joins a shared process,
+    and gives back the permit it took otherwise."""
     from kiro_crew import cpu_lane
+    from kiro_crew.dashboard.chat_utils import effective_session_key
 
     # This task's own class, as its claim will set it, so the prediction reads the same.
     cpu_lane.PRIORITY.set(priority)
-    cpu_lane.PERSON_PLACEMENT.set(focus_resume)
+    ownership = cast("FabricRuntimeOwnership", table())
+    own_chat = slot is not None and ownership.is_person_chat(effective_session_key(slot))
+    cpu_lane.PERSON_PLACEMENT.set(focus_resume or own_chat)
     # A focus waits ahead of queued BACKGROUND pre-warms (main skips those at the cap),
     # and gives its permit back at the class it took it at.
     place = StartPriority.FOREGROUND if focus_resume else priority
