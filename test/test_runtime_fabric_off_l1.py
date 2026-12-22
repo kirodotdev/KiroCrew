@@ -185,6 +185,8 @@ async def _stop(*a, **k):
     raise SystemExit(0)
 
 cli_server.run_gateway = _stop
+# The gateway command installs Node on a host without one.
+cli._ensure_node = lambda *a, **k: True
 try:
     cli.main()
 except SystemExit:
