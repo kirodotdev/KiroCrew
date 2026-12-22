@@ -313,7 +313,14 @@ async def _run_task(args: argparse.Namespace) -> None:
     # CALLER CONTRACT (vector_memory_lifecycle.py): async callers offload init() — it is
     # blocking file IO end to end (sqlite connect, migrations, lockdown pass)
     # and would stall the loop.
-    await asyncio.to_thread(vector_memory.init)
+    try:
+        await asyncio.to_thread(vector_memory.init)
+    except Exception as exc:
+        # A damaged memory.db is one error line and the repair advice, exit 1.
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     # Embeddings are always-on: wire the factory; bind embed_fn when the model
     # is already present, or when an Ollama server makes the vectors (no model
     # file). Deliberately NO download kick here — `kirocrew run` is a one-shot
