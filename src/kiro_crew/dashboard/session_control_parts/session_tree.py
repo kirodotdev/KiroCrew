@@ -55,13 +55,10 @@ from kiro_crew.dashboard.state import (
     load_window_off_loop,
     note_new_worker,
     read_worker_execution,
+    worker_cap_refusal,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.mate_worker_conducts import (
-    effective_worker_cap_refusal,
-    holds_conducting_kit,
-    thread_fork_conducts,
-)
+from kiro_crew.mate_worker_conducts import thread_fork_conducts
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -403,12 +400,10 @@ async def fork_session(
                 )
             if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
                 raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
-        # A conducting worker that forks keeps the bound its own start gave it. The
-        # check after the bind leaves out the child itself, which a parallel restore
-        # pass may have counted meanwhile.
-        caller_conducts = holds_conducting_kit(state, caller_slot)
-        worker_reason = effective_worker_cap_refusal(
-            state, source_execution, caller_conducts, exclude=getattr(child, "key", "")
+        # The check after the bind leaves out the child itself, which a parallel
+        # restore pass may have counted meanwhile.
+        worker_reason = worker_cap_refusal(
+            state, source_execution, exclude=getattr(child, "key", "")
         )
         if worker_reason is not None:
             raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)

@@ -349,11 +349,10 @@ start, never cached on the worker; a save that changes it reloads the Bot's
 workers so each reads it again soon (an idle one at once, a busy one at its turn
 end). On, each worker the Bot's own thread opens may conduct: it gets the
 thread's session-control mount, the conductor's ledger grants and rules, and its
-own `session_create` opens the Bot's worker. While it
-is on, the Bot's `agents.<name>.max_workers` always applies: 0 (no limit) reads
-as `BOT_MAX_WORKERS_CONDUCTING` (4, `config/sections_session.py`), read at each
-create, revive and fork; a limit the owner set is used as is, and with the
-switch off 0 still sets no limit. Owned by
+own `session_create` opens the Bot's worker. The switch sets no limit of its
+own: the Bot's `agents.<name>.max_workers` applies as it does with the switch
+off, so 0 sets no limit and a limit the owner set is used as is
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)). Owned by
 [crew-mode](crew-mode.md#conductor-and-worker) ("A Bot's worker conducts only
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).

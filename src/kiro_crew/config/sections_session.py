@@ -34,13 +34,11 @@ STAR_ORDER_MAX = 10_000
 # the host's resources unless the owner chooses a number
 # (rfc-work-ledger-concurrency-cap.md section 7). The ceiling is the work
 # ledger's own open bound (``work_ledger_records.MAX_ITEMS_PER_CONDUCTOR``).
-# While the Bot's ``worker_conducts`` switch is on, 0 is read as
-# ``BOT_MAX_WORKERS_CONDUCTING`` (``mate_worker_conducts.effective_worker_cap_refusal``),
-# so a tree of conducting workers is bounded even when the owner chose no number.
+# 0 means the same while the Bot's ``worker_conducts`` switch is on: no fixed
+# number stands in for the host's resources (an owner decision in docs/decisions).
 BOT_MAX_WORKERS_DEFAULT = 0
 BOT_MAX_WORKERS_MIN = 0
 BOT_MAX_WORKERS_MAX = 32
-BOT_MAX_WORKERS_CONDUCTING = 4
 
 # ``session.claude_prompt_cache_ttl``: the two prompt-cache TTLs Claude Code takes
 # for its main conversation, and ``auto``, which leaves the choice to it.
@@ -467,9 +465,8 @@ class KiroCrewAgentConfig:
             "are closed: one at the limit, more when more are already open than it "
             "allows (the refusal says how many). Set by the owner on the Bot's "
             "settings page; "
-            "the Bot cannot change it. 0 (the default) sets no limit while Workers "
-            "can conduct is off; while it is on, 0 means at most 4. Otherwise 1 "
-            "to 32, used as set.",
+            "the Bot cannot change it. 0 (the default) sets no limit, whether or "
+            "not Workers can conduct is on. Otherwise 1 to 32, used as set.",
         ),
     )
     acp_backend: str = field(
@@ -491,9 +488,8 @@ class KiroCrewAgentConfig:
             "each worker the Bot's own thread opens can split its task into tracked "
             "work-ledger items, open further workers of this Bot for them, follow "
             "them and check their results. Those workers keep the Bot's identity, "
-            "memory, permissions and limits and count toward Workers at once. While "
-            "this is on and Workers at once is 0, at most 4 of the Bot's workers are "
-            "open at once. Set by the owner; the Bot cannot change it. A change "
+            "memory, permissions and limits and count toward Workers at once. Set "
+            "by the owner; the Bot cannot change it. A change "
             "reaches each worker at its next start: saving it reloads the Bot's "
             "workers, an idle one at once and a busy one when its turn ends.",
         ),
