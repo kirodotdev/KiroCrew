@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from typing import Any
 
 import pytest
@@ -254,3 +255,85 @@ def test_the_items_with_no_verdict_yet_keep_ledger_order_ahead_of_the_judged(tmp
     )
     drive_deferred(call)
     assert seen == ["it_00000001", "it_00000003", "it_00000002", "it_00000000"]
+
+
+# -- a check that outlasts the call --
+
+
+class _SlowScript:
+    """An evaluator whose one subprocess takes *secs* of *clock* for each item in *slow*."""
+
+    def __init__(self, clock: ManualClock, slow: set[str], secs: float) -> None:
+        self.clock, self.slow, self.secs = clock, slow, secs
+        self.timeouts: list[float] = []
+
+    def _run_bounded(self, args: Any, **kwargs: Any) -> None:
+        self.timeouts.append(kwargs["timeout"])
+        took = self.secs if args[0] in self.slow else 1.0
+        self.clock.advance(min(took, kwargs["timeout"]))
+        if took > kwargs["timeout"]:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    def evaluate_document(self, doc: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        item_id = doc["items"][0]["id"]
+        try:
+            self._run_bounded([item_id], timeout=300)
+        except subprocess.TimeoutExpired:
+            return {"results": [{"id": item_id, "verdict": "error", "evidence": "300s"}]}, 0
+        return {"results": [{"id": item_id, "verdict": "pass", "evidence": "ok"}]}, 0
+
+
+def _slow_call(monkeypatch, tmp_path, slow: set[str], secs: float = 1000.0):
+    clock = ManualClock()
+    clock.install(monkeypatch, mcp_work_eval)
+    script = _SlowScript(clock, slow, secs)
+    wrote: list[tuple[str, str]] = []
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=3),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=mcp_work_eval.evaluate_with(mcp_work_eval.bounded(script)),
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        record=lambda body: wrote.append((body["item_id"], body["action"])) or {"ok": True},
+        render=lambda doc: json.dumps(doc),
+        clock=clock.monotonic,
+    )
+    start = clock.monotonic()
+    answer = json.loads(drive_deferred(call))
+    assert clock.monotonic() - start <= mcp_work_eval.CHECKS_END_SECS
+    return answer, wrote, script
+
+
+def test_a_check_the_call_has_no_time_for_is_left_with_no_verdict(monkeypatch, tmp_path):
+    answer, wrote, script = _slow_call(monkeypatch, tmp_path, {"it_00000001"})
+    assert wrote == [("it_00000000", "verdict"), ("it_00000000", "close")]
+    assert answer["not_evaluated"] == ["it_00000001", "it_00000002"]
+    assert answer["evaluated"] == 1
+    assert script.timeouts[-1] == mcp_work_eval.CHECKS_END_SECS - 1.0
+
+
+def test_a_check_that_outlasts_a_whole_call_is_recorded_as_an_error(monkeypatch, tmp_path):
+    """Left with no verdict it would be first again, and hold every later call."""
+    answer, wrote, _script = _slow_call(monkeypatch, tmp_path, {"it_00000000"})
+    assert wrote == [("it_00000000", "verdict")]
+    assert answer["settled"] == {"error": 1} and answer["left"] == 2
+    assert "240s" in answer["not_settled"][0]["evidence"]
+
+
+def test_outside_a_ledger_call_the_evaluator_keeps_its_own_timeout():
+    script = _SlowScript(ManualClock(), set(), 0.0)
+    assert mcp_work_eval.bounded(mcp_work_eval.bounded(script)) is script
+    script.evaluate_document({"items": [{"id": "x"}]})
+    assert script.timeouts == [300]
+
+
+def test_the_shipped_evaluator_runs_every_command_through_the_bounded_seam(monkeypatch):
+    script = mcp_work_eval.bounded(mcp_work._skill_script("accept_eval"))
+    limit = mcp_work_eval._CheckLimit(0.0)
+    token = mcp_work_eval._CHECK_LIMIT.set(limit)
+    try:
+        problem, proc = script._exec(["gh", "pr", "view", "1"])
+    finally:
+        mcp_work_eval._CHECK_LIMIT.reset(token)
+    assert proc is None and problem[0] == "error" and limit.cut

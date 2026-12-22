@@ -2200,6 +2200,9 @@ gateway start). With it off each is main's:
   Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.
+  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
+  follow end inside the caller's wait. An item cut short by earlier ones stays in
+  `not_evaluated` with nothing written; one that had the whole call is an `error`.
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
