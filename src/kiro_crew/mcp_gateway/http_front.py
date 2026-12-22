@@ -48,7 +48,7 @@ Who may call
 * A POST body must be one JSON-RPC 2.0 message (``"jsonrpc": "2.0"``); anything else
   is ``400`` and reaches no backend.
 * A request to a server that is not Kiro Crew's waits for the session's verdict under
-  the organization's sandbox rule and is served only when no sandbox is required
+  the organization's sandbox rule and is served only when no sandbox is asked for
   (:mod:`kiro_crew.mcp_gateway.http_rule`); a per-chat copy starts under the same gate.
   One to Kiro Crew's own servers never waits, and is refused only when the engine could
   not read the rules.

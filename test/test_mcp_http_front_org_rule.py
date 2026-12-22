@@ -167,6 +167,23 @@ def test_a_session_end_drops_its_frames_and_keeps_the_hand_back(sent: list) -> N
     assert http_rule.start_rule("dashboard:chat-b") == http_rule.PENDING
 
 
+@pytest.mark.parametrize("status", ["active", "disabled"])
+def test_a_handed_back_start_with_no_grant_still_hears_the_rule_end(
+    sent: list, status: str
+) -> None:
+    # Sharing off: none of Crew's own servers is on the front, so nothing is granted.
+    runtime = _runtime()
+    http_rule._keep_handed_back("dashboard:chat-a", True)
+    http_rule.note_handed_back_start(runtime, STUB, "dashboard:chat-a")
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": status})
+    http_rule.bind(runtime, "s1", STUB)
+    want = http_rule.HAND_BACK if status == "active" else http_rule.PENDING
+    assert http_rule.start_rule("dashboard:chat-a") == want and sent == []
+    http_rule.forget(runtime, "s1")
+    assert not any(runtime.__dict__.values())
+
+
 def test_the_kept_hand_backs_are_bounded_and_the_latest_stay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

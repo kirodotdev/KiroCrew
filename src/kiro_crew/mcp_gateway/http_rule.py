@@ -162,9 +162,11 @@ def verdict(governance: Optional[Mapping[str, Any]], sandbox: Optional[Mapping[s
 # ── the gateway's half ──
 
 #: Runtime attributes: KAS session id -> frame kind -> its kept fields; session id -> the
-#: stub token of its grant.
+#: stub token of its grant; the stub token of a start made with the chat's servers handed
+#: back -> its chat, since such a start may hold no grant to name it.
 _FRAMES_ATTR = "_http_rule_frames"
 _BOUND_ATTR = "_http_rule_bound"
+_CHATS_ATTR = "_http_rule_chats"
 #: The chats whose third-party servers go to the engine as main's entries, oldest first: the
 #: rule a chat's next start begins from. A gateway restart starts with none, and so PENDING.
 _HANDED_BACK: dict[str, None] = {}
@@ -201,6 +203,15 @@ def start_rule(session_key: str) -> str:
     return HAND_BACK if _chat(session_key) in _HANDED_BACK else PENDING
 
 
+def note_handed_back_start(runtime: Any, stub_session_token: str, session_key: str) -> None:
+    """Name the chat of a start whose other servers stay main's entries.
+
+    With none of Kiro Crew's own on the front either it gets no grant, and a frame that
+    ends the hand-back must still reach the chat's kept rule.
+    """
+    _table(runtime, _CHATS_ATTR)[stub_session_token] = session_key
+
+
 def note_frame(runtime: Any, method: Any, params: Any) -> None:
     """Keep what a rule frame says of its session; send a changed verdict of a bound one."""
     fields = _FIELDS.get(method) if isinstance(method, str) else None
@@ -219,23 +230,26 @@ def bind(runtime: Any, session_id: str, stub_session_token: str) -> None:
     """Join *session_id* to its grant and give gatewayd the session's verdict."""
     from kiro_crew.mcp_gateway.http_session import _GRANTED
 
-    if not session_id or stub_session_token not in _GRANTED:
+    granted = _GRANTED.get(stub_session_token)
+    if not session_id:
         return
-    granted = _GRANTED[stub_session_token]
-    granted.start_outlasted_rule_wait = (
-        time.monotonic() - granted.granted_at > RULE_WAIT_SECS
-        and _third_party_on_front(granted.frame)
-    )
+    if granted is not None:
+        granted.start_outlasted_rule_wait = (
+            time.monotonic() - granted.granted_at > RULE_WAIT_SECS
+            and _third_party_on_front(granted.frame)
+        )
+    elif stub_session_token not in _table(runtime, _CHATS_ATTR):
+        return
     _table(runtime, _BOUND_ATTR)[session_id] = stub_session_token
     _decide(runtime, session_id)
 
 
 def forget(runtime: Any, session_id: str) -> None:
     """Drop *session_id*'s frames and binding at the session's end."""
-    for attr in (_FRAMES_ATTR, _BOUND_ATTR):
-        table = getattr(runtime, "__dict__", {}).get(attr)
-        if isinstance(table, dict):
-            table.pop(session_id, None)
+    tables = getattr(runtime, "__dict__", {})
+    stub = tables.get(_BOUND_ATTR, {}).get(session_id)
+    for attr, key in ((_FRAMES_ATTR, session_id), (_BOUND_ATTR, session_id), (_CHATS_ATTR, stub)):
+        tables.get(attr, {}).pop(key, None)
 
 
 def _third_party_on_front(frame: Mapping[str, Any]) -> bool:
@@ -253,10 +267,12 @@ def _decide(runtime: Any, session_id: str) -> None:
 
     stub = _table(runtime, _BOUND_ATTR).get(session_id, "")
     granted = _GRANTED.get(stub)
-    if granted is None:
-        return
     frames = _table(runtime, _FRAMES_ATTR).get(session_id, {})
     now = verdict(frames.get(GOVERNANCE), frames.get(SANDBOX))
+    if granted is None:
+        if now == NOT_IN_FORCE:
+            _keep_handed_back(_table(runtime, _CHATS_ATTR).get(stub, ""), False)
+        return
     if now == PENDING:
         # Nothing named yet: gatewayd holds the session's requests as PENDING already.
         return

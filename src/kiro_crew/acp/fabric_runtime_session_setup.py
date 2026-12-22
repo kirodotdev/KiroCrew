@@ -97,6 +97,8 @@ async def served_over_http(
     scope = http_replace_scope(facts)
     if scope == "none":
         return entries
+    if scope == "control_plane":
+        http_rule.note_handed_back_start(runtime, token, session_key)
     return await serve_over_http(
         socket,
         pid,
