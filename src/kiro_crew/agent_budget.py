@@ -865,10 +865,12 @@ class AgentBudget(ThrottleLine):
         paused(True)
         try:
             claim = self.reserve(
-                room, 1, priority=PRIORITY_CHILD, own_engine=own_engine, throttle=held.throttle
+                room, 1, priority=PRIORITY_CHILD, own_engine=rest, throttle=held.throttle
             )
             await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
+        # What the claim does not hold yet: a borrower's slot is its lender's.
+        rest = _MainPrice(whole - held.weight if held.slots else whole)
             pass  # bounded: the whole slot is then taken over the limit
         finally:
             paused(False)
@@ -881,6 +883,7 @@ class AgentBudget(ThrottleLine):
             held.weight = whole
         elif self._held.get(key) is held and held.lender is not None:
             self._unlend(key, held.lender)
+            self._lean_held -= int(placeholder.weight < 1.0)
             self._in_use += whole
             held.slots, held.lender, held.weight = 1, None, whole
             self._wake()  # the lender may lend again
