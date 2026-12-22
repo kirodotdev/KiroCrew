@@ -119,7 +119,10 @@ async def turn(handle, tool: str = TOOL) -> str:
 
     async def run() -> None:
         nonlocal stop
-        async for event in handle.prompt(f"SMOKE-MCP[{tool}] call it.", timeout=TURN_S):
+        async for event in handle.prompt(
+            f"SMOKE-MCP[{tool}] call it.",
+            timeout=TURN_S,  # flake-ok: bounds a harness turn, not a test wait
+        ):
             if event.kind == EVENT_PERMISSION_REQUEST:
                 await handle.approve_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
@@ -153,7 +156,7 @@ async def run_sessions() -> dict:
         note("both call", stop=await asyncio.gather(*(turn(handles[n]) for n in SESSIONS)))
         sid = handles["b"].session_id
         # What a shared chat's own close sends.
-        await asyncio.wait_for(rt.terminate_session(sid), timeout=60)
+        await asyncio.wait_for(rt.terminate_session(sid), timeout=TURN_S)
         note("a calls after b closed", stop=await turn(handles["a"]))
         restored = await asyncio.wait_for(
             rt.load_session("", sid, cwd=drive.WORK, agent=agent_of("b"), session_key=key_of("b")),
@@ -173,7 +176,7 @@ async def run_sessions() -> dict:
         RELEASE.touch()
         rec["held_stop"] = await held
     finally:
-        await asyncio.wait_for(rt.kill(expected=True, reason="probe done"), timeout=60)
+        await asyncio.wait_for(rt.kill(expected=True, reason="probe done"), timeout=TURN_S)
     return rec
 
 

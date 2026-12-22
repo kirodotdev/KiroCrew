@@ -15,7 +15,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from chat_runtime_sharing_helpers import PlacementGateway, SessionPlacementProvider, StandInEngine
+from chat_runtime_sharing_helpers import (
+    PlacementGateway,
+    SessionPlacementProvider,
+    StandInEngine,
+    _holds,
+    _native_never,
+)
 
 import kiro_crew
 import kiro_crew.runtime_ownership as ro
@@ -44,7 +50,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.fabric_session_verdict import JOIN_REFUSALS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.providers import chat_share
+from kiro_crew.providers import chat_share, chat_share_fabric
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
 CHAT = "dashboard:chat-1-1790000000"
@@ -262,13 +268,17 @@ class _Gateway(PlacementGateway):
     async def _spawn(self) -> StandInEngine:
         return _Engine(next(self._pids), self.backend, self.version, self.installed)
 
-    async def chat(self, n: int):
-        """Chat *n*'s share and engine, or its refusal and ``None``."""
+    async def share(self, n: int):
+        """Chat *n*'s place on a shared engine, or the code that refused it one."""
         provider = SessionPlacementProvider(f"dashboard:chat-{n}-1790000000")
         provider._client.backend = self.backend
-        share = await self.resolve(provider)
-        if share is None:
-            return provider._join_refusal, None
+        return await self.resolve(provider) or provider._join_refusal
+
+    async def chat(self, n: int):
+        """Chat *n*'s share and engine, or its refusal and ``None``."""
+        share = await self.share(n)
+        if isinstance(share, str):
+            return share, None
         with patch.object(chat_share, "record_refused", self.refused):
             return share, await self.place(share)
 
@@ -330,7 +340,9 @@ async def test_rf_row_143_a_release_below_the_floor_or_none_founds_its_own_engin
 
 
 @pytest.mark.asyncio
-async def test_rf_row_143_chats_waiting_on_a_launch_do_not_join_a_low_release(shared_era):
+async def test_rf_row_143_chats_waiting_on_a_launch_do_not_join_a_low_release(
+    shared_era, monkeypatch
+):
     gateway = _Gateway(ACP_BACKEND_GOOSE, "1.50.1")
     gate = asyncio.Event()
     spawn = gateway._spawn
@@ -339,12 +351,19 @@ async def test_rf_row_143_chats_waiting_on_a_launch_do_not_join_a_low_release(sh
         await gate.wait()
         return await spawn()
 
-    gateway._spawn = held  # type: ignore[method-assign]
-    chats = [asyncio.ensure_future(gateway.chat(n)) for n in (1, 2, 3)]
+    shares = [await gateway.share(n) for n in (1, 2, 3)]
+    # One patch round the three starts: each start entering and leaving its own would
+    # restore them out of order and leave one behind.
+    placement = chat_share_fabric.ChatSharePlacement
+    monkeypatch.setattr(placement, "_read_confirmation", _holds)
+    monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", _native_never)
+    monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
+    monkeypatch.setattr(chat_share, "record_refused", gateway.refused)
+    chats = [asyncio.ensure_future(share.place(held)) for share in shares]
     while len(ro.table()._foundings) == 0 or len(ro.table()._foundings[0].sessions) < 3:
         await asyncio.sleep(0)
     gate.set()
-    engines = [engine for _, engine in await asyncio.gather(*chats)]
+    engines = await asyncio.gather(*chats)
     assert len({engine.pid for engine in engines}) == 3
 
 

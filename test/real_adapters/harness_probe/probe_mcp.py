@@ -75,7 +75,7 @@ for line in sys.stdin:
         reply(mid, {"tools": TOOLS if token == EXPECT else []})
     elif method == "tools/call":
         while (hold := os.environ.get("PROBE_HOLD")) and not os.path.exists(hold):
-            time.sleep(0.05)
+            time.sleep(0.05)  # flake-ok: this server holding its answer, not a test wait
         reply(mid, {"content": [{"type": "text", "text": f"{NAME} ok"}]})
     elif mid is not None and method in ("resources/list", "prompts/list"):
         reply(mid, {method.split("/")[0]: []})
