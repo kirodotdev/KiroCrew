@@ -699,3 +699,26 @@ def test_summary_text_goes_through_the_platform_redactor(monkeypatch) -> None:
 
     monkeypatch.setattr(context, "redact_via_context", lambda text: text.replace("hush", "[X]"))
     assert page_summaries._clean("CI is green, hush") == "CI is green, [X]"
+
+
+def test_the_data_change_check_runs_off_the_event_loop(wired, monkeypatch) -> None:
+    """``due`` redacts and hashes every source: on the loop, a large record would stall
+    every other request, so it runs in a worker thread."""
+    import threading
+
+    real_due = page_summaries.due
+    threads: list[int] = []
+    loop_thread: list[int] = []
+
+    def watched(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real_due(*args, **kwargs)
+
+    monkeypatch.setattr(page_summaries, "due", watched)
+
+    async def run() -> int:
+        loop_thread.append(threading.get_ident())
+        return await page_summaries.run_due(None, "ada-bot", "ada", "slot-1")
+
+    assert asyncio.run(run()) == 1
+    assert threads and loop_thread[0] not in threads

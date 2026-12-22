@@ -267,16 +267,19 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         book = await asyncio.to_thread(_read_book)
         seen = book.get(slug) or {}
         ran = 0
-        for i, (summary, inputs, digest) in enumerate(due(summaries, latest, seen, time.time())):
+        # Off the loop: ``due`` makes every source page-safe and hashes it, which for
+        # large records takes long enough to stall every other request.
+        todo = await asyncio.to_thread(due, summaries, latest, seen, time.time())
+        for i, (summary, inputs, digest) in enumerate(todo):
             if i:
                 # An earlier model call took time: this one reads the fold as it stands
                 # now, so it neither says old data nor spends its floor on it.
                 latest = await asyncio.to_thread(latest_records, slot)
-                fresh = due([summary], latest, seen, time.time())
+                fresh = await asyncio.to_thread(due, [summary], latest, seen, time.time())
                 if not fresh:
                     continue
                 _, inputs, digest = fresh[0]
-            chars = _input_chars(inputs)
+            chars = await asyncio.to_thread(_input_chars, inputs)
             if chars > MAX_INPUT_CHARS:
                 # Shown on the page where the summary goes, not only in the log.
                 logger.warning("page summary %r: its inputs do not fit one prompt", summary["name"])
