@@ -783,6 +783,16 @@ both with `read` permissions only; it opens no issue and posts no comment.
 A dispatch takes `day` (a UTC day to read in place of yesterday) and `week`
 (also add up the seven days ending there).
 
+**Broken main, filed late.** A red job counts as `broken_main` when one of its
+failing tests is named by a `main-red` issue that was open when the job
+started, or that `main-red-watch.yml` filed later the same UTC day. The watcher
+files the issue only after main's own run goes red, so pull requests that fail
+the same test in the meantime inherited the red all the same; counting only an
+issue already open undercounts them. The evidence of such a row reads
+`#<issue> filed later: <test>`, and an issue open when the job started wins over
+one filed later. The day is the one the job started on, not the one its run was
+created on, so the census drops no issue for being filed after its window ends.
+
 **Why a day a night.** GitHub lists a workflow's runs newest first, with no
 date filter in GraphQL, so reading a window pages through every run created
 since. Read the next morning, a weekday costs its own runs: about 3,000 points
