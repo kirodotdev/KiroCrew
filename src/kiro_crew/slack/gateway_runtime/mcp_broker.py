@@ -1169,6 +1169,11 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     # pending change taking effect early on an unrelated sharing edit. When
     # the two agree the refresh is a no-op for the overlay, so the guard only
     # ever suppresses the disagreeing case.
+    if fabric and configured and serving and configured != serving:
+        # The switch may have started the broker with this very call, and both sets
+        # give the factory an overlay, which holds the served servers only.
+        if self.sessions is not None:
+            await self.sessions.refresh_defaults()
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
     return {

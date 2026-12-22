@@ -472,6 +472,12 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     accept = item.get("accept") if isinstance(item, dict) else None
     if not isinstance(accept, dict):
         return item, None
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import refuse_pr_without_repo  # noqa: PLC0415 -- on only
+
+        unplaced = refuse_pr_without_repo(item, accept)
+        if unplaced is not None:
+            return None, unplaced
     kind = accept.get("kind")
     # A non-string kind (a list, say) is unhashable; it is the evaluator's own
     # per-item error, and must not abort the batch here.
@@ -552,6 +558,10 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     text = _render(document)
     if len(text) <= budget:
         return text
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import fit_lists  # noqa: PLC0415 -- on only
+
+        return fit_lists(document, _render, budget)
     results = document["results"]
 
     def _keep(count: int) -> str:
@@ -567,10 +577,6 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
             kept = middle
         else:
             upper = middle - 1
-    if runtime_fabric_on():
-        from kiro_crew.mcp_work_eval import trim_skipped  # noqa: PLC0415 -- on only
-
-        return trim_skipped(document, _keep(kept), _render, budget)
     return _keep(kept)
 
 
@@ -687,6 +693,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             return (
                 "Error: item_id picks one item of your own ledger; leave it out when "
                 "you pass a document as items [invalid_value, field=item_id]"
+            )
+        if runtime_fabric_on() and args.get("settle") and resp.get("published_fields_only"):
+            # The gateway evaluates a code channel's bars and only answers verdicts.
+            return (
+                "Error: settle is not available in a code channel, and nothing was "
+                "evaluated or recorded: call accept_eval without settle, then record each "
+                "answer with work_ledger_record (a pass with action=close state=accepted "
+                "verdict=pass, any other with action=verdict) [invalid_value, field=settle]"
             )
         if from_ledger and resp.get("published_fields_only"):
             # A code channel's conductor reads published fields only (a derived

@@ -269,6 +269,12 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
             forget_mcp_banner(slot, name)
             forget_mcp_banner(slot, _redact_acp_string(name))
     _notice_mcp_sign_in_needed(state, slot, payload, provider)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
+
+        mcp_sign_in_elsewhere_fabric.worker_needs(state, slot, payload, provider)
     _notice_mcp_may_need_sign_in(state, slot, payload, provider)
     # A server that waits for a client secret or the organization sign-in has no
     # sign-in a message can start, so the row above never names it.
@@ -544,12 +550,6 @@ def _notice_mcp_sign_in_needed(
             and not slot._created_by
         ):
             state._mcp_sign_in_notice_servers.update(shown)
-        from kiro_crew.edition_locks import runtime_fabric_on
-
-        if runtime_fabric_on():
-            from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
-
-            mcp_sign_in_elsewhere_fabric.worker_needs(state, slot, shown)
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
         logger.debug("Failed to show the MCP sign-in notice", exc_info=True)
 

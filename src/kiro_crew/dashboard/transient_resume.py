@@ -15,18 +15,22 @@ import asyncio
 import contextlib
 import logging
 import weakref
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from kiro_crew.dashboard import chat_utils as cu
 from kiro_crew.dashboard.state import _is_turn_inject, is_stop_event_row
 from kiro_crew.dashboard.system_notices import is_system_notice
-from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY, HUMAN_TURN_META_KEY
 
 logger = logging.getLogger(__name__)
 REASON, VIA, TRY_META_KEY = "transient", "transient_resume", "auto_resume"
 THROTTLE, SERVER_ERROR, MOVED_ON = "throttle", "server_error", "transient_resume_moved_on"
 #: On the pending row: a person's message opened the streak (it then goes first).
 PERSON_META_KEY = "auto_resume_person"
+#: On the pending row: a channel's message opened the turn (:func:`_channel_marks`), so
+#: the resumed one meets the agent check that turn met.
+CHANNEL_META_KEY, SOURCES_META_KEY = "auto_resume_channel", "auto_resume_source_channels"
 #: (throttled, give_up) -> the in-turn ladder's own row: no new string.
 _ROWS = {
     (True, False): (cu.TRANSIENT_NOTICE_THROTTLE_RETRYING, cu.TRANSIENT_THROTTLE_RETRYING_TEXT),
@@ -51,6 +55,7 @@ class Wait(NamedTuple):
     stop_generation: int
     throttled: bool
     person: bool
+    session_stops: int = 0
 
 
 def ended_on_transient(turn: Any, exc: BaseException, row_meta: Any) -> str:
@@ -126,15 +131,60 @@ def streak(messages: list[dict]) -> tuple[int, bool]:
     return 0, False  # no boundary in the window: a new count, never the bell
 
 
+def _channel_marks(turn: Any) -> dict[str, Any]:
+    """The pending row's marks of a channel's turn: what an in-turn recovery entry carries
+    (``turn_ledgers``), that a channel's message opened it and the channels stamped on it."""
+    from kiro_crew.dashboard.slot_queue_repository import SOURCE_CHANNELS_KEY, source_channels_of
+
+    marks: dict[str, Any] = {}
+    if getattr(turn, "_directive_channel_origin", False) is True:
+        marks[CHANNEL_META_KEY] = True
+    stamped = getattr(turn, "_directive_source_channels", ())
+    if sources := source_channels_of({SOURCE_CHANNELS_KEY: stamped}):
+        marks[SOURCES_META_KEY] = list(sources)
+    return marks
+
+
+def channel_opened(slot: Any) -> bool:
+    """Whether a channel's message opened the turn *slot*'s transcript ends on, for a
+    resume with no pending row (a bound worker's); False when the window lacks it."""
+    for row in reversed(slot.messages):
+        if _turn_row(row) == "open" and _meta(row).get("injectKind") not in _CONTINUES:
+            return _meta(row).get(CHANNEL_ORIGIN_META_KEY) is True
+    return False
+
+
+@contextlib.contextmanager
+def _source_channels(slot: Any, row: dict | None) -> Iterator[None]:
+    """``continue_slot_turn``'s ``dispatch_guard``: the entry inserted inside it carries the
+    channels *row* names, so admission judges it as it judged the turn that died."""
+    from kiro_crew.dashboard.slot_queue_repository import stamp_source_channels
+
+    before = {item.get("id") for item in slot._queue}
+    yield
+    named = _meta(row or {}).get(SOURCES_META_KEY)
+    head = slot._queue[0].get("id") if slot._queue else None
+    if isinstance(named, list) and head and head not in before:
+        stamp_source_channels(slot, head, tuple(named))
+
+
 def tries_in(messages: list[dict]) -> int:
     return streak(messages)[0]
 
 
-def _row(slot: Any, throttled: bool, give_up: bool, tries: int = 0, person: bool = False) -> None:
+def _row(
+    slot: Any,
+    throttled: bool,
+    give_up: bool,
+    tries: int = 0,
+    person: bool = False,
+    marks: dict[str, Any] | None = None,
+) -> None:
     notice, text = _ROWS[(throttled, give_up)]
     meta: dict[str, Any] = {cu.TRANSIENT_NOTICE_META_KEY: notice}
     if not give_up:
         meta |= {"kind": cu.TRANSIENT_RETRY_KIND, TRY_META_KEY: tries, PERSON_META_KEY: person}
+        meta |= marks or {}
     slot.append("error", text, "msg msg-err", meta=meta)
 
 
@@ -152,17 +202,25 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
         asyncio.get_running_loop()
     except RuntimeError:
         return False
-    _row(slot, cause == THROTTLE, False, tries + 1, person)
-    _schedule(wr.recovery(turn.state), slot, tries + 1, cause == THROTTLE, person)
+    _row(slot, cause == THROTTLE, False, tries + 1, person, _channel_marks(turn))
+    stops = getattr(turn, "_session_stop_gen_at_entry", None)
+    _schedule(wr.recovery(turn.state), slot, tries + 1, cause == THROTTLE, person, stops)
     return True
 
 
-def _schedule(rec: Any, slot: Any, tries: int, throttled: bool, person: bool) -> None:
+def _schedule(
+    rec: Any, slot: Any, tries: int, throttled: bool, person: bool, session_stops: Any = None
+) -> None:
+    """*session_stops*: the session's Stop count when the dead turn began (now if None)."""
     from kiro_crew.dashboard import worker_recovery as wr
 
     rec.due.pop(slot.key, None)  # a newer death replaces an older wait
     turns, stops = getattr(slot, "_turns_started", 0), getattr(slot, "_stop_generation", 0)
-    rec.chat_waits[slot.key] = Wait(weakref.ref(slot), tries, turns, stops, throttled, person)
+    if not isinstance(session_stops, int):
+        session_stops = wr.session_stops(rec.state, slot)
+    rec.chat_waits[slot.key] = Wait(
+        weakref.ref(slot), tries, turns, stops, throttled, person, session_stops
+    )
     rec.schedule(slot.key, REASON, "", wr.backoff_secs(tries - 1))
 
 
@@ -196,7 +254,11 @@ def _why_not(rec: Any, name: str, slot: Any, wait: Wait) -> str:
         asked = bool(pending_question_cards(rec.state, name))
     except Exception:  # noqa: BLE001 - unreadable reads as a question waiting
         asked = True
-    stopped = getattr(slot, "_stop_generation", 0) != wait.stop_generation
+    # A Stop from a linked channel moves only the session's count.
+    stopped = (
+        getattr(slot, "_stop_generation", 0) != wait.stop_generation
+        or wr.session_stops(rec.state, slot) > wait.session_stops
+    )
     return (
         "held" if stopped or asked or crew_pause.holds_slot(slot) or is_relay_archive(slot) else ""
     )
@@ -284,11 +346,14 @@ async def _continue(rec: Any, name: str, slot: Any, wait: Wait) -> str:
         if why := _why_not(rec, name, slot, wait):
             raise SlotContinueRefusal(why, f"{MOVED_ON}:{why}")
 
+    row = _pending_row(slot.messages)
     try:
         await continue_slot_turn(
             rec.state,
             slot,
             directive_user_origin=False,  # nobody pressed Resume: no person's authority
+            directive_channel_origin=_meta(row or {}).get(CHANNEL_META_KEY) is True,
+            dispatch_guard=lambda: _source_channels(slot, row),
             via=VIA,
             require_interrupted=True,
             allow_restored_queue=True,
@@ -348,3 +413,6 @@ async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> No
             throttled = _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) == _ROWS[(True, False)][0]
             person = _meta(row).get(PERSON_META_KEY) is True
             _schedule(wr.recovery(state), slot, _try_of(row), throttled, person)
+            # A Stop pressed since the start found no wait to drop: it drops this one.
+            if wr.notes(slot).stop_turns == getattr(slot, "_turns_started", 0):
+                stop(wr.recovery(state), slot)

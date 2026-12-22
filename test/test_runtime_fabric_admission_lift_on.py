@@ -101,7 +101,12 @@ async def test_only_a_committed_row_reads_for_its_re_vet_with_the_floor_lifted(
     the lifted floor. A committed row (persistent) still stops at the read and is vetted
     again after it, still one batch submission. A spawn with no row to commit runs the
     whole gate in one pass with nothing awaited between its vet and its start, so the
-    lifted floor reads nothing for it and it is vetted once."""
+    lifted floor reads nothing for it and it is vetted once. The budget has a young reading,
+    as a gateway with work has: without one the gate stops for it."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    await AGENT_BUDGET.fresh_reading()
+    assert not AGENT_BUDGET.below_danger_line(), "fixture: the host is above the danger line"
     from test_spawn_admission_verdict_census import _PARENT, _manager, _teardown, _until
 
     mgr, started = await _manager(monkeypatch)

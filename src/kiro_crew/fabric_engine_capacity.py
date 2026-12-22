@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
@@ -45,6 +44,11 @@ logger = logging.getLogger("kiro_crew.agent_budget")  # one log for the family
 MIN_SLOTS = 4
 #: How old a memory reading may be before it is taken again.
 LIMIT_TTL_SECS = 30.0
+#: How old a reading a claim may still be granted on: the age plus the line's own recheck.
+STALE_SECS = 2 * LIMIT_TTL_SECS
+#: The longest a claim waits for a reading: far past a read of ``/proc``, and all a person's
+#: message can lose to a stalled probe on the thread the readings share.
+READING_WAIT_SECS = 2.0
 #: How long the danger line holds one background claim back before it meets the ordinary
 #: limit: the lease table's own bound on a start with no engine
 #: (``FLOOR_HOLD_READINGS`` readings, pinned equal by a test).
@@ -212,7 +216,6 @@ class EngineCapacity:
         self._read_available_mb = read_available_mb
         self._read_critical_mb = read_critical_mb
         self._low = False
-        self._low_at = _NEVER
         self.states: dict[ThrottleKey, ThrottleState] = {}
 
     # -- the floor --
@@ -226,27 +229,26 @@ class EngineCapacity:
             return 0
         return MIN_SLOTS
 
-    def below_line(self, *, fresh: bool = False) -> bool:
-        """Whether the host is below main's danger line, read at most every
-        :data:`LIMIT_TTL_SECS` (*fresh*: now). Never on macOS, whose available reading the
-        budget does not trust."""
+    def below_line(self) -> bool:
+        """Whether the host is below main's danger line, read now: blocking, so only the
+        budget's own reading asks (``AgentBudget._measure``) and every other reader takes
+        its answer (``AgentBudget.below_danger_line``). Never on macOS, whose available
+        reading the budget does not trust."""
         from kiro_crew import platform_compat
 
         if platform_compat.IS_MACOS:
             return False
-        now = time.monotonic()
-        if fresh or now - self._low_at > LIMIT_TTL_SECS:
-            critical_mb = self._read_critical_mb()
-            low = critical_mb > 0 and not self.floor(self._read_available_mb(), critical_mb)
-            if low != self._low:
-                logger.info(
-                    "engine capacity: background floor %d (host memory %s the danger line, %.0f MB)",
-                    0 if low else MIN_SLOTS,
-                    "at or below" if low else "above",
-                    critical_mb,
-                )
-            self._low, self._low_at = low, now
-        return self._low
+        critical_mb = self._read_critical_mb()
+        low = critical_mb > 0 and not self.floor(self._read_available_mb(), critical_mb)
+        if low != self._low:
+            logger.info(
+                "engine capacity: background floor %d (host memory %s the danger line, %.0f MB)",
+                0 if low else MIN_SLOTS,
+                "at or below" if low else "above",
+                critical_mb,
+            )
+        self._low = low
+        return low
 
     # -- the throttles --
 
@@ -259,7 +261,7 @@ class EngineCapacity:
 
     def meeting(self, key: ThrottleKey) -> list[ThrottleState]:
         """Every state whose throttles may be *key*'s."""
-        return [state for state in self.states.values() if state.key.meets(key)]
+        return [state for state in list(self.states.values()) if state.key.meets(key)]
 
     def in_flight(self, key: ThrottleKey) -> int:
         """Agent turns with a model call possibly in flight under *key*'s limit."""
@@ -280,7 +282,7 @@ class EngineCapacity:
 
     def reset(self) -> None:
         self.states.clear()
-        self._low, self._low_at = False, _NEVER
+        self._low = False
 
 
 class ThrottleLine:
@@ -365,7 +367,8 @@ class ThrottleLine:
 
     def _tightest(self) -> "LearnedCap | None":
         """The learned cap status reads show: the lowest one any account has."""
-        learned = [s.learned for s in self.capacity.states.values() if s.learned is not None]
+        states = list(self.capacity.states.values())  # read from any thread
+        learned = [s.learned for s in states if s.learned is not None]
         capped = [(c.cap, i) for i, c in enumerate(learned) if c.cap is not None]
         return learned[min(capped)[1]] if capped else (learned[-1] if learned else None)
 
@@ -376,11 +379,19 @@ class ThrottleLine:
         return learned.cap if learned is not None else None
 
     def learned_cap_state(self) -> dict[str, Any]:
-        """The learned cap for status reads: counts only."""
+        """The learned cap for status reads: counts only. It changes nothing, since a
+        status read may run on any thread and only the gateway's loop may park a turn:
+        a turn due to park is counted as parked here and parked at the loop's next read."""
+        cut = self._clock() - PARK_SECS
+        due = [
+            held
+            for key, since in list(self._in_tool.items())
+            if since <= cut and (held := self._held.get(key)) is not None and held.agent
+        ]
         state: dict[str, Any] = {
             "cap": None,
-            "agent_in_flight": self.agent_in_flight,
-            "parked": self._parked,
+            "agent_in_flight": self.capacity.in_flight(ANYONE) - sum(h.counts for h in due),
+            "parked": self._parked + sum(not h.parked for h in due),
             "park_unknown_keys": self._park_unknown,
         }
         learned = self._tightest()

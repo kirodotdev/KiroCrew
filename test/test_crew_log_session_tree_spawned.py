@@ -1280,3 +1280,39 @@ def test_a_spawn_counts_only_from_the_creators_own_lineage():
     assert proj.lineage("L", "s-new") == {"s-new"}
     assert not proj.spawned_by_lineage("W", "L", proj.lineage("L", "s-new"))
     assert not proj.spawned_by_lineage("W", "other", proj.lineage("L", "s-l2"))
+
+
+def _withdraw(sid: str, child: str) -> None:
+    """The entry ``fabric_session_create.take_back_edge`` writes."""
+    emit._write(sid, "session/spawned", {"child": {"slot": child}, "withdrawn": True}, src=GATEWAY)
+
+
+@pytest.mark.parametrize("held", ["log", "checkpoint"])
+def test_a_withdrawn_spawn_is_gone_from_a_restarted_tree(runtime_fabric_on, held):
+    """Read whole, or as the tail behind a checkpoint that still holds the spawn."""
+    _open_creator("s-creator", "chat-mom")
+    for child in ("chat-kept", "chat-gone"):
+        emit.on_session_spawned("s-creator", creator_slot="chat-mom", child_slot=child)
+    emit.flush()
+    if held == "checkpoint":
+        first = _restart()
+        assert set(first.created()) == {"chat-kept", "chat-gone"}
+        assert first.flush_checkpoint() is True
+    _withdraw("s-creator", "chat-gone")
+    emit.flush()
+
+    assert set(_restart().created()) == {"chat-kept"}
+
+
+def test_a_withdrawal_frees_its_place_in_a_capped_read(runtime_fabric_on):
+    from kiro_crew.crew_log.store_retention import SpawnWindow
+
+    def entry(seq: int, child: str, **extra):
+        return SimpleNamespace(seq=seq, data={"child": {"slot": child}, **extra})
+
+    window = SpawnWindow(2, {"spare"})
+    for e in (entry(1, "a"), entry(2, "spare"), entry(3, "a", withdrawn=True), entry(4, "b")):
+        window.add(e)
+    window.add(entry(5, "spare", withdrawn=True))
+    assert [e.seq for e in window.entries()] == [4]
+    assert (window.cut, window.hit_cap) == (False, False)

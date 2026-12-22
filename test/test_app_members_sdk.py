@@ -571,6 +571,24 @@ def test_the_apps_bots_are_counted_from_the_roster(granted, monkeypatch) -> None
     assert _create(name="Second").name == "Second"
 
 
+def test_a_retry_at_the_limit_is_told_the_name_is_taken(granted, monkeypatch) -> None:
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    monkeypatch.setattr(members_sdk, "MAX_OWNED_MEMBERS", 2)
+    _create(name="First")
+    last = _create(name="Last")
+    made = _made()
+    # The create that took the last place went through and its answer was lost.
+    assert _refused(_sdk().create("Last")) == members_sdk.NAME_TAKEN
+    kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+    (kiro_agents_dir() / "helper.json").write_text(
+        json.dumps({"name": "helper", "description": "an operator agent"}), encoding="utf-8"
+    )
+    assert _refused(_sdk().create("helper")) == members_sdk.NAME_IS_AN_AGENT
+    assert _refused(_sdk().create("New")) == members_sdk.TOO_MANY_MEMBERS
+    assert _made() == made and last.name in _roster()
+
+
 def test_a_persons_bot_is_never_taken_over_by_name(granted, rows) -> None:
     _person_bot("alice")
     before = _roster()["alice"]

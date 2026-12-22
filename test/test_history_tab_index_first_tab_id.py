@@ -140,3 +140,79 @@ def test_reopening_a_chat_with_a_tab_chain_reads_the_same_history(tmp_path):
         m["content"] for m in ConversationLog(tmp_path).read_messages_chained("dashboard:chat-t-2")
     ]
     assert kept == fresh == ["first session", "first reply", "second session"]
+
+
+def _peer_segment(tmp_path) -> None:
+    """Another writer of the same history creates a transcript of ``tab-t``."""
+    ConversationLog(tmp_path).append("dashboard:chat-t-2", "user", "peer", tab_id="tab-t")
+
+
+@pytest.mark.parametrize("write", ["append", "birth"])
+@pytest.mark.parametrize("known_tab", [True, False])
+def test_a_local_segment_does_not_hide_a_peers(tmp_path, write, known_tab):
+    log = ConversationLog(tmp_path)
+    log.append("dashboard:chat-old-1", "user", "old", tab_id="tab-old")
+    if known_tab:
+        log.append("dashboard:chat-t-1", "user", "first", tab_id="tab-t")
+    assert log.read_messages_chained("dashboard:chat-old-1")
+    _peer_segment(tmp_path)
+    key = "dashboard:chat-t-3"
+    if write == "birth":
+        _birth(log, key, "tab-t")
+        log.append(key, "user", "local")
+    else:
+        log.append(key, "user", "local", tab_id="tab-t")
+    kept = [m["content"] for m in log.read_messages_chained(key)]
+    assert kept == [*(["first"] if known_tab else []), "peer", "local"]
+    assert _kept_index(log) == _fresh_index(tmp_path)
+
+
+def test_a_declined_rewrite_puts_no_tab_id_in_the_index(tmp_path):
+    """A legacy transcript that starts with a message takes no metadata line, so a tab id
+    named for it is on no disk and in no chain."""
+    log = ConversationLog(tmp_path)
+    log.append("dashboard:chat-t-1", "user", "first", tab_id="tab-t")
+    legacy = log._path("dashboard:chat-legacy-1")
+    legacy.write_text('{"role": "user", "content": "legacy"}\n', encoding="utf-8")
+    assert log.read_messages_chained("dashboard:chat-t-1")
+    log.update_metadata("dashboard:chat-legacy-1", {"tab_id": "tab-t"})
+    assert "tab-t" not in legacy.read_text(encoding="utf-8")
+    assert log._tab_id_index is not None
+    assert _kept_index(log) == _fresh_index(tmp_path)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("write", ["append", "birth", "save"])
+def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(
+    tmp_path, monkeypatch, write, raises
+):
+    """A file the rebuild could not read may hold any tab id: the next segment of its tab
+    is not added in place beside it, so the next read finds both, as on main."""
+    first, second = "dashboard:chat-t-1", "dashboard:chat-t-2"
+    ConversationLog(tmp_path).append(first, "user", "older", tab_id="tab-t")
+    log = ConversationLog(tmp_path)
+    real = log._read_metadata_status
+
+    def held(key, *args, **kwargs):
+        if key != first:
+            return real(key, *args, **kwargs)
+        if raises:
+            raise OSError("held open by another program")
+        return {}, False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(log, "_read_metadata_status", held)
+        with log._lock:
+            log._rebuild_tab_id_index()
+        assert log._tab_id_index == {}
+
+    if write == "append":
+        log.append(second, "user", "newer", tab_id="tab-t")
+    elif write == "birth":
+        _birth(log, second, "tab-t")
+        log.append(second, "user", "newer")
+    else:  # a slot save writes its file itself, then names the tab id
+        ConversationLog(tmp_path).append(second, "user", "newer", tab_id="tab-t")
+        log.note_tab_id(second, "tab-t")
+    assert [m["content"] for m in log.read_messages_chained(second)] == ["older", "newer"]
+    assert _kept_index(log) == _fresh_index(tmp_path)

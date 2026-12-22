@@ -33,9 +33,11 @@ Instance fields read: ``_abandoned_prompt_id``, ``_awaited_responses``, ``_queue
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import weakref
 from collections.abc import AsyncGenerator, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.client import _effective_prompt_timeout_async
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
@@ -82,7 +84,8 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
         #: Only a permission request opens a turn (``ACP_BACKENDS_REQUEST_STARTED_TURNS``).
         self.requests_only = requests_only
         #: What a cancelled turn left queued (``note_left``): the next drain answers it,
-        #: and no turn starts at it.
+        #: and no turn starts at it. Held as weak references (``note_left``), so a
+        #: frame that left the queue is not kept here.
         self.left_by_cancelled_turn: tuple[JsonRpcMessage, ...] = ()
 
     def opens_turn_on(self, msg: JsonRpcMessage) -> bool:
@@ -126,15 +129,20 @@ class AgentTurnQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def oldest(self) -> JsonRpcMessage | None:
         """The longest-waiting frame after the last one a cancelled turn left, or None."""
-        left, waiting = self.left_by_cancelled_turn, getattr(self, "_queue", None) or ()
+        waiting = getattr(self, "_queue", None) or ()
+        refs: Any = self.left_by_cancelled_turn
+        left = [f for ref in refs if (f := ref()) is not None]
         if not left:
+            self.left_by_cancelled_turn = ()
             return waiting[0] if waiting else None
         last = max((i for i, m in enumerate(waiting) if any(m is f for f in left)), default=-1)
         return waiting[last + 1] if last + 1 < len(waiting) else None
 
     def note_left(self, frames: list[JsonRpcMessage]) -> None:
         """Record *frames*, read while a cancelled turn waited for its answer, as its own."""
-        self.left_by_cancelled_turn = tuple(frames)
+        # None: the sentinel a dead runtime queued, which no weak reference takes.
+        refs: Any = tuple(weakref.ref(frame) for frame in frames if frame is not None)
+        self.left_by_cancelled_turn = refs
 
     def put_nowait(self, item: JsonRpcMessage | None) -> None:
         super().put_nowait(item)
@@ -278,8 +286,8 @@ def _note_requested_turn(
     """:func:`_note_queued_frame` on a ``requests_only`` queue: a permission request opens.
 
     The turn starts at the oldest frame still waiting that no cancelled turn left: the
-    child's ``tool_call`` frames queued before its request. None means *msg* is itself
-    left, so it starts nothing.
+    child's ``tool_call`` frames queued before its request (:func:`_requested_start`).
+    None means *msg* is itself a turn's that ended, so it starts nothing.
     """
     if (
         handle._agent_turn_start is not None
@@ -290,13 +298,73 @@ def _note_requested_turn(
         or not queue.opens_turn_on(msg)
     ):
         return
-    start = queue.oldest()
+    start = _requested_start(queue, handle._session_id, msg)
     if start is None:
         return
     handle._agent_turn_start = start
     callback = handle._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+def _requested_start(
+    queue: AgentTurnQueue, session_id: str, request: JsonRpcMessage
+) -> JsonRpcMessage | None:
+    """The queued frame a turn opened by *request* starts at, or None: it opens none.
+
+    A request on the session itself needs that session's own ``turn_start`` queued ahead
+    of it with no ``turn_end`` since: KAS sends it first in every turn it starts by
+    itself. Without one it belongs to a turn that ended (a Stop, a stall, a timeout), so
+    it waits for the next drain, which rejects it as main's does; no turn starts at it or
+    before it. A prompt's own ``turn_start`` (``starts_wake_turn`` tells them apart) is no
+    evidence, nor is any other frame: a call's update can follow its turn's end. A
+    child's request names the child's session and needs none.
+    """
+    waiting = list(queue._queue)  # type: ignore[attr-defined]
+    oldest = queue.oldest()
+    first, running = None, False
+    for frame in waiting[next((i for i, f in enumerate(waiting) if f is oldest), 0) :]:
+        if oldest is None or frame is None:
+            continue
+        params = frame.params if isinstance(frame.params, dict) else {}
+        own = params.get("sessionId") == session_id
+        if own:
+            running = starts_wake_turn(frame) or (running and not is_turn_end(frame))
+        if own and not running and _is_permission_request(frame):
+            first = None
+            continue
+        first = first or frame
+        if frame is request:
+            return first
+    return None
+
+
+def show_queued_request(handle: AcpSessionHandle) -> None:
+    """Show the first request a ``requests_only`` queue still holds to the hand-off again.
+
+    A request queued while a turn read, or while a response was awaited, opened nothing
+    (:func:`_note_requested_turn`). Called once neither holds it back: at a turn's end and
+    at the end of the last response wait. The frames a cancelled turn left, and those
+    before them, are passed over (:meth:`AgentTurnQueue.oldest`). A no-op on every other
+    queue, on an unwatched one, and while the runtime still counts the turn as active:
+    its own last :func:`_rearm_agent_turn` comes after that.
+    """
+    queue = handle._queue
+    if not isinstance(queue, AgentTurnQueue) or not queue.requests_only:
+        return
+    if handle._on_agent_turn is None:
+        return
+    if handle._session_id in getattr(handle._runtime, "_turn_active_sessions", ()):
+        return
+    start = queue.oldest()
+    if start is None:
+        return
+    frames = list(queue._queue)  # type: ignore[attr-defined]
+    tail = frames[next(i for i, f in enumerate(frames) if f is start) :]
+    for request in [f for f in tail if f is not None and _is_permission_request(f)]:
+        _note_requested_turn(handle, queue, request)
+        if handle._agent_turn_start is not None:
+            return
 
 
 #: The most permission request ids of job-end turns a handle remembers.
@@ -395,10 +463,15 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
     can arrive between the take and the put.
     """
     queue = self._queue
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        with contextlib.suppress(RuntimeError):  # no running loop: nothing to call back on
+            show_queued_request(self)
     if (
         not isinstance(queue, AgentTurnQueue)
         or queue.on_frame is None
-        # A requests_only queue is re-read by its own request hand-off, not by a rearm.
+        # A requests_only queue is re-read by ``show_queued_request``, not by a rearm.
         or queue.requests_only
         or self._agent_turn_start is not None
         # A turn whose reader left early: its own frames are still arriving, and

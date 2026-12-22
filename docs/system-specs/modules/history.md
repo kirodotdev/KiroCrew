@@ -335,14 +335,16 @@ stats every `dashboard_chat-*` transcript, so it is kept and amended rather than
 dropped. A slot save writes its transcript itself and then names its tab id
 (`note_tab_id`); a tab id the built index has no chain for starts one with that key
 when one directory listing shows no transcript other than this key's own missing
-from the names the index covers (the log's `_tab_index_names`, which only the fabric's rebuild records) and no chain holds the key
+from the names the index covers (the log's `_tab_index_names`, which only the fabric's rebuild records, and only for a transcript whose metadata it read: one it could not read sends the write to a rebuild) and no chain holds the key
 (`joins_as_only_new_file`). Dropping the index there made a ramp of new chats
 rebuild it once per chat, 21% of the gateway's GIL over 2000 sessions.
 `update_metadata` and `update_metadata_if` drop it only when the tab id moved from one
 value to another: a key's FIRST tab id (a session-control birth, a save's
 `merge_empty_window`, a backfill) joins its chain in place through
 `history_projection_reads_fabric.note_created_tab_key`, the path a transcript created with a tab id takes, unless the
-key already sits in another chain. On a bench of 400 worker starts those births were
+key already sits in another chain or that same listing shows a transcript another
+writer created since the rebuild, which may belong to the same tab. A rewrite that
+`update_metadata` declines (a legacy transcript with no metadata line) changes no chain. On a bench of 400 worker starts those births were
 400 of 417 drops.
 
 Paginated slot detail composes an indexed durable prefix with the resident disk

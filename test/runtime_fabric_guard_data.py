@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "260eb353eb4e"
+MAIN_BASE = "413dc1b7759d"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -56,6 +56,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.dashboard.ws_quiet_scope": "L9",
     "kiro_crew.eventlog.activity_index": "L7a",
     "kiro_crew.kas_mcp_lazy": "L5b-1",
+    "kiro_crew.kas_mcp_lazy_windows_job": "L5b-1",
     "kiro_crew.learned_throttle_cap": "L3",
     "kiro_crew.limits_off": "L0",
     "kiro_crew.fabric_person_background_turns": "L6b",
@@ -63,6 +64,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
     "kiro_crew.mcp_gateway.http_front_budget": "L5a",
+    "kiro_crew.mcp_gateway.http_front_carry": "L5a",
     "kiro_crew.mcp_gateway.http_front_events": "L5a",
     "kiro_crew.mcp_gateway.http_front_probes": "L5a",
     "kiro_crew.mcp_gateway.http_front_stop": "L5a",
@@ -348,6 +350,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.spawn", "spawn_continue"),
         ("kiro_crew.mcp_tools.spawn", "spawn_run"),
         ("kiro_crew.mcp_tools.spawn", "spawn_run._submit_one"),
+        ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._collect"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._submit_one"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "spawn_sub_agents"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.floor_lifted_for"),
@@ -371,6 +374,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_manager.turn_session", "sleep_before_retry"),
         ("kiro_crew.subagent_manager.turn_session", "start_kwargs"),
         ("kiro_crew.subagent_manager.turn_session", "teach_throttle"),
+        ("kiro_crew.subagent_parts.admission_surface", "_spawn_after_memory_read"),
         ("kiro_crew.subagent_parts.admission_surface", "prepare_spawn"),
         ("kiro_crew.subagent_parts.admission_surface", "spawn"),
         ("kiro_crew.subagent_parts.config_surface", "_sizing_fields"),
@@ -552,6 +556,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_updates", "_note_park"),
         ("kiro_crew.acp.session_handle_watchdog", "_end_stalled_tool"),
         # L6b-l1b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
+        ("kiro_crew.acp.session_handle_agent_turns", "_rearm_agent_turn"),
+        ("kiro_crew.acp.worker_pool", "WorkerPool._get_or_create"),
         ("kiro_crew.acp.session_handle_agent_turns", "new_session_queue"),
         ("kiro_crew.acp.session_handle_native_children", "_note_never_parks"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_cap"),
@@ -610,6 +616,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.runtime_ownership", "authorize_runtime_kill"),
         ("kiro_crew.runtime_ownership", "table"),
         ("kiro_crew.session_background", "BackgroundSessionRuntime._empty_long_enough"),
+        ("kiro_crew.session_background", "BackgroundSessionRuntime.get_bg_session"),
         ("kiro_crew.session_background", "BackgroundSessionRuntime.reap_idle_stale_bg_runtime"),
         ("kiro_crew.session_lifecycle_parts.fleet", "close_all"),
         ("kiro_crew.session_lifecycle_parts.parent_end", "_cancel_parent_children"),
@@ -623,6 +630,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.agent_scratch_trees", "_read_index_document"),
         ("kiro_crew.agent_scratch_trees", "record_tree"),
         ("kiro_crew.auth.bridge", "vault_identity_claims"),
+        ("kiro_crew.crew_log.projection_otel_session_tree", "_otel_session_tree_step"),
+        ("kiro_crew.crew_log.projection_workers", "_workers_step"),
         ("kiro_crew.crew_log.projection_budget", "slot_fold_cell_bytes"),
         ("kiro_crew.crew_log.store_units", "session_units_by_slot"),
         ("kiro_crew.cron_service.service.run_execution", "_execute_with_timeout"),
@@ -633,6 +642,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.loop_watchdog", "LoopStallWatchdog._defer_exit_while_paging"),
         ("kiro_crew.dashboard.loop_watchdog", "LoopStallWatchdog._rearm_alarm"),
         ("kiro_crew.dashboard.loop_watchdog", "LoopStallWatchdog.check"),
+        ("kiro_crew.dashboard.listener_guard", "ListenerGuard._new_site"),
+        ("kiro_crew.dashboard.server_runtime.api_entrypoint", "start_api_server"),
         ("kiro_crew.dashboard.server_runtime.heartbeat", "_open_loop_watchdog"),
         ("kiro_crew.dashboard.server_runtime.maintenance", "_kick_tab_index_warm"),
         ("kiro_crew.dashboard.session_memory", "_host_children"),
@@ -669,11 +680,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.work_ledger_conductor", "api_work_dispatch_batch"),
         ("kiro_crew.dashboard.handlers.work_ledger_read", "_read_options"),
         ("kiro_crew.dashboard.handlers.work_ledger_read", "api_work_ledger_get"),
+        ("kiro_crew.dashboard.handlers.work_ledger_worker", "_work_report"),
         ("kiro_crew.dashboard.ready_worker", "_prestarts_on"),
         ("kiro_crew.messaging.dispatch_admission", "end_person_window"),
         ("kiro_crew.messaging.dispatch_admission", "person_window"),
         # L8a, the work fold's item bound (integration fix 2d).
         ("kiro_crew.crew_log.projection_work", "_item_limit"),
+        ("kiro_crew.crew_log.projection_work", "_work_add_event"),
         # L8a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.autonudge_service.boot_pacer", "probe_host_posture"),
         ("kiro_crew.autonudge_service.firing", "_run_timer_callback"),
@@ -693,6 +706,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_dashboard_session_runs", "_dispatch_create_fields"),
         ("kiro_crew.mcp_dashboard_session_runs", "_mcp_receipt_line"),
         ("kiro_crew.mcp_dashboard_session_runs", "_run_session_create"),
+        ("kiro_crew.mcp_dashboard_session_runs", "_run_session_stop"),
         ("kiro_crew.mcp_dashboard_session_runs", "_run_work_dispatch"),
         ("kiro_crew.mcp_work", "_call_tool_inner"),
         ("kiro_crew.mcp_work", "_fit_answers"),
@@ -705,6 +719,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.work_ledger_records", "default_goal_concurrency_cap"),
         ("kiro_crew.work_ledger_records", "max_goal_concurrency_cap"),
         ("kiro_crew.work_ledger_records", "max_items_per_conductor"),
+        ("kiro_crew.work_ledger_store", "_append_event_locked"),
         ("kiro_crew.work_ledger_writes", "_admit_create_locked"),
         ("kiro_crew.work_ledger_writes", "_create_item"),
         ("kiro_crew.work_ledger_writes", "_write_goal"),
@@ -726,6 +741,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.crew_log.session_tree_projection_seed", "_read_unit"),
         ("kiro_crew.crew_log.store_retention", "find_spawned_entries"),
         ("kiro_crew.dashboard.chat_fork", "_bind_fork_execution"),
+        ("kiro_crew.dashboard.chat_fork_withdraw", "_withdraw_fork_child"),
         ("kiro_crew.dashboard.chat_fork", "api_chat_slot_fork"),
         ("kiro_crew.dashboard.chat_fork", "fork_slot"),
         ("kiro_crew.dashboard.chat_persistence_parts.restore_drivers", "_restore_open_slots_steps"),
@@ -747,6 +763,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.slot_retention", "note_foreground"),
         ("kiro_crew.dashboard.slot_retention", "sweep_idle_slots"),
         ("kiro_crew.messaging.dispatch", "ChannelTurns._run"),
+        ("kiro_crew.messaging.channel_fair_admission", "run_admitted._run"),
         ("kiro_crew.messaging.dispatch_recovery", "conv_gen_at_claim"),
         ("kiro_crew.messaging.dispatch_recovery", "turn_still_due"),
         ("kiro_crew.messaging.driver", "TurnDriver._drive"),
@@ -831,8 +848,11 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
         ("kiro_crew.dashboard.ws_slot_diff", "set_flags"),
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
-        # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
+        # share also names the holder that called (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
+        # On, an app view's call is noted, so the sign-in it meets is shown in its chat
+        # (kas_mcp_open_calls_fabric.note_view_call).
+        ("kiro_crew.acp.kas_mcp_apps", "AppChannel.send_for_answer"),
         # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
@@ -845,7 +865,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # On, chats that wait for a sign-in another chat shows get a row that names it
         # (mcp_sign_in_elsewhere_fabric), and a failed card names a new chat.
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_mark_mcp_oauth_completed"),
-        ("kiro_crew.dashboard.chat_turn.mcp_session", "_notice_mcp_sign_in_needed"),
+        ("kiro_crew.dashboard.chat_turn.mcp_session", "_publish_session_mcp_report"),
         ("kiro_crew.dashboard.chat_turn.mcp_session", "_show_mcp_oauth_request"),
     }
 )
@@ -1078,13 +1098,11 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
     "kiro_crew.mcp_tools.spawn": frozenset({"runtime_fabric_on"}),
     "kiro_crew.messaging.dispatch": frozenset(
         {
-            "Coroutine",
             "cast",
             "contextlib",
             "continue_timed_out_calls",
             "conv_gen_at_claim",
             "end_person_window",
-            "in_person_window",
             "person_turn_kwargs",
             "person_window",
             "resent",
@@ -1140,6 +1158,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_engine_subagents.py": "L1b",
     "src/kiro_crew/acp/kas_hook_coverage.py": "L6b",
     "src/kiro_crew/acp/kas_legacy_negotiation.py": "L5b-1",
+    "src/kiro_crew/acp/kas_mcp_apps.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_launch.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_sign_in.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_list_ask.py": "L5b-1",
@@ -1178,6 +1197,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/session_handle_turn.py": "L6b",
     "src/kiro_crew/acp/session_handle_updates.py": "L6a",
     "src/kiro_crew/acp/session_handle_watchdog.py": "L1",
+    "src/kiro_crew/acp/worker_pool.py": "L4",
     "src/kiro_crew/acp/session_mcp_crewmate.py": "L5b-1",
     "src/kiro_crew/acp/session_mode_refusal.py": "L6b",
     "src/kiro_crew/acp/session_provider.py": "L6b",
@@ -1242,6 +1262,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/cpu_lane.py": "L3",
     "src/kiro_crew/crew_log/projection_budget.py": "L7a",
     "src/kiro_crew/crew_log/projection_catalogue.py": "L7a",
+    "src/kiro_crew/crew_log/projection_otel_session_tree.py": "L8b",
     "src/kiro_crew/crew_log/projection_registry.py": "L7a",
     "src/kiro_crew/crew_log/projection_workers.py": "L7a",
     "src/kiro_crew/crew_log/session_tree.py": "L8b",
@@ -1303,6 +1324,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/handlers/work_ledger_conductor.py": "L8a",
     "src/kiro_crew/dashboard/handlers/work_ledger_read.py": "L8a",
     "src/kiro_crew/dashboard/handlers/work_ledger_store_route.py": "L8a",
+    "src/kiro_crew/dashboard/handlers/work_ledger_worker.py": "L8a",
     "src/kiro_crew/dashboard/handlers/worker_capabilities.py": "L5b-2",
     "src/kiro_crew/dashboard/handlers/workflows.py": "L4",
     "src/kiro_crew/dashboard/listen_backlog.py": "L9",
@@ -1314,6 +1336,8 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/ready_worker.py": "L8a",
     "src/kiro_crew/dashboard/remote_dispatch_headroom.py": "L1",
     "src/kiro_crew/dashboard/server.py": "L9",
+    "src/kiro_crew/dashboard/listener_guard.py": "L9",
+    "src/kiro_crew/dashboard/server_runtime/api_entrypoint.py": "L9",
     "src/kiro_crew/dashboard/server_runtime/config_watch.py": "L1",
     "src/kiro_crew/dashboard/server_runtime/heartbeat.py": "L7b",
     "src/kiro_crew/dashboard/server_runtime/maintenance.py": "L7b",
@@ -1368,6 +1392,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/hooks.py": "L5b-2",
     "src/kiro_crew/kas_env_shim.py": "L5b-1",
     "src/kiro_crew/kas_mcp_lazy.py": "L5b-1",
+    "src/kiro_crew/kas_mcp_lazy_windows_job.py": "L5b-1",
     "src/kiro_crew/learned_throttle_cap.py": "L3",
     "src/kiro_crew/ledger_wake.py": "L8a",
     "src/kiro_crew/limits_off.py": "L0",
@@ -1403,6 +1428,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/host_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_budget.py": "L5a",
+    "src/kiro_crew/mcp_gateway/http_front_carry.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_events.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_probes.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stop.py": "L5a",
@@ -1442,6 +1468,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/members_parts/member_activity.py": "L7a",
     "src/kiro_crew/members_parts/member_sessions.py": "L5b-2",
     "src/kiro_crew/members_parts/member_space.py": "L1",
+    "src/kiro_crew/messaging/channel_fair_admission.py": "L8b",
     "src/kiro_crew/messaging/dispatch.py": "L8b",
     "src/kiro_crew/messaging/dispatch_recovery.py": "L8b",
     "src/kiro_crew/messaging/driver.py": "L8b",
@@ -1529,6 +1556,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/validation_parts/opt_in_server_schemas.py": "L2",
     "src/kiro_crew/validation_parts/server_registries.py": "L2",
     "src/kiro_crew/work_board_summary.py": "L8a",
+    "src/kiro_crew/work_ledger_store.py": "L8a",
     "src/kiro_crew/work_ledger_writes.py": "L8a",
     "src/kiro_crew/worker_mcp_selection.py": "L5b-2",
     "src/kiro_crew/workflow_memory.py": "L4",

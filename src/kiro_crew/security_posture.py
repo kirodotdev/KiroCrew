@@ -1573,6 +1573,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # is redacted here and nothing leaves; the sink that honours the switch is
         # `dashboard/handlers/files.py`, already registered.
         "config/loader_locations.py",
+        # Cleans the titles and first messages of a started batch before they are written
+        # to its file in the data home; what a person or an agent reads of it goes out
+        # through the ledger and the chats, whose sinks redact it.
+        "dashboard/work_dispatch_batch.py",
         # Owner-gated GET/PUT for the credential-redaction switch. The identifiers
         # (`api_credential_redaction_*`, `redaction_switch.set_enabled`) match the
         # scan, but the handler redacts nothing: it reads and writes a boolean on

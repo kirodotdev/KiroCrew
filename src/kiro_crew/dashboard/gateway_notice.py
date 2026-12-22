@@ -147,10 +147,11 @@ GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_i
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 # An MCP sign-in that waits in another chat of the same engine
 # (``mcp_sign_in_elsewhere_fabric``, runtime fabric on). ``notice_args``:
-# ``server``, ``chat`` (the title of the chat to go to) and ``other`` (the server whose
-# sign-in runs first, or "").
+# ``server``, ``chat`` (the title of the chat to go to, or "") and ``other`` (the server
+# whose sign-in runs first, or "").
 GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE = "mcp_sign_in_elsewhere"
 GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE = "mcp_sign_in_in_line"
+GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED = "mcp_sign_in_queued"
 GATEWAY_NOTICE_MCP_SIGN_IN_WORKER = "mcp_sign_in_worker"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
@@ -267,6 +268,11 @@ BATCH_RESTART_UNSTARTED_REASONS = (
 )
 BATCH_RESTART_CLOSE_ONLY_REASONS = frozenset({"denied", "close_only"})
 
+# A Run in terminal's output the chat's next-turn queue refused
+# (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -280,6 +286,12 @@ GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry.
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
+    "Paste the command's output into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
+    "Paste the output yourself if the agent needs it. It looked like a password or key."
 )
 
 

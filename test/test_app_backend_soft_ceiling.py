@@ -16,6 +16,7 @@ from app_backend_helpers import _make_app_with_backend
 from kiro_crew import limits_off, platform_compat, sandbox
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.apps.manager import install_app
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def test_rf_row_36_an_app_backend_scope_keeps_mains_memory_high(
     def popen(argv, *_a, **_k):
         spawned.append(list(argv))
         return SimpleNamespace(
-            pid=4242, returncode=None, stdout=None, stderr=None, poll=lambda: None
+            pid=UNALLOCATABLE_PID, returncode=None, stdout=None, stderr=None, poll=lambda: None
         )
 
     monkeypatch.setattr(bmod, "wrap_argv", lambda argv, **_k: (list(argv), None))

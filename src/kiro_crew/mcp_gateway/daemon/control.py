@@ -573,6 +573,11 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
             ]
         for conn in conns:
             affected_stubs.add(conn.stub_uuid)
+    if runtime_fabric_on() and token:
+        # A chat's per-chat copy serves several sessions over one connection.
+        from kiro_crew.mcp_gateway import http_per_chat  # noqa: PLC0415 -- on only
+
+        total_cancelled += await http_per_chat.abort_session_calls(token, affected_stubs)
     # Find backends attached to the affected stubs and cancel their in-flight work
     for backend in pool.all_backends():
         for stub_uuid in affected_stubs:

@@ -12964,34 +12964,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.usage_limit_windows",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: usage_limit_windows",
-      "help": "Turn on the 'usage_limit_windows' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.usage_limit_pause",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: usage_limit_pause",
-      "help": "Turn on the 'usage_limit_pause' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.visual_refresh",
       "kind": "core",
       "type": "boolean",
@@ -13241,7 +13213,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session Create Rate",
-      "help": "Sessions one caller may create per 5 minutes (0-10000). A create past it waits for room instead of failing, and a work_dispatch create for an item on the caller's own work ledger is not counted. 0 turns the window off. Takes effect on the next create; no restart. Read only with the runtime_fabric feature preview on; with it off the window is a fixed 20, every create counts, and a create past it is refused.",
+      "help": "Sessions one caller may create per 5 minutes (0-10000). A create past it waits up to a minute for room, then fails, and a work_dispatch create for an item on the caller's own work ledger is not counted. 0 turns the window off. Takes effect on the next create; no restart. Read only with the runtime_fabric feature preview on; with it off the window is a fixed 20, every create counts, and a create past it is refused.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 20
@@ -15587,7 +15559,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Workers at once",
-      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until enough of them are closed: one at the limit, more when more are already open than it allows (the refusal says how many). Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit while Workers can conduct is off; while it is on, 0 means at most 4. Otherwise 1 to 32, used as set.",
+      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until enough of them are closed: one at the limit, more when more are already open than it allows (the refusal says how many). Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit, whether or not Workers can conduct is on. Otherwise 1 to 32, used as set.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -15615,7 +15587,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Workers can conduct",
-      "help": "Off (the default): a worker this Bot opens does its task itself. On: each worker the Bot's own thread opens can split its task into tracked work-ledger items, open further workers of this Bot for them, follow them and check their results. Those workers keep the Bot's identity, memory, permissions and limits and count toward Workers at once. While this is on and Workers at once is 0, at most 4 of the Bot's workers are open at once. Set by the owner; the Bot cannot change it. A change reaches each worker at its next start: saving it reloads the Bot's workers, an idle one at once and a busy one when its turn ends.",
+      "help": "Off (the default): a worker this Bot opens does its task itself. On: each worker the Bot's own thread opens can split its task into tracked work-ledger items, open further workers of this Bot for them, follow them and check their results. Those workers keep the Bot's identity, memory, permissions and limits and count toward Workers at once. Set by the owner; the Bot cannot change it. A change reaches each worker at its next start: saving it reloads the Bot's workers, an idle one at once and a busy one when its turn ends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

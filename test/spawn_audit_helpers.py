@@ -947,6 +947,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
         # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
+        # Asks the host's own ``systemctl`` (``trusted_system_bin_quiet``) whether a scope
+        # unit is gone. The unit's name is the one gatewayd minted and recorded for a
+        # copy; nothing an agent chose reaches the argv.
+        "mcp_gateway/backend_record.py::_scope_absent",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
         # ``_ping_async`` coroutine from a synchronous CLI path -- ``kirocrew
@@ -1243,6 +1247,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # constant unit with only the properties shown as `infinity`. Same
         # trusted systemctl and config-derived integers as the apply above.
         "sandbox_slice.py::_fill_unset_parent_limits",
+        # The sampler's MemoryMax restore of the same unit: `systemctl --user
+        # set-property --runtime <unit> MemoryMax=<N>M MemorySwapMax=0`. Same
+        # trusted systemctl, unit names and config-derived integer as the apply.
+        "sandbox_slice_fabric.py::_write_memory_max",
         # Shared Crew per-principal slices: `systemctl --user set-property
         # --runtime <slice> CPUQuota=<N>% MemoryMax=<N>M MemorySwapMax=0
         # TasksMax=<N>`, `start|stop <slice>` and `is-active <unit>`. The binary

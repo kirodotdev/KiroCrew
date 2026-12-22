@@ -442,8 +442,10 @@ default, at the gate, the pump's pick and the release alike (`fairness_fabric._j
 on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
 (`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
 the pick passes over it while held without re-entering the gate. No start's floor is lifted
-while the host is at or below main's danger line (`fabric_engine_capacity.EngineCapacity.below_line`,
-Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
+while the host is at or below main's danger line (`AgentBudget.below_danger_line`,
+which on the event loop answers "below" while the last reading is missing or over 60 s old: the
+gate then stops for a reading on a worker, as on main, and `_spawn_after_memory_read` waits for
+the budget's too before the gate is asked again; Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
 store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
 parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
@@ -1969,15 +1971,19 @@ execution record is derived and before the manager counts the submission:
   in its `state.json`) may name servers, any other caller is refused
   `not_the_runs_parent` (403); a name must be one the run's own spec gives, narrowed
   by the parent's own selection without its grants (`starter_scope`), on a backend
-  that narrows a session. A continue that names no servers is unchanged. The
-  busy and gone checks run before the write; every refusal writes nothing; a
+  that narrows a session. A continue that names no servers is unchanged. The grant
+  is written inside the continuation's own claim (`continue_conversation_async`'s
+  `_grant`, `ContinueGrant.around`), after the wait for the run's close and the busy
+  checks, and is taken back before the claim ends, so any other continuation of the
+  run meanwhile is `conversation_busy`. Every refusal writes nothing; what a run
+  gained, a refusal and a take-back are each audited (`spawn.continue.grant_mcp`). A
   dispatch that fails, raises or is stopped before its claim after the write puts
   the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
   (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
   cannot be put back because another write landed first, is a 503
   `outcome_unknown`; the admitted child is abandoned
-  on every refusal of a run known not to have started, and the undo runs whatever
-  the abandon does (`continue_mcp_grant.abandon_and_undo`). A dispatch that raises
+  on every refusal of a run known not to have started, after the undo
+  (`continue_mcp_grant.abandon`). A dispatch that raises
   is different: its run may have started, so the grant is put back, the admitted
   child is left as the new-run route leaves it on a raise (not abandoned), and the
   answer is 503 `outcome_unknown` (`continue_mcp_grant.dispatch_raised`). A
@@ -2482,7 +2488,10 @@ its agents before then refuses the mode. So:
 The match is on the owner marker, never the name alone: a hand-authored agent
 that merely ends in `--readonly` stays listed and spawnable.
 
-Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
+Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins. Rungs
+1-4 are `admission/start_rungs.admitting_rung`, which a workflow the model starts
+under the `interactive` and `reads` approval modes climbs too
+([workflows](workflows.md), HTTP surface):
 1. **YOLO mode**: skips approval, runs immediately
 2. **Per-spawn `approval_mode="auto"`**: skips approval, runs immediately
 3. **Parent trusted**: parent session has `approval_policy="auto"` (set by
@@ -6911,7 +6920,12 @@ The mechanism is one extra window plus one env value, applied at three seams:
   A process launched for one session gets the value in its environment
   (`launch_fabric.session_scratch`), a child of another harness included. The digest
   is of the chat's key, so a resume that is handed its recorded directory finds the
-  folder again (the ownership check below still hands back no directory two chats'
+  folder again. A chat recorded on a directory it has no folder in (it worked there with
+  the fabric off) keeps the directory itself, so its files stay where it left them:
+  `open_folder(recorded=True)`, asked by its own process's launch, puts a plain file at the
+  folder's name, and every later start reads that. A session that stays on the directory is
+  sent it by name too, since the process's own environment holds the folder of the chat that
+  started it (the ownership check below still hands back no directory two chats'
   trees recorded). A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one

@@ -161,7 +161,7 @@ async def test_a_per_chat_cancel_settles_the_call_through_the_copys_own_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    virtual = http_front._VirtualSession(SimpleNamespace(sessions={}), "browser")  # type: ignore[arg-type]
+    virtual = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "browser")  # type: ignore[arg-type]
     sent: list[dict[str, Any]] = []
 
     async def _write(frame: dict[str, Any]) -> None:

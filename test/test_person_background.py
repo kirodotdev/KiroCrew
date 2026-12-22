@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -626,3 +627,23 @@ def test_a_background_turn_joins_only_when_the_manager_s_background_backend_is_k
     assert runtime.create_session.await_count == int(joined)
     assert sessions.get_or_create.await_count == int(not joined)
     assert (client is bg_client) is not joined
+
+
+def test_the_task_s_model_is_resolved_off_the_gateway_loop(monkeypatch):
+    """An ``auto`` pin reads the installed agent's file."""
+    from kiro_crew.acp import session_handle_model_selection
+
+    read_on: list[int] = []
+    applied: list[str] = []
+
+    class _Config:
+        def acp_effective_model(self, _agent, _model, *, namespace):
+            read_on.append(threading.get_ident())
+            return "pin"
+
+    async def apply(_handle, pin, *, backend):
+        applied.append(pin)
+
+    monkeypatch.setattr(session_handle_model_selection, "apply_configured_model", apply)
+    asyncio.run(pb._apply_background_model(object(), "kirocrew-lite", _Config()))
+    assert applied == ["pin"] and read_on != [threading.get_ident()]

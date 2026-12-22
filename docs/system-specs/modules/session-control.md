@@ -252,7 +252,8 @@ but forget a session the moment it is closed or lost with its process; the crew
 log's session tree (`session_tree_projection`, an in-memory fold, no I/O) is
 DURABLE and gateway-attested, and receives a created child's edge
 (`session/spawned` on the creator's log) before the child's birth record is
-written; persisted transcript metadata records `created_by` at birth, but is a
+written (one of a create or fork that then fails is taken back: a second entry marked
+`withdrawn`, `fabric_session_create.take_back_edge`); persisted transcript metadata records `created_by` at birth, but is a
 weaker, agent-editable source. The union is the
 answer, and every row names the sources that placed it (`crew_log`, `history`,
 `live`, joined with `+`). The history source skips a birth record with no title
@@ -854,7 +855,11 @@ read): a create past it, and a dry run that finds it full, is refused
 counts like any other (`fabric_session_create.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead (it looks again at least
 every second, so it takes a place given back within that) and an own-ledger dispatch
-is not counted, once per item. The place is taken before the create's own checks, so a
+is not counted, once per item. The `session_create` route waits at most
+`create_rate_limit_fabric.TOOL_CALL_WAIT_SECS` (60 s): room that would come later than
+that is refused `create_rate_limited` at once, so no session opens after the tool call
+that asked for it has ended. It does not queue behind a create of the same caller that may
+wait longer. A batch start and a workflow have no such call and wait on. The place is taken before the create's own checks, so a
 create refused before the rate guard (where main spends it) gives it back through the
 route's and a batch start's refusal path (`release_ledger_exempt`), under the caller
 key it was taken under, so a caller whose tab closed meanwhile gets it back; a workflow's
@@ -1616,18 +1621,13 @@ load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
 sessions that run as one Bot, and that a session-control verb opened, are live at
 once.
-While the Bot's `worker_conducts` switch is on, 0 reads as
-`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
-the owner chose no number; a limit the owner set is used as is.
+The Bot's `worker_conducts` switch does not change it: 0 sets no limit while
+the switch is on too
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)).
 `session_create` (from the Bot's chat, a worker, or any session those opened),
-`session_revive` and `session_fork` ask
-`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
-new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
-(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
-switch is on, or whose caller holds the conducting kit
-(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
-it started under until its next start), which it asks `bot_worker_cap_refusal`
-under the bound. A create past it is
+`session_revive` and `session_fork` ask `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) with the execution record the
+new slot will run under, for any record that carries a member id. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
 and is not asked. A slot counts while it is live in `state._slots` and its key is
 one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
@@ -3294,6 +3294,8 @@ predicate ships with that reader, not here. Because that read carries no `status
 code-channel callers only): the stored bars are evaluated there by the tool's own evaluator
 and the answer carries each item's `id`, `verdict` and skip `why` alone, never the bar or the
 check's output.
+With the runtime fabric on, `settle` is refused there: the caller records each answer with
+`work_ledger_record`.
 
 **Its workers' state, and a link to each.** `session_status` (admitted, creator-fenced) lists
 only the workers this conductor created, each with its state -- `working` / `queued` / `idle` /

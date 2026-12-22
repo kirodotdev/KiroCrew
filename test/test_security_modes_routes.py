@@ -566,6 +566,37 @@ class TestAChatsOwnYoloPick:
         assert chat_pick.finished == 1
 
     @pytest.mark.asyncio
+    async def test_the_owners_yolo_pick_clears_the_chats_job_wake_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _slot(SESSION, _wake_foreign_wrote=True, _others_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200
+        assert a._wake_foreign_wrote is False and a._others_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_write_while_the_yolo_pick_runs_keeps_the_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        a = _slot(SESSION, _wake_foreign_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+
+        def _arm_then_a_third_chat_steers(*_a, **_k):
+            mark_wake_foreign(a)
+            return True
+
+        monkeypatch.setattr(chat_yolo, "arm", _arm_then_a_third_chat_steers)
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200 and a._wake_foreign_wrote is True
+
+    @pytest.mark.asyncio
     async def test_a_yolo_a_newer_pick_ended_answers_no_waiting_card(
         self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -469,8 +469,22 @@ def execution_from_record(
     return adopt_removed_synced_crewmate(execution)
 
 
+#: Most entries a retained MCP server tuple (``mcp_selection``, ``mcp_granted``) may
+#: hold: 16 times the selection writers' ``MAX_NAMES`` and above any grant union a real
+#: spec can reach. Over it ``execution_context_fabric.oversized_servers`` vouches nothing.
+MAX_RETAINED_SERVERS = 1024
+
+
 def _selection_field(raw: Any) -> tuple[str, ...] | None:
-    return None if raw is None else tuple(raw) if isinstance(raw, list) else raw
+    """A stored server list as a tuple, cut one past each bound: a record is a file its
+    own session can write, and every process keeps what it decodes (``_vouch``), the
+    switch off included. One past, so an oversized one still reads as oversized."""
+    if not isinstance(raw, list):
+        return raw  # type: ignore[no-any-return]  # None, or refused by __post_init__
+    return tuple(
+        name[: MAX_SHORT_STRING + 1] if isinstance(name, str) else name
+        for name in raw[: MAX_RETAINED_SERVERS + 1]
+    )
 
 
 def _same_agent(name: str, template_id: str) -> bool:

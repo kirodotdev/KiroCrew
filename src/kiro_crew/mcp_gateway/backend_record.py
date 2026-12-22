@@ -45,12 +45,14 @@ import glob
 import logging
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
 from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +320,27 @@ async def _stop_scopes(units: list[str], stop: Callable[[str], Awaitable[bool]])
     return list(await asyncio.gather(*(one(unit) for unit in units)))
 
 
+def _scope_absent(unit: str) -> bool:
+    """Whether systemd says it knows no *unit*, as for a scope that emptied by itself.
+
+    Anything short of that answer (no user manager, a failed query) leaves the unit
+    owed: the rule ``per_chat_copy.stop_scope`` goes by with the fabric on.
+    """
+    systemctl = platform_compat.trusted_system_bin_quiet("systemctl")
+    if systemctl is None:
+        return False
+    try:
+        out = subprocess.run(
+            [systemctl, "--user", "show", "-p", "LoadState", "--value", unit],
+            capture_output=True,
+            timeout=5,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "not-found"
+
+
 def _keep_units(path: Path, units: list[str]) -> bool:
     """Leave *units* on a record of their own for the next start's :func:`detach`; whether kept.
 
@@ -386,9 +409,6 @@ async def reap(path: Path, *, reason: str) -> int:
         gone = await _stop_scopes(units, per_chat_copy.stop_scope)
         stopped = sum(gone)
         failed = [unit for unit, ended in zip(units, gone) if not ended]
-        if failed:
-            kept = await asyncio.to_thread(_keep_units, path, failed)
-            failed = [] if kept else failed
     else:
         units = parse_units(raw)  # a dead on daemon's copies; main's records name none
         for unit in units:
@@ -396,8 +416,12 @@ async def reap(path: Path, *, reason: str) -> int:
 
             if await asyncio.to_thread(session_scope_reap._systemctl_stop, unit):
                 stopped += 1
-            else:
+            elif not await asyncio.to_thread(_scope_absent, unit):
                 failed.append(unit)
+    if failed:
+        if not await asyncio.to_thread(_keep_units, path, failed):
+            return killed  # its own record stays: the only one that names them
+        failed = []
     with contextlib.suppress(OSError):
         path.unlink()
     if units:

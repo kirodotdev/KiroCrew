@@ -1,9 +1,9 @@
-"""After a gatewayd restart, a claim a call may read before its grant lands goes first.
+"""After a gatewayd restart, a claim a call may read lands before its session's grant.
 
 A restarted daemon learns from a session's claim alone the token binding a stub's
 identity rests on, the session's confinement, and the folder a third-party server's
-paths are scoped to. So the claims of every session that may need one are sent, whole,
-before the re-grant pass starts. Only a session the gateway knows needs none waits:
+paths are scoped to. So a session that may need its claim is granted again only behind
+it, and no session's re-grant waits for another's claim. Only a session the gateway knows needs none waits:
 a live front grant, no stub kept, every served server Kiro Crew's own control plane
 (which takes its caller from the grant), and not confined
 (``http_session.claim_may_wait``). Its claim goes beside the re-grants.
@@ -41,8 +41,8 @@ NEEDED = {
 }
 
 
-def _record(may_wait: bool) -> http_session._Granted:
-    frame = {"pid": ME, "token": "t" * 64, "caller": {"session_key": "s", "origin": ""}}
+def _record(may_wait: bool, key: str) -> http_session._Granted:
+    frame = {"pid": ME, "token": "t" * 64, "caller": {"session_key": key, "origin": ""}}
     granted = http_session._Granted(SOCK, frame, 40000, 1)
     granted.claim_may_wait = may_wait
     return granted
@@ -62,7 +62,7 @@ def restart(monkeypatch):
             "pid_start_id": f"start-{n}",
             "caller": {"session_key": f"lean-{n}"},
         }
-        granted[f"lean-{n}"] = _record(True)
+        granted[f"lean-{n}"] = _record(True, f"lean-{n}")
     for token in NEEDED:
         claims[token] = {
             "pid": ME,
@@ -71,9 +71,9 @@ def restart(monkeypatch):
             "work_dir": f"/w/{token}",
         }
     claims["confined"]["confined"] = True
-    granted["confined"] = _record(True)
-    granted["pooled-third-party"] = _record(False)
-    granted["kept-a-stub"] = _record(False)
+    granted["confined"] = _record(True, "confined")
+    granted["pooled-third-party"] = _record(False, "pooled-third-party")
+    granted["kept-a-stub"] = _record(False, "kept-a-stub")
     for record in granted.values():
         record.port = port
     monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", claims)
@@ -91,7 +91,7 @@ def restart(monkeypatch):
 
     async def _grant(_path: str, frame: dict) -> tuple:
         await asyncio.sleep(0)
-        log.append(("grant", ""))
+        log.append(("grant", frame["caller"]["session_key"]))
         return port, ME, [], []
 
     async def _binding(*_a: Any, **_k: Any) -> bool:
@@ -117,11 +117,13 @@ def restart(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_every_needed_claim_lands_before_any_grant_is_sent(restart):
+async def test_every_needed_claim_lands_before_its_own_sessions_grant(restart):
     mgr, log = restart
     await mgr._replay_bindings_when_ready()
-    first_grant = log.index(("grant", ""))
-    assert log[:first_grant] == [("claim", token) for token in NEEDED]
+    for token in NEEDED:
+        assert log.count(("claim", token)) == 1
+        if token != "no-grant":
+            assert log.index(("claim", token)) < log.index(("grant", token))
     assert sum(1 for kind, _ in log if kind == "grant") == LEAN + 3
 
 
@@ -129,7 +131,7 @@ async def test_every_needed_claim_lands_before_any_grant_is_sent(restart):
 async def test_a_lean_sessions_grant_does_not_wait_for_its_claim(restart):
     mgr, log = restart
     await mgr._replay_bindings_when_ready()
-    first_grant = log.index(("grant", ""))
+    first_grant = [kind for kind, _ in log].index("grant")
     lean_claims = [
         i for i, (kind, key) in enumerate(log) if kind == "claim" and key.startswith("lean")
     ]

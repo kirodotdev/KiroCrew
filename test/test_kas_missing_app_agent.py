@@ -24,9 +24,11 @@ from kiro_crew.acp.session_handle import AcpAgentUnavailable, AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.apps import manager as manager_mod
 from kiro_crew.apps.manager import InstalledApp, _write_installed
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 
 APP = "demo-app"
 LABEL = "Demo App"
@@ -477,6 +479,112 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
     assert manager_mod.owning_app_for_agent("worker").app == APP
     assert reads == first
     assert str(manager_mod.app_dir(APP)) not in declared_agents_fabric._DECLARED_MEMO
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_owning_app_lookup_rereads_an_app_whose_agents_folder_moved_out_behind_a_link(
+    agents_dir, monkeypatch, tmp_path
+):
+    """The agents folder moved out of the app, with a link in its place: each file keeps
+    its inode and times, but its path leaves the app root, which the screen refuses."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    assert str(manager_mod.app_dir(APP)) in declared_agents_fabric._DECLARED_MEMO
+    folder = manager_mod.app_dir(APP) / "agents"
+    outside = tmp_path / "outside-the-app"
+    rename_with_retry(folder, outside)
+    make_dir_link(folder, outside)
+    assert manager_mod.owning_app_for_agent("worker") is None
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_an_oversized_declared_answer_is_not_remembered(agents_dir, monkeypatch):
+    """An app's files may hold megabytes of name; the memo keeps no such answer."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    spec = manager_mod.app_dir(APP) / "agents" / "worker.json"
+    long = "w" * (declared_agents_fabric._DECLARED_ROW_MAX + 1)
+    spec.write_text(json.dumps({"name": long, "prompt": "p", "tools": []}), encoding="utf-8")
+    assert manager_mod.owning_app_for_agent(long).app == APP
+    assert declared_agents_fabric._DECLARED_MEMO == {}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_an_app_that_lists_one_agent_many_times_is_stamped_once(agents_dir, monkeypatch):
+    """The row holds one stamp per file read, and its stamps count toward its bound."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    manifest = manager_mod.app_dir(APP) / manager_mod.APP_MANIFEST_FILENAME
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    raw["agents"] = raw["agents"] * 50
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    ((stamps, _answer),) = declared_agents_fabric._DECLARED_MEMO.values()
+    assert len(stamps) == 3  # installed.json, app.json and the one agent file
+    declared_agents_fabric._DECLARED_MEMO.clear()
+    monkeypatch.setattr(declared_agents_fabric, "_DECLARED_ROW_MAX", 300)
+    assert manager_mod.owning_app_for_agent("worker").app == APP
+    assert declared_agents_fabric._DECLARED_MEMO == {}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
+def test_an_agents_folder_swapped_in_during_the_read_is_not_remembered_as_the_old_one(
+    agents_dir, monkeypatch, tmp_path
+):
+    """A prepared folder renamed over the app's between the read and the stamps keeps its
+    files' old times: the row must not hold the old answer under the new files."""
+    import time as time_mod
+
+    from kiro_crew.apps import declared_agents_fabric
+
+    _install_app(enabled=True)
+    folder = manager_mod.app_dir(APP) / "agents"
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / "worker.json").write_text(
+        json.dumps({"name": "renamed", "prompt": "p", "tools": []}), encoding="utf-8"
+    )
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
+    real = declared_agents_fabric._stamps
+    swaps = [True]
+
+    def stamps_after_a_swap(paths):
+        if swaps:
+            swaps.clear()
+            rename_with_retry(folder, tmp_path / "old")
+            rename_with_retry(prepared, folder)
+        return real(paths)
+
+    monkeypatch.setattr(declared_agents_fabric, "_stamps", stamps_after_a_swap)
+    manager_mod.owning_app_for_agent("worker")
+    assert not swaps
+    assert manager_mod.owning_app_for_agent("renamed").app == APP
+    assert manager_mod.owning_app_for_agent("worker") is None
 
 
 @pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")

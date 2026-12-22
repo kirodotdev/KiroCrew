@@ -192,3 +192,15 @@ def test_a_tightened_sub_agent_run_drops_the_mark_on_its_durable_file(on, caplog
     execution = sp.read_run_execution("r5tight")
     assert execution.memory_mode == "temporary"
     assert _lost_lines(caplog) == []
+
+
+def test_the_logged_sessions_are_bounded_and_reset_per_test(on, monkeypatch, caplog):
+    import conftest_resets_memos
+
+    monkeypatch.setattr(ecf, "_MAX_LOST_LOGGED", 2)
+    caplog.set_level(logging.WARNING, logger=ecf.__name__)
+    for n in range(4):
+        ecf.note_lost_mcp_fields(f"dashboard:chat-{n}", {ecf.MCP_MARK_KEY: 1})
+    assert len(ecf._LOST_LOGGED) == len(_lost_lines(caplog)) == 2
+    conftest_resets_memos._to_import_state()
+    assert not ecf._LOST_LOGGED

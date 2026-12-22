@@ -1185,7 +1185,7 @@ class WebSocketHub:
         if runtime_fabric_on():
             from kiro_crew.dashboard import ws_quiet_scope as quiet_scope  # noqa: PLC0415
 
-            quiet_scope.note_watch(ws, watched)
+            quiet_scope.note_watch(self._owner, ws, watched)
         phases = ws.get(chunk_scope.CHUNK_PHASE_WS_KEY)
         if isinstance(phases, dict):
             for slot in before ^ watched:

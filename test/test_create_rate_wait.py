@@ -514,3 +514,79 @@ def test_a_refused_create_whose_caller_closed_still_gives_its_place_back(tmp_pat
 
     asyncio.run(run())
     assert _bucket(lead.key) == 0
+
+
+@pytest.mark.parametrize("ahead", [0.0, 250.0], ids=["room too late", "room in time"])
+def test_a_tool_calls_create_never_waits_past_the_call(ahead):
+    """A session opened after its ``session_create`` call ended has nobody who knows it:
+    room the call cannot live to see is refused at once, nearer room is waited for."""
+    fake = _FakeTime()
+
+    async def run() -> bool:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        fake.now += ahead
+        session_create_fabric.wait_as_a_tool_call()
+        return await rl.wait_for_create(
+            rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=fake.sleep
+        )
+
+    assert asyncio.run(run()) is bool(ahead)
+    assert fake.slept <= rlf.TOOL_CALL_WAIT_SECS and bool(fake.slept) is bool(ahead)
+
+
+def test_the_wait_fits_the_post_and_the_post_fits_the_tool_call():
+    from kiro_crew.dashboard_tools_fabric import CREATE_TIMEOUT_SECS
+    from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
+
+    assert rlf.TOOL_CALL_WAIT_SECS < CREATE_TIMEOUT_SECS < KIRO_CLI_MCP_TIMEOUT_MS / 1000
+
+
+def test_a_tool_calls_create_is_not_queued_behind_a_workflows_longer_wait():
+    """One caller's FIFO: a workflow's open waits the window out on it, and the tool
+    call behind it must neither wait with it nor take a place after its caller left."""
+    from kiro_crew.testing.wait import async_wait_until, finished
+
+    fake, parked = _FakeTime(), []
+
+    async def sleep(_seconds: float) -> None:
+        gate = asyncio.Event()
+        parked.append(gate)
+        await gate.wait()
+        fake.now += rl.WINDOW_SECS + 1
+
+    def wait(sleeper) -> asyncio.Future[bool]:
+        return asyncio.ensure_future(
+            rl.wait_for_create(rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=sleeper)
+        )
+
+    async def run() -> tuple[bool, bool]:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        workflow = wait(sleep)
+        await async_wait_until(lambda: bool(parked))
+        session_create_fabric.wait_as_a_tool_call()
+        tool = await finished(wait(sleep), "the tool call's create")
+        parked[0].set()
+        return tool, await finished(workflow, "the workflow's create")
+
+    assert asyncio.run(run()) == (False, True)
+
+
+def test_a_tool_calls_create_past_its_deadline_takes_no_place(monkeypatch):
+    """Room opened, but only after the wait this call may make: nothing is spent."""
+    fake = _FakeTime()
+
+    async def late(seconds: float) -> None:
+        fake.now += rlf.TOOL_CALL_WAIT_SECS + rl.WINDOW_SECS
+
+    async def run() -> bool:
+        for _ in range(rlf.session_create_budget()):
+            assert rl.allow_create(rl.SESSION_CREATE, "chat-lead", now=fake.now)
+        fake.now += rl.WINDOW_SECS - 30
+        session_create_fabric.wait_as_a_tool_call()
+        return await rl.wait_for_create(
+            rl.SESSION_CREATE, "chat-lead", clock=fake.clock, sleep=late
+        )
+
+    assert asyncio.run(run()) is False

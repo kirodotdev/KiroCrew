@@ -176,14 +176,15 @@ def test_with_nothing_held_a_claim_above_the_heavy_line_is_granted_up_to_the_lim
 
 
 async def _behind(budget, head_weight, *claims):
-    """Queue an own-engine head of *head_weight*, then each of *claims* (name, kwargs);
-    the names granted, the head's grant and the waiters left."""
+    """Beside one held slot, queue an own-engine head of *head_weight*, then each of
+    *claims* (name, kwargs); the names granted, the head's grant and the waiters left."""
+    await budget.acquire("held")
     tasks = [asyncio.create_task(budget.acquire("head", own_engine=_heavy(head_weight)))]
     await _settle()
     for name, kwargs in claims:
         tasks.append(asyncio.create_task(budget.acquire(name, **kwargs)))
         await _settle()
-    seen = ("head" in budget._held, sorted(k for k in budget._held if k != "head"))
+    seen = ("head" in budget._held, sorted(budget._held.keys() - {"head", "held"}))
     waiting = len(budget._waiters)
     for task in tasks:
         task.cancel()
@@ -201,10 +202,46 @@ def test_a_claim_above_the_machine_ceiling_holds_nobody_behind_it(weight):
 
 
 @pytest.mark.parametrize("weight", [49, 60])
-def test_known_gap_a_claim_above_the_machine_ceiling_itself_waits(weight):
-    """Pins what remains: nothing refuses it, so it waits (it holds nobody)."""
-    budget = _budget(48, 48)
-    assert asyncio.run(_behind(budget, weight)) == (False, [], 1)
+@pytest.mark.parametrize("free", [1, 30, 48])
+def test_a_claim_above_the_limit_runs_alone(weight, free):
+    """No reading ever holds it, so it goes once nothing else is held, and work after it
+    waits for it to end."""
+    budget = _budget(free, 48)
+
+    async def run() -> None:
+        await budget.acquire("held")
+        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(weight)))
+        await _settle()
+        assert not head.done()
+        budget.release("held")
+        await finished(head, "the claim no limit holds")
+        late = asyncio.create_task(budget.acquire("late"))
+        await _settle()
+        assert not late.done()
+        budget.release("head")
+        await finished(late, "the work behind it")
+
+    asyncio.run(run())
+
+
+def test_below_the_danger_line_a_claim_above_the_limit_waits_out_the_hold():
+    from kiro_crew.fabric_engine_capacity import LOW_HOLD_SECS, EngineCapacity
+
+    now = [0.0]
+    low = EngineCapacity(read_available_mb=lambda: 1.0, read_critical_mb=lambda: 2.0)
+    budget = AgentBudget(
+        read_free=lambda: 0, read_machine=lambda: 16, clock=lambda: now[0], capacity=low
+    )
+
+    async def run() -> None:
+        head = asyncio.create_task(budget.acquire("head", own_engine=_heavy(24)))
+        await _settle()
+        assert not head.done()
+        now[0] = LOW_HOLD_SECS
+        budget._wake()
+        await finished(head, "the claim past the hold")
+
+    asyncio.run(run())
 
 
 def test_a_claim_above_the_current_limit_but_under_the_machine_still_holds_the_line():

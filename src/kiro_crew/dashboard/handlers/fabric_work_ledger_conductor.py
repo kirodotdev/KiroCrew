@@ -16,6 +16,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import weakref
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import web
@@ -26,6 +30,7 @@ from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
+from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
 from kiro_crew.validation import ValidationError
 
 #: The store, read through the facade: only the two phase-2 seams import it.
@@ -38,14 +43,77 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 CLOSE_WORKER_FIELD = "close_worker"
 
 
-def pop_close_worker(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """*body* without the ``close_worker`` mark, and whether the mark asked for a close.
+def pop_settle_marks(body: dict[str, Any]) -> tuple[dict[str, Any], bool, str]:
+    """*body* without a settle's two marks, whether ``close_worker`` asked for a close,
+    and the :func:`~kiro_crew.ledger_writes_fabric.report_identity` of the report the
+    write was judged for (``""``: none).
 
-    Kept off the schema (the ``work_ledger_record`` tool's input), so the write
-    itself is unchanged; once the close lands, the item's worker chat is closed too.
+    Kept off the schema (the ``work_ledger_record`` tool's input). Once a marked close
+    lands, the item's worker chat is closed too; the store refuses a write once the item
+    holds another report than the judged one.
     """
     close_worker = body.get(CLOSE_WORKER_FIELD) is True
-    return {k: v for k, v in body.items() if k != CLOSE_WORKER_FIELD}, close_worker
+    judged = body.get(JUDGED_REPORT_FIELD)
+    marks = (CLOSE_WORKER_FIELD, JUDGED_REPORT_FIELD)
+    rest = {k: v for k, v in body.items() if k not in marks}
+    return rest, close_worker, judged if isinstance(judged, str) else ""
+
+
+#: One act on a worker's chat at a time: a bind, a settle's close or an item's seed. Weak
+#: values, so an idle worker keeps nothing.
+_WORKER_ACTS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+@contextlib.asynccontextmanager
+async def worker_act(worker: object) -> AsyncIterator[None]:
+    """Hold *worker*'s chat for one act, so no bind lands between a read of its binding
+    and the act. The outermost lock: ``HANDOFF_LOCK``, the slot's and the board's are
+    taken inside it, never around it.
+    """
+    lock = _WORKER_ACTS.setdefault(session_ledger.ledger_key(str(worker or "")), asyncio.Lock())
+    async with lock:
+        yield
+
+
+@contextlib.asynccontextmanager
+async def bind_guard(
+    worker: object, inner: contextlib.AbstractAsyncContextManager[Any]
+) -> AsyncIterator[None]:
+    """A bind's locks: *worker*'s :func:`worker_act`, then *inner* (``HANDOFF_LOCK``)."""
+    async with worker_act(worker), inner:
+        yield
+
+
+def _serves(key: str, item_id: str, worker: str) -> bool:
+    """Whether *worker*'s binding names *item_id* on *key*'s board. BLOCKING, strict: an
+    unreadable binding raises. Asked inside :func:`worker_act`, right before the act."""
+    lk = session_ledger.ledger_key
+    bound = work_ledger.read_binding(lk(worker), strict=True)
+    return bound is not None and bound == (lk(key), item_id)
+
+
+async def send_seed(
+    state: DashboardState, key: str, item_id: str, worker: str, message: str, fence: bool | None
+) -> bool:
+    """Send *item_id*'s seed to *worker* while it still serves that open item.
+
+    ``False``, with nothing sent, once the item closed or the worker took another one:
+    the seed would tell it to do work its ``work_brief`` does not name.
+    """
+    from kiro_crew.dashboard import session_control as sc
+
+    async with worker_act(worker):
+        item = await asyncio.to_thread(
+            work_ledger.read_work_item, session_ledger.ledger_key(key), item_id, strict=True
+        )
+        if item is None or item.is_terminal:
+            return False
+        if not await asyncio.to_thread(_serves, key, item_id, worker):
+            return False
+        await sc.send_to_target(
+            state, caller_session_key=key, target=worker, message=message, caller_fenced=fence
+        )
+    return True
 
 
 async def drop_item_grants(state: DashboardState, action: str, item: Any) -> None:
@@ -89,8 +157,8 @@ async def _batch_record(
     from the gateway and has no request of its own: the schema, the crew-log field
     screen, the acting unit and the dirty-cache refusal, then
     :func:`~kiro_crew.dashboard.handlers.work_ledger_conductor._record_conductor_write`. A bind also passes the bind checks the route
-    applies under ``HANDOFF_LOCK``; the session-ownership check is the one it skips,
-    because the batch opened that session itself as *key* a moment before. A create
+    applies under ``HANDOFF_LOCK``, the ownership one included: a handoff may have moved
+    the right to bind the session since the batch opened it. A create
     records *guidance*, the record :func:`~kiro_crew.dashboard.handlers.work_ledger_conductor._dispatch_guidance` judged, as the route's does.
     """
     try:
@@ -126,12 +194,19 @@ async def _batch_record(
     if refusal is None:
         assert unit is not None
         guard: contextlib.AbstractAsyncContextManager[Any] = (
-            session_managers.HANDOFF_LOCK if action == "bind" else contextlib.nullcontext()
+            bind_guard(cleaned.get("worker_session_key"), session_managers.HANDOFF_LOCK)
+            if action == "bind"
+            else contextlib.nullcontext()
         )
+        if action == "bind":
+            await asyncio.to_thread(session_managers.load)
         async with guard:
             if action == "bind":
                 worker = cleaned.get("worker_session_key")
-                refusal = await routes._refuse_granted_bind_too_deep(state, key, worker)
+                asked: Any = SimpleNamespace(app={"state": state})  # what the check reads of it
+                refusal = routes._refuse_unowned_worker(asked, key, worker)
+                if refusal is None:
+                    refusal = await routes._refuse_granted_bind_too_deep(state, key, worker)
                 if refusal is None:
                     refusal = await routes._refuse_dispatched_worker(key, worker)
             if refusal is None:
@@ -208,7 +283,8 @@ async def retry_unbound_as(
     closed = frozenset(item.item_id for item in items if item.is_terminal)
     batch.unfinished(key, closed=closed)  # a closed item's goes
     stored = await asyncio.to_thread(batch.stored_specs, board, closed)
-    starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
+    starts = await asyncio.to_thread(batch.start_counts, board)
+    made = batch.last_made(starts)
     # Read after the last await and added before the next, so two choosers running
     # together never both queue one item.
     queued = batch.queued_item_ids(key)
@@ -247,6 +323,7 @@ async def retry_unbound_as(
         stored_session, stored_spec = stored[item_id]
         tag = json.dumps(stored_session, sort_keys=True)
         sessions[tag] = stored_session
+        stored_spec = {**stored_spec, batch.MADE_FIELD: made.get(item_id, "")}
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
@@ -287,6 +364,25 @@ def batch_note_start(key: str, item_id: str) -> bool:
     return True
 
 
+def batch_note_made(key: str, item_id: str, worker: str) -> None:
+    """Record the session a start of *item_id* opened, before its bind. BLOCKING; a
+    record that fails costs only a second session after a restart."""
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    try:
+        batch.note_made(work_ledger.conductor_dir(session_ledger.ledger_key(key)), item_id, worker)
+    except (WorkLedgerError, OSError):
+        logger.warning("batch dispatch: the session of item %r was not recorded", item_id)
+
+
+def serves_none(worker: str) -> bool:
+    """Whether *worker* is bound to no item; an unreadable binding is a no. BLOCKING."""
+    try:
+        return work_ledger.read_binding(session_ledger.ledger_key(worker), strict=True) is None
+    except (WorkLedgerError, OSError, ValueError):
+        return False
+
+
 def batch_board_ready(key: str) -> bool:
     """Whether *key* has a board holding stored batches. BLOCKING."""
     from kiro_crew.dashboard import work_dispatch_batch as batch
@@ -297,6 +393,26 @@ def batch_board_ready(key: str) -> bool:
         return (work_ledger.conductor_dir(key) / batch.BATCH_DIR).is_dir()
     except (WorkLedgerError, OSError):
         return False
+
+
+def _mint_ids(key: str, board: Path, count: int) -> tuple[str, list[str]]:
+    """A batch id and *count* item ids, distinct and none in use on *key*'s board. BLOCKING.
+
+    An id is 32 random bits. A create refused for a taken id would read as landed
+    (:func:`_landed` finds the other item), so a taken one is never handed out.
+    """
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    while True:
+        batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+        if not (board / batch.BATCH_DIR / f"{batch_id}.json").exists():
+            break
+    ids: dict[str, None] = {}
+    while len(ids) < count:
+        item_id = work_ledger.mint_item_id()
+        if not work_ledger.item_path(key, item_id).exists():
+            ids[item_id] = None
+    return batch_id, list(ids)
 
 
 async def api_work_dispatch_batch(request: web.Request) -> web.Response:
@@ -326,7 +442,15 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         return routes._refuse_403(
             "code_channel", "a code channel's conductor dispatches one item per call"
         )
-    if await asyncio.to_thread(work_ledger.read_conductor, key) is None:
+    try:
+        header = await asyncio.to_thread(work_ledger.read_conductor, key, strict=True)
+    except OSError:
+        routes._audit(key, "work_dispatch_batch", "denied", error="ledger_unreadable")
+        return routes._refuse_503(
+            "ledger_unreadable",
+            "This session's work ledger could not be read right now; retry. Nothing was created.",
+        )
+    if header is None:
         return routes._refuse_409(
             work_ledger.CODE_NO_LEDGER,
             "work_dispatch never opens a work ledger; record your goal first "
@@ -365,15 +489,24 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     grefusal = await routes._dispatch_guidance(request, key, extra, guided)
     if grefusal is not None:
         return grefusal
+    # Main's one-item check of a dispatch, asked before anything is stored or created.
+    await routes.session_control.load_code_channel_lineage()
+    lineage = routes._is_code_channel_worker(state, caller)
+    lrefusal = routes._refuse_code_channel_worker(key, lineage, "dispatch")
+    if lrefusal is not None:
+        return lrefusal
     created: dict[str, dict[str, Any]] = {}
     unknown: dict[str, dict[str, Any]] = {}
+    not_known: list[dict[str, Any]] = []
     not_created: list[dict[str, Any]] = []
     # Each spec is stored under an id minted here BEFORE its item is created with that id,
     # so an item never exists without its spec; a spec whose create never ran names no
     # item, and retry_unbound starts only items, so it is never dispatched.
-    minted = {i: work_ledger.mint_item_id() for i, p in enumerate(specs) if not isinstance(p, str)}
-    batch_id = work_ledger.mint_item_id().replace("it_", "b_")
+    specs = await asyncio.to_thread(batch.redacted, specs)  # before the first write of them
+    planned_at = [i for i, p in enumerate(specs) if not isinstance(p, str)]
     board = await asyncio.to_thread(work_ledger.conductor_dir, key)  # an lstat: off the loop
+    batch_id, ids = await asyncio.to_thread(_mint_ids, key, board, len(planned_at))
+    minted = dict(zip(planned_at, ids))
     if minted:
         planned_specs = {minted[i]: specs[i] for i in minted}
         await asyncio.to_thread(batch.store_specs, board, batch_id, template, planned_specs)
@@ -396,10 +529,16 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         finally:
             PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "") if status == 200 else ""
-        landed = await asyncio.to_thread(_landed, key, minted[index]) if not item_id else True
+        # A 4xx is the store's own refusal: nothing landed, and an item found under the
+        # id is another batch's. Only an answer that does not say is read back.
+        landed: bool | None = bool(item_id)
+        if not item_id and status >= 500:
+            landed = await asyncio.to_thread(_landed, key, minted[index])
         if landed is None:  # not known: its spec stays stored, as when nothing was read
             unknown[minted[index]] = spec
-            payload["error"] = f"{payload.get('error') or status}; its create could not be read"
+            why = f"{payload.get('error') or status}; its create could not be read"[:300]
+            not_known.append({"index": index, "item_id": minted[index], "error": why})
+            continue
         if not landed:
             not_created.append(
                 {
@@ -441,6 +580,8 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "starting": len(created),
             "not_created": not_created[:50],
             "not_created_total": len(not_created),
+            # Neither: such an item may exist, and its seed is kept for ``retry_unbound``.
+            **({"not_known": not_known[:50], "not_known_total": len(not_known)} if unknown else {}),
         }
     )
 
@@ -455,6 +596,8 @@ async def _close_worker_chat(
     item's slot is :func:`~kiro_crew.dashboard.handlers.work_ledger_conductor._close_remote_item`'s. The outcome rides on the reply as
     ``worker_closed`` (``true``, or the refusal's code); a refusal leaves the item
     closed and the chat open, which the conductor's ``session_close`` can still do.
+    A worker bound to another item since the close landed is that item's: it stays open
+    (``worker_rebound``).
     """
     from kiro_crew.dashboard import session_control as sc
 
@@ -470,7 +613,10 @@ async def _close_worker_chat(
         return resp
     outcome: Any = True
     try:
-        await sc.close_target(state, caller_session_key=key, target=worker)
+        async with worker_act(worker):
+            if not await asyncio.to_thread(_serves, key, item_id, worker):
+                raise sc.SessionControlError("bound to another item now", code="worker_rebound")
+            await sc.close_target(state, caller_session_key=key, target=worker)
     except sc.SessionControlError as exc:
         outcome = exc.code or "refused"
     except Exception:  # noqa: BLE001 - the item is closed; the chat close is best effort

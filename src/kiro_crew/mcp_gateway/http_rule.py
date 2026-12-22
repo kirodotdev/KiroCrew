@@ -299,8 +299,9 @@ def _decide(runtime: Any, session_id: str) -> None:
         if now == NOT_IN_FORCE:
             _keep_handed_back(_table(runtime, _CHATS_ATTR).get(stub, ""), False)
         return
-    if now == PENDING:
-        # Nothing named yet: gatewayd holds the session's requests as PENDING already.
+    if now == PENDING and granted.frame.get("rule") != NOT_IN_FORCE:
+        # Nothing named yet: gatewayd holds the session's requests as PENDING already, or
+        # refuses them. A leave to serve is withdrawn (:func:`_put`) until the next one.
         return
     if now == NOT_IN_FORCE and granted.start_outlasted_rule_wait:
         now = HAND_BACK
@@ -310,7 +311,7 @@ def _decide(runtime: Any, session_id: str) -> None:
 
 def _set(stub: str, granted: Any, rule: str, session_id: str) -> None:
     granted.frame = dict(granted.frame, rule=rule)
-    if rule != STOPPED:
+    if rule not in (STOPPED, PENDING):
         _keep_handed_back(_session_key(granted.frame), rule == HAND_BACK)
     logger.info("http MCP organization rule for session %s: %s", session_id, rule)
     _send(granted.socket_path, stub, rule)
@@ -368,10 +369,10 @@ async def resend_owed(socket_path: str, daemon_pid: int) -> None:
     from kiro_crew.mcp_gateway.http_session import _GRANTED
 
     for stub, granted in list(_GRANTED.items()):
-        rule = granted.frame.get("rule") or PENDING
+        rule = granted.frame.get("rule")
         if (granted.socket_path, granted.daemon_pid) != (socket_path, daemon_pid):
             continue
-        if rule not in (PENDING, granted.rule_taken) and _GRANTED.get(stub) is granted:
+        if rule is not None and rule != granted.rule_taken and _GRANTED.get(stub) is granted:
             if not await _send_rule(socket_path, stub, rule):
                 return
 
@@ -415,7 +416,9 @@ def hand_back_at_turn(provider: Any) -> None:
 
 def _put(grant: Any, rule: str) -> None:
     grant.rule = rule
-    if rule != PENDING:
+    if rule == PENDING:
+        grant.rule_known.clear()
+    else:
         grant.rule_known.set()
 
 

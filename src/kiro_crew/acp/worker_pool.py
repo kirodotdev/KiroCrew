@@ -233,6 +233,8 @@ class WorkerPool:
         reap: list[PoolWorker] = []
         need_new = False
         worker: Optional[PoolWorker] = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
         async with self._lock:
             while True:
                 while self._idle:
@@ -245,7 +247,10 @@ class WorkerPool:
                     reap.append(cand)
                 if worker is not None or not self._wait_for_prepared():
                     break
-                await self._ready.wait()
+                if runtime_fabric_on():
+                    await self._wait_ready(reap)
+                else:
+                    await self._ready.wait()
             if worker is None:
                 self._created += 1
                 need_new = True
@@ -291,6 +296,20 @@ class WorkerPool:
         if not self._preparing:
             return False
         return self._waiting == 0 or self._created >= self._max_workers + self._spare
+
+    async def _wait_ready(self, reap: list[PoolWorker]) -> None:
+        """Wait until a worker being prepared is back. Holds the lock.
+
+        *reap* holds the dead workers the caller took out of the idle list and retires
+        after this. A cancel here ends the caller first, so they go back to the list, where
+        the next acquire or the pool's shutdown retires them.
+        """
+        try:
+            await self._ready.wait()
+        except BaseException:
+            self._idle.extend(reap)
+            self._created += len(reap)
+            raise
 
     async def _prepare_then_idle(self, worker: PoolWorker) -> None:
         healthy = False

@@ -330,6 +330,8 @@ kirocrew cron update <job-id> --on-tab-close fresh
 
 It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab: History lists them as a chat of their own, titled like the tab, which you can open and reply in. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
 
+A reply you type in a job's tab runs under the job's own tool limits, so a tool the job may not use is refused there too. When that refusal comes from the scheduled-job limits, the refused call's row says "This scheduled job's chat has limited permissions. A new chat uses your usual ones." with a **Continue in new chat** button. The button forks the whole tab into a normal dashboard chat and opens it. The offer comes once per turn, only on a turn you typed (not a card's answer), and never for a refusal the job's task rules make, since the new chat would refuse it again. The button shows only in the full dashboard chat or a popout: a chat embedded in another panel cannot fork, so open the same tab in the full dashboard to use it. The refusal itself does not change.
+
 ## Skipping Dates
 
 Jobs can skip specific dates — useful for holidays, vacation, or one-off exceptions. Two optional fields control this:
@@ -420,7 +422,7 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
-With the **Kiro Agent background jobs** Feature Preview on, a running agent job's panel on the Schedule page lists the background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead, and nothing at all while that preview is off. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 

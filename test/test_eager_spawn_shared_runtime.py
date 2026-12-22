@@ -6,6 +6,7 @@ waits its turn at its priority instead of being skipped.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -168,7 +169,7 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
         patch.object(chat_runner, "_prewarm_allowance", lambda: 10),
         patch.object(chat_runner, "_prewarm_start_allowance", lambda: 10),
-        patch.object(ro.table(), "join_place_free", side_effect=lambda: free["now"]),
+        patch.object(ro.table(), "join_place_free", side_effect=lambda _folder: free["now"]),
     ):
         tasks = [
             asyncio.create_task(_eager_spawn(state, slot)) for slot, state in _slots(6, sessions)
@@ -179,6 +180,26 @@ async def test_a_queued_start_joins_once_a_shared_place_opens():
         await async_wait_until(lambda: len(sessions.started) == 6)
         gate.set()
         await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
+
+
+@pytest.mark.asyncio
+async def test_a_join_in_the_critical_band_still_ends_the_idle_pre_warms():
+    """A joiner takes no place, but the band's zero allowance keeps no idle process."""
+    gate = asyncio.Event()
+    gate.set()
+    sessions = _sessions(gate, _shared_provider)
+    chat_runner._armed_prefetches["dashboard:idle"] = 1.0
+    [(slot, state)] = _slots(1, sessions)
+    with (
+        patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+        patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+        patch.object(chat_runner, "_prewarm_allowance", lambda: 0),
+        patch.object(chat_runner, "_prewarm_start_allowance", lambda: 0),
+        patch.object(ro.table(), "join_place_free", return_value=True),
+    ):
+        await asyncio.wait_for(_eager_spawn(state, slot), _BOUND_SECS)
+    assert [c.args[0] for c in sessions.remove_if_unclaimed.await_args_list] == ["dashboard:idle"]
+    assert sessions.started and "dashboard:idle" not in chat_runner._armed_prefetches
 
 
 # -- the ownership table's answer --
@@ -224,3 +245,58 @@ async def test_join_place_free_counts_a_launch_in_flight_with_room():
     await async_wait_until(table.join_place_free)
     release.set()
     await task
+
+
+@pytest.mark.asyncio
+async def test_an_engine_keyed_by_another_folder_is_no_free_place(tmp_path):
+    """macOS and Windows key an engine by its folder: a pre-warm in project B founds one of
+    its own however much room project A's has, so it goes through the pre-warm admission."""
+    table = _fresh_table()
+    ours, other = str(tmp_path / "b"), str(tmp_path / "a")
+    release = asyncio.Event()
+
+    async def slow():
+        await release.wait()
+        return _Runtime(22)
+
+    keyed = SimpleNamespace(work_dir=other)
+    await table.acquire(keyed, "s1", AsyncMock(return_value=_Runtime(21)), cap=4)
+    assert table.join_place_free(other) and not table.join_place_free(ours)
+    launching = asyncio.create_task(
+        table.acquire(SimpleNamespace(work_dir=ours), "s2", slow, cap=4)
+    )
+    await async_wait_until(lambda: table.join_place_free(ours))
+    assert not table.join_place_free(str(tmp_path / "c"))
+    release.set()
+    await launching
+    # Off those platforms the key holds no folder.
+    shared = _fresh_table()
+    await shared.acquire(
+        SimpleNamespace(work_dir=""), "s1", AsyncMock(return_value=_Runtime(23)), cap=4
+    )
+    assert shared.join_place_free(ours)
+
+
+@pytest.mark.asyncio
+async def test_a_pre_warm_asks_for_a_place_in_its_own_folder():
+    """Its project, or the gateway's workspace without one."""
+    asked: list[str] = []
+
+    def place(folder: str = "") -> bool:
+        asked.append(folder)
+        return True
+
+    for project in ("/work/b", ""):
+        gate = asyncio.Event()
+        gate.set()
+        sessions = _sessions(gate, _shared_provider)
+        sessions._pool_cwd = "/home/u/workspace"
+        with (
+            patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+            patch.object(chat_runner, "resolve_agent_bindings", return_value=_bindings()),
+            patch.object(ro.table(), "join_place_free", side_effect=place),
+        ):
+            [(slot, state)] = _slots(1, sessions)
+            slot.project = project
+            await asyncio.wait_for(_eager_spawn(state, slot), _BOUND_SECS)
+    assert asked == ["/work/b", "/home/u/workspace"]

@@ -9,8 +9,8 @@ with no card and nothing that says why.
 
 So a sign-in asked for while another holds the slot (or while a re-attempt is
 unanswered) takes the next place in line and starts by itself once the slot is free, in
-the order asked. Its session is told which session holds the slot
-(:func:`set_waiting_hook`). A place is given up when its session left or its server no
+the order asked. Its session is told that it waits, and which session holds the slot when
+one does (:func:`set_waiting_hook`). A place is given up when its session left or its server no
 longer waits for a sign-in. When the sign-in that ended was of the same server and did
 not fail, the sessions in line for it are reconnected without a sign-in
 (``begin_mcp_reattempt``): a second ``startOAuth`` reset drops the grant the first one
@@ -39,7 +39,8 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 #: ``(session id, server name)``: one sign-in, as ``AcpRuntime._mcp_sign_in`` keys it.
 SignIn = tuple[str, str]
-#: Told ``(server, the session whose sign-in runs, that sign-in's server)``.
+#: Told ``(server, the session whose sign-in runs, that sign-in's server)``, the last two
+#: ``""`` when a re-attempt is what it waits for.
 WaitingHook = Callable[[str, str, str], None]
 
 #: Each engine's line, first to start first, with the queue its session had when it asked:
@@ -84,9 +85,9 @@ def wait_in_line(self: AcpRuntime, session_id: str, server_name: str) -> bool:
         busy[0] if busy is not None else "<a re-attempt>",
     )
     hook = _HOOKS.get(self, {}).get(session_id)
-    if hook is not None and busy is not None:
+    if hook is not None:
         try:
-            hook(server_name, *busy)
+            hook(server_name, *(busy or ("", "")))
         except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
             logger.warning("MCP sign-in waiting hook failed", exc_info=True)
     return True

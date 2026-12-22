@@ -22,7 +22,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
 ``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``,
-``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
+``_recovery_notes``, ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
@@ -212,6 +212,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     # later read that finds the latch decided (first, the turn after the eager
     # prefetch) lists nothing, as the write-once latch would discard what it found.
     self._crew_log_fresh_answered = False
+    # What the worker recovery remembers of this chat (``worker_recovery.notes``).
+    self._recovery_notes = None
     # Whether the crew-log class recorder has recorded this slot as published to
     # a channel. `chat_runner._crew_log_class` folds it into the class (the name is
     # `chat_runner.PENDING_CHANNEL_ATTR`), so a log opened after the link is gone

@@ -14,9 +14,10 @@ from typing import Any
 
 from kiro_crew.mcp_tools.table import Tool, ToolTable
 
-#: How long a ``session_create`` call waits for its reply: the create window plus
-#: room for the create itself, since a create past the window waits for it.
-CREATE_TIMEOUT_SECS = 360.0
+#: How long a ``session_create`` call waits for its reply: the gateway's longest wait for
+#: the create window (``create_rate_limit_fabric.TOOL_CALL_WAIT_SECS``, 60 s) plus room
+#: for the create itself, inside the 120 s one MCP call lives.
+CREATE_TIMEOUT_SECS = 100.0
 
 #: The route the batch form of ``work_dispatch`` reaches (``dispatch_batch_tool_fabric``).
 _BATCH_ROUTE = "POST /api/work-ledger/dispatch"

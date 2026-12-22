@@ -3641,8 +3641,10 @@ run holds no merge; `test/test_runtime_fabric_on_workflow.py` pins that absence.
 
 `compare` reads the plugin's report and fails the job on a red no line of
 `test/runtime_fabric_on_differs.tsv` holds, on any red in a `NEVER_LEDGER` file or a file
-split out of one and named for it (those are fixed, never ledgered), on a ledgered test
-that passed (delete its line) or did not run (renamed, deleted or deselected on main),
+split out of one and named for it (those are fixed, never ledgered), on an error at setup
+or teardown of a ledgered test (outside `SETUP_REDS`, the files whose fixture is what
+differs on), on a ledgered test
+that passed (delete its line) or did not run (renamed, deleted or deselected on main, or skipped),
 on a file of the run's list (`files.txt`, which the job writes from `files`) that ran no
 test, and on a process that read the switch off or a run that did not finish. The plugin
 records a module that fails to import, or skips as a whole, under the file's own id.

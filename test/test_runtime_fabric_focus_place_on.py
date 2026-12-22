@@ -58,7 +58,7 @@ def _record(monkeypatch, sem, waiting):
     fabric's wait for a place while every founding permit is held."""
     inner = fab._start_place
 
-    async def recording_start_place(priority):
+    async def recording_start_place(priority, _folder=""):
         if sem.locked(priority):
             waiting.append(asyncio.current_task())
         return await inner(priority)
@@ -227,6 +227,7 @@ async def test_on_a_focused_worker_start_closed_while_it_waits_for_a_place_retur
             await async_wait_until(lambda: bool(waiting_list) or task.done())
             assert settled.is_set()
             assert not task.done()
+            reads.clear()  # its folder, for the place it asks: read while it was still open
             del slots["w1"]
             for _ in range(held):
                 sem.release(BG)
@@ -256,7 +257,7 @@ async def test_on_extra_focus_after_queued_background_starts_gets_the_next_place
         placed: list[asyncio.Task] = []
         wait_for_place = fab._start_place
 
-        async def noting_start_place(priority):
+        async def noting_start_place(priority, _folder=""):
             joined = await wait_for_place(priority)
             placed.append(asyncio.current_task())
             return joined
@@ -405,7 +406,7 @@ class _Ownership:
         self.free = False
         self.changed = asyncio.Event()
 
-    def join_place_free(self):
+    def join_place_free(self, _folder=""):
         return self.free
 
     async def wait_for_place_change(self):
@@ -499,7 +500,7 @@ async def test_on_a_place_keeps_the_starts_own_class_for_what_reads_it(
     priority, with the person's placement beside it."""
     from kiro_crew import cpu_lane
 
-    monkeypatch.setattr(fab, "table", lambda: MagicMock(join_place_free=lambda: True))
+    monkeypatch.setattr(fab, "table", lambda: MagicMock(join_place_free=lambda _folder: True))
 
     async def inside() -> tuple:
         async with fab.start_place(priority, focus_resume) as joins_shared:

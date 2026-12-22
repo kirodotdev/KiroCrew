@@ -25,18 +25,24 @@ finished from any of them serves them all: the others read it at their next 401.
 holds on a Shared Crew gateway as on one person's: the owner and every admitted
 teammate share engines as one person's chats do.
 
-Which chat is shown the link: one whose turn is running and whose MCP report holds
-the server (``server_claim`` ``held``). The 401 came from a call, and a turn's call
-runs while the engine owes that session the prompt's answer
-(``session_prompt_unanswered``). Of several such holders (a conductor's workers, a
-chat and its own worker), one running a person's turn comes first (:func:`note_turn`,
-which each dashboard chat calls at turn admission: a ledger worker is a dashboard chat
-too, so a consent hook alone does not tell where the person looks), then one a
-dashboard chat shows (it installed the session's consent hook, so the card is drawn),
-then the turn the engine was sent first (the lowest unanswered prompt request id).
-Two chats that call at once meet the 401 on two connections, which open two flows: a
-holder already shown another open flow of the server is passed over while one that was
-not is running (:func:`flow_open`), so each chat gets a card, as on an engine of its own.
+Which chat is shown the link: the one that called. The 401 came from a call, and the
+engine announced that call on its session, or Crew sent it for an MCP App view, before it
+left (``kas_mcp_open_calls_fabric.callers``). So the link goes to the likeliest caller
+whose MCP report holds the server (``server_claim`` ``held``) and whose chat draws the
+card (it installed the session's consent hook at turn admission). Two chats that call at
+once meet the 401 on two connections, which open two flows: a caller already shown another
+open flow of the server is passed over (:func:`flow_open`), so each chat gets a card, as
+on an engine of its own. Which of several fresh callers a link is for is a likely guess,
+so the ones passed over are kept with it (:func:`might_wait`): one that still has its call
+open and no card a moment later is told which chat has it.
+
+When no chat that draws cards has such a call (a sub-agent called, or the engine did not
+name the call's server), a session whose turn is running and holds the server gets the
+link (``session_prompt_unanswered``). Of several, one running a person's turn comes first
+(:func:`note_turn`, which each dashboard chat calls at turn admission: a ledger worker is
+a dashboard chat too, so a consent hook alone does not tell where the person looks), then
+one a dashboard chat shows, then the turn the engine was sent first (the lowest unanswered
+prompt request id); one already shown another open flow comes last.
 When no chat shows any of them (sub-agents), the link goes to an idle dashboard chat
 that holds the server, the one whose person's turn was latest: nobody can act on a card
 no chat draws, and a sign-in finished from any of them serves them all.
@@ -55,14 +61,13 @@ partial, not yet heard from the host) is not a candidate and does not block one.
 Kept as main's refusal, with main's words: an engine no sharing lease names (a
 registration lease names the runtime itself) or one beside a sharing lease, leases
 under two scopes (a ``_place_alone`` start's scope is its own), a scope whose pool is
-empty, and no running holder (a view's call between turns). The explicit-sign-in
+empty, and neither a caller nor a running holder. The explicit-sign-in
 slot check runs after this, in main's code.
 
-What this cannot tell, all within one pool: the chat shown the link may be a
-teammate's on a Shared Crew gateway, as it may be another of the owner's chats; a
-view's call between turns of an idle chat meets the 401 while another chat's turn
-holding the server runs, and that other chat is shown the card; which of two chats'
-cards finishes which chat's held call, when both called at once; more open flows than
+What this cannot tell, all within one pool: whose sub-agent called, when no chat that
+draws cards did (the chat shown the link may then be another of the owner's chats, or a
+teammate's on a Shared Crew gateway); which of two chats' cards finishes which chat's
+held call, when both called within the same seconds; more open flows than
 running holders (a chat and its worker both on one connection need one), whose later
 card replaces the earlier in the chat picked, so the earlier flow's held call waits for
 its own attempt to end; a turn ended
@@ -92,6 +97,11 @@ for says nothing about the client, so it leaves the engine open: a link Crew ref
 flow forgotten past the cap, or a session that left before the end came. A stale client
 still retires the engine then, at the next link a chat is shown and cannot use.
 
+The end of a sign-in goes to the chat that shows its card twice: on its session's queue,
+as main sends it, and to the hook the chat set (:func:`set_ended_hook`). No turn reads an
+idle chat's queue, and its next turn drops what waits there, so with the queue alone an
+idle chat that was handed the link would offer it for good.
+
 Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
 Instance fields read: ``_mcp_consent_hooks``, ``_mcp_lazy_sign_in_flows``,
@@ -106,6 +116,7 @@ from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
+from kiro_crew.acp import kas_mcp_open_calls_fabric as open_calls
 from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlow, flow_open
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 
@@ -122,6 +133,33 @@ SIGN_IN_IN_NEW_CHAT = "sign-in did not finish; open a new chat to sign in"
 _TURNS: WeakKeyDictionary[AcpRuntime, dict[str, bool]] = WeakKeyDictionary()
 #: Each engine's open sign-ins of a server another chat has signed in to since.
 _PROVEN: WeakKeyDictionary[AcpRuntime, set[LazySignInFlow]] = WeakKeyDictionary()
+#: ``(session shown a link, server)`` -> the other sessions that link may be for, and whether
+#: each was seen calling the server (False: only running a turn that holds it).
+_MAYBE: WeakKeyDictionary[AcpRuntime, dict[tuple[str, str], tuple[frozenset[str], bool]]] = (
+    WeakKeyDictionary()
+)
+#: Told ``(server, whether it signed in, the failure's text or "")``.
+EndedHook = Callable[[str, bool, str], None]
+_ENDED_HOOKS: WeakKeyDictionary[AcpRuntime, dict[str, EndedHook]] = WeakKeyDictionary()
+
+
+def set_ended_hook(self: AcpRuntime, session_id: str, hook: EndedHook) -> None:
+    """Have *hook* told when a mid-session sign-in *session_id* was shown ends."""
+    hooks = _ENDED_HOOKS.setdefault(self, {})
+    for gone in [sid for sid in hooks if sid not in self._session_queues]:
+        del hooks[gone]
+    hooks[session_id] = hook
+
+
+def tell_ended(self: AcpRuntime, session_id: str, server_name: str, error: str | None) -> None:
+    """The sign-in *session_id* was shown ended: *error* is None for a success."""
+    hook = _ENDED_HOOKS.get(self, {}).get(session_id)
+    if hook is None:
+        return
+    try:
+        hook(server_name, error is None, error or "")
+    except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
+        logger.warning("MCP sign-in end hook failed", exc_info=True)
 
 
 def note_turn(self: AcpRuntime, session_id: str, *, person: bool) -> None:
@@ -167,22 +205,38 @@ def turn_holder(
         for session_id in list(self._session_queues)
         if self.session_prompt_unanswered(session_id) and holds(session_id)
     ]
-    if not running:
+    calling = [
+        session_id
+        for session_id in open_calls.callers(self, server_name)
+        if session_id in self._mcp_consent_hooks
+        and holds(session_id)
+        and not flow_open(self, session_id, server_name)
+    ]
+    if calling:
+        chosen = calling[0]
+    elif running:
+        chosen = min(
+            running,
+            key=lambda session_id: (
+                flow_open(self, session_id, server_name),
+                *_pick_order(self, session_id),
+            ),
+        )
+        if chosen not in self._mcp_consent_hooks:
+            chosen = _latest_idle_chat(self, holds) or chosen
+    else:
         return "", refusal
-    chosen = min(
-        running,
-        key=lambda session_id: (
-            flow_open(self, session_id, server_name),
-            *_pick_order(self, session_id),
-        ),
-    )
-    if chosen not in self._mcp_consent_hooks:
-        chosen = _latest_idle_chat(self, holds) or chosen
+    maybe = _MAYBE.setdefault(self, {})
+    for gone in [key for key in maybe if key[0] not in self._session_queues]:
+        del maybe[gone]
+    others = frozenset(calling or running) - {chosen}
+    maybe[chosen, server_name] = (others, bool(calling))
     logger.info(
-        "Mid-session MCP sign-in link for %s goes to session %s, with %d whose turn "
-        "runs on this one-pool engine and holds it; main's rule refused it: %s",
+        "Mid-session MCP sign-in link for %s goes to session %s, with %d calling it and %d "
+        "whose turn runs on this one-pool engine and holds it; main's rule refused it: %s",
         clean,
         chosen,
+        len(calling),
         len(running),
         refusal,
     )
@@ -291,7 +345,8 @@ def elsewhere(self: AcpRuntime, session_id: str) -> list[tuple[str, str]]:
     not shown: a call it makes to that server waits until that sign-in ends.
 
     Only a server the chats share a connection to (``chats_share_remote``): a call over a
-    chat's own connection opens a sign-in of its own, whose card that chat draws."""
+    chat's own connection opens a sign-in of its own, whose card goes to the chat that
+    called (:func:`turn_holder`; :func:`might_wait` for one it may have passed over)."""
     from kiro_crew.acp.kas_mcp_session_scope import chats_share_remote
 
     report = self._mcp_reports().get(session_id)
@@ -305,6 +360,22 @@ def elsewhere(self: AcpRuntime, session_id: str) -> list[tuple[str, str]]:
         and report is not None
         and report.server_claim(sanitize_sink_text(flow.server_name, NAME_CAP)) == "held"
     ]
+
+
+def might_wait(self: AcpRuntime, session_id: str, holder: str, server_name: str) -> bool:
+    """Whether the open sign-in *holder* was shown for *server_name* may be *session_id*'s.
+
+    True for a session :func:`turn_holder` passed over for it that was shown no card of its
+    own since and still waits: its call is open, or its turn when no call was seen.
+    """
+    others, called = _MAYBE.get(self, {}).get((holder, server_name), (frozenset(), False))
+    if session_id not in others or flow_open(self, session_id, server_name):
+        return False
+    if not flow_open(self, holder, server_name):
+        return False
+    if called:
+        return session_id in open_calls.callers(self, server_name)
+    return self.session_prompt_unanswered(session_id)
 
 
 def one_pool(self: AcpRuntime) -> bool:
@@ -325,8 +396,11 @@ __all__ = [
     "SIGN_IN_IN_NEW_CHAT",
     "close_after_failed_sign_in",
     "elsewhere",
+    "might_wait",
     "note_turn",
     "one_pool",
+    "set_ended_hook",
     "signed_in",
+    "tell_ended",
     "turn_holder",
 ]

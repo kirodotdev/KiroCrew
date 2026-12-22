@@ -3050,7 +3050,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-installed-apps-chat-with-your-bots",
     "label": "Let installed Apps chat with your Bots",
     "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
-    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
+    "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3095,18 +3095,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
-  },
-  {
-    "id": "developer.pause-agent-work-until-your-usage-limit-resets",
-    "label": "Pause agent work until your usage limit resets",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
-    "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.phone-widgets",
@@ -3214,18 +3202,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
     "description": "Each summary is one extra request on the chat's model, which uses credits.",
     "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.usage-limit-windows",
-    "label": "Usage limit windows",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
-    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

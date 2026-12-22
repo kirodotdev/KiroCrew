@@ -416,15 +416,17 @@ def _reset_user_rate_limit_pause():
 
 @per_test_guard
 def _reset_usage_limit_pause():
-    """No usage-limit hold and no window noticed yet: ``usage_limit_pause`` keeps both,
-    and a test that met a limit with the preview on would hold the background passes
-    and mute the cron bell of the tests after it on the worker."""
+    """No usage-limit hold, notice, windows or refresh request: ``usage_limit_pause``
+    keeps them for the process, and a test that met a Kiro limit would hold the
+    background passes, mute the cron bell, or lend its windows' reset to the tests
+    after it on the worker. ``reset_state`` clears ``_hold_until``, ``_noticed_reset``,
+    ``_windows``, ``_refresh_requested``, ``_limit_met_at``,
+    ``_account`` and ``_refresher``."""
 
     def clear():
         module = sys.modules.get("kiro_crew.usage_limit_pause")
         if module is not None:
-            module._hold_until = None
-            module._noticed_reset = None
+            module.reset_state()
 
     clear()
     try:

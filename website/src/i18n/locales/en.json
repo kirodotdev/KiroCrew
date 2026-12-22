@@ -1771,7 +1771,8 @@
       "summary": "Summary",
       "timeout": "Timeout",
       "timestamp": "Timestamp",
-      "trigger": "Trigger"
+      "trigger": "Trigger",
+      "held": "Usage limit"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",
@@ -4949,6 +4950,7 @@
         "mcp_client_secret_open": "Add the client secret",
         "mcp_sign_in_elsewhere": "{{server}} needs a sign-in, and its sign-in card is in the chat “{{chat}}”. Calls to {{server}} from this chat wait until that sign-in is done.",
         "mcp_sign_in_in_line": "The sign-in to {{server}} starts by itself after the sign-in to {{other}} in the chat “{{chat}}” ends.",
+        "mcp_sign_in_queued": "The sign-in to {{server}} starts by itself once another MCP server's sign-in or reconnect ends.",
         "mcp_sign_in_worker": "The worker chat “{{chat}}” needs a sign-in to {{server}}. Open that chat to sign in.",
         "harness_mode_changed": "This session switched to {{mode}} mode.",
         "harness_task_completed": "Background task completed: {{task}}{{detail}}",
@@ -4990,7 +4992,9 @@
         "batch_restart_reason_held": "a Bot rule in this chat holds starting work for a person",
         "batch_restart_reason_gate_error": "a tool check could not answer",
         "batch_restart_reason_close_only": "this chat cannot start work",
-        "batch_restart_reason_other": "a start check refused"
+        "batch_restart_reason_other": "a start check refused",
+        "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
+        "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -6726,7 +6730,6 @@
       "profile_worker_cap": "Workers at once",
       "profile_worker_cap_hint": "How many sessions {{name}} can keep open at once: its workers and every session opened under them. A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. Your own chats with {{name}} and sub-agent runs don't count. Only you can change this, not {{name}}.",
       "profile_worker_cap_none": "No limit",
-      "profile_worker_cap_conducting": "{{limit}} (Workers can conduct is on)",
       "schedule_up_next": "Up next",
       "schedule_in": "Runs in {{time}}",
       "schedule_none": "Nothing wakes this bot on its own yet.",

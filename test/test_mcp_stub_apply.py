@@ -221,6 +221,25 @@ async def test_a_sharing_toggle_does_not_republish_a_pending_unstub(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_turning_sharing_on_beside_a_pending_stub_reaches_new_sessions(
+    monkeypatch, runtime_fabric_on
+) -> None:
+    """The switch starts the broker for Crew's own servers while a third-party stub waits
+    for the restart: the factory built with no overlay must be rebuilt, or every new
+    session launches its own copies beside the running broker."""
+    orch = _orch(["alpha-mcp", "kirocrew-core"])  # alpha-mcp is pending
+    calls = _pin_broker_calls(monkeypatch, orch)
+    orch._mcp_stub_servers_started = frozenset()
+    monkeypatch.setattr(MagicMock, "ping", AsyncMock(return_value=True), raising=False)
+
+    out = await orch._apply_mcp_gateway_enabled(True)
+
+    assert calls == [("init", frozenset({"kirocrew-core"}))]
+    assert out["restart_required"] is True
+    orch.sessions.refresh_defaults.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
 async def test_a_sharing_toggle_still_refreshes_when_config_and_served_agree(monkeypatch) -> None:
     """The guard must suppress only the disagreeing case: with nothing pending the
     refresh is what lets a new session pick up the rebuilt factory."""

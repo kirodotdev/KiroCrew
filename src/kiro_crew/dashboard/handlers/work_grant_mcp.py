@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from collections.abc import Coroutine
 from dataclasses import replace
 from typing import Any
 
@@ -85,6 +86,22 @@ GRANTED_ROW = "Session reloaded to add MCP servers its conductor granted. The co
 WITHDRAWN_ROW = (
     "Session reloaded to remove MCP servers its conductor had granted. The conversation is kept."
 )
+
+
+#: The attribute holding ``{slot key: names}`` of a grant whose delivery failed.
+_UNDELIVERED = "_work_grant_undelivered"
+
+
+def _undelivered(state: Any) -> dict[str, list[str]]:
+    """The failed deliveries of the slots still open on *state*."""
+    kept = getattr(state, _UNDELIVERED, None)
+    if not isinstance(kept, dict):
+        kept = {}
+        setattr(state, _UNDELIVERED, kept)
+    slots = getattr(state, "_slots", None)
+    for gone in [k for k in kept if isinstance(slots, dict) and k not in slots]:
+        del kept[gone]
+    return kept
 
 
 def granted_text(names: list[str]) -> str:
@@ -176,9 +193,15 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
     if not callable(append):
         return
     append(f"[Automation notice] {notice}", kind=AUTOMATION_NOTICE_KIND)
+    _spawn(state, drain_if_idle(state, slot))
+
+
+def _spawn(state: Any, step: Coroutine[Any, Any, Any]) -> None:
+    """Run *step* as the gateway's own background task."""
     try:
-        task = asyncio.get_running_loop().create_task(drain_if_idle(state, slot))
-    except RuntimeError:
+        task = asyncio.get_running_loop().create_task(step)
+    except RuntimeError:  # no loop: nothing here to reload or wake
+        step.close()
         return
     tasks = getattr(state, "_background_tasks", None)
     if isinstance(tasks, set):
@@ -311,6 +334,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 if now is None or now.is_terminal or now.worker_session_key != session_owner:
                     routes._audit(key, OPERATION, "denied", resources=item_id, error=ITEM_CHANGED)
                     return routes._refuse_409(ITEM_CHANGED, f"Nothing was granted: {CHANGED}")
+                if now.ask:  # asked since the read above: the person answers first
+                    routes._audit(key, OPERATION, "denied", resources=item_id, error="item_asked")
+                    return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
 
                 async def write() -> Any:  # the ``ok`` row lands with the names it audits
                     out = await asyncio.to_thread(_grant_record, session_key, slot, names, granter)
@@ -338,14 +364,18 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
             )
             return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
-        if not added:
+        # A grant whose reload failed is on the record and not in the running worker: asked
+        # for again, it is delivered again.
+        failed = _undelivered(state)
+        names = added or failed.get(getattr(slot, "key", ""), [])
+        if not names:
             return web.json_response(
                 {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
             )
         note = ""
         try:
             delivery = await deliver(
-                state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
+                state, slot, session_key, backend, granted_text(names), reload_row=GRANTED_ROW
             )
         except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
             logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
@@ -354,8 +384,15 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "the grant stands and reaches the worker at its next start; the notice was "
                 "not delivered, so tell the worker yourself if it is waiting"
             )
-        answered = await _answer(state, key, item, added)
-        unsigned = await _unsigned(state, session_key, backend, added)
+        if delivery == NOT_DELIVERED:
+            failed[slot.key] = names
+        else:
+            failed.pop(getattr(slot, "key", ""), None)
+        answered = ""
+        unsigned: list[str] = []
+        if added:  # a delivery made again answers nothing: the grant's own call did
+            answered = await _answer(state, key, item, added)
+            unsigned = await _unsigned(state, session_key, backend, added)
         note = "; ".join(n for n in (note, answered, _sign_in_note(unsigned)) if n)
         return web.json_response(
             {
@@ -450,6 +487,9 @@ async def drop_grants(state: Any, worker_key: str) -> None:
     Called when its item closes and when a new item binds to it. Best-effort: the
     ledger write already committed, and a record that cannot be read or written keeps
     the grant until a new item binds to this worker or a History resume or revive.
+    The caller holds the board lock, so only the record is awaited: the reload runs as
+    its own task, because it takes the worker's slot lock, and a resume of that worker
+    holds the slot lock while it waits for the board (``worker_recovery``'s trace).
     """
     try:
         slot, session_key = _live_worker(state, worker_key)
@@ -462,9 +502,16 @@ async def drop_grants(state: Any, worker_key: str) -> None:
             session_key = slot_transcript_key(session_ledger.ledger_key(worker_key))
         cleared = await asyncio.to_thread(_clear, session_key, slot)
         if cleared is not None and slot is not None:
-            await deliver(state, slot, session_key, cleared, "", reload_row=WITHDRAWN_ROW)
+            _spawn(state, _withdraw(state, slot, session_key, cleared))
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("grants of %s were not dropped at close", worker_key, exc_info=True)
+
+
+async def _withdraw(state: Any, slot: Any, session_key: str, backend: str) -> None:
+    try:
+        await deliver(state, slot, session_key, backend, "", reload_row=WITHDRAWN_ROW)
+    except Exception:  # noqa: BLE001 - the record is cleared: the next start reads it
+        logger.warning("dropped grants of %s not applied yet", session_key, exc_info=True)
 
 
 def drop_closed_grant(slot_key: str, record_key: str) -> bool:
@@ -488,13 +535,14 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
-    try:
-        _clear(record_key, None)
-        logger.warning("grant on %s dropped at revive", record_key)
-        return True
-    except Exception as exc:  # noqa: BLE001 - see the docstring
-        logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
-        return False
+    for _attempt in range(2):  # another write on the record first: read it again, once
+        try:
+            _clear(record_key, None)
+            logger.warning("grant on %s dropped at revive", record_key)
+            return True
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
+    return False
 
 
 def _clear(session_key: str, slot: Any) -> str | None:

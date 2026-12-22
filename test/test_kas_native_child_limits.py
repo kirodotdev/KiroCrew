@@ -21,8 +21,9 @@ from test_tool_call_classification_kas import _kas_builtin_flow
 
 from kiro_crew.acp import kas_agents, kas_write_allowlist
 from kiro_crew.acp._dispatch import scoped_tool_cache_key
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import TOOL_CALL_CACHE_MAX_ENTRIES
 from kiro_crew.acp.kas_spec_denies import projected_spec_denies
-from kiro_crew.acp.types import AcpEvent
+from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, HookManager, HooksConfig, hook_gate_kwargs
 from kiro_crew.platform import context as ctx_mod
@@ -156,3 +157,43 @@ def test_the_sub_agent_is_given_none_of_the_parents_grants(work):
     assert child.spec_denied_grant.commands == ()
     assert child.spec_denied_grant.denied_commands == parent.spec_denied_grant.denied_commands
     assert _judge(child).action != TOOL_AUTO_APPROVE
+
+
+def _child_call(call: str, status: str, subtask: str = "sub-1") -> JsonRpcMessage:
+    update = {
+        "sessionUpdate": "tool_call" if status == "pending" else "tool_call_update",
+        "toolCallId": call,
+        "title": "Run Command",
+        "kind": "execute",
+        "status": status,
+        "_meta": {"kiro": {"agentSubtaskId": subtask}},
+    }
+    return JsonRpcMessage(
+        method="session/update", params={"sessionId": "own-sid", "update": update}
+    )
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_who_asked_is_kept_for_a_child_s_open_calls_alone():
+    """One long turn's finished calls, an over-long id and calls that never end leave no
+    unbounded rows of which sub-agent made a call."""
+    handle = _handle(ACP_BACKEND_KAS)
+    calls = handle._native_child_call_subtask
+    handle._handle_update_frame(_child_call("tc-1", "pending"))
+    assert calls == {scoped_tool_cache_key("own-sid", "tc-1"): "sub-1"}
+    handle._handle_update_frame(_child_call("tc-1", "completed"))
+    assert calls == {}
+    handle._handle_update_frame(_child_call("tc-2", "pending", subtask="s" * 100_000))
+    assert calls == {}
+    for n in range(TOOL_CALL_CACHE_MAX_ENTRIES + 3):
+        handle._handle_update_frame(_child_call(f"open-{n}", "pending"))
+    assert len(calls) == TOOL_CALL_CACHE_MAX_ENTRIES
+    assert scoped_tool_cache_key("own-sid", "open-0") not in calls
+
+
+def test_with_the_fabric_off_no_call_is_kept_for_its_asker(monkeypatch):
+    """Only the fabric reads who asked, so off nothing is written, as on main."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    handle = _handle(ACP_BACKEND_KAS)
+    handle._handle_update_frame(_child_call("tc-1", "pending"))
+    assert handle._native_child_call_subtask == {}

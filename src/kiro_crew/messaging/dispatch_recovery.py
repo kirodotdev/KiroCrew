@@ -61,13 +61,15 @@ def turn_still_due(
 
     if not runtime_fabric_on():
         return None
+    from kiro_crew.messaging.driver_fabric import conversation_generation_now
+
     check = gate or (lambda: sessions.begin_turn(session_key))
 
     def due() -> bool:
         check()
         return (
             session_stop_generation(sessions, session_key) == stop_gen
-            and session_conversation_generation(sessions, session_key) == conv_gen
+            and conversation_generation_now(sessions, session_key) == conv_gen
         )
 
     return due
@@ -96,7 +98,9 @@ def conv_gen_at_claim(sessions: Any, session_key: str, read: int | None = None) 
 
     if not runtime_fabric_on():
         return None
-    return session_conversation_generation(sessions, session_key)
+    from kiro_crew.messaging.driver_fabric import conversation_generation_now
+
+    return conversation_generation_now(sessions, session_key)
 
 
 def session_conversation_generation(sessions: Any, session_key: str) -> int:

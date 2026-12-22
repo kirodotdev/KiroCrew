@@ -827,8 +827,10 @@ def test_an_unreadable_kit_refuses_a_list_and_leaves_the_default_to_the_start(mo
 
     record, receipt = run(None)
     assert record.mcp_selection == () and receipt == {}
-    with pytest.raises(mate_worker.WorkerKitUnreadable):
+    with pytest.raises(sc.SessionControlError) as exc:
         run(["jira"])
+    assert exc.value.code == "worker_kit_unreadable"
+    assert "its own file is missing" in str(exc.value) and "nothing was created" in str(exc.value)
 
 
 def test_off_the_set_a_bots_own_worker_keeps_every_server_and_says_so(monkeypatch):
@@ -1166,7 +1168,7 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     )
     monkeypatch.setattr(batch, "_wait_for_a_seat", AsyncMock())
     # The items are not on a board: the start's own re-read of each would refuse them.
-    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id, **_k: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     for spec in specs:

@@ -30,6 +30,8 @@ def is_person_chat(slot: Any) -> bool:
     return (
         getattr(slot, "_origin", "") == SlotOrigin.USER
         and not getattr(slot, "_created_by", "")
+        # One reopened from history: its creator is kept there and not put back.
+        and not getattr(slot, "_saved_created_by", "")
         and not getattr(slot, "_app", "")
     )
 

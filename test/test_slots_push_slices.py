@@ -358,6 +358,8 @@ async def test_a_pass_that_cannot_be_scheduled_runs_inline(monkeypatch, built, c
         raise RuntimeError("loop is closing")
 
     state._slots_broadcast_last = -1e9
+    # Another test's dropped coroutine warns here, not inside the recording below.
+    gc.collect()
     with monkeypatch.context() as mp, warnings.catch_warnings(record=True) as caught:
         mp.setattr(loop, "create_task", refuse)
         warnings.simplefilter("always")

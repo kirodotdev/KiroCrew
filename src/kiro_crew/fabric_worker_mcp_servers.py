@@ -13,9 +13,14 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.session_control import SessionControlError
 from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.worker_mcp_selection import SelectionRefused
 
 if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
+
+
+#: The refusal code of a named selection whose Bot's own agent file cannot be read.
+KIT_UNREADABLE_CODE = "worker_kit_unreadable"
 
 
 def _child_spec(
@@ -25,16 +30,16 @@ def _child_spec(
     crew: str | None,
     named: bool = True,
 ) -> dict[str, Any] | None:
-    """The spec the child will run, read as ``worker_capabilities`` reads it, an unreadable
-    Bot kit as ``read_child_spec`` reads a stale mirror. Blocking."""
+    """The spec the child will run, read as ``worker_capabilities`` reads it. An unreadable
+    Bot kit is refused to a caller that named servers, as a stale mirror is. Blocking."""
     if crew:
         from kiro_crew.mate_worker import WorkerKitUnreadable, member_worker_spec
 
         try:
             return member_worker_spec(crew)
-        except WorkerKitUnreadable:
+        except WorkerKitUnreadable as exc:
             if named:
-                raise
+                raise SelectionRefused(str(exc), KIT_UNREADABLE_CODE) from exc
             return None
     from kiro_crew.automated_mcp_scope import read_child_spec
 
