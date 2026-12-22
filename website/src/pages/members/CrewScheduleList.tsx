@@ -37,6 +37,8 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'success'
     && job.last_status !== 'pending'
     && !isCancelledByUser(job)
+    // A run that met a spent usage limit waits for its reset: no failure.
+    && job.usage_limit_held !== true
 }
 
 /** Whether a paused Bot skips *job*, one this list already attributes to it: it

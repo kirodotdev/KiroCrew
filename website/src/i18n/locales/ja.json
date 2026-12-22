@@ -347,10 +347,7 @@
     "relay_remote_control_off_waits": "オンに戻ると、このページは自動的に再接続します。",
     "terminal_owner_only": "ターミナルを使えるのは Crew のオーナーだけです。",
     "do_not_disturb_manual": "おやすみモードはオフにするまでオンです",
-    "do_not_disturb_until_off_short": "オフにするまで",
-    "kiro_usage_window_short_five_hour": "5時間",
-    "kiro_usage_window_short_weekly": "週",
-    "kiro_usage_window_short_monthly": "月"
+    "do_not_disturb_until_off_short": "オフにするまで"
   },
   "appSdk": {
     "chatSession": {
@@ -2785,15 +2782,12 @@
       "crew_runs_on_account": "この Crew は、使っている全員に共通で、この Kiro アカウントで動いています。",
       "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。",
       "teammate_name_failed": "この Crew でのあなたの名前を読み込めなかったため、アカウントアイコンにイニシャルが表示されません。",
-      "usage_window_five_hour": "5 時間の上限",
-      "usage_window_weekly": "週の上限",
-      "usage_window_monthly": "月の上限",
-      "usage_window_pack": "追加パック",
       "usage_window_used": "{{percent}} 使用",
       "user_id": "ユーザー ID",
       "copy_user_id": "ユーザー ID をコピー",
       "user_id_copied": "コピーしました",
-      "user_id_copy_failed": "コピーできませんでした"
+      "user_id_copy_failed": "コピーできませんでした",
+      "usage_window_not_started": "次のリクエストから始まります"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",
@@ -3551,7 +3545,8 @@
       "summary": "概要",
       "timeout": "タイムアウト",
       "timestamp": "タイムスタンプ",
-      "trigger": "トリガー"
+      "trigger": "トリガー",
+      "held": "使用量の上限"
     },
     "exportSessionItem": {
       "export_json": "インポート用にエクスポート (JSON)",
@@ -10123,9 +10118,6 @@
         "feature_request_form": "GitHub のフォームを開く（今月の利用量は消費しません）",
         "feature_request_form_hint": "今月の利用量を使い切りました — 代わりにこのフォームから GitHub にリクエストを送信できます。このフォームはエージェントを介しません。GitHub の Issue フォームが開き、自分で入力するため、今月の利用量は消費されません。",
         "limit_resets_at": "上限は{{time}}にリセットされます。",
-        "limit_resets_at_five_hour": "5 時間の上限は{{time}}にリセットされます。",
-        "limit_resets_at_weekly": "週間の上限は{{time}}にリセットされます。",
-        "limit_resets_at_monthly": "月間の上限は{{time}}にリセットされます。",
         "limit_continue": "{{time}}の後に自動で続行",
         "limit_continue_armed": "このチャットは{{time}}に一度だけ自動で続行します。その前にメッセージを送信すると取り消されます。",
         "limit_continue_cancel": "自動続行を取り消す",
@@ -10792,7 +10784,9 @@
         "kas_route_relay": "エージェントは kiro-cli 経由で動いています。",
         "kas_route_bundle": "エージェントは {{productName}} 独自のエンジンで動いています。",
         "kas_route_lead": "{{route}}{{message}}",
-        "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。"
+        "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。",
+        "terminal_output_not_queued_full": "エージェントに必要なら、コマンドの出力をメッセージに貼り付けてください。",
+        "terminal_output_not_queued_secret": "エージェントに必要なら、出力をご自身で貼り付けてください。パスワードや鍵のように見えました。"
       },
       "turnBlock": {
         "earlier_step_other": "以前の {{count}} ステップ",
@@ -13076,10 +13070,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet のテストマシンは、独自のサインインがない限り、あなたとしてサインインします。そのチャットはあなたのプランに計上されます。",
         "visual_refresh": "ビジュアルリフレッシュ",
         "visual_refresh_desc": "作成中のダッシュボードの新しい見た目です。まだ何も変わりません。",
-        "usage_limit_windows": "使用量上限の期間",
-        "usage_limit_windows_desc": "Kiro の使用量上限が期間（5 時間、週間、月間）を示すとき、エラーカードにどれに達したかとリセット時刻を表示し、使用量ピルとそのポップアップに期間ごとのバーを表示します。",
-        "usage_limit_pause": "使用量の上限がリセットされるまでエージェントの作業を一時停止",
-        "usage_limit_pause_desc": "プランの使用量の上限に達し、リセットの時刻が示されたとき、{{productName}} 自身のサブエージェント、スケジュール済みジョブ、バックグラウンド処理は失敗せずにリセットを待ちます。通知は上限ごとに 1 回です。",
         "background_compaction": "長い Kiro Agent チャットを前もって要約",
         "background_compaction_desc": "{{productName}} が長いチャットの要約を前もって書くため、履歴を短くするためにチャットが止まることが減ります。スケジュールされたジョブは対象外です。",
         "background_compaction_cost": "要約ごとにチャットのモデルへのリクエストが 1 回増え、クレジットを消費します。",
@@ -15925,7 +15915,8 @@
       "deny_rule_remove": "削除",
       "deny_offer_allow_job": "このジョブで {{rule}} を常に許可",
       "host_sign_in_waits": "サインイン待ち",
-      "host_sign_in_dont_wait": "サインインを待たない"
+      "host_sign_in_dont_wait": "サインインを待たない",
+      "usage_limit_wait": "使用量の上限を待機中、{{time}} 以降に実行"
     },
     "servicesTab": {
       "channels": "チャットプラットフォーム",
