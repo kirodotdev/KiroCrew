@@ -150,6 +150,12 @@ _LOAD_FAILED = False
 #: an alert), and the fail-closed flag must never be set by that race.
 _LOAD_LOCK = threading.Lock()
 
+#: Set once a load succeeded. Every later plan returns before ``_LOAD_LOCK``:
+#: a plan that queued on the lock every call would hold its caller (the event
+#: loop included) behind whichever thread owns it, which on a busy process with
+#: many redacting threads is seconds, not microseconds.
+_LOADED = False
+
 
 def _load() -> None:
     """Import the detectors and build their table; raises if that ever failed.
@@ -165,13 +171,19 @@ def _load() -> None:
     genuinely failed (a bad table), never by concurrency — once set it
     poisons every later plan fail-closed for the life of the process, which
     is exactly right for a broken table and exactly wrong for a lost race.
+    A load that succeeded sets ``_LOADED``, and every later call returns
+    before the lock, so only first-callers ever wait on it.
     """
-    global _LOAD_FAILED
+    global _LOAD_FAILED, _LOADED
     if _LOAD_FAILED:
         raise RuntimeError("structured credential detectors unavailable")
+    if _LOADED:
+        return
     with _LOAD_LOCK:
         if _LOAD_FAILED:
             raise RuntimeError("structured credential detectors unavailable")
+        if _LOADED:
+            return
         try:
             import importlib
 
@@ -189,6 +201,7 @@ def _load() -> None:
         except Exception:
             _LOAD_FAILED = True
             raise
+        _LOADED = True
 
 
 #: ``(context, window, armour_from, ahead, kept)`` a stream sets while it redacts one window.
