@@ -1132,8 +1132,11 @@ class RunEventCoordinator(ManagerComponent):
             _root,
             state=_state,
         )
+        # A job's own sub-agent reads the job's live mode, never the "auto" its session
+        # stored when the run started: the owner may have changed the job since.
+        _jobs = _root.startswith("cron:") and info._deny_follows_chat_mode is True
         _parent_mode = ParentMode(
-            parent_policy,
+            "" if _jobs and info._approval_lineage else parent_policy,
             functools.partial(mode_answers_with_no_chat, _state, info),
             revoked=parent_revoked,
             trust_gated=_trust_gated,

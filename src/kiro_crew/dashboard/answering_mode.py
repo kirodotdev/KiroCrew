@@ -200,7 +200,7 @@ def of_session(
     """What answers for the session *session_key* now. A memory read.
 
     *auto* says a run still holds the ``"auto"`` this session stored for what it starts,
-    which is its Trust where no chat is behind it. *started* says whether a turn that
+    which is its Trust where neither a chat nor a scheduled job is behind it. *started* says whether a turn that
     follows the session's mode started the work that asks; ``None`` when a turn of the
     session asks itself. A scheduled job's Trust needs it: other people's turns run on the
     job's session too, a Slack reply under its post for one.
@@ -220,7 +220,8 @@ def of_session(
     crews = not channel
     if session_key.startswith("cron:"):
         crews = run_mode.own_turn(session_key) if started is None else started
-        auto = auto or (crews and run_mode.trusts(session_key))
+        # The job's live mode alone, for its own work: a stored "auto" outlives an edit.
+        auto = run_mode.trusts(session_key) if crews else auto
     # ``gateway --approval yolo``'s grant is not a channel conversation's.
     if _gateway_yolo(state) and not (channel and safety_override().is_cli_launch is True):
         return Answer(YOLO, passes_rules=crews)

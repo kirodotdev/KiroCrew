@@ -58,6 +58,7 @@ from test_trust_yolo_rule_table import (
 from kiro_crew import mate_held_rules
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
 from kiro_crew.aws_vend import access
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import chat_handlers, cron_deny_allow
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
@@ -198,6 +199,8 @@ def run_under(tmp_path, monkeypatch):
             slot = state._slots["chat-1"] = _make_slot("chat-1", trust=mode == "trust")
         if mode == "yolo":
             state.enable_yolo()
+        if root == CRON:
+            run_mode.begin(CRON, lambda: "auto" if mode == "trust" else "")
         gateway = _gateway()
         gateway.slack, gateway.dashboard_state, gateway.sessions = slack, state, state.sessions
         state.sessions.get_approval_policy = MagicMock(
@@ -286,6 +289,17 @@ async def test_yolo_reaches_a_step_of_a_scheduled_jobs_workflow_and_its_sub_agen
     for key in ("subagent:a1", STEP):
         assert browser_card_ask.trusts_all_tools(run.state, key, "js") is True
     assert (await run.call(shell(1, CHMOD, **_ROUTED))).approved and run.cards == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_switched_off_trust_ends_it_for_the_sub_agent_it_started(run_under):
+    """Its session still stores the "auto" the run started with."""
+    run = run_under(CRON, "trust")
+    assert (await run.call(shell(1, "ls", **_ROUTED))).approved and run.cards == []
+    assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", "js") is True
+    run_mode.begin(CRON, lambda: "")
+    assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", "js") is False
+    assert not (await run.call(shell(2, "ls", **_ROUTED))).approved and len(run.cards) == 1
 
 
 @pytest.mark.asyncio
