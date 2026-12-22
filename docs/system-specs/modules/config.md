@@ -1597,6 +1597,10 @@ object value is checked leaf by leaf; a rule with a clamp function is unchanged)
 because the loader answers such a value by clamping or replacing it, or by falling
 back to UTC.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
+The time zone check is `cron_service.schedule.timezone_setting_error`, which the
+`_TEXT_CHECKS` entry asks too: it lives in the scheduler's module, so
+`config set timezone` does not import `kiro_crew.dashboard.handlers`
+(`test/test_cli_config_set_timezone_import.py` holds that in a fresh interpreter).
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);
