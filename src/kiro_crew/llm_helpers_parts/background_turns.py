@@ -307,7 +307,7 @@ async def run_bg_oneliner(
             crew_log_session_key,
             start_priority,
             _background_spawn_backend(sessions),
-            getattr(sessions, "_cfg", None),
+            sessions,
         ) or await sessions.get_bg_session(start_priority=start_priority)
     else:
         session = await sessions.get_bg_session(start_priority=start_priority)
@@ -546,14 +546,17 @@ async def _open_person_background(
     owner_session_key: str,
     start_priority: StartPriority,
     background_backend: str | None,
-    config: Any,
+    sessions: Any,
 ) -> Any:
     """A fresh background-agent session on the KAS process *owner_session_key* is on, or None.
 
     See :mod:`kiro_crew.acp.person_background`. Never raises ``Exception``: a task
-    that cannot go there runs on the ``_bg`` runtime as before.
+    that cannot go there runs on the ``_bg`` runtime as before, which refuses it while
+    *sessions* is closing (``get_bg_session``).
     """
     if not runtime_fabric_on() or not owner_session_key:
+        return None
+    if getattr(sessions, "_closing", False) is True:
         return None
     try:
         from kiro_crew.agent_sdk.person_background import open_person_background
@@ -563,7 +566,7 @@ async def _open_person_background(
             owner_session_key,
             agent=BACKGROUND_AGENT,
             background_backend=background_backend,
-            config=config,
+            config=getattr(sessions, "_cfg", None),
             start_priority=start_priority,
         )
     except Exception:
@@ -982,7 +985,7 @@ async def background_turn(
             agent=agent,
             memory_store=memory_store,
             spawn_backend=_background_spawn_backend(sessions),
-            config=getattr(sessions, "_cfg", None),
+            sessions=sessions,
             open_person=_open_person_background,
         )
         if person is not None:
