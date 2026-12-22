@@ -753,7 +753,10 @@ The dashboard import's Merge follows the same never-overwrite rule as
 only where the destination has none, never installs the `config.local.json` overlay,
 and names each document it kept in the summary (`settings_kept`). Its Replace restores
 all four, backing up the replaced documents into `pre-restore-<ts>/` first. The rule
-and its writers are in [config](config.md#settings-import-dashboard-merge).
+and its writers are in [config](config.md#settings-import-dashboard-merge). A
+`config.json` or `config.local.json` either tool installs keeps the archive's approval,
+hook and sandbox settings, so restore only a bundle you made; that section also says
+when a Merge installs `config.json`.
 
 Each rule above has one owner. `kiro_crew.snapshot` is the command and API facade: it
 holds `snapshot_main` and `restore_main` and the outbound redaction seam.

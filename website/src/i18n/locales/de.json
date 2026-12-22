@@ -15199,7 +15199,7 @@
         "network_error_during_preview": "Netzwerkfehler bei der Vorschau",
         "plan_memory_files": "Plan-Erinnerungsdateien:",
         "replace": "Ersetzen",
-        "replace_mode_will_overwrite_existing_data_contin": "Der Ersetzungsmodus überschreibt bestehende Daten. Fortfahren?",
+        "replace_mode_will_overwrite_existing_data_contin": "„Ersetzen“ überschreibt die Daten dieser Installation und jede Einstellungsdatei, die das Archiv enthält, auch die Genehmigungs-, Hook- und Sandbox-Einstellungen in diesen Dateien, und pausiert die Nachrichtenzeitpläne des Archivs nicht. Importiere nur eine Sicherung, die du selbst erstellt hast. Fortfahren?",
         "skills": "Skills:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Stell Einstellungen aus einer {{productName}}-Export-ZIP wieder her. Zusammenführen überspringt Duplikate, und vorhandene Chats werden nie ersetzt.",
         "workspace_files": "Workspace-Dateien:",

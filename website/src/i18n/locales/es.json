@@ -15585,7 +15585,7 @@
         "network_error_during_preview": "Error de red durante la vista previa",
         "plan_memory_files": "Archivos de memoria del plan:",
         "replace": "Reemplazar",
-        "replace_mode_will_overwrite_existing_data_contin": "El modo Reemplazar sobrescribirá los datos existentes. ¿Continuar?",
+        "replace_mode_will_overwrite_existing_data_contin": "Reemplazar sobrescribe los datos de esta instalación y cada archivo de ajustes que traiga el archivo, incluidos los ajustes de aprobación, hooks y sandbox que haya en cada uno, y no pausa las programaciones de mensaje del archivo. Importa solo una copia de seguridad que hayas hecho tú. ¿Continuar?",
         "skills": "Habilidades:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Restaura los ajustes desde un zip de exportación de {{productName}}. Combinar omite duplicados y los chats existentes nunca se reemplazan.",
         "workspace_files": "Archivos del espacio de trabajo:",
