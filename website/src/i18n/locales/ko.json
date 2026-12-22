@@ -21157,6 +21157,8 @@
       "open_webhooks": "Webhooks에서 열기",
       "none": "없음",
       "store_fix": "{{file}} 파일을 고친 뒤 페이지를 새로고침하세요.",
+      "store_access": "Kiro Crew가 {{file}} 파일을 읽을 수 있게 한 뒤 페이지를 새로고침하세요.",
+      "store_fix_unknown": "Kiro Crew가 이 목록을 찾지 못했습니다. 데이터 폴더를 확인한 뒤 페이지를 새로고침하세요.",
       "load_failed": "자동화를 불러올 수 없습니다. 페이지를 새로 고치세요. 다시 실패하면 게이트웨이 로그를 확인하세요.",
       "total": "총 {{n}}개",
       "next_when": "다음 {{when}}",

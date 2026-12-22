@@ -21673,6 +21673,8 @@
       "open_webhooks": "In Webhooks öffnen",
       "none": "Keine",
       "store_fix": "Repariere {{file}} und lade die Seite dann neu.",
+      "store_access": "Erlaube Kiro Crew, {{file}} zu lesen, und lade die Seite dann neu.",
+      "store_fix_unknown": "Kiro Crew hat diese Liste nicht gefunden. Prüfe den Datenordner und lade die Seite dann neu.",
       "load_failed": "Die Automatisierungen konnten nicht geladen werden. Lade die Seite neu; schlägt es erneut fehl, prüfe das Gateway-Protokoll.",
       "total": "Gesamt: {{n}}",
       "next_when": "Nächster {{when}}",

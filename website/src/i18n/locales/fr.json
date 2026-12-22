@@ -22189,6 +22189,8 @@
       "open_webhooks": "Ouvrir dans Webhooks",
       "none": "Aucun",
       "store_fix": "Corrigez {{file}}, puis rechargez la page.",
+      "store_access": "Autorisez Kiro Crew à lire {{file}}, puis rechargez la page.",
+      "store_fix_unknown": "Kiro Crew n’a pas trouvé cette liste. Vérifiez le dossier de données, puis rechargez la page.",
       "load_failed": "Impossible de charger les automatisations. Rechargez la page ; si l’échec persiste, consultez le journal de la passerelle.",
       "total": "Total : {{n}}",
       "next_when": "Prochaine {{when}}",

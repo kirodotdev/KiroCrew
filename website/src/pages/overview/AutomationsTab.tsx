@@ -152,6 +152,16 @@ export function openLabel(path: string): string {
   return label ? label() : i18nT('pages.automationsPage.open')
 }
 
+/** What to do about an unreadable store: let Kiro Crew read the path when the
+ *  read was refused, else fix the file. With no path known, name neither. */
+export function storeFix(store: AutomationStore): string {
+  const file = store.path.split(/[\\/]/).pop() || store.path
+  if (!file) return i18nT('pages.automationsPage.store_fix_unknown')
+  return store.access_denied
+    ? i18nT('pages.automationsPage.store_access', { file })
+    : i18nT('pages.automationsPage.store_fix', { file })
+}
+
 /** A store a section reads, when it could not be read. */
 const unreadable = (data: AutomationsResponse, store: string) =>
   data.stores.find(s => s.source === store && s.state === 'unreadable')
@@ -231,7 +241,7 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <ErrorNotice
             variant="inline"
-            message={i18nT('pages.automationsPage.store_fix', { file: store.path.split(/[\\/]/).pop() || store.path })}
+            message={storeFix(store)}
             testId={`automations-${section.id}-unreadable`}
             askAgent
           />

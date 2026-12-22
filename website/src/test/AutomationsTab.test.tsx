@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import AutomationsTab, { kindLabel, openLabel, stateChip } from '../pages/overview/AutomationsTab'
+import AutomationsTab, { kindLabel, openLabel, stateChip, storeFix } from '../pages/overview/AutomationsTab'
 import { getAdvertisedSurfaces } from '../surfaces/registry'
 import '../surfaces/builtins'
 import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
@@ -189,6 +189,13 @@ describe('Automations state chip and kind words', () => {
     expect(kindLabel('reminder')).toBe('Reminder')
     expect(kindLabel('monitor (github_pull_request)')).toBe('Monitor (github_pull_request)')
     expect(kindLabel('brand-new kind')).toBe('brand-new kind')
+  })
+
+  it('says what to fix for an unreadable store, by why it could not be read', () => {
+    const store = { source: 'cron', path: '/h/cron/crons.json', state: 'unreadable' as const, error: 'e', rows: 0 }
+    expect(storeFix(store)).toBe('Fix crons.json, then reload this page.')
+    expect(storeFix({ ...store, path: '/h/cron', access_denied: true })).toBe('Let Kiro Crew read cron, then reload this page.')
+    expect(storeFix({ ...store, path: '' })).toBe('Kiro Crew could not find this list. Check the data folder, then reload this page.')
   })
 
   it('names the page each Open link goes to', () => {

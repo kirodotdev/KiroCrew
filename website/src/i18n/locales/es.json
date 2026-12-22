@@ -22189,6 +22189,8 @@
       "open_webhooks": "Abrir en Webhooks",
       "none": "Ninguno",
       "store_fix": "Corrige {{file}} y vuelve a cargar la página.",
+      "store_access": "Permite que Kiro Crew lea {{file}} y vuelve a cargar la página.",
+      "store_fix_unknown": "Kiro Crew no encontró esta lista. Revisa la carpeta de datos y vuelve a cargar la página.",
       "load_failed": "No se pudieron cargar las automatizaciones. Recarga la página; si vuelve a fallar, revisa el registro del gateway.",
       "total": "Total: {{n}}",
       "next_when": "Próxima {{when}}",

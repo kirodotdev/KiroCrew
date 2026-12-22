@@ -58,6 +58,8 @@ export type AutomationStore = {
   path: string
   state: 'ok' | 'missing' | 'unreadable'
   error: string
+  /** Refused for lack of permission, on the file or a folder above it. */
+  access_denied?: boolean
   rows: number
 }
 
