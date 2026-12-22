@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+from typing import Any
 
 from kiro_crew.cloud import aws
 from kiro_crew.cloud import connect as connect_mod
@@ -463,6 +464,18 @@ def _cloud_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def _kept_after_destroy(st: dict[str, Any], *, no_bucket: bool = False) -> list[str]:
+    """One line for each shared resource the crew used that a destroy does not delete."""
+    kept = []
+    if st.get("boundary_policy"):
+        kept.append(f"IAM policy {st['boundary_policy']} (a permissions limit; never billed)")
+    if st.get("source_bucket") and not no_bucket:
+        kept.append(f"S3 bucket {st['source_bucket']} (S3 storage and request charges may apply)")
+    if kept:
+        kept.insert(0, "Not deleted, because the cloud crews in this AWS account share them:")
+    return kept
+
+
 def _cloud_destroy(args: argparse.Namespace) -> int:
     """Full uninstall / remove-from-AWS: delete the whole stack."""
     profile, region = _resolve(args)
@@ -486,6 +499,8 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         "and EBS volume."
     )
     ui.detail("Any data on the instance is lost. This cannot be undone.")
+    for line in _kept_after_destroy(st):
+        ui.detail(line)
     if not getattr(args, "yes", False):
         if not ui.confirm(f"Remove KiroCrew instance '{tag}' from AWS?", default=False):
             ui.info("Aborted — nothing was deleted.")
@@ -560,10 +575,15 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
         ui.warn(f"Removed the stack, but could not clear the saved pointer to it: {exc}")
         ui.detail("The pointer is stale, not harmful: `kirocrew cloud list` shows what exists.")
 
-    if src.get("removed"):
-        ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    kept = _kept_after_destroy(st, no_bucket=bool(src.get("no_bucket")))
+    if not src.get("removed"):
+        ui.ok(f"Removed the '{tag}' stack. The source object above may remain.")
+    elif kept:
+        ui.ok(f"Removed '{tag}' and everything in its stack. You won't be billed for it.")
     else:
-        ui.ok(f"Removed the '{tag}' stack. Only the source object above may remain.")
+        ui.ok(f"Removed '{tag}' — all AWS resources deleted. You won't be billed for it.")
+    for line in kept:
+        ui.detail(line)
     return 0
 
 

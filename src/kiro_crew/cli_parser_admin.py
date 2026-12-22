@@ -938,7 +938,7 @@ Examples:
   kirocrew cloud list                    # list your cloud instances
   kirocrew cloud connect                 # reopen the dashboard over SSM
   kirocrew cloud stop | start            # pause / resume (save cost)
-  kirocrew cloud destroy                 # remove EVERYTHING from AWS
+  kirocrew cloud destroy                 # remove this crew from AWS
   kirocrew cloud iam-policy              # print the least-privilege IAM policy
   kirocrew cloud doctor                  # check prerequisites + AWS reachability
 """,

@@ -385,7 +385,9 @@ it creates no new stack and raises the refusal. The launch job reads a provision
 failure that follows a cancel as the cancel, so the job ends `cancelled` and its
 rollback removes whatever stack is left.
 
-Teardown removes the uploaded source object as part of the contract: after a **confirmed** `delete-stack`, `source.delete_source` returns `{removed, uri, error}`. If the stack delete itself did not confirm, the source object and `last_tag` pointer are preserved and the CLI exits non-zero.
+Teardown removes the uploaded source object as part of the contract: after a **confirmed** `delete-stack`, `source.delete_source` returns `{removed, uri, error, no_bucket}` (`no_bucket` when S3 answered `NoSuchBucket`). If the stack delete itself did not confirm, the source object and `last_tag` pointer are preserved and the CLI exits non-zero.
+
+Destroy keeps two shared resources on purpose: the IAM boundary policy the crew's role was capped by, and the per-account, per-region source bucket (only the crew's object in it is deleted). `ec2.describe` reads both names from the stack's `PermissionsBoundaryArn` and `SourceBucket` parameters (`boundary_policy`, `source_bucket`), and `cloud destroy` lists them, with what each bills, before it asks and again after its last line. That line says "all AWS resources deleted" only when it lists nothing.
 
 `NoSuchBucket` counts as removed: only a source upload creates the bucket, so a launch from an installed package (no checkout to ship) left nothing behind and destroy says nothing about it. When the object really could not be removed, destroy warns and its last line names only the stack, never "all AWS resources deleted". A stack with no `InstanceId` output (one still being created, or a create that failed) prints `(id unknown)` in `destroy` and `status` where the id would go. `status` then shows the stack status where the instance state would go, and `gone` for an instance EC2 no longer has. `destroy --dry-run` makes the same stack lookup as the real run before it prints the delete command, so a stack that is gone reads `nothing to remove` in both.
 

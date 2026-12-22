@@ -1685,7 +1685,8 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
     Returns ``{"removed": bool, "uri": str, "error": str}``. ``s3api delete-object``
     succeeds silently even when the key is already gone, and answers ``NoSuchBucket``
     when no launch ever uploaded source (only an upload creates the bucket): both
-    count as removed. Any other non-zero rc is a real failure (denied, wrong owner)
+    count as removed, and the second also sets ``no_bucket``. The shared bucket itself
+    is never deleted. Any other non-zero rc is a real failure (denied, wrong owner)
     the caller should surface — teardown must not silently leave a private source
     tarball (and its storage cost) behind.
     Never raises: the stack is already deleted by the time this runs, so a
@@ -1731,5 +1732,12 @@ def delete_source(tag: str, profile: str = "", region: str = "") -> dict:
         account,
     ]
     rc, _out, err = aws.run_aws(rm, profile, region)
-    removed = rc == 0 or "NoSuchBucket" in (err or "")
-    return {"removed": removed, "uri": uri, "error": "" if removed else (err or "").strip()}
+    # The code only: a denial's message quotes the object ARN, and the tag in it may spell this.
+    no_bucket = rc != 0 and aws.service_error_code(err or "") == "NoSuchBucket"
+    removed = rc == 0 or no_bucket
+    return {
+        "removed": removed,
+        "uri": uri,
+        "error": "" if removed else (err or "").strip(),
+        "no_bucket": no_bucket,
+    }

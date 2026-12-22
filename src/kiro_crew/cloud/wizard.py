@@ -894,7 +894,7 @@ def launch(
     ui.detail("kirocrew cloud status            # state + cost estimate")
     ui.detail("kirocrew cloud connect           # reopen the dashboard")
     ui.detail("kirocrew cloud stop | start      # pause / resume (saves cost)")
-    ui.detail("kirocrew cloud destroy           # remove EVERYTHING from AWS")
+    ui.detail("kirocrew cloud destroy           # remove this crew from AWS")
     print()
 
     # Keep the SSM tunnel alive so the dashboard URL we just opened keeps

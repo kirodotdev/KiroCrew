@@ -1523,6 +1523,22 @@ class TestStatusAndList:
         assert r["instance_id"] == "i-0abc"
         assert r["instance_state"] == "running"
         assert r["stack_status"] == "CREATE_COMPLETE"
+        assert (r["boundary_policy"], r["source_bucket"]) == ("", "")
+
+    def test_describe_names_the_shared_resources_the_stack_used(self, monkeypatch):
+        kms_arn = "arn:aws:iam::123456789012:policy/kirocrew-ec2-kms-boundary"
+        bucket = "kirocrew-src-123456789012-us-east-1"
+        stack = self._stack() | {
+            "Parameters": [
+                {"ParameterKey": "PermissionsBoundaryArn", "ParameterValue": kms_arn},
+                {"ParameterKey": "SourceBucket", "ParameterValue": bucket},
+            ]
+        }
+        monkeypatch.setattr(ec2, "find_stack", lambda *a: stack)
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, "running\n", ""))
+        r = ec2.describe("t1", "dev", "us-east-1")
+        assert r["boundary_policy"] == "kirocrew-ec2-kms-boundary"
+        assert r["source_bucket"] == bucket
 
     def test_list_instances(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):

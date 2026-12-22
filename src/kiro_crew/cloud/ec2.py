@@ -1392,6 +1392,7 @@ def describe(tag: str, profile: str = "", region: str = "") -> dict[str, Any]:
         return {"tag": tag, "exists": False}
 
     outs = _outputs(stack)
+    params = {p["ParameterKey"]: p.get("ParameterValue", "") for p in stack.get("Parameters") or []}
     instance_id = outs.get("InstanceId", "")
     result: dict[str, Any] = {
         "tag": tag,
@@ -1401,6 +1402,9 @@ def describe(tag: str, profile: str = "", region: str = "") -> dict[str, Any]:
         "instance_id": instance_id,
         "public_dns": outs.get("PublicDnsName", ""),
         "region": outs.get("Region", region),
+        # Shared with other crews and outside the stack, so deleting it keeps both.
+        "boundary_policy": params.get("PermissionsBoundaryArn", "").rsplit("/", 1)[-1],
+        "source_bucket": params.get("SourceBucket", ""),
     }
     if instance_id:
         result["instance_state"] = _instance_state(instance_id, profile, region)
