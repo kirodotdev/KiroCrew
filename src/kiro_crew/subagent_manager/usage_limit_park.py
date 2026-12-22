@@ -87,11 +87,16 @@ async def resend_after_usage_limit(
     coordinator = await manager.dependency_coordinator_async()
     if coordinator is None:
         raise exc
-    await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
+    # Before the usage read: a run that moves to another backend needs no reset.
+    if runtime_hop_verdict(info, exc, shutting_down=manager._shutting_down) is not None:
+        raise exc
+    if getattr(exc, "kiro_usage_limit", False) is True:
+        # A Kiro 402 names no reset: read usage first. Outside the run's execution
+        # budget, so the read cannot end the run as a timeout in place of its limit.
+        with _execution_budget_paused(info):
+            await resolve_reset(exc)
     signal = classify_exception(exc)
     if signal is None or signal.kind != KIND_QUOTA_EXHAUSTED or signal.terminal:
-        raise exc
-    if runtime_hop_verdict(info, exc, shutting_down=manager._shutting_down) is not None:
         raise exc
     if signal.retry_at is not None:
         note_hold(signal.retry_at)

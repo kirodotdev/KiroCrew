@@ -23,7 +23,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND, held_for_usage_limit
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND, usage_limit_wait
 
 logger = logging.getLogger(__name__)
 
@@ -81,24 +81,6 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     except Exception:
         logger.debug("Cron '%s': usage-limit notice failed", job.name, exc_info=True)
     return reset_at
-
-
-def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
-    """Whether *job*'s last run met a spent usage limit, and the reset it still waits for.
-
-    ``(held, until)``: *held* when the last run ended ``usage_limit_held`` (that run,
-    not an earlier one, held the job), so the Schedule list never shows it as a
-    failure; *until* is the reset while it is still ahead of *now* and the job is
-    enabled, else ``None``.
-    """
-    held = held_for_usage_limit(
-        getattr(job, "last_status", None), getattr(job, "last_error_kind", "")
-    )
-    at = getattr(job, "limit_hold_until", 0.0)
-    ahead = isinstance(at, (int, float)) and not isinstance(at, bool) and at > now
-    # A paused job runs at no reset, so it names none; its held outcome stays.
-    waits = held and ahead and getattr(job, "enabled", True) is not False
-    return held, (float(at) if waits else None)
 
 
 __all__ = ["USAGE_LIMIT_HELD_KIND", "hold_for_usage_limit", "usage_limit_wait"]

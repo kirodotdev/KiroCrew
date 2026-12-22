@@ -43,7 +43,11 @@ from kiro_crew.taskq.dependency import (
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 from kiro_crew.usage_limit_contract import UsageWindowReading
-from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND, hold_for_usage_limit
+from kiro_crew.usage_limit_cron_hold import (
+    USAGE_LIMIT_HELD_KIND,
+    hold_for_usage_limit,
+    usage_limit_wait,
+)
 
 FIVE_HOUR_WITH_RESET = "Your 5-hour limit is reached. It resets in 2 hours."
 MONTHLY_NO_RESET = "The monthly usage limit has been reached"
@@ -634,8 +638,6 @@ class TestCronHold:
         assert status == "failure"
 
     def test_the_schedule_row_names_the_wait_and_keeps_it_no_failure_after_the_reset(self):
-        from kiro_crew.usage_limit_cron_hold import usage_limit_wait
-
         job = _job(last_run_ts=1_000.0)
         job.last_status = "error"
         job.last_error_kind = USAGE_LIMIT_HELD_KIND
@@ -721,6 +723,8 @@ class TestAHeldJobIsNoFailure:
         job.auto_paused = True
         job.last_error_kind = USAGE_LIMIT_HELD_KIND
         assert job.health() == "auto_paused"
+        # The dashboard's flag agrees, so its marks for that job stay.
+        assert usage_limit_wait(job, 0.0) == (False, None)
 
     def test_the_run_counts_of_the_cost_audit(self):
         from kiro_crew.mcp_cron_list_render import _fold_runs

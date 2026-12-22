@@ -492,6 +492,22 @@ def _account_type_only(identity: dict[str, object]) -> bool:
     )
 
 
+def _windows_reading_is_current(prev: dict[str, object], identity: dict[str, object]) -> bool:
+    """Whether a cached plan-limit reading is the signed-in account's.
+
+    Plan limits are for individual accounts, and a Builder ID or social whoami carries
+    no ``start_url``, which :func:`_same_identity` needs: here the e-mail and the
+    account type must be equal, and a ``start_url`` both carry must not differ.
+    """
+    email = _redact_strings(identity.get("email"))
+    if not email or prev.get("email") != email:
+        return False
+    if prev.get("account_type") != _redact_strings(identity.get("account_type")):
+        return False
+    issuer = _redact_strings(identity.get("start_url"))
+    return not (issuer and prev.get("start_url") and prev.get("start_url") != issuer)
+
+
 def _text_scrape_regresses_api_value(
     prev: object,
     new: dict[str, object],
@@ -526,12 +542,14 @@ def _text_scrape_regresses_api_value(
     """
     if not isinstance(prev, dict) or prev.get("source") != "api":
         return False
-    if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
-        return False
     # A plan-limit reading: the scrape knows only the monthly numbers, which the
     # window view never shows. Kiro ending the windows arrives through the API.
     if prev.get("windows"):
-        return True
+        return _windows_reading_is_current(prev, identity) and not (
+            prev_user_id and user_id and prev_user_id != user_id
+        )
+    if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
+        return False
     # Preserve ONLY within the same, provable billing cycle: both reset dates
     # must be present, non-empty, and equal. A missing date on either side
     # (e.g. GetUsageLimits omitting nextDateReset) is unprovable, so let the

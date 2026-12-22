@@ -171,6 +171,25 @@ async def test_failover_wins_over_the_wait(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hop, reads", [("usage_limit", []), (None, [True])])
+async def test_the_usage_read_waits_for_failover_and_spends_no_run_time(hop, reads):
+    """A run that fails over reads no usage; any other reads it with its budget paused."""
+    info = SubagentInfo(id="run-1", task="work")
+    error = _limit_error("The monthly usage limit has been reached")
+    error.kiro_usage_limit = True
+    paused: list[bool] = []
+
+    async def refresher() -> None:
+        paused.append(info._exec_pause_started_mono is not None)
+
+    usage_limit_pause.set_usage_refresher(refresher)
+    with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value=hop):
+        with pytest.raises(AcpError):
+            await resend_after_usage_limit(*_park_args(exc=error, info=info).values())
+    assert paused == reads
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_output_sends_the_continuation(monkeypatch):
     from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 

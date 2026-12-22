@@ -1342,6 +1342,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 "Kiro usage: sessions run on KIRO_API_KEY but kiro-cli reports its own "
                 "login; not showing the login's balance as this session's usage"
             )
+            if _usage_cache.get("reason") != _REASON_API_KEY:
+                usage_limit_pause.forget_account()  # the login's hold is not the key's
             _publish_usage({"available": False, "reason": _REASON_API_KEY})
             return None
         if skip_usage_api:

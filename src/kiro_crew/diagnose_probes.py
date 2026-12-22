@@ -955,6 +955,20 @@ def _usage_cache() -> dict[str, Any]:
     return dict(cache) if isinstance(cache, dict) else {}
 
 
+def _spent_windows(windows: object) -> list[str]:
+    """The names of the usage windows at their limit whose reset is still ahead."""
+    now = time.time()
+    return [
+        str(w.get("name", ""))
+        for w in (windows if isinstance(windows, list) else [])
+        if isinstance(w, dict)
+        and isinstance(w.get("percent"), (int, float))
+        and w["percent"] >= 100
+        and isinstance(w.get("resets_at"), (int, float))
+        and w["resets_at"] > now
+    ]
+
+
 def probe_usage_limit(ctx: ProbeContext) -> dict[str, Any]:
     pid = "usage_limit"
     cache = _usage_cache()
@@ -970,7 +984,15 @@ def probe_usage_limit(ctx: ProbeContext) -> dict[str, Any]:
         )
     evidence = {
         k: cache.get(k)
-        for k in ("available", "reason", "credits_used", "credits_plan", "percentage", "stale")
+        for k in (
+            "available",
+            "reason",
+            "credits_used",
+            "credits_plan",
+            "percentage",
+            "windows",
+            "stale",
+        )
         if k in cache
     }
     evidence["failed_turns_24h"] = failed
@@ -981,6 +1003,18 @@ def probe_usage_limit(ctx: ProbeContext) -> dict[str, Any]:
             "The account balance cannot be read, so a spent usage limit cannot be ruled out.",
             evidence,
             _steps("Open the usage pill's details in the chat header and press Refresh."),
+        )
+    spent = _spent_windows(cache.get("windows"))
+    if spent:
+        # Bonus or pack credits may still pay, which only the next turn tells.
+        extra = cache.get("bonus_credits") or cache.get("add_on_credits")
+        return finding(
+            pid,
+            WARN if extra else PROBLEM,
+            f"Used up: {', '.join(spent)}. Turns are refused until it resets, unless bonus "
+            "or additional credits are left.",
+            evidence,
+            _steps("Open the Kiro account window to see when each limit resets."),
         )
     pct = cache.get("percentage")
     overage = cache.get("credits_overage") or 0

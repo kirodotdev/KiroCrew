@@ -96,6 +96,25 @@ def held_for_usage_limit(last_status: object, last_error_kind: object) -> bool:
     return last_status == "error" and last_error_kind == USAGE_LIMIT_HELD_KIND
 
 
+def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
+    """Whether *job*'s last run met a spent usage limit, and the reset it still waits for.
+
+    ``(held, until)``: *held* when the last run ended ``usage_limit_held`` (that run,
+    not an earlier one, held the job), so no list shows it as a failure; never for a
+    job auto-paused for its failures, which still needs attention. *until* is the
+    reset while it is still ahead of *now* and the job is enabled, else ``None``.
+    """
+    held = (
+        held_for_usage_limit(getattr(job, "last_status", None), getattr(job, "last_error_kind", ""))
+        and getattr(job, "auto_paused", False) is not True
+    )
+    at = getattr(job, "limit_hold_until", 0.0)
+    ahead = isinstance(at, (int, float)) and not isinstance(at, bool) and at > now
+    # A paused job runs at no reset, so it names none; its held outcome stays.
+    waits = held and ahead and getattr(job, "enabled", True) is not False
+    return held, (float(at) if waits else None)
+
+
 def parked_by_its_run(
     kind: object, user_paused: object, user_pause_requested: object, last_run_ts: object
 ) -> bool:

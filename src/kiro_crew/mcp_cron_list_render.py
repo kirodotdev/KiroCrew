@@ -23,7 +23,7 @@ from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.cron_history import keep_ends
 from kiro_crew.cron_inflight import running_note, running_since_by_job
 from kiro_crew.cron_service.folders import load_cron_folders
-from kiro_crew.cron_service.model import held_for_usage_limit
+from kiro_crew.cron_service.model import usage_limit_wait
 from kiro_crew.cron_service.schedule import (
     compute_next_run_ts,
     format_schedule,
@@ -398,8 +398,11 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
             entry += f"\n  Warning: {withheld_note(j)}"
         if j.wait_for_host_sign_in is False:
             entry += "\n  wait_for_host_sign_in: false"
-        if held_for_usage_limit(j.last_status, j.last_error_kind):
+        held, held_until = usage_limit_wait(j, now)
+        if held_until is not None:
             entry += "\n  Waiting: the usage limit was reached; it runs again after the reset"
+        elif held:
+            entry += "\n  The last run met the usage limit"
         elif j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
@@ -494,9 +497,10 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         if channel:
             extras.append(f"channel={_sanitize(channel)}")
         last_status = getattr(j, "last_status", None)
-        held = held_for_usage_limit(last_status, getattr(j, "last_error_kind", ""))
+        held, held_until = usage_limit_wait(j, now)
         if held:
-            extras.append("last=waiting for the usage limit")
+            waits = "waiting for" if held_until is not None else "met"
+            extras.append(f"last={waits} the usage limit")
         elif isinstance(last_status, str) and last_status:
             extras.append(f"last={_sanitize(last_status)}")
         # Show last_error preview when in error; otherwise last_result for
