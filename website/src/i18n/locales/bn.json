@@ -8561,6 +8561,7 @@
       "open_settings": "সেটিংস খোলো"
     },
     "externalOpenFailed": {
+      "editor_title": "তোমার এডিটর খোলা যায়নি",
       "title": "ব্রাউজার খোলা গেল না",
       "copy": "লিঙ্ক কপি করো",
       "copied": "কপি হয়েছে"

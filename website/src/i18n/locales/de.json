@@ -8562,6 +8562,7 @@
     },
     "externalOpenFailed": {
       "title": "Browser konnte nicht geöffnet werden",
+      "editor_title": "Dein Editor konnte nicht geöffnet werden",
       "copy": "Link kopieren",
       "copied": "Kopiert"
     },
