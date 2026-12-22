@@ -58,6 +58,10 @@ ALONE = "gen-alone-1"
 
 
 class _Runtime:
+    #: Past every recorded floor (``CHAT_SHARING_MIN_VERSIONS``).
+    agent_version = "99.0.0"
+    _harness = SimpleNamespace(chat_sharing_version=lambda version: version)
+
     def __init__(self, pid: int) -> None:
         self.pid = pid
 

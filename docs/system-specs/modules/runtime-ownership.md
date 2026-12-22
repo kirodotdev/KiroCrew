@@ -205,7 +205,7 @@ asserts is safe), on KAS an engine `kas_chat_sharing_ready` accepts, no session
 environment, no working directory of its own (`session_mounts.confined`: a Crew API
 conversation run in its own folder is refused `session_workspace`, with the fabric on as
 off, because a shared process was spawned in another folder), persistent memory mode, an
-origin in `SHAREABLE_ORIGINS` (a dashboard
+origin in `SHAREABLE_ORIGINS` that the harness was recorded sharing (below; a dashboard
 chat, a Bot's chat, a conductor and its workers, a cron run, whose forced end kills only
 what the kill gate grants, an app's agent turn, a consolidation lane, or a workflow
 step), and for a Bot (crew member) session a member record that can be read.
@@ -317,7 +317,8 @@ engine outlived the server's memory meets the same refusal (read, not run).
 
 Who shares: every caller of the gateway takes the one pool (`share_principal_of`
 answers `POOL_PRINCIPAL`), with Shared Crew on or off, and app turns, consolidation
-lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`).
+lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`) on a
+harness in `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`.
 Nothing splits the pool by person or by app. A stored
 `agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
 error, is kept on save as main keeps any unknown key, and nothing reads it.
@@ -639,6 +640,60 @@ harness share chats is one row in that table. Both harness refusals
 (`backend_not_chat_shareable`, `harness_switched_off`) are logged at INFO while the
 preview is unset, since every chat on such a harness meets one, and at WARNING when
 the preview was turned on by hand; every other refusal is a WARNING.
+
+**With Runtime Fabric on a harness shares only what was recorded for it.** The recordings
+are named sets and one table in `agent_sdk.backends_sessions`, each with what was measured
+and on which release; with the fabric off nothing reads them.
+
+- `ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION`: one process keeps two sessions' MCP servers of
+  the same name apart. Crew mounts its servers under the same names in every session, each
+  with that session's own token. A harness outside it keeps an engine per session,
+  `same_name_mcp_unrecorded`. Measured for all five by the Real Adapter Contract lane
+  (`test_real_adapter_harness_probe.py`) and, on KAS, `test_kas_subagent_sharing_real.py`.
+- `CHAT_SHARING_MIN_VERSIONS`: the oldest release recorded. A harness with no row is
+  refused `harness_version_unrecorded`. The release a process runs is known only once it
+  answered `initialize`, so it is read then, before the lease table publishes the engine
+  (`HarnessAdapter.chat_sharing_version`: `agentInfo.version`, or for DeepSeek Harness,
+  whose handshake says 0.0.1 on every release, the version its launch read off disk). An
+  engine below the floor, or one that states no release, stays with the session that
+  started it and is closed to joins (`harness_below_recorded_floor`, `chat_joinable`), in
+  the instance slice it started in. For the next `BELOW_FLOOR_SECS` (10 minutes) that
+  harness's starts are refused before they spawn, so they start as main's do; after that
+  one start asks again, which is how an upgraded adapter begins to share without a restart.
+  KAS has no row: its floor is `KAS_CHAT_SHARING_MIN_ENGINE`, above.
+- `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`: cron runs, app turns, consolidation lanes and
+  workflow steps may share too. A harness outside it shares dashboard chats only, as main
+  does, and refuses the others with main's code (`origin_not_dashboard`).
+
+Each code is worked out from what is missing (`unrecorded_reason`), so there is no list of
+exceptions: a harness added to `CHAT_RUNTIME_SHARING_HARNESSES` alone shares with the
+fabric off and keeps an engine per session with it on until its recordings are added. Off
+KAS the sharing key carries the work directory, so two cron jobs share an engine only when
+they run in one project folder, and a job in its own folder has an engine of its own.
+Pinned by `test_shared_engine_recordings.py`.
+
+codex-acp 2.15.0 starts a session's servers again for each session, but while a neighbour
+calls one of them, a start that declares the very same launch waits for it up to the
+30-second `mcpStartupAwaitTimeoutMs` cap. With the fabric on each codex request makes its
+launches its own (`acp/codex_session_fabric.py`, one more env entry on each stdio server
+without a session token), so a start never waits for a neighbour's call; with it off the
+array is main's.
+
+A shared goose session's permission request reads which servers that session placed. Main's
+marker for such a session cannot answer, so with the fabric off the first tool call that
+asks ends the turn with an error; with it on the session is a `FabricGooseSession`
+(`acp/goose_session_fabric.py`), which answers as a goose session on its own process does.
+It also takes the agent spec's `toolsSettings` shell and write allowlists from the spec its
+array was projected from and stamps them on the session's handle, so the gate's
+`spec-shell-allowlist` and `spec-write-allowlist` rows refuse the same calls there,
+`AUTO_APPROVE` runs included. Those rows judge only a call goose asks about, so with the
+fabric on the shared process runs on a goose home Crew builds in its private-state
+directory (`build_shared_goose_home`), the one a per-chat goose process gets: no
+`permission.yaml`, `summon` (`delegate`) and `extensionmanager` off, the operator's session
+store linked in. A process that cannot be given one does not start (no private directory, an
+unreadable `config.yaml`, Windows), as a per-chat goose session does not. With the fabric
+off the shared process keeps the operator's home, as main's preview does. Pinned by
+`test_goose_shared_spec_gate.py`.
 
 The preview also moves KAS onto Crew's own pinned engine by itself
 (`kas_route.REASON_SHARING_PREVIEW`), so it works from the Feature previews row
