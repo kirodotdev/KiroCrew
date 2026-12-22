@@ -21,7 +21,7 @@ from aiohttp import web
 from kiro_crew.apps.context import AppContext
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
 from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
-from kiro_crew.executors import APP_ROUTE_SCOPE
+from kiro_crew.executors import APP_ROUTE_SCOPE, prepare_app_pool
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -460,6 +460,8 @@ class RouteRegistry:
             route.timeout_secs or _APP_ROUTE_TIMEOUT_SECS, request.get(APP_ROUTE_BOUND_KEY) or 0
         )
         watch: _HandlerWatch | None = None
+        # Off the loop and before the scope is set, so it runs on the shared pool.
+        await prepare_app_pool()
         scope = APP_ROUTE_SCOPE.set(app_name)
         try:
             async with asyncio.timeout(None) as bound:

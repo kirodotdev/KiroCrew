@@ -9679,7 +9679,12 @@ the handler raises itself, with the bound not expired, stays the 502 path. The s
 function sets `executors.APP_ROUTE_SCOPE` to the app's name around the handler. The
 gateway's default executor (`configure_default_executor(app_pool=True)`,
 `_AppRoutingExecutor`) sends every `submit` made under that scope to its `mc-app`
-pool, which has the default pool's cap (`min(32, cpu_count + 4)`). So
+pool, which has the default pool's cap (`min(32, cpu_count + 4)`). Startup does not
+build that pool, since building one starts threads and the boot path takes no new work
+(the `no-new-work-on-gateway-boot-path` rule): the first dispatch builds it once on a
+worker thread, before it sets the scope (`executors.prepare_app_pool`). Until it
+exists, or if building it fails (one WARNING; the next dispatch tries again), calls
+under the scope run on the default pool. So
 `asyncio.to_thread` and `run_in_executor(None, ...)` calls from app handlers, and from
 tasks they start, queue behind each other and never behind the gateway's own calls.
 The loop's shutdown of the default executor shuts the app pool down too. Other

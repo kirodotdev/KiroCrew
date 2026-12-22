@@ -365,3 +365,46 @@ class TestAppPool:
         assert body["to_thread"].startswith("mc-app")
         assert body["run_in_executor"].startswith("mc-app")
         assert (await asyncio.to_thread(thread_name)).startswith("mc-default")
+
+    @pytest.mark.asyncio
+    async def test_startup_builds_no_app_pool_until_the_first_dispatch(self) -> None:
+        # The boot path takes no new work: the mc-app threads start off the loop,
+        # on the first app-route dispatch, not in configure_default_executor.
+        executors.configure_default_executor(app_pool=True)
+        router = executors._app_routers[asyncio.get_running_loop()]
+        assert router._app_pool is None
+        await executors.prepare_app_pool()
+        built = router._app_pool
+        assert built is not None
+        await executors.prepare_app_pool()
+        assert router._app_pool is built
+
+    @pytest.mark.asyncio
+    async def test_a_pool_that_cannot_start_leaves_app_calls_on_the_default_pool(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        executors.configure_default_executor(app_pool=True)
+        router = executors._app_routers[asyncio.get_running_loop()]
+
+        def refuse() -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(router, "build_app_pool", refuse)
+
+        def thread_name() -> str:
+            return threading.current_thread().name
+
+        async def handler(request: web.Request, ctx: Any) -> web.Response:
+            return web.json_response({"to_thread": await asyncio.to_thread(thread_name)})
+
+        async with TestClient(TestServer(_app_with(handler))) as client:
+            response = await client.get(f"/api/apps/{APP}/r")
+            body = await response.json()
+        assert response.status == 200
+        assert body["to_thread"].startswith("mc-default")
+
+    def test_a_shut_down_router_builds_no_app_pool(self) -> None:
+        router = executors._AppRoutingExecutor(max_workers=1, thread_name_prefix="mc-default")
+        router.shutdown(wait=True)
+        router.build_app_pool()
+        assert router._app_pool is None

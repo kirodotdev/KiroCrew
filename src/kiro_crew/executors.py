@@ -66,6 +66,7 @@ import functools
 import logging
 import os
 import threading
+import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
@@ -85,6 +86,7 @@ __all__ = [
     "CronQueueTimeout",
     "configure_default_executor",
     "maintenance_executor",
+    "prepare_app_pool",
     "subprocess_executor",
     "cron_executor",
     "cron_queue_depth",
@@ -471,23 +473,65 @@ class _AppRoutingExecutor(EnqueueOnlyThreadPoolExecutor):
     ``asyncio.to_thread`` and ``run_in_executor(None, ...)`` call ``submit`` on the
     loop's thread in the caller's context, so the scope read here is the caller's.
     The app pool has the same cap as this one, so an app's handlers lose no
-    capacity they had: they only stop sharing it with the gateway's own calls. The
+    capacity they had: they only stop sharing it with the gateway's own calls.
+
+    The app pool is built on the first app-route dispatch (:func:`prepare_app_pool`),
+    on a worker thread, because building one starts threads and the gateway's boot
+    path must not wait on that. Until it exists, calls under the scope run here. The
     loop shuts this executor down when it closes, and that shuts the app pool down
-    with it.
+    with it; once shut down, no app pool is built.
     """
 
-    def __init__(self, *, app_pool: EnqueueOnlyThreadPoolExecutor, **kwargs: Any) -> None:
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._app_pool = app_pool
+        self._app_lock = threading.Lock()
+        self._app_pool: EnqueueOnlyThreadPoolExecutor | None = None
+        self._app_closed = False
+
+    def build_app_pool(self) -> None:
+        """Build the ``mc-app`` pool once. Starts threads, so call it off the loop."""
+        with self._app_lock:
+            if self._app_pool is None and not self._app_closed:
+                self._app_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=None, thread_name_prefix="mc-app"
+                )
 
     def submit(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Any:
-        if APP_ROUTE_SCOPE.get() is not None:
-            return self._app_pool.submit(fn, *args, **kwargs)
+        apps = self._app_pool
+        if apps is not None and APP_ROUTE_SCOPE.get() is not None:
+            return apps.submit(fn, *args, **kwargs)
         return super().submit(fn, *args, **kwargs)
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         super().shutdown(wait, cancel_futures=cancel_futures)
-        self._app_pool.shutdown(wait, cancel_futures=cancel_futures)
+        with self._app_lock:
+            self._app_closed = True
+            apps = self._app_pool
+        if apps is not None:
+            apps.shutdown(wait, cancel_futures=cancel_futures)
+
+
+#: Each loop's routing default executor, for :func:`prepare_app_pool`. Weak, so a
+#: closed loop drops out.
+_app_routers: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _AppRoutingExecutor] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def prepare_app_pool() -> None:
+    """Build this loop's ``mc-app`` pool on a worker thread, once. Never raises.
+
+    A no-op on a loop that did not ask for one (``configure_default_executor()``
+    without *app_pool*) and once it is built. If building fails, app calls keep
+    running on the default pool and the next dispatch tries again.
+    """
+    router = _app_routers.get(asyncio.get_running_loop())
+    if router is None or router._app_pool is not None:
+        return
+    try:
+        await asyncio.to_thread(router.build_app_pool)
+    except Exception:  # noqa: BLE001 - the shared pool still serves the call
+        logger.warning("mc-app pool could not start; app calls share mc-default", exc_info=True)
 
 
 def configure_default_executor(*, app_pool: bool = False) -> None:
@@ -505,8 +549,9 @@ def configure_default_executor(*, app_pool: bool = False) -> None:
     * Its ``submit`` only enqueues (:class:`EnqueueOnlyThreadPoolExecutor`).
     * With *app_pool*, the calls an app's route handler makes run on a second pool
       of the same cap, named ``mc-app`` (:class:`_AppRoutingExecutor`). Only the
-      gateway, which serves app routes, asks for it; the pool is built here at
-      startup because building one starts threads, which the loop must not wait on.
+      gateway, which serves app routes, asks for it. That pool is not built here:
+      the first app-route dispatch builds it off the loop (:func:`prepare_app_pool`),
+      so startup does no more than it did.
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
@@ -514,16 +559,11 @@ def configure_default_executor(*, app_pool: bool = False) -> None:
     loop = asyncio.get_running_loop()
     pool: EnqueueOnlyThreadPoolExecutor
     if app_pool:
-        apps = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-app")
-        try:
-            pool = _AppRoutingExecutor(
-                app_pool=apps, max_workers=None, thread_name_prefix="mc-default"
-            )
-        except BaseException:
-            apps.shutdown(wait=False)
-            raise
+        pool = _AppRoutingExecutor(max_workers=None, thread_name_prefix="mc-default")
+        _app_routers[loop] = pool
     else:
         pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+        _app_routers.pop(loop, None)
     loop.set_default_executor(pool)
 
 
