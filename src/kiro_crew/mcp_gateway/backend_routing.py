@@ -31,7 +31,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Optional
 
 from kiro_crew import mcp_structured_text as _structured_text
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import image_executor, maintenance_executor
 from kiro_crew.json_line import (
     ID_PROBE_BYTES,
@@ -886,6 +885,8 @@ async def _route_backend_message(
                     pending = self._pending_requests.get(str(related_id))
                     if pending is not None:
                         target_stub = pending.stub_uuid
+                        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
                         if runtime_fabric_on():
                             from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415
 
