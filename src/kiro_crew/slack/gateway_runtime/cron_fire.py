@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         CronJob,
         CronService,
+        EventRouter,
         GatewayOrchestrator,
         LLMProvider,
         Path,
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
         agent_sequence_dispatches,
         build_cron_session_context,
         cron_gate_budget,
+        cron_handlers,
         cron_job_env_without_reserved,
         data_home,
         effective_job_approval_mode,
@@ -55,6 +57,8 @@ if TYPE_CHECKING:
         redact,
         redact_credentials,
         redact_exfiltration_urls,
+        routing_boot,
+        routing_core,
         sel,
         settle_job_session_policy,
         work_holders,
@@ -134,47 +138,32 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     """Initialize the cron service, optionally arming it immediately."""
 
     async def _cron_callback(job: CronJob) -> str | None:
-        # ── Event routing (``routing.core``, see ``kiro_crew.cron_routing``) ──
-        # This runs inside the run claim the timer or Run Now took. ``on`` hands the
-        # run to the router, which awaits the same handler below in this task, so
-        # the current code still settles the run. ``shadow`` keeps the branches
-        # below and only records which handler the router would have picked.
-        mode = cron_routing.gateway_mode(self)
+        # ── The cron source on the event-routing core (``routing.core``) ──
+        # This runs inside the run claim the timer or Run Now took. The job's kind
+        # picks its handler from the cron registry (``event_handlers.cron``):
+        # stale-field wake, a Bot's check-in, a Crew API schedule, else the
+        # automation arm. ``on`` dispatches through the router, which awaits that
+        # same handler in this task, so the current code still settles the run; a
+        # refusal there keeps the run unstarted (a one-shot stays). ``shadow`` and
+        # ``off`` call the handler directly; ``shadow`` also records what the
+        # router would have done.
+        evt = cron_handlers.cron_event(job, _trigger(job))
+        mode = routing_core.gateway_mode(self, cron_handlers.SOURCE)
         if mode == "on":
-            return await _cron_router.dispatch(job, event_id=str(job.id), trigger=_trigger(job))
-        shadow = (
-            _cron_router.shadow_resolve(job, event_id=str(job.id)) if mode == "shadow" else None
-        )
-        # A crewmate's Daily Goal Reminder is not an ordinary cron turn: it
-        # runs as one hidden turn in the crewmate's own thread, built from
-        # its current goal record (dashboard.goal_reminder).
-        from kiro_crew.dashboard import goal_reminder, stale_wake
-
-        # The stale-wake job (dashboard/stale_wake.py) takes the same path: it
-        # starts hidden turns in Bots' own threads, so it passes the same gate.
-        is_stale_wake = stale_wake.is_stale_wake_job(job)
-        if is_stale_wake or goal_reminder.is_reminder_job(job):
-            if shadow is not None:
-                taken = (
-                    cron_routing.BINDING_STALE_WAKE
-                    if is_stale_wake
-                    else cron_routing.BINDING_CHECKIN
-                )
-                _cron_router.shadow_settle(shadow, taken)
-            return await _fire_managed(job, is_stale_wake=is_stale_wake)
-
-        # A Crew API schedule runs as that API's own turn, for the caller it was made
-        # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
-        from kiro_crew.dashboard import crew_api_schedule_runs
-
-        if crew_api_schedule_runs.is_schedule_job(job):
-            if shadow is not None:
-                _cron_router.shadow_settle(shadow, cron_routing.BINDING_CREW_API_SCHEDULE)
-            return await _fire_crew_api_schedule(job)
-
-        if shadow is not None:
-            _cron_router.shadow_settle(shadow, cron_routing.BINDING_AUTOMATION)
-        return await _fire_automation(job)
+            outcome = await _cron_router.dispatch(evt, trigger=evt.payload["trigger"])
+            if outcome.is_refused:
+                _defer_cron_before_dispatch(job, outcome.reason)
+                return None
+            return outcome.unwrap()
+        binding = _cron_registry.resolve(evt)
+        if mode == "shadow":
+            _cron_router.shadow_settle(
+                _cron_router.shadow_resolve(evt), binding.name if binding else ""
+            )
+        if binding is None:  # the registry ends in a catch-all; never reached
+            return await _fire_automation(job)
+        outcome = await binding.handler.handle(evt, _cron_runtime)
+        return outcome.unwrap()
 
     def _trigger(job: CronJob) -> str:
         # "manual" (Run Now) or "scheduled" (the timer); only for the attempt record.
@@ -545,10 +534,29 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
-    _cron_router = cron_routing.build_cron_router(
-        managed=_fire_managed,
+    from kiro_crew.dashboard import crew_api_schedule_runs, goal_reminder, stale_wake
+
+    async def _fire_stale_wake(job: CronJob) -> str | None:
+        return await _fire_managed(job, is_stale_wake=True)
+
+    async def _fire_checkin(job: CronJob) -> str | None:
+        return await _fire_managed(job, is_stale_wake=False)
+
+    # The cron source's collaborators, wired once here (dependency injection): the
+    # registry knows only these callables, the router only the registry.
+    _cron_registry = cron_handlers.cron_registry(
+        # Read through each module at call time, as the branches always did.
+        is_stale_wake=lambda job: stale_wake.is_stale_wake_job(job),
+        is_checkin=lambda job: goal_reminder.is_reminder_job(job),
+        is_crew_api_schedule=lambda job: crew_api_schedule_runs.is_schedule_job(job),
+        stale_wake=_fire_stale_wake,
+        checkin=_fire_checkin,
         crew_api_schedule=_fire_crew_api_schedule,
         automation=_fire_automation,
+    )
+    _cron_runtime = routing_boot.gateway_runtime(self)
+    _cron_router = EventRouter(
+        _cron_registry, runtime=_cron_runtime, guards=routing_boot.cron_guards()
     )
     # For inspection (attempts, shadow counts); the callback reads its own binding.
     self._cron_router = _cron_router

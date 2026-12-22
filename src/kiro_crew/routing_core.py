@@ -32,3 +32,17 @@ def mode(part: str, cfg: object = None) -> str:
     except Exception:
         return "off"
     return answer if answer in ROUTING_MODES else "off"
+
+
+def gateway_mode(gateway: object, part: str) -> str:
+    """The mode *part* runs in for *gateway*: the live config, else its own ``_cfg``.
+
+    Never raises: anything unreadable is ``off``.
+    """
+    try:
+        from kiro_crew.config import live
+
+        cfg = live.snapshot() or getattr(gateway, "_cfg", None)
+    except Exception:
+        return "off"
+    return mode(part, cfg)

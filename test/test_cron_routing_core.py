@@ -16,7 +16,7 @@ from test_cron_host_sign_in_hold import _fire, _gateway_callback
 from test_cron_merge_result_busy_store import _ADMITTED, _service, _tick
 
 import kiro_crew.cron as cron_mod
-from kiro_crew import cron_routing, routing_core
+from kiro_crew import routing_boot, routing_core
 from kiro_crew.config.service_sections import RoutingConfig
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.cron_service import claims as claims_mod
@@ -24,7 +24,8 @@ from kiro_crew.cron_service import schedule as schedule_mod
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.schedule import compute_next_run_ts
 from kiro_crew.dashboard import stale_wake
-from kiro_crew.event_router import OUTCOME_CANCELLED, OUTCOME_COMPLETED
+from kiro_crew.event_core import OUTCOME_CANCELLED, OUTCOME_COMPLETED, OUTCOME_REFUSED
+from kiro_crew.event_handlers import cron as cron_handlers
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import await_until
 
@@ -63,7 +64,7 @@ async def test_on_records_each_stage_of_the_attempt_for_timer_and_run_now(
     await _fire(gw, job, trigger=trigger)
     (attempt,) = gw._cron_router.attempts()
     assert (attempt.source, attempt.event_id, attempt.trigger) == ("cron", job.id, trigger)
-    assert attempt.binding == cron_routing.BINDING_AUTOMATION
+    assert attempt.binding == cron_handlers.BINDING_AUTOMATION
     assert attempt.outcome == OUTCOME_COMPLETED
     assert list(attempt.stages) == ["triggered", "routed", "accepted", "completed"]
 
@@ -81,7 +82,7 @@ async def test_the_stale_wake_job_reaches_its_own_handler(monkeypatch, core: str
     fire.assert_awaited_once()
     stream.assert_not_awaited()
     if core == "on":
-        assert gw._cron_router.attempts()[0].binding == cron_routing.BINDING_STALE_WAKE
+        assert gw._cron_router.attempts()[0].binding == cron_handlers.BINDING_STALE_WAKE
     if core == "shadow":
         assert gw._cron_router.shadow_stats.mismatches == 0
         assert gw._cron_router.shadow_stats.resolved == 1
@@ -96,17 +97,28 @@ async def test_a_fallback_sends_cron_back_to_todays_path(monkeypatch) -> None:
     assert gw._cron_router.shadow_stats.resolved == 0
 
 
+class _RaisingGuard:
+    def check(self, evt, binding: str) -> str:
+        raise RuntimeError("shadow bug")
+
+
+class _RefusingGuard:
+    def check(self, evt, binding: str) -> str:
+        return "over the run budget"
+
+
+def _guards(monkeypatch, *guards) -> None:
+    monkeypatch.setattr(routing_boot, "cron_guards", lambda: tuple(guards))
+
+
 @pytest.mark.asyncio
 async def test_a_shadow_that_raises_never_reaches_the_run(monkeypatch) -> None:
     _set_mode(monkeypatch, "off")
     base_gw, base_job = _make_gw_for_llm(), _make_llm_job()
     base_result, _, _ = await _fire(base_gw, base_job)
 
-    def broken(_job):
-        raise RuntimeError("shadow bug")
-
     _set_mode(monkeypatch, "shadow")
-    monkeypatch.setattr(cron_routing, "_is_stale_wake", broken)
+    _guards(monkeypatch, _RaisingGuard())
     gw, job = _make_gw_for_llm(), _make_llm_job()
     result, stream, _ = await _fire(gw, job)
     assert result == base_result
@@ -119,13 +131,32 @@ async def test_a_shadow_that_raises_never_reaches_the_run(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_shadow_disagreement_is_counted_and_the_old_path_still_acts(monkeypatch) -> None:
+async def test_a_shadow_would_be_refusal_is_counted_and_the_old_path_still_acts(
+    monkeypatch,
+) -> None:
     _set_mode(monkeypatch, "shadow")
-    monkeypatch.setattr(cron_routing, "_is_stale_wake", lambda _job: True)
+    _guards(monkeypatch, _RefusingGuard())
     gw, job = _make_gw_for_llm(), _make_llm_job()
     _, stream, _ = await _fire(gw, job)
     stream.assert_awaited_once()
     assert gw._cron_router.shadow_stats.mismatches == 1
+
+
+@pytest.mark.asyncio
+async def test_a_guard_refusal_under_on_keeps_the_run_unstarted(monkeypatch) -> None:
+    _set_mode(monkeypatch, "on")
+    _guards(monkeypatch, _RefusingGuard())
+    gw = _make_gw_for_llm()
+    job = _make_llm_job(schedule=CronSchedule(kind="at", at_ts=1.0))
+    service = cron_mod.CronService(base_dir=None)
+    async with _gateway_callback(gw) as (on_job, stream, _):
+        service._on_job = on_job
+        await service._execute(job)
+    stream.assert_not_awaited()
+    assert job.run_never_started is True
+    assert job.last_error == "over the run budget"
+    assert run_parks_one_shot(job) is False and job.enabled is True
+    assert gw._cron_router.attempts()[0].outcome == OUTCOME_REFUSED
 
 
 @pytest.mark.asyncio

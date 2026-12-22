@@ -1,0 +1,231 @@
+"""The Event Router: resolve an event to one binding and await its handler.
+
+The router owns no source and no handler. It is built at boot with a source's
+:class:`~kiro_crew.event_core.registry.BindingRegistry`, the guards to check,
+the recorder to write attempts to, and the runtime port handlers receive.
+
+:meth:`EventRouter.dispatch` resolves the first matching binding, asks its
+``authorize`` and every guard, then awaits ``handler.handle(event, runtime)`` in
+the caller's own task and returns its :class:`Outcome`. A refusal, from
+``authorize``, a guard or the handler itself, ends the attempt: no later binding
+is tried, because a later one could run the work under another account.
+Cancellation propagates unchanged, so the caller keeps owning it.
+
+Each dispatch records one :class:`Attempt` with the outcome stages it reached:
+``triggered``, ``routed`` (a binding was selected), ``accepted`` (its handler
+took the event) and ``completed`` (the handler accepted and returned).
+
+:meth:`EventRouter.shadow_resolve` and :meth:`EventRouter.shadow_settle` are the
+shadow mode: the source's own path acts, the router only says which binding it
+would have picked. Neither raises and both are timed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+from kiro_crew.event_core.envelope import Event
+from kiro_crew.event_core.outcome import Outcome
+from kiro_crew.event_core.ports import Guard, OutcomeRecorder, RuntimePort
+from kiro_crew.event_core.recorder import FanoutRecorder, LogRecorder, MemoryRecorder
+from kiro_crew.event_core.registry import Binding, BindingRegistry
+
+logger = logging.getLogger(__name__)
+
+#: The outcome stages one attempt can reach, in order.
+STAGES: tuple[str, ...] = ("triggered", "routed", "accepted", "completed")
+
+OUTCOME_COMPLETED = "completed"
+OUTCOME_FAILED = "failed"
+OUTCOME_CANCELLED = "cancelled"
+OUTCOME_REFUSED = "refused"
+OUTCOME_UNROUTED = "unrouted"
+
+#: ``Outcome.reason`` when no binding matched.
+NO_ROUTE = "no_route"
+
+
+@dataclass
+class Attempt:
+    """One dispatch: the stages it reached (monotonic seconds) and how it ended."""
+
+    source: str
+    event_id: str
+    trigger: str
+    stages: dict[str, float] = field(default_factory=dict)
+    binding: str = ""
+    outcome: str = ""
+    detail: str = ""
+
+
+@dataclass
+class ShadowStats:
+    """What a source's shadow has seen since its router was built."""
+
+    resolved: int = 0
+    mismatches: int = 0
+    errors: int = 0
+    total_ns: int = 0
+    max_ns: int = 0
+
+
+@dataclass(frozen=True)
+class ShadowReading:
+    """What :meth:`EventRouter.dispatch` would have done: the binding it would pick
+    (a name, ``""`` for none, ``None`` when resolving raised) and the refusal its
+    ``authorize`` or a guard would give (``""``: none)."""
+
+    event_id: str
+    picked: str | None
+    refusal: str = ""
+
+
+class NullRuntime:
+    """A runtime port that reports no loop, open admission and wall time."""
+
+    def loop_drives(self, session_key: str) -> bool:
+        return False
+
+    def admission_open(self) -> bool:
+        return True
+
+    def now(self) -> float:
+        return time.time()
+
+
+class EventRouter:
+    """One source's router. See the module docstring."""
+
+    def __init__(
+        self,
+        registry: BindingRegistry,
+        *,
+        guards: Sequence[Guard] = (),
+        recorder: OutcomeRecorder | None = None,
+        runtime: RuntimePort | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.registry = registry
+        self.source = registry.source
+        self._guards = tuple(guards)
+        self.memory = MemoryRecorder()
+        self._recorder: OutcomeRecorder = FanoutRecorder(
+            [self.memory, LogRecorder()] + ([recorder] if recorder is not None else [])
+        )
+        self._runtime: RuntimePort = runtime if runtime is not None else NullRuntime()
+        self._clock = clock
+        self.shadow_stats = ShadowStats()
+
+    def resolve(self, event: Event) -> Binding | None:
+        """The binding :meth:`dispatch` would pick; runs nothing."""
+        return self.registry.resolve(event)
+
+    def attempts(self) -> list[Attempt]:
+        """The attempts this router kept in memory, oldest first."""
+        return self.memory.attempts()
+
+    async def dispatch(self, event: Event, *, trigger: str = "") -> Outcome:
+        """Route *event* and return the selected handler's :class:`Outcome`."""
+        attempt = Attempt(source=self.source, event_id=event.id, trigger=trigger)
+        self._stage(attempt, "triggered")
+        try:
+            binding = self.registry.resolve(event)
+        except Exception as exc:
+            return self._end(attempt, OUTCOME_FAILED, Outcome.failed(exc))
+        if binding is None:
+            return self._end(attempt, OUTCOME_UNROUTED, Outcome.refused(NO_ROUTE))
+        attempt.binding = binding.name
+        self._stage(attempt, "routed")
+        try:
+            reason = binding.authorize(event) if binding.authorize is not None else ""
+            for guard in self._guards:
+                if reason:
+                    break
+                reason = guard.check(event, binding.name)
+        except Exception as exc:
+            return self._end(attempt, OUTCOME_FAILED, Outcome.failed(exc))
+        if reason:
+            return self._end(attempt, OUTCOME_REFUSED, Outcome.refused(reason))
+        # shortcut: an in-process handler accepts by being called; a handler moved
+        # out of process must report its own acceptance before this stage means more.
+        self._stage(attempt, "accepted")
+        try:
+            outcome = await binding.handler.handle(event, self._runtime)
+        except asyncio.CancelledError:
+            self._end(attempt, OUTCOME_CANCELLED, None)
+            raise
+        except Exception as exc:
+            # A handler should return Outcome.failed; one that raises is wrapped.
+            outcome = Outcome.failed(exc)
+        if outcome.is_accepted:
+            self._stage(attempt, "completed")
+            return self._end(attempt, OUTCOME_COMPLETED, outcome)
+        if outcome.is_refused:
+            return self._end(attempt, OUTCOME_REFUSED, outcome)
+        return self._end(attempt, OUTCOME_FAILED, outcome)
+
+    def shadow_resolve(self, event: Event) -> ShadowReading:
+        """What :meth:`dispatch` would do with *event*, short of running a handler.
+
+        Never raises; timed in ``shadow_stats``.
+        """
+        start = time.perf_counter_ns()
+        picked: str | None
+        refusal = ""
+        try:
+            binding = self.registry.resolve(event)
+            picked = binding.name if binding is not None else ""
+            if binding is not None:
+                refusal = (binding.authorize(event) if binding.authorize else "") or ""
+                for guard in self._guards:
+                    if refusal:
+                        break
+                    refusal = guard.check(event, binding.name)
+        except Exception:
+            picked = None
+            self.shadow_stats.errors += 1
+            logger.warning("%s router: shadow resolve raised", self.source, exc_info=True)
+        finally:
+            spent = time.perf_counter_ns() - start
+            self.shadow_stats.total_ns += spent
+            self.shadow_stats.max_ns = max(self.shadow_stats.max_ns, spent)
+        self.shadow_stats.resolved += 1
+        return ShadowReading(event_id=event.id, picked=picked, refusal=refusal)
+
+    def shadow_settle(self, reading: ShadowReading, taken: str) -> bool:
+        """Whether *reading* agrees with the branch the source's own path *taken*.
+
+        Never raises. A reading whose resolve raised is counted once, as an error.
+        """
+        try:
+            if reading.picked is None:
+                return False
+            if reading.picked == taken and not reading.refusal:
+                return True
+            self.shadow_stats.mismatches += 1
+            logger.warning(
+                "%s router: shadow mismatch for %s: router %r (refusal %r), path %r",
+                self.source,
+                reading.event_id or "an event",
+                reading.picked,
+                reading.refusal,
+                taken,
+            )
+            return False
+        except Exception:
+            logger.debug("%s router: shadow settle failed", self.source, exc_info=True)
+            return False
+
+    def _stage(self, attempt: Attempt, stage: str) -> None:
+        attempt.stages[stage] = self._clock()
+
+    def _end(self, attempt: Attempt, outcome: str, result: Outcome | None) -> Outcome:
+        attempt.outcome = outcome
+        if result is not None and result.reason:
+            attempt.detail = result.reason
+        self._recorder.record(attempt)
+        return result  # type: ignore[return-value]

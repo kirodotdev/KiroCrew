@@ -1,0 +1,33 @@
+"""The composition root of the event-routing core: wires real collaborators in.
+
+The only module of the core that may reach the gateway's singletons; everything
+it builds receives them as arguments.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from kiro_crew.event_core.ports import Guard
+from kiro_crew.runtime_port import Runtime
+from kiro_crew.watch_queries import AutoNudgeLoopDrives
+
+
+def gateway_runtime(gateway: Any) -> Runtime:
+    """The runtime port for handlers running in *gateway*."""
+    from kiro_crew.autonudge import get_instance
+
+    def admission_open() -> bool:
+        sessions = getattr(gateway, "sessions", None)
+        return getattr(sessions, "admission_closed", False) is not True
+
+    return Runtime(loop_drives=AutoNudgeLoopDrives(get_instance), admission_open=admission_open)
+
+
+def cron_guards() -> tuple[Guard, ...]:
+    """The budget and cap guards the cron router checks before a handler runs.
+
+    None today: a cron run's caps (timeout, auto-pause, admission) are the cron
+    service's own and run inside the handler, as they do with the core off.
+    """
+    return ()

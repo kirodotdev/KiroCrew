@@ -66,10 +66,11 @@ from kiro_crew import (
     agent_scratch,
     autonudge_selfarm,
     beacon,
-    cron_routing,
     dep_sync,
     name_grant,
     platform_compat,
+    routing_boot,
+    routing_core,
     runtime_death,
     session_work_dir,
     shutdown_event,
@@ -275,6 +276,8 @@ from kiro_crew.embeddings import (
     start_background_model_download,
     store_embedding_space_is_stale,
 )
+from kiro_crew.event_core import EventRouter
+from kiro_crew.event_handlers import cron as cron_handlers
 from kiro_crew.executors import (
     CronQueueTimeout,
     configure_default_executor,
