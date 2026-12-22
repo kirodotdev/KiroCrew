@@ -1335,7 +1335,11 @@ the base on.
   switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
   whatever the channels policy then allowed), so a reload after an unapplied flip
   still shows the restart pill and a policy refusal never asks for a restart.
-  The routes agree: a start the policy refused answers 503 "bot messaging is
+  While the server starts the routes answer 503 "bot messaging is starting";
+  once it listens an unknown conversation, message or Bot answers 404
+  `not_found` (the host's MCP client drops the SDK's `Error executing tool
+  <name>: ` lead from a tool error, so the route reads the tool's own "no ..."
+  text). The routes agree: a start the policy refused answers 503 "bot messaging is
   blocked by the channels policy" (`bot_messaging.not_running_message`), and
   only a gateway that never started it says a restart applies it.
 

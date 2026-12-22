@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 from e2e import crew_api_contract_gated_engine as gated_engine
 from e2e import crew_api_contract_spec as spec
+from e2e.crew_api_contract_bot_messaging_on import ON_CASES, booted_with_the_preview_on
 from e2e.crew_api_contract_differences import DIFFERENCES
 from e2e.crew_api_contract_gateway import REDIRECT, Asking, Gateway, redirect_query
 from e2e.crew_api_contract_spec import Case, Reply
@@ -226,3 +227,32 @@ def test_a_paused_grants_retry_is_refused_and_not_answered_its_first_turn(
         gateway.resume(grant_id)
     again = gateway.bot_app_asks(key)
     assert (again.status, _json(again)["id"]) == (200, _json(first)["id"])
+
+
+@pytest.fixture(scope="module")
+def gateway_on() -> Iterator[Gateway]:
+    """A second gateway, with ``bot_messaging`` on as a fresh install has it."""
+    with booted_with_the_preview_on() as served:
+        yield served
+
+
+def test_every_bot_messaging_route_has_an_on_case() -> None:
+    routes = {op for op in spec.operations() if "_bot_messaging_" in op}
+    assert routes == {op for op, _ in ON_CASES}
+
+
+@pytest.mark.parametrize(
+    ("operation_id", "case"),
+    [pytest.param(op, case, id=f"{op}:{case.name}") for op, case in ON_CASES],
+)
+def test_bot_messaging_answers_as_the_spec_says_with_the_preview_on(
+    gateway_on: Gateway, operation_id: str, case: Case
+) -> None:
+    operation = spec.operations()[operation_id]
+    reply, request_id = gateway_on.send(operation, case)
+    problems = spec.reply_problems(operation, case, reply, request_id)
+    assert not problems, (
+        f"{operation.method} {operation.path}:\n  "
+        + "\n  ".join(problems)
+        + f"\n{gateway_on.diagnostics()}"
+    )

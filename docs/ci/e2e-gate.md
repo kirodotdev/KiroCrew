@@ -836,6 +836,14 @@ the machine owner (a session minted through `/api/token/local`), an app the
 owner approved through local authorization, a call with no credential and a
 call with a credential the gateway did not sign.
 
+That gateway turns the `bot_messaging` Feature Preview off in its overlay, so the
+bot messaging operations' `CASES` read the off answers (404 `not_found`). The
+preview is on by default, so the module boots a second gateway with nothing set
+and, once its chat server listens, runs the `ON_CASES` in
+`test/e2e/crew_api_contract_bot_messaging_on.py`: a read, a write, and an
+unknown id that answers 404, for every bot messaging operation. A 204 the spec
+documents with no body passes only when the answer has none.
+
 To cover an operation, add
 `test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
 that needs something on the gateway first (a grant, a grant request nobody
