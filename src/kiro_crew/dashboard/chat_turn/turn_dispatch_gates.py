@@ -579,6 +579,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             session_key,
             prompt=full_message,
             retried=bool(regenerate_hint),
+            agent_pins=turn.agent_pins,
         )
 
     # The session's effort for this turn's kind: a Bot's thread runs a turn no

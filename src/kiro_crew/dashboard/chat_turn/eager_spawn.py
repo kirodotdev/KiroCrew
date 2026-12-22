@@ -58,6 +58,8 @@ if TYPE_CHECKING:
         app_session_selects_bot,
     )
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _slot_predecessor_store
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _agent_pin_state
+    from kiro_crew.dashboard.chat_turn.live_session_settle import _slot_model_pick
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _app_allocation_kwargs,
         _slot_backend_allocation_kwargs,
@@ -982,7 +984,11 @@ async def _slot_claim(
     # A slot or crew pin is the caller's own selection; with neither, the
     # allocation resolves the default-model ladder itself, exactly as it
     # will for the first real turn.
-    _requested_model = slot.model or agent_model or ""
+    _slot_yields = (
+        getattr(slot, "jev_route", False)
+        and await asyncio.to_thread(_agent_pin_state, slot) is True
+    )
+    _requested_model = _slot_model_pick(slot, _slot_yields) or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     kwargs: dict[str, Any] = dict(
         agent=requested_start_agent(kiro_agent, None, slot.agent),

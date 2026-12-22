@@ -72,6 +72,7 @@ async def _settle_live_session(
     person_projection: bool,
     require_binding: Callable[[], None],
     switch_background: bool = True,
+    slot_yields: bool = False,
 ) -> _LiveSessionSettle:
     """Settle *slot*'s live session before a claim of *session_key*, as the chat's turn does.
 
@@ -103,6 +104,7 @@ async def _settle_live_session(
         kiro_agent=kiro_agent,
         crew_alias=crew_alias,
         agent_model=agent_model,
+        slot_yields=slot_yields,
     )
     # Commit a pending session_set_model pick before get_or_create reads
     # slot.model. The pick's authorization is re-checked in the same
@@ -152,7 +154,12 @@ async def _settle_live_session(
     # the chat's own. So does a slot whose live session runs another agent than
     # the turn resolved, so the chat runs on the agent it is set to.
     if _live_session_off_chat(
-        state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
+        state,
+        slot,
+        default_model=default_model,
+        agent_model=agent_model,
+        kiro_agent=kiro_agent,
+        slot_yields=slot_yields,
     ):
         arm_model_switch_reset(state, slot)
     # A model pick the picker took while a turn ran on this session, not yet
@@ -261,6 +268,7 @@ async def _live_session_stale(
     crew_alias: str,
     agent_model: str,
     is_person: bool,
+    slot_yields: bool = False,
 ) -> bool:
     """Whether :func:`_settle_live_session` would reset *slot*'s live session now; nothing changes.
 
@@ -280,9 +288,15 @@ async def _live_session_stale(
         kiro_agent=kiro_agent,
         crew_alias=crew_alias,
         agent_model=agent_model,
+        slot_yields=slot_yields,
     )
     if _live_session_off_chat(
-        state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
+        state,
+        slot,
+        default_model=default_model,
+        agent_model=agent_model,
+        kiro_agent=kiro_agent,
+        slot_yields=slot_yields,
     ):
         return True
     provider = state.sessions.get_provider(session_key)
@@ -294,6 +308,10 @@ async def _live_session_stale(
     return is_person and await _person_reprojects(state, session_key, provider, agent_id)
 
 
+def _slot_model_pick(slot: _ChatSlot, slot_yields: bool) -> str:
+    return "" if slot_yields and getattr(slot, "jev_route", False) else slot.model or ""
+
+
 async def _chat_default_model(
     state: DashboardState,
     slot: _ChatSlot,
@@ -302,9 +320,10 @@ async def _chat_default_model(
     kiro_agent: str | None,
     crew_alias: str,
     agent_model: str,
+    slot_yields: bool = False,
 ) -> str:
     """The default *slot* inherits now, or ``""`` when it or its agent (*agent_model*) pins one."""
-    if slot.model or agent_model:
+    if _slot_model_pick(slot, slot_yields) or agent_model:
         return ""
     return await _inherited_default_model(
         state.sessions,
@@ -322,6 +341,7 @@ def _live_session_off_chat(
     default_model: str,
     agent_model: str,
     kiro_agent: str | None,
+    slot_yields: bool = False,
 ) -> bool:
     """Whether *slot*'s live session runs on another model, harness or agent than the chat names.
 
@@ -331,7 +351,7 @@ def _live_session_off_chat(
     finds a difference logs it.
     """
     off = False
-    inherited = default_model or ("" if slot.model else agent_model)
+    inherited = default_model or ("" if _slot_model_pick(slot, slot_yields) else agent_model)
     if inherited:
         live_key = effective_session_key(slot)
         stamped = state.sessions.allocation_requested_model(live_key)

@@ -925,6 +925,7 @@ async def _settle_session_model(
     resumed: bool,
     _is_refusal_retry_turn: bool,
     _synthetic_recovery_turn: bool,
+    slot_yields: bool = False,
 ) -> bool:
     """Settle the model a turn's session runs on before anything model-dependent.
 
@@ -989,6 +990,7 @@ async def _settle_session_model(
         and (is_new or resumed)
         and not slot._active_fallback_model
         and not slot._refusal_fallback_primary
+        and not (slot_yields and getattr(slot, "jev_route", False))
     ):
         await _reassert_explicit_auto(slot, client)
     # Every turn passes here, so a generation past this stamp is a pick made since

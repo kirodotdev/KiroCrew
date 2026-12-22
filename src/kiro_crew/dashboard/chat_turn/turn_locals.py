@@ -449,6 +449,7 @@ class _ChatTurn:
     _wt_pending_coding: "set[str]"
     _wt_pending_dropped: "int"
     agent_model: "str"
+    agent_pins: "bool | None"
     # The open reply segment as the chunks that built it; read and written as
     # ``assistant_text`` (the property below), extended by ``append_assistant_text``.
     # Never holds an empty string, so an empty list is the empty segment.

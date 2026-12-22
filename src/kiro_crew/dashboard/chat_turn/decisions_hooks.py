@@ -187,7 +187,7 @@ def _jev_preview_on(session_key: str) -> bool:
         return False
 
 
-def _agent_pins_model(slot: Any) -> bool:
+def _agent_pin_state(slot: Any) -> bool | None:
     try:
         from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_tier_model
 
@@ -200,7 +200,11 @@ def _agent_pins_model(slot: Any) -> bool:
         )
     except Exception:
         logger.debug("model.route: agent model probe failed; not routing", exc_info=True)
-        return True
+        return None
+
+
+def _agent_pins_model(slot: Any) -> bool:
+    return _agent_pin_state(slot) is not False
 
 
 _JEV_ROUTE_BASELINE_ATTR = ROUTE_BASELINE_ATTR
@@ -434,6 +438,7 @@ async def _route_model_for_turn(
     *,
     prompt: str,
     retried: bool = False,
+    agent_pins: bool | None = None,
 ) -> None:
     """Ask ``model.route`` which model this turn should run on, and switch to it.
 
@@ -497,7 +502,9 @@ async def _route_model_for_turn(
         # identity at the picker, and ``decide`` re-checks both switches anyway.
         if not await asyncio.to_thread(_jev_preview_on, session_key):
             return
-    if await asyncio.to_thread(_agent_pins_model, slot):
+    if agent_pins is None:
+        agent_pins = await asyncio.to_thread(_agent_pins_model, slot)
+    if agent_pins:
         return
     # Read BEFORE the round trip and kept apart: ``_live_model`` is the session's
     # model right now, which is what the re-pick guard below compares against, and

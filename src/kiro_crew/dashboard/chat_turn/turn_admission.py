@@ -91,13 +91,17 @@ if TYPE_CHECKING:
         _crew_log_workspace,
         _slot_predecessor_store,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _agent_pin_state
     from kiro_crew.dashboard.chat_turn.eager_spawn import _clear_eager_spawn_failures
     from kiro_crew.dashboard.chat_turn.kas_workflow_turn import (
         _on_kiro_agent,
         _router_sent,
         _turn_kas_workflows,
     )
-    from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session
+    from kiro_crew.dashboard.chat_turn.live_session_settle import (
+        _settle_live_session,
+        _slot_model_pick,
+    )
     from kiro_crew.dashboard.chat_turn.mcp_session import (
         _drain_session_init_oauth_requests,
         _notice_crew_left_out_mcp,
@@ -935,6 +939,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _workflow_turn = not is_slash and (
         is_observe_turn(message) or KasWorkflowRouter.is_turn_action(message)
     )
+    _probed = bool(getattr(slot, "jev_route", False))
+    _pin_state = await asyncio.to_thread(_agent_pin_state, slot) if _probed else False
+    _slot_yields = _pin_state is True
+    turn.agent_pins = (_pin_state is not False) if _probed else None
     default_model = (
         await _settle_live_session(
             state,
@@ -949,6 +957,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
             switch_background=not _workflow_turn,
+            slot_yields=_slot_yields,
         )
     ).default_model
     # A linked channel can retain a dashboard-owned key. Resolve both the
@@ -972,7 +981,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # local because two consumers must not diverge: the provider call below,
     # which decides whether to send it, and the crew log's `session/opened`,
     # which records the choice.
-    _requested_model = slot.model or agent_model or ""
+    _requested_model = _slot_model_pick(slot, _slot_yields) or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     _allocation_kwargs: dict[str, Any] = dict(
         agent=requested_start_agent(kiro_agent, None, slot.agent),
@@ -1617,6 +1626,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         resumed=resumed,
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
+        slot_yields=_slot_yields,
     )
     # Append-only the session's log (flag-gated, fail-soft). Written HERE rather
     # than at session acquisition, because `model` has to name what the session

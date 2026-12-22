@@ -877,6 +877,12 @@ its own once the cache refreshes with a list that carries it.
   later lands on an agent that pins a model, such as the Crew Mode conductor
   after the welcome chip's switch, keeps `auto` and `jev_route` but is not
   routed: the turn gate asks the same agent pin before routing (decisions.md).
+  While `jev_route` is set, the chat's `auto` gives way to that pin: a new
+  session is asked for the agent's model instead of `auto`, and a fresh or
+  reloaded one is not moved to `auto`. A pin that cannot be read keeps
+  `auto`, and a pick that clears `jev_route` wins over the pin. A restart reads
+  `jev_route` back as unset, so from then on the chat is plain `auto`, which
+  outranks the pin.
 - Backends with `resolves_model_from_advertised_list` use their own advertised
   model namespace: their live session's model ids, then their persisted
   namespace cache (`_advertised_cc_models`), so "no session is up" is never read

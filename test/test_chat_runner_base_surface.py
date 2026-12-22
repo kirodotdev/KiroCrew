@@ -654,7 +654,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_route_model_for_turn",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', client: 'Any', message: 'str', session_key: 'str', *, prompt: 'str', retried: 'bool' = False) -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', client: 'Any', message: 'str', session_key: 'str', *, prompt: 'str', retried: 'bool' = False, agent_pins: 'bool | None' = None) -> 'None'",
         ),
         (
             "_session_auto_approves",
