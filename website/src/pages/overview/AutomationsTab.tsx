@@ -227,14 +227,16 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
         <Badge variant="muted">{fmtNumber(rows.length)}</Badge>
       </h3>
       {store?.state === 'unreadable' ? (
-        <ErrorNotice
-          className="mt-2"
-          variant="inline"
-          message={i18nT('pages.automationsPage.store_fix', { file: store.path.split(/[\\/]/).pop() || store.path })}
-          actions={store.error ? <InfoTip text={store.error} /> : undefined}
-          testId={`automations-${section.id}-unreadable`}
-          askAgent
-        />
+        // The inline notice has no actions slot: the raw error sits in a hint beside it.
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <ErrorNotice
+            variant="inline"
+            message={i18nT('pages.automationsPage.store_fix', { file: store.path.split(/[\\/]/).pop() || store.path })}
+            testId={`automations-${section.id}-unreadable`}
+            askAgent
+          />
+          {store.error && <InfoTip text={store.error} />}
+        </div>
       ) : rows.length === 0 ? (
         <p className="mt-1 text-[13px] text-muted">{i18nT('pages.automationsPage.none')}</p>
       ) : (
