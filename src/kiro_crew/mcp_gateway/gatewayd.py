@@ -1029,7 +1029,9 @@ async def run_gatewayd(
             # Kiro Crew's own servers over loopback HTTP (``gatewayd_fabric``).
             from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            await gatewayd_fabric.start_front(_handle, http_listen_fd, socket_path, pool, logger)
+            await gatewayd_fabric.start_front(
+                _handle, http_listen_fd, socket_path, pool, logger, resolver
+            )
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -99,6 +100,30 @@ def _close_unclaimed(future: asyncio.Future[Optional[_VirtualSession]]) -> None:
     session = None if future.cancelled() or future.exception() else future.result()
     if session is not None:
         session.close()
+
+
+async def _own_servers(built: Mapping[str, Optional[dict[str, Any]]]) -> frozenset[str]:
+    """The servers in *built* that are Kiro Crew's own: the name and the launch both are.
+
+    The launch is judged as at a spawn (``control_plane._spawns_own_control_plane``). With
+    no probe installed (a front no daemon started) the name decides.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_rule
+
+    named = {n: r for n, r in built.items() if n in http_rule.CREW_NAMES and r is not None}
+    probe = front._STATE.get("attested")
+    if probe is None:
+        return frozenset(named)
+    answers = await asyncio.gather(*(probe(r) for r in named.values()), return_exceptions=True)
+    for name, answer in zip(named, answers):
+        if answer is not True:
+            logger.warning(
+                "http MCP server %s is not Kiro Crew's own (%s); kept as another server",
+                name,
+                answer if isinstance(answer, BaseException) else "its launch differs",
+            )
+    return frozenset(n for n, answer in zip(named, answers) if answer is True)
 
 
 def _kept_per_chat(register: dict[str, Any]) -> bool:

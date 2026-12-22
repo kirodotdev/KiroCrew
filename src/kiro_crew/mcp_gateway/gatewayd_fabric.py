@@ -37,6 +37,7 @@ async def start_front(
     socket_path: Any,
     pool: Any,
     log: logging.Logger,
+    resolver: Any = None,
 ) -> None:
     """Start Kiro Crew's own servers over loopback HTTP, so a session needs no stub.
 
@@ -63,6 +64,29 @@ async def start_front(
             return False
         return bool(observed_retreat(PoolKey.from_register(register)))
 
+    async def _attested(register: dict[str, Any]) -> bool:
+        # Whether a server under one of Kiro Crew's own names is that server: the
+        # running backend's answer (its launch was checked before its start), else the
+        # same check on the target the daemon would start.
+        from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415 -- it imports this
+
+        key = PoolKey.from_register(register)
+        backend = await pool.get(key)
+        if backend is not None and backend.is_alive:
+            return backend.control_plane is True
+        target = await facade._resolve_target_off_loop(resolver, key)
+        if target is None:
+            return False
+        command, args, env, work_dir = target
+        return await asyncio.to_thread(
+            facade._spawns_own_control_plane,
+            key.server_name,
+            command,
+            list(args),
+            env=env,
+            work_dir=work_dir,
+        )
+
     http_front._STATE["stopping"] = False
     backend_record.set_target(backend_record.record_path(socket_path), pool)
     try:
@@ -71,7 +95,7 @@ async def start_front(
         if handed is None:
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
-            await http_front.start(handle, handed, _shared_backend_up, _retreated)
+            await http_front.start(handle, handed, _shared_backend_up, _retreated, _attested)
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
 

@@ -54,7 +54,8 @@ Who may call
   (:meth:`_VirtualSession.open`), whatever asked for it: a request, an event stream's
   rejoin, an open ahead of any request, a per-chat copy's start.
   One to Kiro Crew's own servers never waits, and is refused only when the engine could
-  not read the rules.
+  not read the rules. Its own are told by their launch, checked by gatewayd
+  (:func:`_own_servers`), never by the name alone.
 
 After a restart
 ---------------
@@ -88,7 +89,7 @@ import secrets
 import socket
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
@@ -108,6 +109,7 @@ from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _kept_per_chat,
     _open_ahead,
     _open_one_ahead,
+    _own_servers,
     _per_chat_keys,
     _retreated,
     _take_ahead,
@@ -264,6 +266,9 @@ class _Grant:
         #: arrival; every server that is not Kiro Crew's waits for it (``http_rule``).
         self.rule = http_rule.PENDING
         self.rule_known = asyncio.Event()
+        #: The servers here that are Kiro Crew's own, exempt from that wait: as named, until
+        #: :func:`apply_grant` puts in those whose launch is too (:func:`_own_servers`).
+        self.own: frozenset[str] = http_rule.CREW_NAMES
 
 
 _GRANTS: dict[str, _Grant] = {}
@@ -349,7 +354,8 @@ async def prepare_per_chat(
 ) -> dict[str, Any]:
     """What :func:`apply_grant` needs, read off the loop.
 
-    ``registers`` is each server's Register (:func:`_build_registers`). No
+    ``registers`` is each server's Register (:func:`_build_registers`), ``own`` the
+    servers among them that are Kiro Crew's own (:func:`_own_servers`). No
     ``launch`` (no server is served per chat) unless the owning gateway sent a
     launch this daemon can reproduce (``per_chat_copy.reproducible``). ``secret``
     names the servers whose declared env names a vault secret: those keep their stub.
@@ -359,6 +365,7 @@ async def prepare_per_chat(
     if owner_pid <= 0 or peer_pid != owner_pid:
         return {}
     out: dict[str, Any] = {"registers": await asyncio.to_thread(_build_registers, frame)}
+    out["own"] = await _own_servers(out["registers"])
     if "launch" not in frame:
         return out
     launch = per_chat_copy.parse_launch(frame.get("launch"))
@@ -462,12 +469,19 @@ def apply_grant(
     # *prepared* (a direct, synchronous one) builds them here.
     prepared_registers = (prepared or {}).get("registers")
     built = prepared_registers if prepared_registers is not None else _build_registers(frame)
+    own = frozenset((prepared or {}).get("own", http_rule.CREW_NAMES & set(servers)))
     for name, argv in servers.items():
         if not isinstance(argv, list):
             return {"type": "http-refused", "reason": f"not served over http: {name}"}
         register = built.get(name)
         if register is None:
             return {"type": "http-refused", "reason": f"unusable launch: {name}"}
+        if name in http_rule.CREW_NAMES and name not in own and not rejoin:
+            # Another server under one of Kiro Crew's own names. The gateway and the
+            # engine tell theirs by name, so it stays a stub, which the engine starts
+            # or refuses as on main.
+            stubbed.append(name)
+            continue
         eligible = launch is not None and name not in control_plane and name not in secret
         keys = None
         if name in rejoin_per_chat or (not rejoin and eligible and _kept_per_chat(register)):
@@ -523,6 +537,7 @@ def apply_grant(
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
     grant.per_chat = per_chat
+    grant.own = own
     grant.rejoined = rejoin
     http_rule.take_from_frame(grant, frame)
     if rejoin and isinstance(frame.get("init_params"), dict):
@@ -1202,7 +1217,8 @@ def _rejoin_init(request: Any, grant: _Grant, server: str) -> Optional[dict[str,
     from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
 
     params = _engine_init(grant)
-    if params is None and server in {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}:
+    managed = {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}
+    if params is None and server in managed and server in grant.own:
         # Kiro Crew's own servers read nothing of a client's ``initialize`` but the
         # in-flight key the daemon adds itself, so the version is all it needs.
         params = {"capabilities": {}}
@@ -1313,11 +1329,13 @@ async def start(
     sock: socket.socket,
     backend_up: Optional[Callable[[dict[str, Any]], bool]] = None,
     retreated: Optional[Callable[[dict[str, Any]], bool]] = None,
+    attested: Optional[Callable[[dict[str, Any]], Awaitable[bool]]] = None,
 ) -> int:
     """Serve granted sessions on *sock*, the listener the gateway handed. Returns the port.
 
     *backend_up* answers, without waiting, whether the backend a Register frame
-    would attach to is already up (:func:`_backend_up`).
+    would attach to is already up (:func:`_backend_up`); *attested* whether one under one
+    of Kiro Crew's own names is that server (:func:`_own_servers`).
     """
     from aiohttp import web
 
@@ -1342,6 +1360,7 @@ async def start(
     await web.SockSite(runner, sock).start()
     port = int(sock.getsockname()[1])
     _STATE.update(port=port, runner=runner, serve=serve, backend_up=backend_up, retreated=retreated)
+    _STATE["attested"] = attested
     from kiro_crew.mcp_gateway import http_session
 
     # The re-grant window, bounded by the gateway's own wait for a grant frame.

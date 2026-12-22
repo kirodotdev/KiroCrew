@@ -279,7 +279,13 @@ async def stop() -> None:
     runner = front._STATE.get("runner")
     front._STATE.pop("sock", None)
     front._STATE.update(
-        port=0, drain_port=0, runner=None, serve=None, backend_up=None, retreated=None
+        port=0,
+        drain_port=0,
+        runner=None,
+        serve=None,
+        backend_up=None,
+        retreated=None,
+        attested=None,
     )
     if runner is not None:
         with contextlib.suppress(Exception):

@@ -54,6 +54,19 @@ async def start_front(
     return port
 
 
+def script_stands_for_crew(patch: pytest.MonkeyPatch) -> None:
+    """Let a test's own script under a Crew name pass as Kiro Crew's server.
+
+    gatewayd judges a server on the front by its launch (``http_front_probes._own_servers``,
+    ``test_mcp_http_front_attested.py``), and a script fails that.
+    """
+
+    async def by_name(built: dict[str, Any]) -> frozenset[str]:
+        return frozenset(built) & http_rule.CREW_NAMES
+
+    patch.setattr(http_front, "_own_servers", by_name)
+
+
 def release() -> None:
     """Close every held listener."""
     for held in http_listener._HELD.values():

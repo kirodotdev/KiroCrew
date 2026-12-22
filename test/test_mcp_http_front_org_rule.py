@@ -431,7 +431,7 @@ def test_kiro_crews_own_servers_are_the_set_mains_rule_path_names() -> None:
     # stubs under the rule (``web_entries``); the front must name the same set.
     for name in (*KIROCREW_BIN_MCP_SERVERS, THIRD):
         element = {"name": name, "command": "/usr/bin/kirocrew"}
-        assert (name in http_rule._CONTROL_PLANE) is kas_registry_loopback._is_control_plane(
+        assert (name in http_rule.CREW_NAMES) is kas_registry_loopback._is_control_plane(
             element
         ), name
 

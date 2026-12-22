@@ -24,7 +24,7 @@ from typing import Any
 import aiohttp
 import pytest
 from fake_pool_mcp_server import recorded
-from mcp_http_front_helpers import hold, name_no_rule, release
+from mcp_http_front_helpers import hold, name_no_rule, release, script_stands_for_crew
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew import platform_compat as pc
@@ -131,6 +131,7 @@ async def test_a_persons_cold_server_does_not_delay_kiro_crews_own(
 ):
     """The order a test host showed: a chat whose grant names Kiro Crew's own server and a cold
     person's server, then the next chat's own server needing the one permit."""
+    script_stands_for_crew(monkeypatch)
     sock = short_sock_dir / "gw.sock"
     work_dir = tmp_path / "ws"
     # Every task the front starts is kept referenced here, so none is collected

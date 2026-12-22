@@ -3024,9 +3024,13 @@ changed. KAS 0.66.111 and later honour the field (measured on
 kiro-cli 3.2.0 to 3.3.0 bundle, drop it: their elements still connect and keep one
 listener each, as without the pin. Anything short of a grant keeps the stubs, and an
 answer with no `served` list (an older daemon) converts the control plane only.
-gatewayd always serves the control plane. It serves a person's server only when the
-shared backend that server's register would attach to is already up, asked without
-waiting (`pool.shared_backend_up`; a connection asking for its own backend, or one a
+gatewayd always serves the control plane, told by its launch and not by its name: at the
+grant a server under one of Kiro Crew's own names is asked the check a spawn makes
+(`control_plane._spawns_own_control_plane`, or the answer the running backend already
+carries; `http_front_probes._own_servers`). One that fails it is another server and keeps
+its stub, which the engine starts or refuses as on main
+(`test_mcp_http_front_attested.py`). It serves a person's server only when the
+shared backend that server's register would attach to is up (`pool.shared_backend_up`; a connection asking for its own backend, or one a
 hazard retreat sends to one, is never up). A server kept one copy per chat is served
 that copy where the grant carries its engine's launch, and one whose hazard retreat
 cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
