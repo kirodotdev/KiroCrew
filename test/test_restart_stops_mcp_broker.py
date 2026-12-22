@@ -125,7 +125,7 @@ class TestTheDashboardRestart:
 
     @pytest.mark.asyncio
     async def test_a_restart_with_no_interpreter_ends_the_deferral(self, monkeypatch, tmp_path):
-        """The pruned tree took the bundle too; the watchdog's exit is what relaunches."""
+        """The pruned tree took the bundle too, so the watchdog's restart notice must not wait."""
         from kiro_crew import update_ownership
 
         seen: list[str] = []

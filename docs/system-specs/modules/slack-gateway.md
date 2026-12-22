@@ -241,7 +241,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/transport_dispatch.py` | The new-path dispatch `events.py` routes to when `messaging.use_transport` is on: `handle_message_transport` builds a `TurnDriver` and `SlackRenderer` over the existing Slack client. It does not go through `SlackTransport.receive` or `authorize` |
 | `slack/transport_voice.py` | `speak_finished_turn`: the voice reply `handle_message_transport` runs after a finished turn. It hands `SlackRenderer.delivered_text` to `_reply_by_voice`, skips an unfinished or cancelled turn, and logs a failure without raising it |
 | `slack/sessions_view.py` | Slack half of the recent-sessions list shared by the slash command, the DM keyword and the App Home tab; collection lives in `messaging/sessions_view.py` |
-| `slack/wake_turns.py` | The turn Kiro Agent starts in a native Slack thread (`slack:<thread ts>`) when a background job ends, behind the `kas_background_jobs` Feature Preview. Both typed paths (`transport_dispatch.py` and `handler_runtime/turn.py`) register the watch once they hold the session; the runner takes the session's permit (a message sent meanwhile waits behind it), reads the turn with `stream_unsolicited` and posts it through the native handler's Working status, `_AnswerStream`, permission ladder and `_deliver_answer`. Every ask the turn raises is denied before any rung of the ladder (no hook auto-approve, auto mode, Trust or YOLO), with a notice in the reply; the reply is written as one assistant row whose `meta.origin` names the job, and at most 10 wake turns run per thread an hour. An unfinished or compaction-failed wake books one failure and resets the session unless the breaker just did. The permit is held until the reply's row is written and released with the Slack queue woken (`wake_queue`). Admission is checked once, under the permit, as a typed turn checks at dispatch: the channels governance gate, the channel policy, review mode or off, the thread's owner and a gateway shutdown. A dashboard disconnect of the thread, or a reconnect that left no Slack connection, holds it too. A typed prompt that holds the session first reads a pending job-end turn before its own sender is noted (`read_before_prompt`), under these rules; a held one stays for that prompt (in review its reply is a draft), unless a Stop since cancels it unposted; each ask a job-end turn raises is remembered on the Kiro Agent session handle as it is queued (`AcpSessionHandle.wake_request_ids`, from its `turn_start` to its `turn_end`), so both Slack ladders refuse it even when a prompt's drain took that turn over, and the prompt's own asks run the normal ladder. While the engine runs a job's wake turn (its `turn_start` to its `turn_end`), the owner-data gate refuses the session (`BackgroundTaskStore.unattended_wake_keys`, read by `dashboard/shared_turn.py`). A thread bound to a Bot or Crew agent record gets no jobs. A pinned answer for another conversation registers no watch; every other channel namespace starts its sessions with jobs off |
+| `slack/wake_turns.py` | The turn Kiro Agent starts in a native Slack thread (`slack:<thread ts>`) when a background job ends. Both typed paths (`transport_dispatch.py` and `handler_runtime/turn.py`) register the watch once they hold the session; the runner takes the session's permit (a message sent meanwhile waits behind it), reads the turn with `stream_unsolicited` and posts it through the native handler's Working status, `_AnswerStream`, permission ladder and `_deliver_answer`. Every ask the turn raises is denied before any rung of the ladder (no hook auto-approve, auto mode, Trust or YOLO), with a notice in the reply; the reply is written as one assistant row whose `meta.origin` names the job, and wake turns count on the dashboard's wake caps (checked at admission by `dashboard/background_tasks.thread_wake_past_cap`, counted by `count_thread_wake` once the turn's stream opens): at most 10 per thread an hour, and toward the 30 an hour the gateway allows across every chat; past either the thread is told once. The count does not check again, so a wake admitted just before another chat filled the gateway cap still runs and counts: the gateway can pass 30 by one for each thread whose wake was between its check and its first event at that moment. An unfinished or compaction-failed wake books one failure and resets the session unless the breaker just did. The permit is held until the reply's row is written and released with the Slack queue woken (`wake_queue`). Admission is checked once, under the permit, as a typed turn checks at dispatch: the channels governance gate, the channel policy, review mode or off, the thread's owner and a gateway shutdown. A dashboard disconnect of the thread, or a reconnect that left no Slack connection, holds it too. A typed prompt that holds the session first reads a pending job-end turn before its own sender is noted (`read_before_prompt`), under these rules; a held one stays for that prompt (in review its reply is a draft), unless a Stop since cancels it unposted; each ask a job-end turn raises is remembered on the Kiro Agent session handle as it is queued (`AcpSessionHandle.wake_request_ids`, from its `turn_start` to its `turn_end`), so both Slack ladders refuse it even when a prompt's drain took that turn over, and the prompt's own asks run the normal ladder. While the engine runs a job's wake turn (its `turn_start` to its `turn_end`), the owner-data gate refuses the session (`BackgroundTaskStore.unattended_wake_keys`, read by `dashboard/shared_turn.py`). A thread bound to a Bot or Crew agent record gets no jobs. A pinned answer for another conversation registers no watch; every other channel namespace starts its sessions with jobs off |
 | `slack/thread_parent.py` | The first message of a thread a new Slack-born session was opened in: fetched once for the fenced prompt block and recorded once as a display-only `notice` transcript row (see "Thread parent for a new Slack-born session") |
 | `slack/thread_opener.py` | The thread-opener rule: a top-level message that ends with the thread icon starts no turn, its thread is followed, and a dashboard chat gets it as context with its author's first reply (see "Thread opener") |
 | `slack/thread_replies.py` | Thread replies a turn has not seen yet, bounded, redacted and injection-screened, for the fenced `[SLACK THREAD REPLIES — UNTRUSTED DATA]` prompt block (see "Thread replies since the last turn") |
@@ -504,7 +504,7 @@ Agent submission, which `init()` registers.
 | Owner | Responsibility |
 |---|---|
 | `slack/events_block_text.py` | Text recovered from a message's Block Kit blocks and attachments: rich text, sections, tables, forwarded messages, a trusted bot's attachments |
-| `slack/events_queue.py` | The session queue around a running turn: queue tags, `!stop` holds (`slack_stop_in_flight`), the drain and `_dispatch_queued`, and the hold across a reconnect (`hold_if_slack_down`, `resume_held_slack_drains`, `give_up_held_slack_work`) |
+| `slack/events_queue.py` | The session queue around a running turn: queue tags, `!stop` holds (`slack_stop_in_flight`), the drain and `_dispatch_queued`, a `!jobs` answered ahead of the queue (`answer_jobs_now`), and the hold across a reconnect (`hold_if_slack_down`, `resume_held_slack_drains`, `give_up_held_slack_work`) |
 | `slack/events_slash.py` | `/kirocrew` and its sub-commands: `SLASH_REGISTRY`, the handlers, `_handle_slash` |
 | `slack/events_home_tab.py` | The App Home tab (`_publish_home_tab`) |
 | `slack/events_voice.py` | Voice memo download, transcription and the no-words note |
@@ -592,7 +592,17 @@ The update coordinator (`update_schedule._run_update_checks`) checks at boot,
 every 12 hours and once a night: `update_overnight.sleep_until_next` wakes it at
 the interval or at the next local 00:00 plus a per-host jitter (up to 20 minutes,
 seeded from the install id, else from the host name and data home when no id was
-minted), whichever comes first. With `overnight_update` on, it
+minted), whichever comes first. The night follows the configured zone, else the
+host's (read afresh at each wait), else the process's current UTC offset (`local`).
+A night whose window closed before the wait woke, because the host slept or its
+clock or zone moved, is skipped. While the gateway runs its own night
+(`overnight_update` on and no desktop app hosting it, which runs its own), one
+INFO line names the first skipped night and the next night to run (also the first
+night whose time came after the update check before the wait began, when its
+window ended before the check did: the coordinator passes the check's start as
+`since`), and each wait
+that follows `local` says so; both pass the log's default WARNING gate
+(`log_gate.info_past_default_gate`). With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
 possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
 policy `apply_command` rewrite the tree the process serves from, so
@@ -692,6 +702,12 @@ task, so the check, a staging build and the restart never overlap:
   closed window ends the looks; the once-a-night guard is unchanged. A look that
   finds the same nothing logs below the default level, so a night still logs one
   line. A night whose staging build was put off keeps its short retry instead.
+- the line: `Overnight update: <text>` at WARNING, where
+  `update_overnight.said` reads the returned word as a sentence (the words stay
+  the return values `look_again_tonight` reads). A `nothing` night names why: the
+  last reason a route read gave (`relaunch_first`'s for the offer, with the last
+  check's status, and on its own route; otherwise `waiting_version`'s, such as
+  no update build staged). `test_update_overnight_line.py` pins both.
 - the restart waits for nothing (decision entry
   `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
   superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the
@@ -1140,7 +1156,11 @@ take the hold in `cli.main` after argument parsing.
   is not the armed one it runs the provider's own apply as a bounded child
   (`python -m kiro_crew update`, 15 minutes, output logged) unless the install
   already moved (a staged managed venv), records the running apply (`update_applying.json`: pid and start, read by a `kirocrew restart` waiter, which waits out the 15 minute bound plus its readiness window instead of reporting a hang), refuses the git reset when an untracked file sits on a path the update adds (`pending_apply_error` names the paths), clears the arm BEFORE the re-exec so a restart
-  onto the same version cannot loop, and re-execs onto `respawn_executable()`. A
+  onto the same version cannot loop, and re-execs onto `respawn_executable()`. The
+  install moved when the version a start would run (`update_next_start.installed_version`:
+  the managed venv's stable link tree, else `release_channel.distribution_version()`,
+  the metadata version of the distribution `distribution_name()` names: `kirocrew-lts`
+  on an LTS build that installed it, else `kirocrew`) differs from the running one. A
   failure clears the arm, keeps the old version and sets `pending_apply_error` (a
   crash loop gives up after three starts). A git checkout behind its upstream arms with
   that commit distance (`armed_behind`, from the check's `commits_behind`), so its
@@ -1199,10 +1219,12 @@ take the hold in `cli.main` after argument parsing.
   prints that the installer took over and exits 0, matching the record by pid or by
   a write after it began), starts a detached PowerShell helper from an
   `-EncodedCommand`, checks after `HELPER_CONFIRM_SECS` (2 s) that the helper's pid is
-  still running (a helper gone by then ends the arm with that error and this start
-  goes on with the version it has), and exits before any listener binds. The helper waits for that
-  process and then for every process running from the install directory (300 s
-  bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
+  still running (a helper gone by then ends the arm with that error, clears the helper's
+  record, and this start goes on with the version it has), and exits before any listener
+  binds. The helper first writes a `started` record (its pid and the version, and the
+  installer's pid once it runs it) to `desktop_update_result.json`, which its result
+  overwrites, then waits for that process and then for every process running from the install
+  directory (300 s bound), copies the installer into a fresh directory whose ACL admits only SYSTEM,
   Administrators and this account, verifies the copy again (digest, signature,
   signer, the app's executable still in the install directory),
   runs it `/S /allusers` or `/S /currentuser` with `/D=<install dir>` last (silent, so
@@ -1219,7 +1241,11 @@ take the hold in `cli.main` after argument parsing.
   unless the installer outlived its 900 s bound, when the gateway is left stopped.
   An insider feed may name stable's installer, which the publish lane mirrors there. The next start clears
   the arm once the armed version runs, or turns the helper's failure into
-  `pending_apply_error`. `kirocrew update` there repeats the helper's last failure
+  `pending_apply_error`; a `started` record whose helper pid is gone, and whose installer
+  pid (if any) is gone too, is that failure (`ended_helper_error`: the helper ended without
+  a result; while its installer runs the start hands off again), and `kirocrew status` with no
+  gateway answering prints it for the armed version above `kirocrew gateway`.
+  `kirocrew update` there repeats the helper's last failure
   unless it names a version this install runs or has passed, no arm for it is left,
   and it is not the 900 s timeout (a start the desktop app hosts on that version
   clears the arm, not the record), verifies now and arms (gateway
@@ -1458,6 +1484,23 @@ Not covered here:
    the browser harness daemon and the instance tunnels then. A hook that
    finished its stop has unregistered it, so after an orderly shutdown the seam
    finds only stops that are safe to repeat.
+
+**The deadline line names the step.** Each step of `_shutdown()` and
+`_stop_services_and_sessions()` records its name in `_shutdown_step` before it
+starts, and a wait inside a step reads as that step. The MCP broker stop runs
+beside the closes, so it is named at the last wait for it. The timeout line names
+the step the deadline came in, read as the deadline fires, so a step that absorbs
+the cut (cron's stop, the cut teardown after the AutoNudge drain) does not rename
+it, and a stop that returns after its deadline still writes the line. When the
+10s deadline cuts the stop, the one warning reads `Graceful shutdown timed out
+after 10.0s in step 'stopping the MCP broker' — force exiting` and carries the
+cut's traceback, down to the await the cut landed in. When `_shutdown()` raises,
+it reads `Graceful shutdown failed after <s>s in step '<step>' — force exiting`
+and carries that error's traceback. A `TimeoutError` a step raises on its own,
+before the deadline, is such an error: only the bound's `expired()` makes the line
+a timeout. An error raised around the cut (one a cut `finally` replaced, or one
+raised after an absorbed cut) rides on the timeout line's traceback.
+Either way the exit path then runs as in step 5.
 
 **Self-initiated exits carry a non-zero status.** `_shutdown_and_exit` composes
 `shutdown_exit_code(watchdog) or persistence_lost_exit_code(...) or
@@ -1891,6 +1934,7 @@ disabled).
 |---------|---------|
 | `!dashboard [duration]` | Get a presigned dashboard link (DM'd to you) — **deprecated, use `/kirocrew dashboard`** |
 | `!title` | Set or generate the Slack thread title. An open dashboard tab of the thread, or of the dashboard chat the thread was sent to, is renamed too, through `rename_channel_title_live` as Slack's own thread rename does; the direct transcript-only write runs only when no tab was renamed. A private (incognito or temporary) thread or sent chat gets neither write: the sent chat's mode is read with `session_is_restricted`, as Telegram's `/title` does |
+| `!jobs [stop <id>\|stop all]` | `slack/thread_jobs.handle` lists the thread's KAS background jobs (running first; every running job, and at most `LIST_MAX` ended ones), or stops one or all through `background_settle.stop_running(only=...)`, which sends `_kiro/job/cancel`; a stop the engine refuses is said apart from one it did not answer in time. The router admits exactly `!stop`'s senders: the owner, an allowed user, and a shared user unless `shared_user_refused_for_session` refuses the session. A thread linked to a dashboard chat is pointed at that chat's Background tasks panel; a session that started with jobs off says it has none. Each description passes the credential and link redactors and Slack escaping. Sent while a turn holds the thread's session (a router task on the key, or the session held), it is answered at once instead of queued behind that turn (`events_queue.answer_jobs_now`), through the same router and sender gate, and the turn keeps running; the dequeue paths' channels policy check is read again before its hook probe and admission, and a refusal drops it, unrun and unqueued; one sent with `!queue`, one with a privacy modifier and one a message hook answers still queue, and one whose command raises is logged and not queued again. It passes the same routed-message admission as a dequeued message first (`admit_inbound_callback`), so it counts as user input for the restart gate; one refused while an update holds admission is not run and queues as before, so the dequeue path's own admission decides whether it is spooled. Audited as a `!jobs` command invocation |
 | `!stop` | Force-halt the active agent execution in the current thread. Sends cooperative `session/cancel`; falls back to hard kill if not acked within `agent.soft_stop_budget_secs`. Posts ephemeral Block Kit stopping message with Kill Now button. If no execution is running, replies "Nothing running." Typed after the bot's own mention (`@Bot !stop`) it stops the same way whichever copy of the mention Slack delivers first: the plain `message` copy keeps the leading `<@BOTID>`, and `_past_own_mention` reads past it when the bot alone is mentioned there. |
 
 #### Keyword Commands (`handler_runtime/dispatch.py`)
@@ -1996,7 +2040,7 @@ Off by default. A capability refusal (`missing_scope`, `feature_disabled`, `not_
 
 ## Message Queue (`session_parts/claims.py` + `events.py` + `events_queue.py` + `events_inbound.py`)
 
-When a message arrives while a session is actively processing, it never spawns a competing session. By default (`messaging.queue_mode: steer`) it is steered into the running turn (`slack/midturn.py`, see [session](session.md)); with `!queue <msg>`, `messaging.queue_mode: queue`, or any message that cannot be steered, it's queued:
+When a message arrives while a session is actively processing, it never spawns a competing session. By default (`messaging.queue_mode: steer`) it is steered into the running turn (`slack/midturn.py`, see [session](session.md)); with `!queue <msg>`, `messaging.queue_mode: queue`, or any message that cannot be steered, it's queued (an exact `!stop` and, with the exceptions in its command row, a `!jobs` are answered at once instead):
 
 - **Session-level queue**: `enqueue()` / `dequeue()` on `SessionManager` using a per-session `deque` + cancelled set
 - **Orchestrator-level queue**: `_pending_queue` dict for the startup race (task running but session object not yet created)

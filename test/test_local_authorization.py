@@ -344,11 +344,11 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
     # The only lists are the ones the owner gave, which no rotation changes.
-    assert grant["entitlements"] == []
+    assert grant["entitlements"] == [] and grant["workspace_roots"] == []
     assert not any(
         isinstance(value, list) and value != grant["scopes"]
         for key, value in grant.items()
-        if key != "entitlements"
+        if key not in ("entitlements", "workspace_roots")
     )
 
 
@@ -538,6 +538,7 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "memory": None,
         "chat_titles": None,
         "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
         # Not lowered: the gateway's own number applies.

@@ -211,24 +211,44 @@ async def test_opening_a_chat_never_touches_a_yolo_grant(state, sel, _floor_monk
 
 
 @pytest.mark.parametrize(
-    "raw, want",
+    "raw, stored, start",
     [
-        ("trust_reads", "trust_reads"),
-        ("normal", "normal"),
-        ("trust", "trust"),
-        ("yolo", "normal"),
-        (1, "normal"),
-        (None, "normal"),
+        ("trust_reads", "trust_reads", "trust_reads"),
+        # The old default a full save wrote into every config: All chats was never pressed.
+        ("normal", "off", "normal"),
+        ("normal_all_chats", "normal_all_chats", "normal"),
+        ("trust", "trust", "trust"),
+        ("approve_for_me", "approve_for_me", "approve_for_me"),
+        ("off", "off", "normal"),
+        ("yolo", "off", "normal"),
+        (1, "off", "normal"),
+        (None, "off", "normal"),
     ],
 )
-def test_the_stored_value_reads_as_normal_unless_it_is_a_start_mode(raw: object, want: str) -> None:
+def test_a_stored_mode_reads_as_on_and_anything_else_as_off(
+    raw: object, stored: str, start: str
+) -> None:
+    # An existing value reads as that mode's All chats being on; All chats off,
+    # or a value that is no mode, starts new chats on Normal.
     built = _build_dashboard_config(set(), {"default_approval_mode": raw})
-    assert built.default_approval_mode == want
-    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == want
+    assert built.default_approval_mode == stored
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == start
 
 
-def test_an_absent_key_reads_as_normal() -> None:
-    assert _build_dashboard_config(set(), {}).default_approval_mode == "normal"
+def test_the_picker_names_normal_on_all_chats_normal() -> None:
+    from kiro_crew.config.sections_dashboard import all_chats_choice, all_chats_stored
+
+    # A Normal press is stored apart from a bare "normal", and the picker reads it back.
+    assert all_chats_stored("normal") == "normal_all_chats"
+    assert all_chats_choice(all_chats_stored("normal")) == "normal"
+    for choice in ("off", "trust_reads", "approve_for_me", "trust"):
+        assert all_chats_choice(all_chats_stored(choice)) == choice
+
+
+def test_an_absent_key_reads_as_all_chats_off() -> None:
+    built = _build_dashboard_config(set(), {})
+    assert built.default_approval_mode == "off"
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == "normal"
     assert chat_default_mode.configured_mode(SimpleNamespace()) == "normal"
 
 

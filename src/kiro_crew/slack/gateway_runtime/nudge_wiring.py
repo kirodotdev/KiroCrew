@@ -655,18 +655,30 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
 
         return session_background_launch_secs(self.dashboard_state, session_key)
 
-    async def _pull_remote_reports(conductor_key: str) -> None:
+    def _slot_turn_running(slot_key: str) -> bool:
+        """Whether the dashboard slot *slot_key* has a turn running or admitted.
+
+        ``slot.running``, the state the fire path declines a busy slot on, so the
+        reconciler leaves a loop to the end of the turn that would refuse it.
+        A slot not in the table (a channel key, a tab not loaded) reads as idle.
+        """
+        state = self.dashboard_state
+        slot = state.get_slot(slot_key) if state is not None else None
+        return slot is not None and slot.running is True
+
+    async def _pull_remote_reports(conductor_key: str) -> bool:
         """Bind the patrol tick's remote report pull to this gateway's dashboard.
 
         The logic is ``remote_puller.on_patrol_tick``; imported here so a gateway
-        with no remote dispatch never loads it on its startup path.
+        with no remote dispatch never loads it on its startup path. True when the
+        board needed a pull; False with no dashboard.
         """
         state = self.dashboard_state
         if state is None:
-            return
+            return False
         from kiro_crew.dashboard.handlers import remote_puller
 
-        await remote_puller.on_patrol_tick(state, conductor_key)
+        return await remote_puller.on_patrol_tick(state, conductor_key)
 
     self.autonudge_svc = AutoNudgeService(
         base_dir=data_home(),
@@ -678,6 +690,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_closed=_worker_slot_closed,
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
+        slot_running=_slot_turn_running,
     )
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
@@ -998,13 +1011,15 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             title = "Monitoring loop stopped — its cycles kept failing"
             body = (
                 f"The loop stopped after {loop.cycle_count} cycles because "
-                "several in a row reached a model session and then died "
-                "(a backend error, a persistent tool failure or a timeout), "
-                "so further cycles would wake, fail the same way and "
-                "accomplish nothing. Look at the session for the error, fix "
-                "the cause, then restart the loop from the goal popover — a "
-                "cycle that completes clears the streak, so a loop that can "
-                "make progress again is never held back."
+                "its cycles reached a model session and then died: several "
+                "in a row failed (a backend error, a persistent tool failure "
+                "or a timeout), or one met a spent usage limit, which fails "
+                "every cycle until it resets. Further cycles would wake, fail "
+                "the same way and accomplish nothing. Look at the session for "
+                "the error, fix the cause or wait for the limit to reset, then "
+                "restart the loop from the goal popover — a cycle that "
+                "completes clears the streak, so a loop that can make progress "
+                "again is never held back."
             )
         elif terminal:
             settled = getattr(loop.monitor, "outcome", None) if loop.monitor else None

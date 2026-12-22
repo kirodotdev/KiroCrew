@@ -40,7 +40,9 @@ import {
   SEARCH_MIN_CHARS,
 } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import { refreshOnce } from '../api/refreshOnce'
 import { noteSignInCommand } from '../api/signInCommand'
+import enManual from '../i18n/locales/en.manual.json'
 import { recentErrors, reportForError, findReport, recordError, __resetErrorJournalForTests, TRANSPORT_REJECTION_COOLDOWN_MS, TRANSPORT_REJECTION_WINDOW_CAP } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
 import { copyToClipboard } from '../utils/clipboard'
@@ -643,6 +645,33 @@ describe('session-expired banner', () => {
     expect(el.querySelector('button svg.lucide-x')).not.toBeNull()
   })
 
+  it('tells a browser that never signed in so, without expiry wording', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'no_refresh_cookie' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    const el = banner() as HTMLElement
+    expect(el.querySelector('b')?.textContent).toBe(enManual.api.client.browser_not_signed_in)
+    expect(el.textContent).not.toMatch(/expired|no longer valid/i)
+    expect(el.querySelector('input')).not.toBeNull()
+  })
+
+  it('rejects a refused read with the sign-in sentence while the refresh it started never answers', async () => {
+    fetchMock.mockImplementation((url: string) => (url === '/api/auth/refresh'
+      ? new Promise<Response>(() => {})
+      : Promise.resolve(res(403, JSON.stringify({ error: 'Token required' }), {
+        headers: { 'X-Auth-Required': 'true' },
+      }))))
+    await expect(api.securityStats()).rejects.toThrow(enManual.api.client.session_expired_sign_in_again)
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything())
+  })
+
+  it('keeps the expiry wording when the refresh chain was revoked', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'refresh_chain_revoked' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(banner()?.querySelector('b')?.textContent).toBe(enManual.api.client.session_expired)
+  })
+
   it('is idempotent — a second challenge does not stack a second banner', async () => {
     fetchMock.mockResolvedValue(res(401, 'revoked'))
     checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
@@ -1188,5 +1217,31 @@ describe('session-expired banner', () => {
     __resetAuthRecoveryStateForTests()
     fetchMock.mockResolvedValue(okJson({ ok: true }))
     await expect(attemptSilentRefresh()).resolves.toBe(true)
+  })
+
+  it('emits mc-auth-renewed once per rotation, silent or scheduled, never on a refused refresh', async () => {
+    // No banner was up, so `removeAuthBanner` never emits `mc-auth-recovered`
+    // for this recovery; a read that failed on the lapse hears this instead.
+    // `refreshOnce` sends it, so the scheduler's own rotations do too.
+    const renewed = vi.fn()
+    window.addEventListener('mc-auth-renewed', renewed)
+    try {
+      for (const refused of [res(401, 'revoked'), res(429, 'slow down'), res(503, 'restarting')]) {
+        fetchMock.mockResolvedValue(refused)
+        await refreshOnce()
+      }
+      await attemptSilentRefresh()
+      expect(renewed).not.toHaveBeenCalled()
+      __resetAuthRecoveryStateForTests()
+      fetchMock.mockResolvedValue(okJson({ ok: true }))
+      // The silent path, through the client.
+      await attemptSilentRefresh()
+      expect(renewed).toHaveBeenCalledTimes(1)
+      // The scheduler's path: `refreshOnce` alone.
+      await refreshOnce()
+      expect(renewed).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('mc-auth-renewed', renewed)
+    }
   })
 })

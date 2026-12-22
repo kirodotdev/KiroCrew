@@ -18,7 +18,9 @@ The entry this writes, for Bot ``Momo`` (slug ``momo``) on Slack::
     }
 
 A Bot limited to some conversations also holds ``"allow_conversations": ["C0123"]``
-beside ``allow_senders``; without it the Bot listens in every conversation.
+beside ``allow_senders``; without it the Bot listens in every conversation. The
+owner's own id on the app, when the owner gave it, is ``"owner_id": "U0123"``: it
+names the owner's messages to the model, nothing else.
 
 Tokens live in the vault only, each save's under its own ``<rev>``; the entry holds
 ``secret://`` references, and a read never returns a token, only whether one is
@@ -48,6 +50,9 @@ from kiro_crew.channel_host.settings import (
 MANAGED_BY = "bots_page"
 _TOKEN_MAX = 500
 SECRET_PREFIX = "secret://"
+#: Among a Bot's senders: every person in the conversations the Bot lists, never a
+#: bot. Saved only beside at least one such conversation (:func:`build_entry`).
+EVERYONE = "*"
 
 
 class ChannelRequestError(ValueError):
@@ -79,6 +84,8 @@ class ChannelType:
     user_id: re.Pattern[str]
     #: A conversation id, for each conversation the Bot listens in.
     conversation_id: re.Pattern[str]
+    #: A person's own member id, for the owner's id on the chat app.
+    owner_id: re.Pattern[str]
     #: Set on every entry of this type.
     fixed_env: tuple[tuple[str, str], ...] = ()
 
@@ -93,6 +100,9 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         ),
         user_id=re.compile(r"^[UWB][A-Z0-9]{2,30}$"),
         conversation_id=re.compile(r"^[CGD][A-Z0-9]{2,30}$"),
+        # A member id, never a bot's: the shape ``config.sections_slack.is_slack_user_id``
+        # checks, which the owner check asks again.
+        owner_id=re.compile(r"^[UW][A-Z0-9]{1,19}$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
     ),
 }
@@ -131,12 +141,19 @@ def secret_ref(name: str) -> str:
     return f"{SECRET_PREFIX}{name}"
 
 
-def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> list[str]:
-    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*."""
+def _ids(
+    values: list[Any], shape: re.Pattern[str], field: str, cap: int, also: str = ""
+) -> list[str]:
+    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*.
+
+    *also* is one more value the list may hold as it is (``*`` among the senders).
+    """
     clean: list[str] = []
     seen: set[str] = set()
     for value in values:
-        if not isinstance(value, str) or not shape.match(value.strip()):
+        if not isinstance(value, str) or not (
+            (also and value.strip() == also) or shape.match(value.strip())
+        ):
             raise ChannelRequestError(f"invalid_{field}", f"{field} holds a bad id")
         value = value.strip()
         if value not in seen:
@@ -148,11 +165,12 @@ def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> lis
 
 
 def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
-    """Validate a PUT body into ``{tokens, allow_senders, allow_conversations}``.
+    """Validate a PUT body into ``{tokens, allow_senders, allow_conversations, owner_id}``.
 
     A token left out keeps the stored one; creating needs every token.
     ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
-    empty list is every conversation. Raises :class:`ChannelRequestError` naming
+    empty list is every conversation. ``owner_id`` left out reads as ``None`` too
+    (keep the stored one); an empty string clears it. Raises :class:`ChannelRequestError` naming
     the field, never echoing a value.
     """
     ct = channel_type(kind)
@@ -190,9 +208,17 @@ def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[st
         raise ChannelRequestError(
             "invalid_allow_conversations", "allow_conversations must be a list"
         )
+    owner_id = body.get("owner_id")
+    if "owner_id" in body:
+        if not isinstance(owner_id, str) or (
+            owner_id.strip() and not ct.owner_id.match(owner_id.strip())
+        ):
+            raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
+        owner_id = owner_id.strip()
     return {
         "tokens": tokens,
-        "allow_senders": _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS),
+        "owner_id": owner_id,
+        "allow_senders": _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS, EVERYONE),
         "allow_conversations": (
             None
             if conversations is None
@@ -244,23 +270,34 @@ def build_entry(
         env["PYTHONPATH"] = str(Path(found.origin).parent.parent)
     grant: dict[str, Any] = {"bot": bot, "allow_senders": list(request["allow_senders"])}
     conversations = request.get("allow_conversations")
-    if conversations is None:
-        # Keep an omitted list only from the single grant this module writes.
-        # A bots map edited by hand has no list this save can vouch for.
+    owner_id = request.get("owner_id")
+    stored: dict[str, Any] = {}
+    if isinstance(current, dict):
+        # Keep an omitted field only from the single grant this module writes.
+        # A bots map edited by hand has no value this save can vouch for: an
+        # omitted list then refuses the save (dropping it would widen the Bot to
+        # every conversation), and an omitted owner id is dropped (it names nobody).
         # Copy the value unchanged so the host refuses an unreadable list below.
-        if isinstance(current, dict):
-            raw_bots = current.get("bots")
-            if (
-                not isinstance(raw_bots, dict)
-                or set(raw_bots) != {slug}
-                or not isinstance(raw_bots[slug], dict)
-                or raw_bots[slug].get("bot") != bot
-            ):
-                raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
-            if "allow_conversations" in raw_bots[slug]:
-                grant["allow_conversations"] = raw_bots[slug]["allow_conversations"]
+        raw_bots = current.get("bots")
+        if (
+            isinstance(raw_bots, dict)
+            and set(raw_bots) == {slug}
+            and isinstance(raw_bots[slug], dict)
+            and raw_bots[slug].get("bot") == bot
+        ):
+            stored = raw_bots[slug]
+        elif conversations is None:
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    if conversations is None:
+        if "allow_conversations" in stored:
+            grant["allow_conversations"] = stored["allow_conversations"]
     elif conversations:
         grant["allow_conversations"] = conversations
+    if owner_id is None:
+        if "owner_id" in stored:
+            grant["owner_id"] = stored["owner_id"]
+    elif owner_id:
+        grant["owner_id"] = owner_id
     entry = {
         "command": [python or sys.executable, "-P", "-m", ct.module],
         "env": env,
@@ -275,6 +312,16 @@ def build_entry(
     spec = parse_server(server, entry)
     if spec is None or not spec.bots:
         raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    # ``*`` is everyone in the Bot's listed conversations, a one-to-one direct
+    # message never among them: with none listed it would name nobody, so it is
+    # refused, checked on the list as kept or sent.
+    saved = spec.bots[0]
+    if EVERYONE in saved.allow_senders and not any(
+        saved.lists_channel(c, ct.name) for c in saved.allow_conversations
+    ):
+        raise ChannelRequestError(
+            "everyone_needs_channel", "* needs at least one channel the Bot listens in"
+        )
     return entry
 
 
@@ -336,6 +383,8 @@ def connections_for(
                 # The conversations the Bot listens in; empty is every conversation.
                 # Only a list the host took is returned: that one is within its bounds.
                 "allow_conversations": b.get("allow_conversations", []) if valid else [],
+                # The owner's own id on the app, "" when unset or not a string.
+                "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
                 "denied": name in denied,
                 "restart_needed": name not in denied
                 and (

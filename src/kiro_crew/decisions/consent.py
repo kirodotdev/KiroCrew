@@ -23,12 +23,13 @@ What makes it un-flippable by the agent:
   truncated or hand-mangled file must never mean "send".
 
 Five scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
-``tool_args`` (the arguments of the one call about to run), ``compaction`` (a whole
-slot transcript, conversation text and every tool input in it), ``memory_text``
-(the text of recalled memories), ``nudge_evidence`` (a watched session's
-transcript tail, and a watched pull request's typed facts plus a fixed-width
-fingerprint of its comment bodies, never their text) and ``desktop_text`` (what is
-said near the desktop agent, and the front app's name). A ceiling sits beside them --
+``tool_args`` (one tool-call argument: the task of a sub-agent start the decision
+model routes), ``compaction`` (a whole slot transcript, conversation text and every
+tool input in it), ``memory_text`` (the text of recalled memories),
+``nudge_evidence`` (a watched session's transcript tail, and a watched pull
+request's typed facts plus a fixed-width fingerprint of its comment bodies, never
+their text) and ``desktop_text`` (what is said near the desktop agent, and the
+front app's name). A ceiling sits beside them --
 ``history_budget_chars``, on prior turns. Absent reads as not consented in every
 case, so a record written before a scope existed authorizes exactly the text its
 owner reviewed and never a category added later. The two browser scopes
@@ -71,21 +72,22 @@ STATE_KEY_ENDPOINT = "endpoint"
 #: conversation would be sent -- the same argument that put ``endpoint`` here.
 STATE_KEY_HISTORY_BUDGET = "history_budget_chars"
 
-#: Whether the owner consented to sending TOOL-CALL ARGUMENTS, the category
-#: ``tool.risk`` needs and ``skills.select`` does not. A separate leaf rather than a
-#: wider reading of ``enabled``, for the reason the history ceiling is one: consent
-#: is recorded against the text the owner reviewed -- a message excerpt and skill
-#: descriptions -- so a record written before this key existed authorizes exactly
-#: that and nothing more. Absent reads as NOT consented, which is what keeps every
-#: such record meaning what its owner agreed to.
+#: Whether the owner consented to sending TOOL-CALL ARGUMENTS, the category a
+#: sub-agent start's ``model.route`` question carries (its task is an argument the
+#: agent wrote into ``spawn_run``) and ``skills.select`` does not. A separate leaf
+#: rather than a wider reading of ``enabled``, for the reason the history ceiling
+#: is one: consent is recorded against the text the owner reviewed -- a message
+#: excerpt and skill descriptions -- so a record written before this key existed
+#: authorizes exactly that and nothing more. Absent reads as NOT consented, which
+#: is what keeps every such record meaning what its owner agreed to.
 STATE_KEY_TOOL_ARGS = "tool_args"
 
 #: Whether the owner consented to sending a WHOLE SLOT TRANSCRIPT -- the
 #: conversation text and every tool-call input in it -- which is what
 #: ``compaction.keep`` scores and neither of the scopes above covers. A third leaf
 #: for the reason there is a second: consent is recorded against the text the owner
-#: reviewed, and ``tool_args`` was reviewed as "the arguments of the one call about
-#: to run", not as "everything this session has ever run". Absent reads as NOT
+#: reviewed, and ``tool_args`` was reviewed as "one tool-call argument", not as
+#: "everything this session has ever run". Absent reads as NOT
 #: consented, so an install that granted either of the others is inert here.
 STATE_KEY_COMPACTION = "compaction"
 
@@ -493,8 +495,8 @@ def save_enabled(
 
     *memory_text* is the RECALLED-MEMORY egress scope and behaves identically, down
     to :data:`KEEP_MEMORY_TEXT` and the lock. The two scopes are independent fields
-    because they are independent decisions: an owner may want risky tool calls
-    flagged without the contents of their memory store leaving the machine, and
+    because they are independent decisions: an owner may want sub-agent starts
+    routed without the contents of their memory store leaving the machine, and
     either order of those two answers has to be recordable.
 
     Pass :data:`KEEP_ENABLED` for a write that moves only a scope. The switch and the

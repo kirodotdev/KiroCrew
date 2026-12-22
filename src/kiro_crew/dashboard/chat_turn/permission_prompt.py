@@ -191,6 +191,7 @@ async def _on_permission_prompt(
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
                 reason_sent=bool(_cascade_reject),
+                checkin_slot=slot,
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -1159,6 +1160,10 @@ async def _on_permission_prompt(
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False
+        from kiro_crew.dashboard import mode_scope
+
+        # On disk before the approved call runs; a refused write raises the not-saved notice.
+        await mode_scope.record_or_notify(state)
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The answer approves this one request and no other held
         # call, the chat's own or a step's.
@@ -1399,6 +1404,7 @@ async def _on_permission_prompt(
                 [],
                 cause=_host_deny_cause,
                 reason_sent=bool(_host_reason),
+                checkin_slot=slot,
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User

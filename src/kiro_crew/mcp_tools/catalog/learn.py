@@ -293,6 +293,49 @@ def schemas() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "memory_rate",
+            "description": (
+                "After you used a memory, say whether it helped: verdict helped "
+                "(it was right and useful) or wrong (it was false or out of date; "
+                "replaced_by names the memory that holds the current value). Rate only "
+                "the rows you used, after the work that used them, never at recall. "
+                "One memory per call; send it beside your next call. id is the memory "
+                "as recall or pinned memory shows it, with recall's @version kept: an "
+                "edited memory answers 'changed since you read it'. One verdict per memory per day; "
+                "a wrong after the same day's helped replaces it."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "The memory you used: [memory:<id>@<version>], <id>, key:<key>, "
+                            "or a pinned '<kind> <id>'."
+                        ),
+                    },
+                    "verdict": {
+                        "type": "string",
+                        "enum": ["helped", "wrong"],
+                        "description": "helped: right and useful. wrong: false or out of date.",
+                    },
+                    "replaced_by": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 600,
+                        "description": (
+                            "Only with wrong: the memory in the same store that holds the "
+                            "current value."
+                        ),
+                    },
+                },
+                "required": ["id", "verdict"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pinned_memory",
             "description": (
                 "Pinned memory: memories this chat must not lose. Each pinned memory "

@@ -21,12 +21,14 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    AGENT_STARTED_TURNS_HELP,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
     KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
+    KAS_AUTO_BACKGROUND_META,
     KAS_BUNDLE_DEFAULT_URL,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
     KAS_MACHINE_HELP,
@@ -334,7 +336,7 @@ class AgentConfig:
         ),
     )
     kas_api_key_sign_in: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
             KAS_API_KEY_HELP["kas_api_key_sign_in"],
@@ -994,16 +996,9 @@ class AgentConfig:
     )
     agent_started_turns: bool = field(
         default=True,
-        metadata=_meta(
-            "Agent-started Turns",
-            "Show a reply the agent starts on its own between your messages, such "
-            "as Claude Code answering when a background command finishes, as its "
-            "own message in the dashboard chat, with its tool calls and "
-            "permission prompts. Only the claude backend starts such turns. Set "
-            "false to turn it off: that reply then shows under your next message. "
-            "Applies from the next turn.",
-        ),
+        metadata=_meta("Agent-started Turns", AGENT_STARTED_TURNS_HELP),
     )
+    kas_auto_background: bool = field(default=True, metadata=KAS_AUTO_BACKGROUND_META)
     max_subagents: int = field(
         default=0,
         metadata=_meta(
@@ -1052,45 +1047,71 @@ class AgentConfig:
         default=4.0,
         metadata=_meta(
             "Resource Pressure Threshold (GB)",
-            "Available memory (GB) at or below which the agent is told host memory "
-            "is 'tight' via a compact [RESOURCES] context line, so it can prefer "
-            "the lighter path for heavy work (targeted tests, smaller sub-agent "
-            "waves). On macOS the line also fires while the kernel reports memory "
-            "pressure. Advisory only — not enforced. 0 disables the context line, "
-            "that macOS case included. Lower this on small-memory hosts / "
-            "memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires "
-            "under genuine pressure.",
+            "Available memory (GB) at or below which the agent is told host memory is 'tight' via "
+            "a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work "
+            "(targeted tests, smaller sub-agent waves). On macOS the line also fires while the "
+            "kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this "
+            "is a floor under resource_pressure_pct; any other value is used exactly, and "
+            "resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case "
+            "included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB "
+            "pod) so the advisory only fires under genuine pressure.",
         ),
     )
     resource_critical_gb: float = field(
         default=2.0,
         metadata=_meta(
             "Resource Critical Threshold (GB)",
-            "Available memory (GB) at or below which the [RESOURCES] context line "
-            "escalates to 'critically low' and advises against starting heavy work "
-            "at all. Should be <= resource_pressure_gb. It also arms the host memory guard, which "
-            "on Linux stops the largest Crew tool or test tree at critical memory, or at tight "
-            "memory with PSI full avg10 >= 10, or, with no memory controller in view, when the "
-            "cgroup in view stalls 10% of the time between samples. 0 disables the critical tier "
-            "and turns the memory guard off. When the container's memory limit is at or under "
-            "it, the gateway logs one start-up warning naming the settings to lower.",
+            "Available memory (GB) at or below which the [RESOURCES] context line escalates to "
+            "'critically low' and advises against starting heavy work at all. At the default 2.0 "
+            "this is a floor under resource_critical_pct; any other value is used exactly, and "
+            "resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture "
+            "lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host "
+            "memory guard, which on Linux stops the largest Crew tool or test tree at critical "
+            "memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller "
+            "in view, when the cgroup in view stalls 10% of the time between samples. 0 disables "
+            "the critical tier and turns the memory guard off. When the container's memory limit "
+            "is at or under it, the gateway logs one start-up warning naming the settings to "
+            "lower.",
+        ),
+    )
+    resource_pressure_pct: int = field(
+        default=15,
+        metadata=_meta(
+            "Resource Pressure Threshold (%)",
+            "Percent of the memory agents can use (the smallest of host RAM, the container memory "
+            "limit and the agents-slice ceiling) at or below which available memory counts as "
+            "'tight', so the line grows with the machine. Used only while resource_pressure_gb is "
+            "at its default 4.0, which stays the floor; any other resource_pressure_gb is used "
+            "exactly. 0, or a total that cannot be read, leaves resource_pressure_gb alone. 0-50.",
+        ),
+    )
+    resource_critical_pct: int = field(
+        default=5,
+        metadata=_meta(
+            "Resource Critical Threshold (%)",
+            "Percent of the memory agents can use (the smallest of host RAM, the container memory "
+            "limit and the agents-slice ceiling) at or below which available memory counts as "
+            "'critically low', so the line grows with the machine. Used only while "
+            "resource_critical_gb is at its default 2.0, which stays the floor; any other "
+            "resource_critical_gb is used exactly. 0, or a total that cannot be read, leaves "
+            "resource_critical_gb alone. 0-50.",
         ),
     )
     admission_gate: bool = field(
         default=True,
         metadata=_meta(
             "Posture Admission Gate",
-            "While available memory is at or below resource_critical_gb, defer scheduled cron "
-            "firings to the next tick, and TaskRunner steps and workflow ctx.agent() calls by "
-            "admit_wait_secs, until memory frees. Background helper turns (titles, labels, "
-            "summaries, history consolidation) are skipped while it lasts. Scheduled "
-            "auto-nudge prompt-loop ticks are held and re-checked every 30 seconds; the loop stays "
-            "on and spends no cycle, and a Fire now press still runs. Subagent "
-            "spawns are not gated on this posture; they wait on spawn_min_memory_gb instead. "
-            "Manually triggered cron runs and direct chat turns are never gated; an unreadable "
-            "probe admits (fail-open). Set false to make the critical posture advisory-only "
-            "for these deferrals; it does not stop the host memory guard (see "
-            "resource_critical_gb).",
+            "While available memory is at or below the critical line (resource_critical_gb, scaled "
+            "by resource_critical_pct), defer scheduled cron firings to the next tick, and "
+            "TaskRunner steps and workflow ctx.agent() calls by admit_wait_secs, until memory "
+            "frees. Background helper turns (titles, labels, summaries, history consolidation) are "
+            "skipped while it lasts. Scheduled auto-nudge prompt-loop ticks are held and "
+            "re-checked every 30 seconds; the loop stays on and spends no cycle, and a Fire now "
+            "press still runs. Subagent spawns are not gated on this posture; they wait on "
+            "spawn_min_memory_gb instead. Manually triggered cron runs and direct chat turns are "
+            "never gated; an unreadable probe admits (fail-open). Set false to make the critical "
+            "posture advisory-only for these deferrals; it does not stop the host memory guard "
+            "(see resource_critical_gb).",
         ),
     )
     task_queue_enabled: bool = field(
@@ -1249,13 +1270,13 @@ class AgentConfig:
             "min(cpus, 4) for TOKIO_WORKER_THREADS and RAYON_NUM_THREADS; on other "
             "hosts no default is set. kirocrew "
             "doctor shows the value in force. A value set here wins, e.g. "
-            '{"TOKIO_WORKER_THREADS": "8"}. Only '
-            "TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are accepted, each a "
-            "decimal integer string from 1 to 1024; any other "
-            "entry is ignored with a warning. Kiro Crew's own agent environment "
-            "scrub still applies. Every process the agent runs (tools, MCP servers, "
-            "your own programs) inherits these variables too. Takes effect on the "
-            "next spawn.",
+            '{"TOKIO_WORKER_THREADS": "8"}. Only TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are '
+            "accepted, each a decimal integer string from 1 to 1024. kirocrew config set with a "
+            "key and a value refuses any other name; an entry that reaches the file anyway (a "
+            "hand edit, config set --file, a value that is not such a string) is ignored with a "
+            "warning. Kiro Crew's own agent environment scrub still applies. Every process the "
+            "agent runs (tools, MCP servers, your own programs) inherits these variables too. "
+            "Takes effect on the next spawn.",
         ),
     )
     env: dict[str, str] = field(

@@ -689,6 +689,22 @@ def rotation_generation(meta: object) -> int:
         return 0
 
 
+def may_have_rotated_unseen(conv_log, history_key: str, *, has_header: bool) -> bool:
+    """Whether a transcript pinned at generation 0 could have rotated unseen.
+
+    A rotation of a file with no metadata line leaves the generation at 0, and
+    a later save can add a generation-0 line, so the pin alone cannot tell.
+    The edit's own probe refused archived rows, so any now mean a rotation
+    landed: refuse them with or without a header. A file still without one is
+    also refused when it is large enough that a rotation could land meanwhile.
+    """
+    from kiro_crew.dashboard.chat_rewind import _near_rotation, _rotated
+
+    if _rotated(conv_log, history_key):
+        return True
+    return not has_header and _near_rotation(conv_log, history_key)
+
+
 def prefix_rows_after_rotation(
     slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
 ) -> int | None:

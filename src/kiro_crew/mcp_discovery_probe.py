@@ -504,11 +504,11 @@ async def probe_server(
         return await _probe_remote(server)
 
     if server.registry_pointer and not server.command:
-        # Nothing local to spawn: kiro-cli resolves this pointer from the admin's
+        # Nothing local to spawn: the engine resolves this pointer from the admin's
         # catalog, which Kiro Crew never reads. Reported as ``registry`` -- no
         # verdict, so not cached (a stored tool list survives) and not counted
         # toward quarantine -- instead of an "Error / no command" the user cannot
-        # act on. ``kiro-cli mcp list`` is where it is verified.
+        # act on. A Kiro Agent chat that uses one of its tools is where it is verified.
         _drop_temp_refusals(server)
         server.status = "registry"
         server.error = ""

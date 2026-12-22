@@ -13,7 +13,7 @@ it on each call (``seams``).
 
 Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``,
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
-``_load_failed``, ``_path``, ``_path_writable``.
+``_load_failed``, ``_path``, ``_path_writable``, ``_vouch_recheck_owed``.
 
 Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_loop``,
 ``_push_refresh``, ``_running``.
@@ -32,8 +32,10 @@ from typing import TYPE_CHECKING, Any, Iterator
 from kiro_crew.cron_service.auto_vouch import (
     baseline_missing,
     ensure_baseline,
+    hold_unchecked,
     publish_store,
     strip_unvouched_jobs,
+    unchecked_job_ids,
     vouch_digest,
     vouch_loaded_jobs,
 )
@@ -433,7 +435,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     ``_preread`` lets :meth:`_sync` hand in the bytes it already read for
     the change check so the file is not read twice for one reload.
 
-    Clears :attr:`_load_failed` on entry and re-raises it only on the paths
+    Clears :attr:`_load_failed` on entry and sets it again only on the paths
     that could not read the store, so a load that DOES resolve — including
     a missing file and an honestly empty one — leaves the store writable,
     and a store repaired between two loads heals itself.
@@ -475,6 +477,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
         self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
+        self._vouch_recheck_owed = False  # this load checked the approval record again
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
@@ -612,7 +615,10 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     if self._load_failed:
         raise self._unreadable_error()
     self._dir.mkdir(parents=True, exist_ok=True)
+    # Read once: a load without the store lock (start) may replace the list meanwhile.
     written = self._jobs if jobs is None else jobs
+    # The jobs it writes that a load could not check are not signed by this save (auto_vouch).
+    unchecked = unchecked_job_ids(self._dir, written)
     document = encode_store(
         written,
         version=self._store_version,
@@ -631,7 +637,11 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Deferred import to avoid a circular dependency.
     from kiro_crew.atomic_write import fsync_dir
 
-    publish_store(self._dir, self._path, document)
+    record_before = vouch_digest(self._dir) if unchecked else b""
+    if not publish_store(self._dir, self._path, document, unchecked=unchecked):
+        # The record could not be checked, so this save signed none of its grants: they
+        # wait, with the list it saves, for a load that checks the record (auto_vouch).
+        hold_unchecked(self._dir, [*written, *self._jobs])
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.
@@ -639,6 +649,14 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Refresh the (mtime_ns, size) fingerprint so _sync recognizes this as
     # our own write and does not reload it back over the in-memory state.
     self._record_fingerprint()
+    if unchecked and vouch_digest(self._dir) != record_before:
+        # This save changed the approval record its load could not check, so it may
+        # have dropped what stopped the check (a stale pending mark): the next sync
+        # reloads and checks every record again, as a restart would (auto_vouch). A
+        # later save before that load keeps the reload owed.
+        self._vouch_recheck_owed = True
+    if self._vouch_recheck_owed:
+        self._reset_fingerprint()
     self._announce_saved_pause_edges(written, document)
 
 

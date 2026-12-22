@@ -165,6 +165,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         darwin_established_tcp_count _darwin_libc_sysctl _darwin_libc_sysctl_loaded
         _darwin_libc_sysctl_lock _darwin_sysctl_handle darwin_process_argv
         _darwin_tb_frequency _DARWIN_PTI_RESIDENT_SIZE_OFFSET darwin_resident_bytes_for_pid
+        _DARWIN_PROC_PIDT_SHORTBSDINFO _DARWIN_PROC_BSDSHORTINFO_SIZE _DARWIN_PBSI_UID_OFFSET
+        darwin_uid_for_pid
         darwin_process_environ DarwinKinfoProc _darwin_kinfo_proc_parse
         _darwin_kinfo_size_mismatch_logged _darwin_kinfo_query darwin_kinfo_proc
         darwin_pid_is_zombie darwin_pgroup_members darwin_session_pids _darwin_kinfo_members
@@ -198,6 +200,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         ensure_line_buffered_stdout _is_windows_store_python_stub find_python_interpreter
         process_alarm_available arm_process_alarm boottime_now awake_now process_start_boot_secs
         process_age_secs strftime raise_nofile_soft_limit nofile_soft_limit python_launcher_hops
+        deadline_now _DEADLINE_CLOCK_ID _deadline_clock_id
         """.split()),
     "kiro_crew.platform_compat_links": tuple("""
         symlink_or_junction _ISJUNCTION _FILE_ATTRIBUTE_REPARSE_POINT
@@ -207,7 +210,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_file_identity opened_file_identity opened_path_identity_matches _WIN_DELETE
         _WIN_FILE_WRITE_ATTRIBUTES _WIN_GENERIC_READ _WIN_GENERIC_WRITE
         _WIN_FILE_APPEND_DATA _WIN_SYNCHRONIZE
-        _WIN_FILE_SHARE_READ_WRITE _WIN_FILE_SHARE_READ _WIN_OPEN_EXISTING
+        _WIN_FILE_SHARE_READ_WRITE _WIN_FILE_SHARE_READ _WIN_FILE_SHARE_DELETE _WIN_OPEN_EXISTING
         _WIN_FILE_FLAG_BACKUP_SEMANTICS _WIN_FILE_FLAG_OPEN_REPARSE_POINT
         _WIN_FILE_ATTRIBUTE_DIRECTORY _WIN_FILE_ATTRIBUTE_REPARSE_POINT
         _WIN_FILE_ATTRIBUTE_READONLY _WIN_FILE_ATTRIBUTE_NORMAL pin_directory
@@ -291,6 +294,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WINDOWS_TCP_TABLE_OWNER_PID_LISTENER _WINDOWS_TCP_TABLE_OWNER_PID_CONNECTIONS
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
+        _proc_net_tcp_endpoint _PEER_ACCEPT_WAIT_SECS _PEER_ACCEPT_POLL_SECS _linux_overflow_uid
+        loopback_peer_is_this_users
         listening_pid_tool listening_pid_tool_available PortListener
         _LOOPBACK_COVERING_ADDRESSES _LSOF_TIMEOUT_SECS _PROC_NET_TCP_PASSES _normalize_local_address
         address_covers_loopback loopback_owner_pids probe_port_listeners
@@ -344,9 +349,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
-        terminate_and_reap terminate_and_reap_sync
+        terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
-        stdlib_run_killing_tree_on_timeout
+        stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
+        _STOP_POLL_SECS _communicate_until_stopped
         """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT
@@ -425,8 +431,11 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_ports": frozenset(
         {
+            "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_native",
+            "kiro_crew.platform_compat_proctable",
             "kiro_crew.platform_compat_trust",
+            "kiro_crew.platform_owner_compat",
         }
     ),
     "kiro_crew.platform_compat_descendants": frozenset(

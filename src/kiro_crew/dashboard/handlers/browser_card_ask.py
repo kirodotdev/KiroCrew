@@ -502,7 +502,7 @@ async def open_card(
             "does not put cards in front of the user: report a question to your "
             "conductor instead",
         )
-    if _arrived_asking_nobody(request):
+    if arrived_asking_nobody(request):
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     ask_id = uuid.uuid4().hex
@@ -550,13 +550,13 @@ def asks_nobody(state: Any, session_key: str, request: Any = None) -> bool:
     """
     from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
 
-    if _arrived_asking_nobody(request):
+    if arrived_asking_nobody(request):
         return True
     slot = _person_slot(state, session_key)
     return slot is not None and (slot_asks_nobody(slot) or wake_waits(state, slot))
 
 
-def _arrived_asking_nobody(request: Any) -> bool:
+def arrived_asking_nobody(request: Any) -> bool:
     """Whether *request* arrived from a turn that asks nobody (:func:`note_arrival`)."""
     try:
         return request is not None and request.get(WAKE_AT_ARRIVAL) is True

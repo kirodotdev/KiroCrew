@@ -71,7 +71,7 @@ describe('SchedulePage next run', () => {
   it('keeps the number for a run a day or more away, never "tomorrow"', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 47 * 3600 })],
+      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 30 * 3600 })],
     })
 
     renderWithProviders(<SchedulePage />)

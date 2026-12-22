@@ -146,8 +146,9 @@ class TestInboundReplayResolvesItsSpoolWhenScheduled:
 class TestChannelHostOwnerCheck:
     """A channel server's message is the owner's only for Slack's saved owner id."""
 
-    @pytest.mark.asyncio
-    async def test_the_host_is_handed_slack_s_owner_id_and_no_other(self, monkeypatch, tmp_path):
+    @staticmethod
+    async def _handed_check(monkeypatch, tmp_path):
+        """The owner check the gateway hands the channel host at start."""
         from kiro_crew.channel_host import boot
         from kiro_crew.messaging import inbound_spool
 
@@ -164,6 +165,13 @@ class TestChannelHostOwnerCheck:
         monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "boot-home"))
         orch = _make_orchestrator()
+        await orch._start_channel_transports()
+        await await_until(orch._inbound_replay_task)
+        (check,) = handed
+        return check
+
+    @pytest.mark.asyncio
+    async def test_the_host_is_handed_slack_s_owner_id_and_no_other(self, monkeypatch, tmp_path):
         # The built-in Slack's own owner check answers, from the id it holds.
         from kiro_crew.slack import handler as slack_handler
 
@@ -174,14 +182,11 @@ class TestChannelHostOwnerCheck:
         monkeypatch.setattr(enterprise, "_validated_team_id", "T0HOME")
         monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
         monkeypatch.setattr(enterprise, "_workspace_connected", True)
-
-        await orch._start_channel_transports()
-        await await_until(orch._inbound_replay_task)
-
-        (check,) = handed
+        check = await self._handed_check(monkeypatch, tmp_path)
 
         def is_owner(member: str, user_id: str, workspace: str = "T0HOME") -> bool:
-            return check(member, user_id, workspace)
+            # An entry that names no owner of its own: the built-in path alone.
+            return check(member, user_id, workspace, "")
 
         assert is_owner("slack", "W0OWNER11")
         # One member's id under Slack's other prefix, as the built-in Slack reads it.
@@ -216,6 +221,44 @@ class TestChannelHostOwnerCheck:
         assert not is_owner("slack", "W0AUB") and not is_owner("slack", "U0AUB")
         monkeypatch.setattr(slack_handler, "_owner_id", "U")
         assert not is_owner("slack", "") and not is_owner("slack", "W1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("built_in", ["none", "same workspace", "another workspace"])
+    async def test_an_entry_s_own_owner_id_names_the_owner_in_its_proven_workspace(
+        self, monkeypatch, tmp_path, built_in
+    ):
+        """A Bot with only its own Slack app: the owner id on the Bot's card names the
+        owner in the workspace that app's token proved, whatever the built-in Slack."""
+        from kiro_crew.slack import enterprise
+        from kiro_crew.slack import handler as slack_handler
+
+        monkeypatch.setattr(slack_handler, "_owner_id", "W0BUILTIN1" if built_in != "none" else "")
+        monkeypatch.setattr(
+            enterprise,
+            "_validated_team_id",
+            {"none": "", "same workspace": "T0BOT", "another workspace": "T0HOME"}[built_in],
+        )
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
+        monkeypatch.setattr(enterprise, "_workspace_connected", built_in != "none")
+        check = await self._handed_check(monkeypatch, tmp_path)
+
+        def is_owner(user_id: str, entry_owner: str = "U0BOTOWNER", workspace: str = "T0BOT"):
+            return check("slack", user_id, workspace, entry_owner)
+
+        assert is_owner("U0BOTOWNER")
+        # One member under Slack's other prefix, as the built-in path reads it.
+        assert is_owner("W0BOTOWNER")
+        assert not is_owner("U0OTHER22")
+        # The server proved no workspace: nobody.
+        assert not is_owner("U0BOTOWNER", workspace="")
+        # Unset or malformed: nobody, a bot id and a workspace id included.
+        for bad in ("", "U", "u0botowner", "B0BOTOWNER", "T0BOT", " U0BOTOWNER", "*"):
+            assert not is_owner(bad, entry_owner=bad)
+            assert not is_owner("U0BOTOWNER", entry_owner=bad)
+        # Another chat app's entry: nobody.
+        assert not check("telegram", "U0BOTOWNER", "T0BOT", "U0BOTOWNER")
+        # Inside an organization a W id names one member org-wide.
+        assert is_owner("W0BOTOWNER", entry_owner="W0BOTOWNER", workspace="E0ORG")
 
 
 class TestConnectSlackResilience:

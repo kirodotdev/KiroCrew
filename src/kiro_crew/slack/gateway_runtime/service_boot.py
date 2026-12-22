@@ -744,6 +744,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
         # each gate by the record's instance; the id is opaque. The
         # executor sets the task's run before it awaits this callback.
         approval_id = f"task-gate-{task.index}-{uuid.uuid4().hex[:8]}"
+        from kiro_crew.messaging import owner_grants
+
         result = await self.dashboard_state.request_approval(
             approval_id=approval_id,
             source="taskrunner",
@@ -751,6 +753,7 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
             tool_purpose="Task requires manual approval before execution",
             run_task_id=task.run_task_id,
             task_index=task.index,
+            person_only=owner_grants.asking_run_withheld(),
         )
         sel().log_api_access(
             caller="taskrunner",
@@ -1336,6 +1339,21 @@ async def run(self: GatewayOrchestrator) -> None:
         )
         self._background_tasks.add(_owner_task)
         _owner_task.add_done_callback(self._background_tasks.discard)
+
+        # Store the Task Runner switch once (an upgraded install keeps its state, a
+        # new one starts off). Past KIROCREW_READY (no-new-work-on-gateway-boot-path),
+        # off-loop, fire-and-forget: a failure is logged and the next start retries.
+        from kiro_crew.taskrunner_switch import settle_task_runner_default
+
+        async def _settle_task_runner() -> None:
+            try:
+                await asyncio.to_thread(settle_task_runner_default)
+            except Exception:  # a migration must never break boot
+                logger.warning("Could not store the Task Runner switch", exc_info=True)
+
+        _settle_task = asyncio.create_task(_settle_task_runner())
+        self._background_tasks.add(_settle_task)
+        _settle_task.add_done_callback(self._background_tasks.discard)
 
         # A config file that does not parse is run on defaults: say so in the
         # terminal and the bell, naming the file, the line and the fix. Imported

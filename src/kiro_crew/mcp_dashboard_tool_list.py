@@ -173,8 +173,10 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "root-first, so read up the tree for the full set); "
         "then one line per live session (slot key + title) nested under it, "
         "and an '(unfiled)' group for sessions at the top level. In each group "
-        "the pinned sessions come first, in the order the sidebar draws them, "
-        "which is the order chat_session_pin_move's anchors refer to. Use this to "
+        "the pinned sessions come first, in their stored pinned order, which is "
+        "the order chat_session_pin_move's anchors refer to. The sidebar draws "
+        "that order only under the Manual session sort; under any other sort it "
+        "draws pinned sessions in that sort, and the listing says so. Use this to "
         "get folder ids/paths and session keys before calling "
         "chat_folder_create / chat_folder_move / chat_folder_move_session / "
         "chat_folder_delete, or when the user asks what their tree looks like. This is the "
@@ -498,13 +500,15 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "in the same group to sit next to. ``session`` and the anchor are "
         "each a slot key, a 'dashboard:<slot>' session key, or an exact "
         "unique title. chat_folder_tree lists each group's pinned sessions "
-        "first, in the order the sidebar draws them, so read it first to "
-        "pick the anchor. Pinned sessions with no stored position follow "
-        "in most-recent-activity order, the sidebar's default sort. This "
-        "call stores a position for EVERY pinned session, so ones that had "
-        "none keep that most-recent-activity order from then on, even for a "
-        "person whose sidebar sorts some other way (that sort choice lives "
-        "only in their browser). "
+        "first, in their stored pinned order, so read it first to pick the "
+        "anchor. Pinned sessions with no stored position follow in "
+        "most-recent-activity order. This call stores a position for EVERY "
+        "pinned session, so ones that had none keep that order from then on. "
+        "A stored position shows only under the Manual session sort: under "
+        "any other sort (dashboard.session_sort; chat_folder_tree and this "
+        "call's result name it) the sidebar draws pinned sessions in that "
+        "sort, so the move changes nothing the person sees until they switch "
+        "to Manual. "
         "It only reorders: it does not pin, unpin or move a session between "
         "folders. The pinned order is the person's own sidebar preference, "
         "so an app agent or a Bot cannot change it.",
@@ -1650,7 +1654,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, the crew's agent and model names, and the "
+        "open hub workers), its tags, the crew's agent and model names, its default "
+        "model, and the "
         "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
@@ -1777,8 +1782,8 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
-    ``conductor_worker_guidance`` preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, in every build but
+    LTS (``worker_guidance.enabled``).
     """
     from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled

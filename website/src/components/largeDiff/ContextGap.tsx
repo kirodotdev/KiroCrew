@@ -55,7 +55,7 @@ export default function ContextGap({ diffId, fileName, gap, options, path, canDo
   }, [results])
   const shown = pages.reduce((n, page) => n + page.lines.length, 0)
   const cuts = useMemo(() => {
-    const out: { line: number; bytes: number }[] = []
+    const out: { line: number; bytes: number; next_offset?: number }[] = []
     for (const r of results) {
       if (!r.data) break
       out.push(...(r.data.cut_lines ?? []))
@@ -90,7 +90,10 @@ export default function ContextGap({ diffId, fileName, gap, options, path, canDo
     <div data-testid="large-diff-gap">
       {/* One surface per page read: a page is bounded, the pages together are not. */}
       {patches.map(({ start, patch }) => <PierrePatch key={start} patch={patch} options={options} />)}
-      {cuts.map(cut => <LineCutNotice key={cut.line} lineBytes={cut.bytes} path={path} canDownload={canDownload} />)}
+      {cuts.map(cut => (
+        <LineCutNotice key={cut.line} lineBytes={cut.bytes} path={path} canDownload={canDownload}
+          part={typeof cut.next_offset === 'number' ? { diffId, side: 'new', line: cut.line, offset: cut.next_offset } : undefined} />
+      ))}
       {failed && (
         <div className="px-3 py-2">
           {/* No hand-off: the composer and the file panel beside this view may hold unsaved drafts. */}

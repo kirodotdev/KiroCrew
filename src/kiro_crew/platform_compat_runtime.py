@@ -340,7 +340,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     :func:`_disarm_process_alarm_before_exec`).
     """
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
-    # stale-assets, explicit restart) cannot create a successor that inherits a
+    # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
     # first emoji printed during boot.
     _ensure_utf8_process_environment()
@@ -942,6 +942,47 @@ def awake_now() -> float:
         except (AttributeError, OSError):
             pass
     return time.monotonic()
+
+
+def _deadline_clock_id() -> int | None:
+    """The clock :func:`deadline_now` reads; None for ``time.monotonic()``.
+
+    Read once, so a build or kernel that has no such clock falls back to
+    ``time.monotonic()`` (never the wall clock) instead of failing every read.
+    """
+    if sys.platform.startswith("linux"):
+        clock_id = getattr(time, "CLOCK_BOOTTIME", None)
+    elif sys.platform == "darwin":
+        clock_id = getattr(time, "CLOCK_MONOTONIC", None)
+    else:
+        return None
+    if clock_id is None:
+        return None
+    try:
+        time.clock_gettime(clock_id)
+    except OSError:
+        return None
+    return int(clock_id)
+
+
+_DEADLINE_CLOCK_ID = _deadline_clock_id()
+
+
+def deadline_now() -> float:
+    """Now, in seconds, on a clock that keeps counting while the host is suspended.
+
+    The opposite of :func:`awake_now`, for a deadline that has to end after its
+    length of real time however long the host slept. ``CLOCK_BOOTTIME`` on Linux,
+    where ``time.monotonic()`` stops in a suspend. ``CLOCK_MONOTONIC`` on macOS,
+    which counts sleep while ``time.monotonic()`` (the mach timebase) does not.
+    ``time.monotonic()`` on Windows, where it counts a sleep, and on any other
+    platform, or where the clock is missing. A change of the system time does not
+    move it, and only the difference between two readings in one process means
+    anything.
+    """
+    if _DEADLINE_CLOCK_ID is None:
+        return time.monotonic()
+    return time.clock_gettime(_DEADLINE_CLOCK_ID)
 
 
 def process_start_boot_secs(starttime_ticks: float) -> float | None:

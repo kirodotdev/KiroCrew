@@ -13,10 +13,17 @@ requests. An id no listed chat has, an incognito or temporary chat's included, i
 What it answers: the list envelope of ``message`` items, oldest first with ``order=asc``
 and newest first with ``desc`` (the default), paged by ``after`` (an item id of
 this chat), ``limit`` (1 to 100, default 20) and ``order``, with the 400s of
-``GET /v1/conversations/{conversation_id}/items``. The rows are the transcript the
-dashboard's whole read gets for the chat: every chained file, the rows a size rotation
-archived included (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows not saved yet,
-without the rows behind a cron tab's display floor. A page is first read from the
+``GET /v1/conversations/{conversation_id}/items``. A page is then cut before the item,
+after its first, that would take its serialized items past the slot detail page's byte
+budget (``SLOT_DETAIL_PAGE_BYTE_BUDGET``), or at its end. ``after`` reads on after the
+first item with the id it names in the page's order, so when items follow the cut the
+page ends on an item whose id no item before it has: the last one up to the cut, else
+the first one past it, where the page passes the budget; a page none of whose items has
+such an id is not cut. A page cut short says ``has_more``, with ``last_id`` on its last
+item. The rows are the transcript the dashboard's whole read gets for the chat: every
+chained file, the rows a size rotation archived included
+(``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows
+not saved yet, without the rows behind a cron tab's display floor. A page is first read from the
 newest rows alone (the dashboard's own bounded page, under the same derivation fence,
 cut at a turn opener), and from the whole transcript only when those rows cannot give
 the page the whole read gives (:func:`_window_items`): the newest page of a long chat
@@ -69,6 +76,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 from typing import Any, Final
 
@@ -393,6 +401,41 @@ def _items(
     return items
 
 
+def _within_budget(
+    items: list[dict[str, Any]], limit: int, newest_first: bool, after: str | None
+) -> dict[str, Any]:
+    """The page of *items* :func:`_page` gives, cut to the slot detail page's byte budget.
+
+    The cut falls before the item, after the first, that takes the page's serialized
+    items past the budget, else at the page's end. ``after`` reads on after the first item
+    with the id it names in page order, so when items follow the cut the page ends on an
+    item whose id no item before it has: the last one up to the cut, else the first one
+    past it, where the page passes the budget; a page none of whose items has such an id
+    is not cut."""
+    from kiro_crew.dashboard.chat_handlers import SLOT_DETAIL_PAGE_BYTE_BUDGET
+
+    page = _page(items, limit, newest_first, after)
+    data = page["data"]
+    ids = [item["id"] for item in (items[::-1] if newest_first else items)]
+    seen = set(ids[: ids.index(after) + 1] if after is not None else [])
+    cut, used = len(data), 0
+    ends: list[int] = []
+    for index, item in enumerate(data):
+        if cut == len(data):
+            used += len(json.dumps(item)) + 2
+            if index and used > SLOT_DETAIL_PAGE_BYTE_BUDGET:
+                cut = index
+        # A page that ends on this item reads on right after it.
+        if item["id"] not in seen:
+            ends.append(index + 1)
+        seen.add(item["id"])
+    if cut == len(data) and not page["has_more"]:
+        return page
+    kept = max([n for n in ends if n <= cut] or ends[:1] or [len(data)])
+    more = kept < len(data) or page["has_more"]
+    return {**page, "data": data[:kept], "last_id": data[kept - 1]["id"], "has_more": more}
+
+
 def _not_found(request: web.Request) -> web.Response:
     return contract_error(404, "not_found", "no such chat", request_id_for(request))
 
@@ -449,7 +492,7 @@ async def _list_items(request: web.Request) -> web.Response:
         )
     logger.debug("Crew API chat items: chat=%s items=%d", named, len(items))
     try:
-        return web.json_response(_page(items, limit, newest_first, after))
+        return web.json_response(_within_budget(items, limit, newest_first, after))
     except _Invalid as invalid:
         return _bad(request, str(invalid))
 

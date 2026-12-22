@@ -932,6 +932,7 @@ class TestHandleReviewEditSubmit:
             },
         )
         await _handle_review_edit_submit(payload)
+        assert _review_drafts_get(key) == ("edited text", REQUESTER_ID)
         assert mock_orch.slack.post_ephemeral.await_args.kwargs["thread_ts"] is None
 
     @pytest.mark.asyncio

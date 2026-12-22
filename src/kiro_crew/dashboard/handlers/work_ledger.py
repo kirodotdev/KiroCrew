@@ -157,6 +157,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _passes_filters,
         _published_payload,
         _read_options,
+        _reads_open_board,
         _remote_dispatch_on,
         _remote_row_fields,
         _row_with_flags,

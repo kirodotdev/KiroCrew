@@ -171,12 +171,14 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
   // its pattern keeps the row where it is, and the snapshot does not show own stops.
   const changed = moves.length
   // Rules the policy holds above the pick, grouped by the stop they show instead:
-  // only a stop the policy's minimum for a rule with this pattern explains, so a
-  // line never names the policy for a stop it did not set.
+  // only a stop a policy minimum sets, so a line never names the policy for a stop
+  // it did not set. The server reads it for every rule a pattern names (a custom
+  // pattern can spell a built-in's id); an older gateway's rows fall back to the
+  // rules with the same pattern.
   const held = new Map<DenyScopeStop, number>()
   for (const r of moves) {
     const to = after(r)
-    const byPolicy = rules.some(o => o.pattern === r.pattern && o.scope_min === to)
+    const byPolicy = r.scope_after_held?.[target] ?? rules.some(o => o.pattern === r.pattern && o.scope_min === to)
     if (to && to !== target && byPolicy) held.set(to, (held.get(to) ?? 0) + 1)
   }
   const close = () => { setOpen(false); setAck(false); setPicked(false); setTarget(DEFAULT_DENY_STOP) }

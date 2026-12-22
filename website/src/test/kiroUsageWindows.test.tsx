@@ -121,6 +121,22 @@ describe('usage windows: the pill and the popup', () => {
     expect(screen.queryByTestId('kiro-usage-windows-pill')).toBeNull()
   })
 
+  it.each([
+    [0.03, '0.03'],
+    [0.004, '0.004'],
+    [0.5, '0.5'],
+    [1234, '1.2K'],
+  ])('shows a shared-pool user\'s %s credits used with no /limit', (used, text) => {
+    pill({ credits_used: used, credits_no_limit: true })
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.queryByText(/^\//)).toBeNull()
+  })
+
+  it('keeps a shared-pool user\'s credits used beside the window shares', () => {
+    pill({ credits_used: 12, credits_no_limit: true, windows: WINDOWS })
+    expect(screen.getByTestId('kiro-usage-windows-pill')).toHaveTextContent('12 · 5h 43% · Wk 18%')
+  })
+
   it('shows each window\'s share in the pill', () => {
     pill({ ...TODAY.plan, windows: WINDOWS })
     expect(screen.getByTestId('kiro-usage-windows-pill')).toHaveTextContent('5h 43% · Wk 18%')

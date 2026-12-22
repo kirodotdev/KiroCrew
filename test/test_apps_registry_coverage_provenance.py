@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
-from pathlib import Path
+from hashlib import sha256
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -478,10 +480,57 @@ class TestExternalRegistryCacheIdentity:
             {"name": "demo"}
         ]
 
+    @pytest.mark.parametrize("user_chars", [13, 18, 51])
+    @pytest.mark.parametrize(
+        "repo",
+        [
+            "https://github.com/no-such-org-kc-example/platform-team-kirocrew-app-registry",
+            "https://gitlab.example.com/" + "/".join(["group"] * 40) + "/idx.git",
+        ],
+    )
+    def test_index_and_marker_paths_fit_windows_max_path(self, monkeypatch, repo, user_chars):
+        # With long paths off, a Windows path holds 259 characters. The base is
+        # as long as the default data home for a user name of *user_chars*
+        # characters: the drive, the profile folder, the user name, .kiro\crew.
+        data_home = PureWindowsPath("C:\\", "x" * len("Users"), "u" * user_chars, ".kiro", "crew")
+        monkeypatch.setattr(
+            registry, "_manifest_cache_dir", lambda: data_home / "cache" / "app-manifests"
+        )
+        reg = _reg("platform-team-internal-apps", repo, branch="release/2026-q4")
+        identity = registry._external_registry_cache_identity(reg)
+        assert len(str(registry._external_registry_cache_path(identity))) <= 259
+        assert len(str(registry._external_registry_failure_path(identity))) <= 259
+
+    @pytest.mark.parametrize("slug_chars", [79, 80])
+    def test_identity_within_the_slug_cap_keeps_its_file_name(self, cache_dir, slug_chars):
+        # Slugified, then the full digest: an identity whose slug fits the cap
+        # gets the same cache file name as before the cap was lowered.
+        identity = "r|https://e.example/" + "a" * (slug_chars - len("r-https-e-example-")) + "|"
+        slug = re.sub(r"[^A-Za-z0-9_\-]+", "-", identity).strip("-")
+        assert len(slug) == slug_chars
+        digest = sha256(identity.encode("utf-8")).hexdigest()
+        assert registry._external_registry_cache_path(identity) == (
+            cache_dir / f"_registry_{slug}-{digest}.json"
+        )
+
+    def test_a_cut_slug_drops_its_trailing_separator(self, cache_dir):
+        # The cut lands just after a "-", which the capped prefix does not keep.
+        identity = "r|https://e.example/" + "a" * 61 + "/" + "b" * 40 + "|main"
+        name = registry._external_registry_cache_path(identity).name
+        digest = sha256(identity.encode("utf-8")).hexdigest()
+        assert name == f"_registry_r-https-e-example-{'a' * 61}-{digest}.json"
+
+    def test_long_identity_failure_cause_reads_back(self, cache_dir):
+        repo = "https://gitlab.example.com/" + "/".join(["group"] * 40) + "/idx.git"
+        identity = registry._external_registry_cache_identity(_reg(repo, repo))
+        registry._write_external_registry_failure(identity, "dns")
+        assert registry._external_registry_failure_path(identity).is_file()
+        assert registry._read_external_registry_failure_cause(identity) == "dns"
+
     def test_truncated_slugs_do_not_collide(self, cache_dir):
         # Identity lives in the digest, not the readable prefix: two long
-        # identities sharing their first 120 slug characters still map to
-        # distinct cache files.
+        # identities sharing their whole capped slug still map to distinct
+        # cache files.
         prefix = "https://gitlab.example.com/" + "x" * 200
         a = registry._external_registry_cache_path(f"{prefix}/one|{prefix}/one|main")
         b = registry._external_registry_cache_path(f"{prefix}/two|{prefix}/two|main")

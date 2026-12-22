@@ -425,8 +425,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # unisolated `python -c` would let a decoy on the caller's
         # PYTHONPATH/CWD answer for the interpreter under test.
         "dep_sync.py::_probe_interpreter",
-        # The stale-asset watchdog's relaunch probe: `<python> -X utf8 -c "import
-        # kiro_crew.cli, kiro_crew.cli_server"` from `/`, a fixed literal. The interpreter is the one
+        # The relaunch probe behind dep_sync.imports_gateway_entry_point:
+        # `<python> -X utf8 -c "import kiro_crew.cli, kiro_crew.cli_server"`
+        # from `/`, a fixed literal. The interpreter is the one
         # the service manager's own loaded command names, run under that unit's
         # environment, which the supervisor's relaunch would execute anyway; it
         # is unisolated on purpose, because the relaunch is.
@@ -991,7 +992,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # narrow the server's ``tools/list`` answers to that grant; it is not
         # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
         # already runs in the session's own sandbox, and the server must keep the
-        # sidecar's env.
+        # sidecar's env. The codex MCP tool relay (``acp/mcp_tool_relay.py``) runs
+        # through it too: codex starts the relay in place of a stdio server the
+        # session's agent spec mounts, and the child is that server's own command,
+        # args and env, unchanged, the argv codex would have started itself, from
+        # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
+        # for the same reason: the relay already runs where codex runs the server.
         "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
@@ -1087,6 +1093,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query
@@ -1114,6 +1122,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
         "pod/cli.py::_logs",
+        # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
+        # checkout's own venv python (provision.venv_bin_dir, the interpreter
+        # provision.py::_run built) to run the literal _ENGINE_PROBE through the
+        # resolver the pod gateway uses. The only variable is the engine root the
+        # operator typed on their own command line, passed as an env value, never
+        # argv; no shell, cwd is the checkout, bounded timeout, read-only answer.
+        # Same trust as the pod's own gateway start, which runs that checkout
+        # unsandboxed today.
+        "pod/env_overrides.py::engine_root_refusal",
         # launchd twin of pod/runtime.py::_run below: the single chokepoint for
         # `launchctl <verb> gui/<uid>/dev.kirocrew.pod.<name>`. Argv is a fixed
         # verb set plus a label built from a validate_name-checked pod name —

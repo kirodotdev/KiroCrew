@@ -55,6 +55,9 @@ from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, receipt_text
 from kiro_crew.testing.synthetic_credentials import github_classic
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 class _Surface:
     """A receipt surface with its address already bound (what a channel supplies).

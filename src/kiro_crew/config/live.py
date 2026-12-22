@@ -70,7 +70,7 @@ import logging
 import threading
 import weakref
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
@@ -107,6 +107,14 @@ APPLIER_TIMEOUT_SECS = 10.0
 #: is prefix-based, so an applier can watch the whole namespace with
 #: ``"credentials"`` or one key with ``"credentials.SLACK_BOT_TOKEN"``.
 CREDENTIAL_CHANGE_PREFIX = "credentials"
+
+#: ``ConfigWatch.last_error`` while a load cannot read a config file, until the hold
+#: settles (``_cycle``).
+_UNREAD_ERROR = "a config file could not be read; reading it again on the next tick"
+
+#: Ticks in a row ``_cycle`` reads an unreadable config file again before it reports
+#: the file and waits for it to change; a hold by another program ends far sooner.
+_UNREAD_RETRY_TICKS = 15
 
 Applier = Callable[["ConfigChange"], Awaitable[None] | None]
 
@@ -388,6 +396,7 @@ def _keep_last_valid(
         _read_degraded_sections=cfg._read_degraded_sections,
         _base_unreadable=cfg._base_unreadable,
         _overlay_unreadable=cfg._overlay_unreadable,
+        _config_layer_unread=cfg._config_layer_unread,
     )
 
 
@@ -424,6 +433,9 @@ class ConfigWatch:
         self._cfg: KiroCrewConfig | None = None
         self._doc: dict[str, Any] | None = None
         self._fingerprint: tuple | None = None
+        # Consecutive ticks whose load could not read a config file (``_cycle``).
+        self._unread_ticks = 0
+        self._unread_fingerprint: tuple | None = None  # the files those ticks counted
         # The ``.env`` file is tracked separately from ``config.json``: its own
         # fingerprint (``loader.env_fingerprint``) and the last raw credential
         # map read from it. ``config.json`` and ``.env`` are two different files
@@ -877,6 +889,8 @@ class ConfigWatch:
                 logger.exception("config watch cycle failed")
 
     async def _cycle(self) -> ConfigChange | None:
+        from kiro_crew.config import unstatable
+
         if self._cycle_lock is None:
             # Not started: a direct refresh_now() from a test or a CLI path.
             self._cycle_lock = asyncio.Lock()
@@ -887,8 +901,10 @@ class ConfigWatch:
                 return None
             force, self._force = self._force, False
             hold_gen = self._hold_gen
-            fingerprint = await asyncio.to_thread(self._current_fingerprint)
-            env_fingerprint = await asyncio.to_thread(self._current_env_fingerprint)
+            fingerprint = await asyncio.to_thread(unstatable.polled, self._current_fingerprint)
+            env_fingerprint = await asyncio.to_thread(
+                unstatable.polled, self._current_env_fingerprint
+            )
             config_changed = force or fingerprint != self._fingerprint
             env_changed = force or env_fingerprint != self._env_fingerprint
             if not config_changed and not env_changed:
@@ -950,10 +966,41 @@ class ConfigWatch:
             try:
                 cfg, doc, found = await asyncio.to_thread(self._load_with_doc)
             except Exception as e:  # noqa: BLE001 - keep the previous snapshot
+                if self._cfg is not None:
+                    # Default-on previews must stay off when the owner's saved value is unread.
+                    self._cfg = replace(self._cfg, _config_layer_unread=True)
+                    self._doc = watch_document(self._cfg)
+                # A forced cycle has an unchanged fingerprint; retry on the next tick.
+                self._force = True
                 self.last_error = f"{type(e).__name__}: {e}"
                 logger.warning("config reload failed; keeping previous snapshot: %s", e)
                 return None
-            torn = bool(found)
+            # A load that fell back on a file (it could not read it, or the bytes did not
+            # parse) while the probe found no tear: the probe could not read the file
+            # either (held open by another program, no free descriptor), or it changed
+            # between the two reads. Nothing vouches for the load, so it is held like a
+            # tear, and until the hold settles no fingerprint is kept, so the next tick
+            # reads the files again.
+            unread = not found and (cfg._base_unreadable or cfg._overlay_unreadable)
+            if unread and fingerprint != self._unread_fingerprint:
+                # A save of either file starts the count again.
+                self._unread_ticks, self._unread_fingerprint = 0, fingerprint
+            self._unread_ticks = self._unread_ticks + 1 if unread else 0
+            # Past the bound the hold settles: each file the load could not read is
+            # reported as a tear, and the fingerprint is kept until the file changes.
+            settled: tuple[str, ...] = ()
+            if self._unread_ticks > _UNREAD_RETRY_TICKS:
+                from kiro_crew.config.loader import config_local_path, config_path
+
+                settled = tuple(
+                    f"{path} could not be read."
+                    for path, failed in (
+                        (config_path(), cfg._base_unreadable),
+                        (config_local_path(), cfg._overlay_unreadable),
+                    )
+                    if failed
+                )
+            torn = bool(found) or unread
             if not torn and DEGRADED_WHOLE_CONFIG in cfg.degraded_sections:
                 # The probe found the file whole, yet the load carries the
                 # whole-config flag. Usually that flag is the loader's memory of an
@@ -965,22 +1012,28 @@ class ConfigWatch:
                 # snapshot stays, and the next tick reads the settled file.
                 torn = await asyncio.to_thread(self._current_fingerprint) != fingerprint
             kept = _keep_last_valid(self._cfg, cfg, torn_now=torn)
-            # Where each file fails to parse, from the probe; empty when the read
-            # is held only because the file moved under it.
+            # Where each file fails to parse, from the probe, or which file could not be
+            # read once that hold settles; empty when the read is held only because the
+            # file moved under it or could not be read on this tick.
             tear: tuple[str, ...] = ()
             if kept is not cfg:
                 # The values in force stay; the diff below is taken against them,
                 # so a repair back to them dispatches nothing and a repair to new
                 # values dispatches the new values.
-                tear = found
+                tear = found or settled
                 if tear:
                     # A new torn save always reaches the reporter, so a note the
                     # person deleted rings again; the note itself drops a repeat.
                     self._tear_sent = None
-                logger.warning(
-                    "config.json does not parse; keeping the previous settings until it does%s",
-                    (": " + " ".join(tear)) if tear else "",
-                )
+                if not unread:
+                    logger.warning(
+                        "config.json does not parse; keeping the previous settings until it does%s",
+                        (": " + " ".join(tear)) if tear else "",
+                    )
+                elif self._cfg is not None and all(
+                    getattr(kept, f.name) == getattr(self._cfg, f.name) for f in fields(kept)
+                ):
+                    kept = self._cfg  # held again: the snapshot keeps its identity
                 cfg, doc = kept, watch_document(kept)
             if self._hold_depth > 0 or self._hold_gen != hold_gen:
                 # A transaction began while the file was being read, so this
@@ -1002,10 +1055,23 @@ class ConfigWatch:
                 )
             old = self._cfg
             # Adopt before dispatch so an applier that reads snapshot() sees the
-            # new config, and record the PRE-load fingerprint: a write landing
-            # mid-read leaves it unequal to the file, so the next tick reloads.
-            self._cfg, self._doc, self._fingerprint = cfg, doc, fingerprint
-            self.last_error = None
+            # new config, and record the PRE-load fingerprint (none for an unread
+            # load that has not settled): a write landing mid-read leaves it unequal
+            # to the file, so the next tick reloads.
+            self._cfg, self._doc = cfg, doc
+            self._fingerprint = None if unread and not settled else fingerprint
+            if not unread:
+                self.last_error = None
+            elif settled:
+                self._unread_ticks = 0  # a forced read of the same files gets a fresh budget
+                self.last_error = " ".join(settled)
+                logger.warning(
+                    "config file unreadable; keeping the previous settings until it changes: %s",
+                    self.last_error,
+                )
+            elif self.last_error != _UNREAD_ERROR:  # once per hold; the loader names the file
+                logger.warning("%s; keeping the previous settings", _UNREAD_ERROR)
+                self.last_error = _UNREAD_ERROR
             if tear or not torn:
                 self._tear = tear
             if not torn:
@@ -1376,19 +1442,31 @@ class ConfigWatch:
         before; only the dispatch switch reads the list. Both checks go through
         the loader's own read, so where the sandbox seals the file and serves its
         endorsed copy, a pending delete or edit is neither torn nor unknown.
+
+        A file that cannot be read even after the loader's Windows sharing-violation
+        retry (another program holds it open without sharing, no descriptor is free)
+        is not torn either: nothing is known about its bytes. It is listed too, as is a
+        name with no file whose open fails that way. A name that is not a regular file
+        (a FIFO, a device), or that stat cannot resolve (a loop), is still torn.
         """
         import os
 
         from kiro_crew.config import loosening_provenance
-        from kiro_crew.config.loader import config_local_path, config_path, read_config_text
+        from kiro_crew.config.loader import _config_text_bytes, config_local_path, config_path
 
         torn: set[str] = set()
         unknown: set[str] = set()
         reasons: list[str] = []
         local = config_local_path()
 
-        def _read(path: Any) -> bytes:
-            return read_config_text(path).encode("utf-8")
+        def _no_file(path: Any) -> bool:
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                return True
+            except OSError:  # a loop, a parent that cannot be searched: torn
+                return False
+            return False
 
         for leaf, path in (
             ("config.json", config_path()),
@@ -1397,7 +1475,7 @@ class ConfigWatch:
             try:
                 # The bytes the loader parses: where the sandbox seals these files, an
                 # edit held as pending reads as the endorsed copy, so it is not torn.
-                content = loosening_provenance.reconciled_bytes(leaf, path, _read)
+                content = loosening_provenance.reconciled_bytes(leaf, path, _config_text_bytes)
                 if content is None:
                     # Absent to the loader. An overlay name that still stands there
                     # (a symlink whose target is gone) can hide an opt-out; an
@@ -1406,7 +1484,12 @@ class ConfigWatch:
                         unknown.add(str(local))
                     continue
                 data = json.loads(content)
-            except Exception as e:  # noqa: BLE001 - unreadable or unparseable: torn
+            except Exception as e:  # noqa: BLE001 - undecodable, unparseable, not a file: torn
+                # A regular file, or a name with no file (whose open can fail for want of
+                # a descriptor too), that cannot be read now is unknown; a FIFO is torn.
+                if isinstance(e, OSError) and (os.path.isfile(path) or _no_file(path)):
+                    unknown.add(str(path))
+                    continue
                 torn.add(str(path))
                 reasons.append(_tear_reason(path, e))
                 continue

@@ -54,7 +54,12 @@ from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboa
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_bots import _bot_identities
-from kiro_crew.dashboard.crew_api_conversations import OWNER, Caller, ConversationStore
+from kiro_crew.dashboard.crew_api_conversations import (
+    OWNER,
+    WORKSPACE_FIELD,
+    Caller,
+    ConversationStore,
+)
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_response_records import (
@@ -81,7 +86,7 @@ from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
 from kiro_crew.shared_crew.admission import OperationKind
-from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL
+from kiro_crew.shared_crew.admission_entry import cron_run_budget
 from kiro_crew.shared_crew.turn_gate import admitted_work, initiated_by
 
 if TYPE_CHECKING:
@@ -147,10 +152,11 @@ class ScheduleRuns:
     #: creates at once cannot both take the last place.
     create_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     #: The refusal each queued one-shot's last automatic attempt ended on, by cron job
-    #: id, while nothing else has happened to it, and whether its Response was kept: a
-    #: retry ending the same way writes no history row, and no Response once one was kept.
-    #: Memory only: after a restart the first refusal writes its row again.
-    refused: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    #: id, whether its Response was kept, the cron claim of the run that was to write the
+    #: streak's history row, and that attempt's run generation: the next run ending the
+    #: same way writes no row once that claim's row is written, and no Response once one
+    #: was kept. Memory only: after a restart the first refusal writes its row again.
+    refused: dict[str, tuple[str, bool, Any, int | None]] = field(default_factory=dict)
     _tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def expect(self, job_id: str) -> str | None:
@@ -377,7 +383,7 @@ async def _admitted(job: Any, make_turn: Callable[[], Coroutine[Any, Any, _T]]) 
     try:
         ran = await admission_gate.admit_and_run(
             vetted(),
-            budget_key=admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
+            budget_key=cron_run_budget(job),
             session_key=f"cron:{job.id}",
             operation=OperationKind.CRON,
         )
@@ -431,6 +437,15 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
+                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                if record is not None and WORKSPACE_FIELD in record:
+                    # A run here binds no working directory, so it never continues
+                    # one that was made with crew.
+                    raise Refusal(
+                        400,
+                        "invalid_request",
+                        "a conversation made with crew cannot run on a schedule",
+                    )
                 prompt = await asyncio.to_thread(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
@@ -456,11 +471,7 @@ async def _turn(
         admitted = admitted_work()
         service = admission_gate.installed_service()
         if admitted and service is not None:
-            service.bind_session(
-                effective_session_key(slot),
-                admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
-                admitted,
-            )
+            service.bind_session(effective_session_key(slot), cron_run_budget(job), admitted)
         if cron_svc is not None:
             session_key = effective_session_key(slot)
             cron_svc.register_active_session_key(job.id, session_key)
@@ -514,7 +525,7 @@ async def _turn(
         with slot.pending_consumer():
             # Dispatched: from here a deadline ends a run that started.
             job.run_never_started = False
-            with initiated_by(AUTOMATION_PRINCIPAL.id):
+            with initiated_by(cron_run_budget(job)):
                 task = spawn_guarded_turn(
                     state,
                     slot,
@@ -809,10 +820,21 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             and job.schedule.kind == "at"
             and (claim is None or claim.trigger != "manual")
         )
-        # The streak's history row is written once; its Response is written until one
-        # is kept, so a failed write is tried again and still writes no second row.
-        quiet = automatic_refusal and refused_before is not None and refused_before[0] == summary
-        saved_before = quiet and refused_before is not None and refused_before[1]
+        # A repeat is the same refusal on this run's own predecessor: any other run
+        # between (a skip or a denial, before this function included) drew a generation.
+        # The streak writes its Response until one is kept and its history row until the
+        # cron service wrote one, so a failed write of either is tried again.
+        generation = claim.generation if claim is not None else None
+        repeat = (
+            automatic_refusal
+            and refused_before is not None
+            and refused_before[0] == summary
+            and generation is not None
+            and refused_before[3] == generation - 1
+        )
+        streak_row = refused_before[2] if repeat and refused_before is not None else None
+        quiet = streak_row is not None and streak_row.history_written
+        saved_before = repeat and refused_before is not None and refused_before[1]
         if refusal_message is None or not saved_before:
             if refusal_message is not None:
                 kept = await _keep_refused(
@@ -830,13 +852,19 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
                 job.quiet_run = quiet
                 if automatic_refusal:
                     # Bounded by the live jobs: an entry whose schedule was removed
-                    # (deleted, revoked) never fires again to clear its own.
+                    # another way (the Schedule page, the CLI, the removal after an
+                    # ended grant) never fires again to clear its own.
                     crons = getattr(state, "crons", None)
                     get_job = getattr(crons, "get_job", None)
                     if callable(get_job):
                         for gone in [key for key in runs.refused if get_job(key) is None]:
                             del runs.refused[gone]
-                    runs.refused[job.id] = (summary, bool(saved_before or kept))
+                    # A quiet repeat keeps the claim whose row the streak has; any
+                    # other run's row is its own, which the cron service tries to
+                    # write once this returns.
+                    row_run = streak_row if quiet else claim
+                    saved = bool(saved_before or kept)
+                    runs.refused[job.id] = (summary, saved, row_run, generation)
                 return None
             elif final["status"] != "cancelled":
                 # The turn ran and failed: one failure toward auto-pause and backoff. A

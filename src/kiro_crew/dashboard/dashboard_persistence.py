@@ -76,7 +76,9 @@ class DashboardPersistenceCoordinator:
         # Keyed on the path as well as the set: a test (or a home switch) can repoint
         # ``config_dir`` under a live coordinator, where an unchanged set must not
         # suppress the first write to the NEW file.
-        self._open_slots_written: tuple[Path, frozenset[str], str, tuple[str, ...]] | None = None
+        self._open_slots_written: (
+            tuple[Path, frozenset[str], str, tuple[str, ...], tuple[tuple[str, str], ...]] | None
+        ) = None
         # Guards the whole sample-compare-rotate-write-publish sequence above. A
         # plain Lock rather than an RLock: nothing inside that sequence re-enters it,
         # and an RLock would quietly permit a future caller that does.
@@ -293,89 +295,23 @@ class DashboardPersistenceCoordinator:
 
         chat_trust_restart.record(owner)
 
-    def _read_persisted_open_slot_keys(self, path: Path) -> list[str] | None:
-        """Return the raw string ``keys`` already on disk.
+    def _read_persisted_open_slots(self, path: Path) -> tuple[list[str], dict[str, str]] | None:
+        """Return the keys and transcript map already on disk, from one read.
 
-        Used only to merge the existing seed into a pre-restore snapshot so a
-        flush in the boot window cannot shrink it. Touches no slot state, so it
-        is safe to call under the periodic flush.
-
-        Returns an empty list when the file is genuinely absent (no seed yet) or
-        holds no usable ``keys`` -- a merge against nothing is a safe no-op.
-        Returns ``None`` on a TRANSIENT read failure (e.g. a Windows sharing
-        violation from a foreign handle open on the file): the seed exists but
-        could not be read, so the caller must NOT write -- a merge against an
-        empty read would shrink the file and lose the very tabs the seed holds.
-
-        A file that holds no answer at all -- absent, zero-length, truncated -- is
-        read from the PREVIOUS generation beside it instead, the same fallback the
-        restore drivers take and for the same reason: the merge exists to stop a
-        boot-window flush shrinking the seed, and a crash that truncated the live
-        file is exactly when the seed it must preserve is in the other file. An
-        ASIDE that cannot be read is ``None`` too, not an empty seed: the damaged
-        live file plus an unreadable aside is the one combination where this call
-        knows nothing at all, and answering ``[]`` there would merge against nothing
-        and publish the live slots alone.
-        """
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return self._previous_generation_keys(path)
-        except UnicodeDecodeError:
-            # Undecodable bytes are DAMAGE, and a torn write is how they get there.
-            # Caught by name because it is a ``ValueError``: the OSError clause below
-            # does not see it, and letting it out of a merge read would abort the
-            # flush over a file whose whole purpose is to be recoverable.
-            self._logger_provider().debug(
-                "open_slots.json is not valid UTF-8; reading the previous generation",
-                exc_info=True,
-            )
-            return self._previous_generation_keys(path)
-        except OSError:
-            # The seed may well exist and be non-empty; we just could not read
-            # it this instant. Signal "unknown" so the caller skips the write
-            # and preserves the on-disk seed for the next flush to retry.
-            #
-            # Narrowed to OSError deliberately. A file this call OPENED and read is
-            # not momentarily unreadable: if what came back does not parse, the
-            # content is damaged, which is an answer -- and routing damage down this
-            # branch would skip the write forever while the aside beside it held the
-            # keys the whole time.
-            self._logger_provider().debug(
-                "open_slots.json unreadable; skipping pre-restore write", exc_info=True
-            )
-            return None
-        try:
-            raw = self._json_codec_provider().loads(text)
-        except Exception:
-            return self._previous_generation_keys(path)
-        keys = raw.get("keys") if isinstance(raw, dict) else None
-        if not isinstance(keys, list):
-            return self._previous_generation_keys(path)
-        return [key for key in keys if isinstance(key, str)]
-
-    def _previous_generation_keys(self, path: Path) -> list[str] | None:
-        """The string ``keys`` the previous generation beside *path* holds.
-
-        ``None`` carries the caller's own third state: the aside exists and could not
-        be READ, so this call learned nothing. An absent or damaged aside answers
-        ``[]`` -- there is genuinely no earlier set -- and only a refused read is
-        unknown, because only a refused read can be hiding an intact one.
+        ``None`` means the live generation exists but could not be read this instant.
+        The caller must skip its write: treating an unreadable seed or transcript map
+        as empty would shrink an intact registry. Damage and absence fall back to the
+        previous generation through the same reader the restore uses.
         """
         from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            OPEN_SLOTS_PREV_FILE,
-            OpenSlotsUnreadable,
-            open_slot_keys_in,
+            read_open_slot_snapshot,
         )
 
-        try:
-            keys = open_slot_keys_in(path.with_name(OPEN_SLOTS_PREV_FILE))
-        except OpenSlotsUnreadable:
-            self._logger_provider().debug(
-                "open_slots.json.prev unreadable; skipping pre-restore write", exc_info=True
-            )
+        keys, transcripts, known = read_open_slot_snapshot(path.parent)
+        if not known:
+            self._logger_provider().debug("open_slots.json unreadable; skipping pre-restore write")
             return None
-        return [key for key in (keys or ()) if isinstance(key, str)]
+        return [key for key in keys if isinstance(key, str)], transcripts
 
     def _rotate_open_slots_generation(self, path: Path) -> None:
         """Keep the generation currently on disk as ``open_slots.json.prev``.
@@ -478,8 +414,9 @@ class DashboardPersistenceCoordinator:
             # on-disk seed in so a crash in this window keeps both the seeded
             # tabs and any boot-time tab. After restore has run, _slots is
             # authoritative and the merge is a no-op (its keys are already live).
+            persisted_transcripts: dict[str, str] | None = None
             if not getattr(owner, "open_slots_restored", False):
-                seed = self._read_persisted_open_slot_keys(path)
+                seed = self._read_persisted_open_slots(path)
                 if seed is None:
                     # The seed exists but could not be read this instant (a
                     # transient failure such as a Windows sharing violation).
@@ -490,10 +427,19 @@ class DashboardPersistenceCoordinator:
                         "open_slots snapshot skipped: pre-restore seed unreadable"
                     )
                     return
-                for key in seed:
+                seed_keys, persisted_transcripts = seed
+                for key in seed_keys:
                     if key not in seen:
                         seen.add(key)
                         keys.append(key)
+            transcripts = self._open_slot_transcripts(
+                owner, keys, path, persisted_transcripts=persisted_transcripts
+            )
+            if transcripts is None:
+                self._logger_provider().debug(
+                    "open_slots snapshot skipped: transcript map unreadable"
+                )
+                return
             # Nothing to make durable when the set is the one already on disk, and
             # the flush asks this question every 5s for the life of the process. The
             # SET is what the file records -- order carries no meaning to any reader
@@ -515,7 +461,7 @@ class DashboardPersistenceCoordinator:
                 )
 
                 focus, visible = read_open_slot_focus(path.parent)
-            marker = (path, written, focus, tuple(visible))
+            marker = (path, written, focus, tuple(visible), tuple(sorted(transcripts.items())))
             if self._open_slots_written == marker and path.exists():
                 return
             # The generation about to be replaced becomes the fallback, BEFORE the
@@ -528,6 +474,7 @@ class DashboardPersistenceCoordinator:
                     "ts": self._wall_time_provider(),
                     "focus": focus,
                     "visible": visible,
+                    "transcripts": transcripts,
                 }
             )
             # The canonical writer uses a unique temporary file, which avoids
@@ -551,6 +498,45 @@ class DashboardPersistenceCoordinator:
             # suppress the retry.
             self._open_slots_written = None
             self._logger_provider().debug("Failed to persist open_slots.json", exc_info=True)
+
+    def _open_slot_transcripts(
+        self,
+        owner: Any,
+        keys: list[str],
+        path: Path,
+        *,
+        persisted_transcripts: dict[str, str] | None = None,
+    ) -> dict[str, str] | None:
+        """The transcript key of each Task Runner result tab among *keys*.
+
+        Live tabs supply their own link. A carried tab uses the mapping read with
+        the persisted keys. If this steady-state write has no seed read yet, it reads
+        both together now; an unreadable snapshot returns ``None`` so the caller
+        preserves the intact registry instead of clearing the mapping.
+        """
+        from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_own_key
+        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
+            read_open_slot_snapshot,
+        )
+
+        found: dict[str, str] = {}
+        carried = persisted_transcripts
+        for name in keys:
+            if not name.startswith(TASK_REVIEW_SLOT_PREFIX):
+                continue
+            slot = owner._slots.get(name)
+            if slot is not None:
+                linked = str(getattr(slot, "linked_session_key", "") or "")
+                key = task_review_own_key(name, linked)
+            else:
+                if carried is None:
+                    _keys, carried, known = read_open_slot_snapshot(path.parent)
+                    if not known:
+                        return None
+                key = carried.get(name, "")
+            if key:
+                found[name] = key
+        return found
 
     def _fsync_dir(self, directory: Path) -> None:
         """Commit *directory*'s own entries, so the rename that published the file lasts.

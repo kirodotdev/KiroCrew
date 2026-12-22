@@ -36,7 +36,7 @@ which is why `claude` *survives* that gate instead of degrading.
 Selectable is not the same as usable, and it is not the same as permitted.
 Whether a *deployment* may pick a registered harness is answered by the
 `agent_backend` governance scope narrowing the registry
-(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = kiro-cli).
+(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = KAS).
 Whether a *machine* can run it is answered by `agent_sdk.probe_backend`.
 
 ## The Claude harness
@@ -105,7 +105,8 @@ Both operator-facing surfaces read that one verdict:
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
   components named, or uncheckable. When a configured role selects `claude`
   (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
-  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  `agent.member_acp_backend`, the harness a Bot runs on, or the knowledge extraction
+  pool's pick where it runs; an enabled failover member is optional), a missing
   component is a ❌ row and an issue (doctor exits 1), because every session on
   that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
@@ -301,10 +302,15 @@ gets none, as with the scheduler rules. In the flag (an adapter below 0.114.0, o
 after a stdin refusal, below) both copies ride the command line: the SDK passes
 `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows caps,
 with the rest of the line, at 32,767 characters. Settings past
-`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
-warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
-sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
-counts as the U+FFFD written in its place, so measuring it never stops a start before the
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` (120,000 bytes, 12,000 on Windows) go without
+Crew's copy of these rules, with a warning, so the spawn does not fail with `E2BIG`.
+The 11,071 bytes left under Linux's limit with 4 KiB pages
+(`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
+itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
+after a measure; macOS caps only the whole command line, at 1 MiB. The budget counts
+the bytes the frame sends: a lone surrogate, such as a held project server name Kiro
+Crew cannot pass on, counts as the U+FFFD written in its place, so measuring it never
+stops a start before the
 bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
 than that budget, so there, in the flag, only a seed Crew governs carries them. Another open Crew
 session's seed that the exclusion leaves out, recorded in this data home, carries the
@@ -411,19 +417,43 @@ start costs a launcher user about 1.7 seconds on the session's first start (the 
 probe at 0.115.0: 5.7 s behind `adds-settings` against 4.0 s with none, median of five).
 claude-agent-acp starts Claude Code for `session/load` through the same
 `createSession` as `session/new` (its v1 agent), so a resumed chat's load is
-refused the same way and falls through to a `session/new` that is refused too; the
-resume id and the fork request that attempt consumed are put back, so the second attempt
-loads the chat's own session (two refused Claude Code spawns for a resume). If that second
-attempt is the refused one (its first failed for another reason), `ensure_ready` starts
-once more. From then on that session sends `settingsDelivery: "argv"`,
-so the SDK passes `settings` in the CLI's `--settings` flag as every release did
+refused the same way. A launcher can add its own `--settings` to `--resume` starts only
+(#55328) and accept a `session/new`, so the shared start's fallback from a failed load
+would open a fresh session in place of the chat. When the load's settings fit the argv
+budget whole (`_claude_sent_settings_fit_argv`, recorded with the envelope), the Claude
+client's `_wait_for_response` raises the refusal past that fallback
+(`client_claude_mode_seams._classify_load_refusal`), and `_initialize_session` sets
+`_claude_whole_settings_in_flag`, kept for the client's life, in place of
+`_claude_settings_in_flag`. That session's envelopes are still built for stdin, so
+nothing is cut from them: from then on one that fits the budget whole names
+`settingsDelivery: "argv"` (`_claude_session_meta`), and one past it goes over stdin with
+every ask, as before the refusal (behind a launcher that refuses every start, that start
+is refused once more and the session then takes `_claude_settings_in_flag`). Claude Code
+is then handed Crew's `--settings` beside the launcher's own on a resume, as behind a
+launcher that adds it to every start (below). A start that names the flag and is still
+refused for stdin settings counts as one past the budget: its request's project hold
+(`hold_session_params`) can add a server after the envelope is measured, and the adapter
+sends settings that no longer fit over stdin. Behind a launcher that refuses every start
+the session then takes `_claude_settings_in_flag`; behind a resume-only one the fallback
+opens a fresh session. A refused load past the budget keeps the
+fallback, since the flag could carry its settings only by cutting Crew's own ask rules:
+its `session/new` goes over stdin with every rule. Behind a launcher that refuses every start
+that `session/new` is refused too and the session takes `_claude_settings_in_flag`;
+behind one that refuses `--resume` starts only it opens a fresh session and the chat is
+not loaded. On Windows Crew's credential-path rules alone are past the budget (above), so
+a session that carries them always keeps the fallback. On a refusal the resume id and the
+fork request that attempt consumed are put back, so the second attempt loads the chat's
+own session. If that second attempt is the refused one (its first failed for another
+reason), `ensure_ready` starts once more. From then on a session with
+`_claude_settings_in_flag` sends `settingsDelivery: "argv"`, so the SDK passes
+`settings` in the CLI's `--settings` flag as every release did
 before, within the budget. The adapter spreads the client's options over its own
 choice (its `cliDelivery` function, which both its v1 and v2 agents read). On an
 adapter below 0.114.0, or one whose version is not known, every envelope names the
 flag as before: 0.113.0 puts settings in the flag for a CLI that
 `CLAUDE_CODE_EXECUTABLE` names whatever the client asks, and the SDK that 0.107.x
 ships has no stdin delivery. A Claude Code older than 2.1.326 cannot take MCP servers
-over stdin either, which the flag does not change; its second start fails the same way
+over stdin either, which the flag does not change; its later starts fail the same way
 and the adapter's message names the update. claude-agent-acp's own
 `claude auth status --json` probe still passes the session's settings in `--settings`
 (`auth-status-reporter.js`); a failure there only leaves the reported sign-in stale.
@@ -1426,7 +1456,15 @@ file that changes after the read can only have gained a rule Crew did not carry,
 its allows never load either way. That startup window is closed too:
 `_verify_claude_project_denies_unchanged` re-reads both files after `session/new` (or
 `session/load`) and before the first prompt, and stops the harness when either holds a
-deny or ask rule the envelope did not ship, or cannot be examined. A rule added after that
+deny or ask rule the envelope did not ship, or cannot be examined. When
+`settings.local.json` is another open Crew session's seed, as Crew wrote it or as Claude
+Code saved it again (`_holds_crew_seed_claude_code_resaved`), only a deny rule it gained
+counts (read before a worker's filter), less one a crewmate worker left out of its
+envelope as that session's (`_claude_seed_denies_left_out`, recorded with the envelope;
+the worker's own limits ride in its payload; they stay left out when Claude Code has
+saved that seed again since): that session writes its seed again with
+asks of its own (a credential path that appeared since), which are not a rule the
+project gained. A rule added after that
 is the stated residual: the session's inline settings are fixed at creation, and the
 next session reads the files again. A file whose bytes cannot be examined (a link, a
 non-regular or oversized file, a read error, JSON nested past the parser's depth)
@@ -1677,6 +1715,40 @@ work dir alone, with no parent fallback (anthropics/claude-code#79111). A work d
 its own `.git` looks no higher, and the home folder is never a project (its `.claude`
 is the user tier), as the work dir or as a root.
 
+A yes for one checkout of a repository also covers another checkout of it, for each
+settings file, so a run worktree (subagent
+`isolate: "worktree"`, task runner, crewmate, code channel), which is a new folder each
+time and cannot be approved first, starts with the project tier the owner approved.
+`project_hooks_consent._same_repo_claude_keys` accepts another folder's `on` when it holds
+the same digest for that name, sits at the same path inside its checkout, and both name
+the same git common dir (`agent_sdk.linked_worktree.checkout_of`), so bare
+repositories side by side or `--separate-git-dir` stores in one folder stay apart. A `.git` file
+counts only when git's back-link holds: it names `<common>/worktrees/<name>`, whose
+`commondir` is `<common>` and whose `gitdir` points at this folder's own `.git` path (a
+`.git` symlink to another worktree's `.git` does not pass). Each of the three pointer
+files is opened only when it is a regular file, not a symlink, and read up to 4 KiB. A hand-made `.git` file, the
+same bytes in another repository, a non-git folder and an edit all still ask. A folder
+whose own record is `off` never takes a carried yes, nor does one turned off and since
+turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
+(`[folder]`, ignored and kept by an older Crew) until its own Claude `on` covers every
+Claude settings file it holds; a folder whose `off` was saved before that list existed
+is added to it on such a KAS-only `on`. An `off` (the card or `kirocrew
+project-settings hold`) also pops, from every other checkout of the same repository, the
+Claude digest equal to this folder's current one for that name, so Off covers every
+checkout On covered; the turned-on row and the CLI hold line say so.
+The opencode / MiMo Code project-config yes (`harness_project_consented`) carries the
+same way, through the same `checkout_of`, per backend
+(`_same_repo_harness_keys`): an opencode repo with a plugin dir no longer refuses its
+run worktrees. Its record has no per-folder `off`, so a folder turned off for a backend
+is listed under the top-level `harness_project_off` (`{folder: [backend]}`, ignored and
+kept by an older Crew) and takes no carried yes until its own; `kirocrew
+project-settings hold` lists every backend, even one with no config there now, so
+config that comes back later stays held. The Claude Turn on row says the yes covers
+other worktrees of the repository with the same files. That list never drops a
+live folder's entry and never refuses an `off`: at the folder cap it first frees the
+entries of folders that no longer exist, and if it is still full the `off` still
+revokes the yes but leaves that folder unlisted (logged).
+
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'
 `permissions.deny` and `ask` rules in `settings`, with any of the switches above set
@@ -1691,7 +1763,18 @@ servers inline (`claude_project_settings_gate.carry_held_rules`, the one merge t
 envelope uses too), or is refused on an adapter below the floor
 (`acp.claude_aux_settings.aux_claude_settings`, run inside `hold_session_params`'s
 Claude arm, so the Kiro construction path gains no step, H13); a
-request that already names `settingSources` is left as it is.
+request that already names `settingSources` is left as it is. When the held file is a seed
+Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
+and the adapter reports a release below 0.114.0, which puts settings on the command line,
+settings past one spawn's argument limit go without that seed's copy of Crew's
+write-protected asks, then, if still past the budget, its credential-path asks, with the
+chat session's one warning naming the last set dropped
+(`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
+`client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
+request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one
+that links to a sensitive path) is not read again for that check, so nothing is dropped.
+An ask another held file carries stays; on 0.114.0 and newer, or from
+a caller with no handshake version, every rule rides as before.
 Only a session that holds a file needs the session options for it, so an adapter below
 `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session
 (`_claude_session_needs_options`); a folder with no such file, or an approved one, starts

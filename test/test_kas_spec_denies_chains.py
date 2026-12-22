@@ -1,11 +1,13 @@
-"""The KAS ``spec-denies`` row judges each command of a chain.
+"""The KAS ``spec-denies`` row judges each command of a chain, and the whole line.
 
 A chain ``allowed_commands.chain_commands`` splits is refused when a recorded
 ``deniedCommands`` entry names any one of its commands. The plain redirects the
 grant check takes off (``allowed_commands.split_redirects``) come off first, so
-``docker push x > out.log 2>&1`` is judged as ``docker push x``. A command the row
-cannot split (a substitution, a quote in a chain, any other redirect) is not
-refused by this row, and still gets no grant, so it asks.
+``docker push x > out.log 2>&1`` is judged as ``docker push x``. Every command is
+also read whole, each entry anchored at both ends as kiro-cli reads it, so a
+command the row cannot split (a substitution, a quote in a chain, any other
+redirect) is refused when an entry matches its whole line. One no entry matches
+whole is not refused by this row, and still gets no grant, so it asks.
 """
 
 from __future__ import annotations
@@ -67,9 +69,26 @@ def _judge(command: str):
         "docker push x > out.log",
         "docker push x > out.log 2>&1",
         "make clean >/dev/null && ls",
+        "docker push $(cat tag)",
+        "docker push x > 'out.log'",
+        "docker push 'x' > out.log",
+    ],
+    ids=[
+        "and",
+        "semicolon",
+        "pipe",
+        "or",
+        "redirect",
+        "redirect-and-duplication",
+        "redirect-in-a-chain",
+        "substitution",
+        "quoted-redirect",
+        "quote-beside-a-redirect",
     ],
 )
-def test_a_chain_a_deny_names_one_command_of_is_refused(command: str) -> None:
+def test_a_chain_a_deny_names_one_command_of_or_the_whole_line_is_refused(command: str) -> None:
+    """``docker\\s+push.*`` matches the last three whole, as kiro-cli reads it, though
+    the row cannot split them."""
     verdict = _judge(command)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
 
@@ -79,10 +98,7 @@ def test_a_chain_a_deny_names_one_command_of_is_refused(command: str) -> None:
     [
         "make build && make cleanup",
         "make build > out.log",
-        "docker push $(cat tag)",
         "(docker push x) > out.log",
-        "docker push x > 'out.log'",
-        "docker push 'x' > out.log",
         "echo `docker push x`",
         "true && docker push 'x'",
         "echo ready # then; docker push x",
@@ -91,10 +107,7 @@ def test_a_chain_a_deny_names_one_command_of_is_refused(command: str) -> None:
     ids=[
         "no-deny-names-a-command",
         "no-deny-names-a-redirected-command",
-        "substitution",
         "group-before-a-redirect",
-        "quoted-redirect",
-        "quote-beside-a-redirect",
         "backtick",
         "quoted-chain",
         "comment-holds-a-separator",
@@ -102,7 +115,9 @@ def test_a_chain_a_deny_names_one_command_of_is_refused(command: str) -> None:
     ],
 )
 def test_a_chain_no_deny_names_or_crew_cannot_split_is_not_refused_here(command: str) -> None:
-    """Not refused by this row, as before, and not granted by the recorded grant."""
+    """No entry matches these whole: each is anchored at its start, as kiro-cli
+    anchors it, and the row never unwraps a group, a substitution or a chain it
+    cannot split. Not refused by this row, and not granted by the recorded grant."""
     verdict = _judge(command)
     assert verdict.tier != "spec-denies"
     assert verdict.action != TOOL_AUTO_APPROVE
@@ -110,7 +125,8 @@ def test_a_chain_no_deny_names_or_crew_cannot_split_is_not_refused_here(command:
 
 #: What the judge answers once the plain redirects are off: a match, or unknown.
 #: A command a redirect came off is never a definite no-match, so a Bot worker's
-#: conditional hold stays for it.
+#: conditional hold stays for it. Neither entry matches a whole line below that a
+#: piece does not.
 _DENIES = ("yes", "rm -rf .*")
 
 
@@ -157,7 +173,7 @@ def test_the_judge_takes_plain_redirects_off_and_nothing_else(
     ],
     ids=["a-word-after-the-target", "the-target-itself", "a-duplication", "an-input-redirect"],
 )
-def test_a_deny_that_names_a_redirects_words_is_never_a_no_match(deny: str, command: str) -> None:
-    """kiro-cli reads a deny against the whole line, redirect included, so a deny
-    that names words only a redirect holds still names the command."""
-    assert shell_denies_match((deny,), command) is None
+def test_a_deny_that_names_a_redirects_words_names_the_command(deny: str, command: str) -> None:
+    """kiro-cli reads a deny against the whole line, redirect included, and so does
+    the row: a deny that names words only a redirect holds names the command."""
+    assert shell_denies_match((deny,), command) is True

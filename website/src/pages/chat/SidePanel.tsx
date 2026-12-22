@@ -815,7 +815,7 @@ export default function SidePanel({
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative [--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -1292,7 +1292,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
               </div>
             )
           }

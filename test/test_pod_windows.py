@@ -22,6 +22,7 @@ from test_pod_windows_run import model as model
 
 from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.pod import _windows_launch as launch
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import runtime_lifecycle
 from kiro_crew.pod import windows as win
@@ -503,14 +504,20 @@ def test_the_runtime_wrapper_does_not_translate_on_windows(cfg, monkeypatch):
 
 
 # schtasks argv — pinned, because the fakes are the only thing asserting it
-def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch):
+@pytest.mark.parametrize("launcher", ["host", "found"])
+def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch, launcher):
     """The trigger is already in the past, so Task Scheduler never fires it on its
     own — that keeps a pod transient, like `systemctl start` (never `enable`) and
     launchd's refusal to install under LaunchAgents.
 
     Neither `/RU` nor `/RP` is passed and the definition names no user: that is the
     "current logged-on user" form and the only one that never prompts for a password.
+
+    Run with this host's own launcher lookup (none off Windows, ``pythonw.exe`` on a
+    Windows runner) and with a found one, so both action forms are checked everywhere.
     """
+    if launcher == "found":
+        monkeypatch.setattr(launch, "windowless_launcher", lambda: (_FAKE_PYTHONW, _FAKE_CMD))
     calls: list[tuple[str, ...]] = []
     definitions: list[bytes] = []
 
@@ -539,7 +546,7 @@ def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch):
     assert script.exists(), "the wrapper must exist before the task points at it"
     assert not definition.exists(), "the definition file is spent once /Create returns"
     xml = definitions[0].decode("utf-16")
-    assert _element(xml, "Command") == str(script)
+    _assert_the_action_runs(xml, script)
     assert "<UserId>" not in xml
     assert _element(xml, "LogonType") == "InteractiveToken"
     assert _element(xml, "StartBoundary") < "2001"
@@ -550,6 +557,26 @@ def _element(xml: str, tag: str) -> str:
     found = re.findall(rf"<{tag}>([^<]*)</{tag}>", xml)
     assert len(found) == 1, f"expected one <{tag}> in {xml!r}"
     return html.unescape(found[0])
+
+
+def _assert_the_action_runs(xml: str, script: Path) -> None:
+    """The definition's action runs the wrapper at *script*, in the form this host gets.
+
+    Where a windowless launcher is found (a Windows runner with ``pythonw.exe``), the
+    action is that launcher with the wrapper as its last argument; elsewhere it is the
+    wrapper itself. Both forms are asserted exactly, so a Windows runner checks the
+    launcher form ``start`` really registers there.
+    """
+    launcher = launch.windowless_launcher()
+    if launcher is None:
+        assert _element(xml, "Command") == str(script)
+        assert "<Arguments>" not in xml
+        return
+    pythonw, cmd = launcher
+    assert _element(xml, "Command") == pythonw
+    assert _element(xml, "Arguments") == subprocess.list2cmdline(
+        ["-I", "-c", launch.LAUNCHER_PROGRAM, cmd, str(script)]
+    )
 
 
 def test_a_pod_task_runs_at_normal_priority_not_the_task_default(cfg):
@@ -567,11 +594,33 @@ def test_a_pod_task_starts_and_keeps_running_on_battery_power(cfg):
     assert _element(xml, "StopIfGoingOnBatteries") == "false"
 
 
-def test_the_task_definition_escapes_the_wrapper_path(tmp_path):
+_FAKE_PYTHONW = r"C:\Program Files\Kiro Crew\python\pythonw.exe"
+_FAKE_CMD = r"C:\Windows\System32\cmd.exe"
+
+
+def test_the_task_definition_escapes_the_wrapper_path(tmp_path, monkeypatch):
+    """With no windowless launcher the action is the wrapper itself, as before."""
+    monkeypatch.setattr(launch, "windowless_launcher", lambda: None)
     script = tmp_path / "a&b<c>" / "kirocrew-pod.smoke.cmd"
     xml = win.render_task_xml(script)
     assert "a&amp;b&lt;c&gt;" in xml
     assert _element(xml, "Command") == str(script)
+    assert "<Arguments>" not in xml
+
+
+def test_the_task_action_starts_the_wrapper_through_the_windowless_launcher(tmp_path, monkeypatch):
+    """A task in the user's logon session that runs the ``.cmd`` itself shows its
+    console window for the pod's whole life, and closing that window ends the
+    gateway. The action is ``pythonw.exe``, which has no console."""
+    monkeypatch.setattr(launch, "windowless_launcher", lambda: (_FAKE_PYTHONW, _FAKE_CMD))
+    script = tmp_path / "a&b (c)" / "kirocrew-pod.smoke.cmd"
+    xml = win.render_task_xml(script)
+    assert _element(xml, "Command") == _FAKE_PYTHONW
+    assert _element(xml, "Arguments") == subprocess.list2cmdline(
+        ["-I", "-c", launch.LAUNCHER_PROGRAM, _FAKE_CMD, str(script)]
+    )
+    assert "a&amp;b (c)" in xml
+    assert _element(xml, "LogonType") == "InteractiveToken"
 
 
 def test_start_preserves_a_stale_result_until_its_run_is_retired(cfg, monkeypatch):

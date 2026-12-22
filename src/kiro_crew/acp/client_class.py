@@ -515,6 +515,11 @@ class AcpClient:
         #: (``mcp_prune.spec_dropped_servers``). Recorded as failed on every
         #: attempt's report, beside the pruned ones.
         self._mcp_spec_dropped: tuple[PrunedServer, ...] = ()
+        #: Servers a launch harness left out of its launch file, with why
+        #: (Strands on Windows: ``strands.windows_mcp_split``). Set by each launch and
+        #: read, not consumed, by every attempt's report, so a load that falls back
+        #: to new still names them.
+        self._mcp_launch_left_out: tuple[PrunedServer, ...] = ()
         #: The MCP array a harness was given at LAUNCH rather than on the wire, or
         #: ``None`` when the wire array is the whole set. Strands' Python-project
         #: mode refuses a non-empty ``session/new`` array, so its servers ride the

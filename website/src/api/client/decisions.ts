@@ -22,9 +22,10 @@ export interface DecisionsConsentData {
   withdrawn?: boolean
   /**
    * Whether the owner consented to sending TOOL-CALL ARGUMENTS — the extra egress
-   * category `tool.risk` needs. Absent on a gateway older than the scope, which
-   * reads as not consented; the keystone's own absent value reads the same way, so a
-   * consent recorded before this existed authorizes only what its owner reviewed.
+   * category a sub-agent start's `model.route` question carries. Absent on a
+   * gateway older than the scope, which reads as not consented; the keystone's own
+   * absent value reads the same way, so a consent recorded before this existed
+   * authorizes only what its owner reviewed.
    */
   tool_args?: boolean
   /**
@@ -82,7 +83,7 @@ export interface DecisionPointData {
   /** The gateway's identifier, e.g. `skills.select`. Also the decision log's. */
   id: string
   /**
-   * The keystone scope this point needs on top of consent itself (`tool_args`), or
+   * The keystone scope this point needs on top of consent itself (`compaction`), or
    * null when consent alone is enough. The point's own panel draws its switch from
    * this, so a new scope needs no per-point branch here.
    */

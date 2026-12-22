@@ -256,8 +256,9 @@ class CursorOverlay:
             return
         # Route the kill through platform_compat: a raw ``os.killpg`` is a POSIX-only
         # call and ``os.kill(pid, 0)`` TERMINATES on Windows, where this path runs.
+        # The async form, so Windows' taskkill and tree drain run off the event loop.
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
         except Exception:
             logger.debug("cursor-motion kill failed", exc_info=True)
         try:
@@ -460,7 +461,7 @@ class CursorOverlay:
             logger.debug("cursor-motion reap wait failed", exc_info=True)
             return
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
         except Exception:
             logger.debug("cursor-motion reap kill failed", exc_info=True)
         try:

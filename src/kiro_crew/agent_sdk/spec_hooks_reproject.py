@@ -338,6 +338,44 @@ async def reproject_unattended_claim(
     return UnattendedClaim(claimed, opened, still_stale, superseded)
 
 
+async def replace_stale_shared_session(
+    provider: Any,
+    agent_id: str,
+    recreate: Callable[[], Awaitable[Any]],
+) -> Any:
+    """*provider*, or a replacement for it when its batch is already stale.
+
+    For a session a run creates and owns outright (a subagent's session on its
+    parent's shared runtime), where no other turn can hold it: a stale one is shut
+    down and *recreate* registers a fresh batch. Raises
+    :class:`StaleProjectionError` when it is still stale after
+    :data:`_MAX_REPROJECTIONS` replacements.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _MAX_REPROJECTIONS,
+        StaleProjectionError,
+        hook_projection_stale,
+    )
+
+    for _ in range(_MAX_REPROJECTIONS):
+        if not await hook_projection_stale(provider, agent_id):
+            return provider
+        logger.info(
+            "agent %r: the new shared session auto-approves a capability a "
+            "PreToolUse hook now covers; replacing it before the run",
+            agent_id,
+        )
+        await provider.shutdown()
+        provider = await recreate()
+    if await hook_projection_stale(provider, agent_id):
+        await provider.shutdown()
+        raise StaleProjectionError(
+            f"agent {agent_id!r}: the shared session could not be re-projected for "
+            "the PreToolUse hooks now in place; the run was not started"
+        )
+    return provider
+
+
 def close_reprojection_gap(sessions: Any, session_key: str) -> None:
     """Close the gap :func:`reproject_unattended_claim` left open, after the release.
 

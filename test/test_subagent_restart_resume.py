@@ -405,3 +405,13 @@ async def test_the_manager_passes_an_agent_only_notice_to_the_gateway():
     manager._on_orphan_notify = _notify
     assert await manager._try_inject_orphan_notification(PARENT, "x", visible=False)
     assert calls == [(PARENT, "x", False)]
+
+
+@pytest.mark.parametrize("at", ["1" + "0" * 400, "1e999", "-1e999"])
+def test_a_count_stamp_past_float_range_is_dropped_not_raised(at):
+    rr.counts_path().write_text(
+        '{"c": {"count": 2, "at": %s}, "d": {"count": 1, "at": %s}}' % (at, time.time())
+    )
+    assert rr.resumes_so_far("c") == 0
+    assert rr.resumes_so_far("d") == 1
+    assert rr.note_resumes(["c"]) and json.loads(rr.counts_path().read_text())["c"]["count"] == 1

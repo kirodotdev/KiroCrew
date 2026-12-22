@@ -25,6 +25,7 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.config.sections_session import DEFAULT_KIRO_TEMPLATE
 from kiro_crew.cron import CronStoreUnreadable
+from kiro_crew.dashboard import bot_share
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.member_export")
@@ -203,6 +204,10 @@ async def _owner_member(
         denied = await require_owner_dashboard_request(request, operation)
         if denied is not None:
             return denied
+    # Both routes (the file and the lessons draft that feeds it) end at the same
+    # place, so one check covers them, ahead of any body or config read.
+    if await asyncio.to_thread(bot_share.is_bot_share_denied):
+        return _deny(403, "governance_denied", bot_share.DENIED_MESSAGE)
     slug = request.match_info["slug"]
     try:
         members_mod.validate_slug(slug)
@@ -352,6 +357,7 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
     """
     from uuid import uuid4
 
+    from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.dashboard.request_priority import owner_start_priority
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
     from kiro_crew.session import BACKGROUND_AGENT
@@ -373,14 +379,18 @@ async def _draft_turn(request: web.Request, prompt: str) -> str:
     sid = ""
     try:
         sid = str(getattr(provider, "session_id", "") or "")
-        return await stream_and_collect(
-            provider,
-            prompt,
-            approval_policy=ToolApprovalPolicy.REJECT_ALL,
-            on_chunk=_bound,
-            session_key=key,
-            allow_image=False,
-        )
+        # A helper call Crew composes, not a person's send: billed as every bg: call is.
+        async with turn_usage_row(
+            key, provider, surface="bg:lessons_draft", trigger="system", agent=BACKGROUND_AGENT
+        ):
+            return await stream_and_collect(
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                on_chunk=_bound,
+                session_key=key,
+                allow_image=False,
+            )
     finally:
         try:
             sessions.release(key)

@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         consume_reinjection,
         cron_sequence_step_keys,
         cron_tab_name,
+        current_job,
         dataclass,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
@@ -84,6 +85,7 @@ if TYPE_CHECKING:
         publish_turn_identity,
         read_context_tokens,
         read_effective_agent,
+        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -554,7 +556,15 @@ async def _cron_run_sequence(
                                         "cron",
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
+                                    ),
+                                    # The scheduler's current record of the job, so
+                                    # a switch off Trust asks at the next call.
+                                    holds=lambda: effective_job_approval_mode(
+                                        getattr(
+                                            current_job(self.cron_svc, job), "approval_mode", ""
+                                        )
                                     )
+                                    == "auto",
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -565,6 +575,12 @@ async def _cron_run_sequence(
                             ),
                         ),
                         on_tool_gate=_gate.note,
+                        # Held as the prompt was taken; withdrawn per request, never added.
+                        trust_reads=(
+                            (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                            if cap.reads_at_capture
+                            else None
+                        ),
                         on_complete=_seq_note_complete,
                         on_compaction=_seq_note_compaction,
                         fallback_models=configured_fallback_chain(),
@@ -967,6 +983,14 @@ async def _cron_run_sequence(
             )
             return None
         logger.exception("Cron job '%s' failed", job.name)
+        _seq_auth_exc = exc if _seq_exc_for_auth is None else _seq_exc_for_auth
+        if (
+            getattr(_seq_auth_exc, "install_removed", False) is True
+            and not (_seq_steps_ran or _seq_dispatched)
+            and job.schedule.kind == "at"
+        ):
+            # No step could start on the removed install: kept for the restart, as above.
+            job.run_never_started = True
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _seq_failing_provider)
         await self._cron_single_failure(
             job,
@@ -975,9 +999,7 @@ async def _cron_run_sequence(
             _seq_gate_counted,
             _job_owns_failure,
             _hand_over_streak,
-            _auth_expiry=_cron_auth_expiry(
-                job, exc if _seq_exc_for_auth is None else _seq_exc_for_auth
-            ),
+            _auth_expiry=_cron_auth_expiry(job, _seq_auth_exc),
             _rerun_exc=_seq_rerun_exc,
         )
         raise

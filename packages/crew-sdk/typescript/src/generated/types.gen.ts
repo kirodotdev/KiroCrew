@@ -466,6 +466,10 @@ export type Conversation = {
         model?: string;
         status?: 'idle' | 'running' | 'needs_approval';
         title?: string | null;
+        /**
+         * The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+         */
+        workdir?: string;
     };
     id: string;
     metadata?: Metadata;
@@ -497,6 +501,16 @@ export type ConversationList = {
 };
 
 /**
+ * The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+ */
+export type ConversationWorkspace = {
+    /**
+     * An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+     */
+    workdir: string;
+};
+
+/**
  * The `webapp` and `dashboard` kinds are not open to third parties.
  */
 export type CreateArtifactRequest = {
@@ -516,6 +530,7 @@ export type CreateCommentRequest = {
 };
 
 export type CreateConversationRequest = {
+    crew?: ConversationWorkspace;
     /**
      * Initial items are not accepted (they would put a conversation that never happened into history).
      */
@@ -570,7 +585,7 @@ export type CreateNotificationRequest = {
 };
 
 /**
- * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+ * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
 export type CreateResponseRequest = {
     /**
@@ -936,6 +951,10 @@ export type Grant = {
         day?: string;
     }>;
     wake_limits?: WakeLimits;
+    /**
+     * The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1019,6 +1038,10 @@ export type GrantRequest = {
      * Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
      */
     granted_scopes?: Array<string>;
+    /**
+     * Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
+     */
+    granted_workspace_roots?: Array<string>;
     id: string;
     /**
      * The group this record belongs to. Stored on every record; today it has one fixed value.
@@ -1038,6 +1061,10 @@ export type GrantRequest = {
      */
     requested_entitlements?: Array<Entitlement>;
     requested_scopes: Array<string>;
+    /**
+     * The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
+     */
+    requested_workspace_roots?: Array<string>;
     /**
      * Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
      */
@@ -1085,6 +1112,10 @@ export type GrantRequestDecision = {
      * Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
      */
     scopes?: Array<string>;
+    /**
+     * Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1140,6 +1171,10 @@ export type GrantSelf = {
      * After a revocation the token stops working and this object cannot be read (401 token_revoked).
      */
     status: 'active' | 'throttled' | 'paused';
+    /**
+     * The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1255,7 +1290,7 @@ export type ListEnvelope = {
 };
 
 /**
- * The id is the instance-wide approval id.
+ * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
  */
 export type McpApprovalRequestItem = {
     /**
@@ -1282,7 +1317,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
  */
 export type McpCallItem = {
     /**
@@ -1298,6 +1333,10 @@ export type McpCallItem = {
      */
     output?: string | null;
     server_label: string;
+    /**
+     * Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first.
+     */
+    status?: 'in_progress' | 'completed' | 'incomplete';
     type: 'mcp_call';
 };
 
@@ -1774,6 +1813,48 @@ export type OwnerBotGoals = {
     } | null;
 };
 
+/**
+ * The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+ */
+export type OwnerBotRegister = {
+    approval_mode?: string;
+    description?: string;
+    display_name?: string;
+    /**
+     * The agent the Bot boots from. Required when the Bot is created.
+     */
+    kiro_agent?: string;
+    model?: string;
+    reasoning_effort?: string;
+    session_color?: string;
+    source?: string;
+    triggers?: string;
+    workspace?: string;
+};
+
+export type OwnerBotRegistered = {
+    /**
+     * true when this call made the Bot.
+     */
+    created: boolean;
+    /**
+     * The new Bot's immutable identity. Only on a create.
+     */
+    member_id?: string;
+    /**
+     * The Bot's config name.
+     */
+    name: string;
+    /**
+     * The Bot's slug, the path value of its other Owner routes.
+     */
+    slug: string;
+    /**
+     * The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+     */
+    warnings?: Array<string>;
+};
+
 export type OwnerBotRemoved = {
     ok: boolean;
 };
@@ -1958,6 +2039,10 @@ export type Response = {
      */
     crew?: {
         ignored_parameters?: Array<string>;
+        /**
+         * How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
+         */
+        omitted_tool_items?: number;
     };
     error?: {
         code?: string;
@@ -1981,7 +2066,7 @@ export type Response = {
 export type ResponseStatus = 'queued' | 'in_progress' | 'requires_action' | 'completed' | 'failed' | 'cancelled' | 'incomplete';
 
 /**
- * SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know.
+ * SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it.
  */
 export type ResponseStreamEvent = {
     arguments?: string;
@@ -2116,6 +2201,10 @@ export type UpdateGrantRequest = {
      */
     status?: 'paused';
     wake_limits?: WakeLimits;
+    /**
+     * The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 export type UpdateScheduleRequest = {
@@ -3369,6 +3458,874 @@ export type ListArtifactVersionsResponses = {
 };
 
 export type ListArtifactVersionsResponse = ListArtifactVersionsResponses[keyof ListArtifactVersionsResponses];
+
+export type GetBotMessagingHomeData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's member slug
+         */
+        bot: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/bots/{bot}/home';
+};
+
+export type GetBotMessagingHomeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetBotMessagingHomeError = GetBotMessagingHomeErrors[keyof GetBotMessagingHomeErrors];
+
+export type GetBotMessagingHomeResponses = {
+    /**
+     * The Bot's home channel, made on first open, with the caller among its people
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type GetBotMessagingHomeResponse = GetBotMessagingHomeResponses[keyof GetBotMessagingHomeResponses];
+
+export type CreateBotMessagingChannelData = {
+    body: {
+        members?: Array<string>;
+        name: string;
+        private?: boolean;
+    };
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bot-messaging/channels';
+};
+
+export type CreateBotMessagingChannelErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateBotMessagingChannelError = CreateBotMessagingChannelErrors[keyof CreateBotMessagingChannelErrors];
+
+export type CreateBotMessagingChannelResponses = {
+    /**
+     * The new channel
+     */
+    201: {
+        [key: string]: unknown;
+    };
+};
+
+export type CreateBotMessagingChannelResponse = CreateBotMessagingChannelResponses[keyof CreateBotMessagingChannelResponses];
+
+export type ListBotMessagingConversationsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations';
+};
+
+export type ListBotMessagingConversationsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListBotMessagingConversationsError = ListBotMessagingConversationsErrors[keyof ListBotMessagingConversationsErrors];
+
+export type ListBotMessagingConversationsResponses = {
+    /**
+     * Every channel with its members, listen modes and the owner's unread count
+     */
+    200: Array<unknown>;
+};
+
+export type ListBotMessagingConversationsResponse = ListBotMessagingConversationsResponses[keyof ListBotMessagingConversationsResponses];
+
+export type UpdateBotMessagingListenModeData = {
+    body: {
+        mode: 'all' | 'mentions';
+    };
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+        /**
+         * bot
+         */
+        bot: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen';
+};
+
+export type UpdateBotMessagingListenModeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateBotMessagingListenModeError = UpdateBotMessagingListenModeErrors[keyof UpdateBotMessagingListenModeErrors];
+
+export type UpdateBotMessagingListenModeResponses = {
+    /**
+     * Set
+     */
+    204: void;
+};
+
+export type UpdateBotMessagingListenModeResponse = UpdateBotMessagingListenModeResponses[keyof UpdateBotMessagingListenModeResponses];
+
+export type DeleteBotMessagingMemberData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+        /**
+         * member
+         */
+        member: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}';
+};
+
+export type DeleteBotMessagingMemberErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteBotMessagingMemberError = DeleteBotMessagingMemberErrors[keyof DeleteBotMessagingMemberErrors];
+
+export type DeleteBotMessagingMemberResponses = {
+    /**
+     * Removed
+     */
+    204: void;
+};
+
+export type DeleteBotMessagingMemberResponse = DeleteBotMessagingMemberResponses[keyof DeleteBotMessagingMemberResponses];
+
+export type CreateBotMessagingMemberData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+        /**
+         * member
+         */
+        member: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}';
+};
+
+export type CreateBotMessagingMemberErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateBotMessagingMemberError = CreateBotMessagingMemberErrors[keyof CreateBotMessagingMemberErrors];
+
+export type CreateBotMessagingMemberResponses = {
+    /**
+     * Added
+     */
+    204: void;
+};
+
+export type CreateBotMessagingMemberResponse = CreateBotMessagingMemberResponses[keyof CreateBotMessagingMemberResponses];
+
+export type ListBotMessagingMessagesData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+    };
+    query?: {
+        /**
+         * The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
+         */
+        before?: string;
+    };
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages';
+};
+
+export type ListBotMessagingMessagesErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListBotMessagingMessagesError = ListBotMessagingMessagesErrors[keyof ListBotMessagingMessagesErrors];
+
+export type ListBotMessagingMessagesResponses = {
+    /**
+     * Up to 200 messages and membership changes, oldest first
+     */
+    200: Array<unknown>;
+};
+
+export type ListBotMessagingMessagesResponse = ListBotMessagingMessagesResponses[keyof ListBotMessagingMessagesResponses];
+
+export type CreateBotMessagingMessageData = {
+    body: {
+        text: string;
+    };
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages';
+};
+
+export type CreateBotMessagingMessageErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateBotMessagingMessageError = CreateBotMessagingMessageErrors[keyof CreateBotMessagingMessageErrors];
+
+export type CreateBotMessagingMessageResponses = {
+    /**
+     * The posted message
+     */
+    201: {
+        [key: string]: unknown;
+    };
+};
+
+export type CreateBotMessagingMessageResponse = CreateBotMessagingMessageResponses[keyof CreateBotMessagingMessageResponses];
+
+export type DeleteBotMessagingReactionData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+        /**
+         * message id
+         */
+        message_id: string;
+        /**
+         * name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}';
+};
+
+export type DeleteBotMessagingReactionErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteBotMessagingReactionError = DeleteBotMessagingReactionErrors[keyof DeleteBotMessagingReactionErrors];
+
+export type DeleteBotMessagingReactionResponses = {
+    /**
+     * Removed
+     */
+    204: void;
+};
+
+export type DeleteBotMessagingReactionResponse = DeleteBotMessagingReactionResponses[keyof DeleteBotMessagingReactionResponses];
+
+export type CreateBotMessagingReactionData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+        /**
+         * message id
+         */
+        message_id: string;
+        /**
+         * name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}';
+};
+
+export type CreateBotMessagingReactionErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateBotMessagingReactionError = CreateBotMessagingReactionErrors[keyof CreateBotMessagingReactionErrors];
+
+export type CreateBotMessagingReactionResponses = {
+    /**
+     * Added
+     */
+    204: void;
+};
+
+export type CreateBotMessagingReactionResponse = CreateBotMessagingReactionResponses[keyof CreateBotMessagingReactionResponses];
+
+export type UpdateBotMessagingReadData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * conversation id
+         */
+        conversation_id: string;
+    };
+    query?: {
+        /**
+         * The newest message id the reader has on screen; read up to it. Unset, up to the latest.
+         */
+        through?: number;
+    };
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/read';
+};
+
+export type UpdateBotMessagingReadErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateBotMessagingReadError = UpdateBotMessagingReadErrors[keyof UpdateBotMessagingReadErrors];
+
+export type UpdateBotMessagingReadResponses = {
+    /**
+     * Marked
+     */
+    204: void;
+};
+
+export type UpdateBotMessagingReadResponse = UpdateBotMessagingReadResponses[keyof UpdateBotMessagingReadResponses];
+
+export type GetBotMessagingStatusData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bot-messaging/status';
+};
+
+export type GetBotMessagingStatusErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetBotMessagingStatusError = GetBotMessagingStatusErrors[keyof GetBotMessagingStatusErrors];
+
+export type GetBotMessagingStatusResponses = {
+    /**
+     * Whether the server runs, the event log's head, and each Bot channel session's last delivery and error
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type GetBotMessagingStatusResponse = GetBotMessagingStatusResponses[keyof GetBotMessagingStatusResponses];
+
+export type ListBotMessagingUsersData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bot-messaging/users';
+};
+
+export type ListBotMessagingUsersErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListBotMessagingUsersError = ListBotMessagingUsersErrors[keyof ListBotMessagingUsersErrors];
+
+export type ListBotMessagingUsersResponses = {
+    /**
+     * The owner (me) and every Bot, by id
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type ListBotMessagingUsersResponse = ListBotMessagingUsersResponses[keyof ListBotMessagingUsersResponses];
 
 export type ListBotsData = {
     body?: never;
@@ -5031,6 +5988,70 @@ export type UpdateOwnerBotResponses = {
 };
 
 export type UpdateOwnerBotResponse = UpdateOwnerBotResponses[keyof UpdateOwnerBotResponses];
+
+export type CreateOwnerBotData = {
+    body: OwnerBotRegister;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's name. A Bot whose config name or slug is this value is the one registered; a new one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}';
+};
+
+export type CreateOwnerBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotError = CreateOwnerBotErrors[keyof CreateOwnerBotErrors];
+
+export type CreateOwnerBotResponses = {
+    /**
+     * The Bot was already there; nothing was written
+     */
+    200: OwnerBotRegistered;
+    /**
+     * Created
+     */
+    201: OwnerBotRegistered;
+};
+
+export type CreateOwnerBotResponse = CreateOwnerBotResponses[keyof CreateOwnerBotResponses];
 
 export type CreateOwnerBotAvatarData = {
     body: OwnerBotAvatarUpload;
@@ -7127,7 +8148,7 @@ export type GetResponseData = {
          */
         stream?: boolean;
         /**
-         * Resume after the Nth stream event (sequence_number).
+         * Resume after the Nth stream event (sequence_number). Never an empty stream; N at the last event sends that event alone, and N past it (a cursor the live stream gave after a tool call) sends the whole stream again from response.created, so the client rebuilds the reply from it.
          */
         starting_after?: number;
     };

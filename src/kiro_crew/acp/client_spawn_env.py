@@ -945,6 +945,8 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     diagnostic to report. It carries the names of the ``mcp.json`` servers the
     spec's opt-in mounts, a read that never raises either.
     """
+    # First, before anything is made or written in a conversation's folders.
+    launch_mod.refuse_moved_workspace(self._session_key)
     ensure_directory(self._work_dir)  # 0700 only when it is in the data home
     # A stored skill-view name is never the agent to launch: it maps back to
     # the agent it was built from, whose current view the spawn prepares.

@@ -499,6 +499,9 @@ export interface McpServer {
   /** Crew holds this server's sign-in (`dashboard.feature_previews.crew_oauth` on KAS):
    *  `authGrantPresent` is Crew's, and KAS chats use it through Crew. */
   authCrewHeld?: boolean
+  /** With `authCrewHeld`: Crew's proxy found the provider refusing the grant it
+   *  holds, so the row reads Sign-in required and offers Sign in again. */
+  authGrantRefused?: boolean
   /** The owner added this remote server from the dashboard, at this url, so the
    *  table may offer the in-place sign-in on it. Absent or false for a server
    *  an agent, a session or a hand edit added. */

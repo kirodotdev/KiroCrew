@@ -47,20 +47,15 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": (
                             "Optional source ID to scope keyword/vector seeding "
-                            "to one knowledge source (graph traversal still "
-                            "surfaces cross-source connections). Discover valid "
-                            "IDs with knowledge_list_sources."
+                            "(the graph still crosses sources). Valid IDs: "
+                            "knowledge_list_sources."
                         ),
                     },
                     "namespace": {
                         "type": "string",
                         "description": (
-                            "Optional namespace to scope keyword/vector seeding "
-                            "to documents filed under one organisational label "
-                            "(graph traversal still surfaces cross-namespace "
-                            "connections). This is a relevance filter, not a "
-                            "security boundary. Discover namespaces in the "
-                            "dashboard Knowledge panel; composes with source_id."
+                            "Optional namespace for keyword/vector seeding; a "
+                            "relevance filter, not a security boundary."
                         ),
                     },
                 },
@@ -131,18 +126,30 @@ def schemas() -> list[dict[str, Any]]:
                     "source_uri": {
                         "type": "string",
                         "description": (
-                            "Where you read this document from -- a file path, "
-                            "URL, or any stable handle. This is the document's "
-                            "identity: re-adding the same source_uri replaces that "
-                            "document, and two documents with different URIs stay "
-                            "separate even when their titles match. Nothing here "
-                            "is opened or fetched -- it is only stored as a label. "
-                            "Required: without it two documents sharing a title "
-                            "would overwrite each other."
+                            "Where you read it: a path, URL or stable handle. It is "
+                            "the document's identity (the same source_uri replaces "
+                            "that document); it is only stored, never opened."
                         ),
                     },
                 },
                 "required": ["title", "content", "source_uri"],
+            },
+        },
+        {
+            "name": "knowledge_remove_source",
+            "description": (
+                "Remove a source knowledge_list_sources marks [this bot only], "
+                "when the user asks."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_id": {
+                        "type": "string",
+                        "description": "Id from knowledge_list_sources.",
+                    },
+                },
+                "required": ["source_id"],
             },
         },
         {

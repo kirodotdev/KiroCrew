@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from push_guard_helpers import _fixture_git_env
@@ -198,6 +199,58 @@ def test_office_text_the_cap_would_cut_is_too_large(
     fits = tmp_path / "f.docx"
     fits.write_bytes(_docx(["0123456789"]))
     assert _norm("office", fits, tmp_path).ok
+
+
+def test_a_docx_read_stops_at_the_engine_deadline_inside_its_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("defusedxml")
+    # The parser's clock is injected: it reads "before the deadline" for the three
+    # checks around admission, then "past it", so the stop comes from the body walk.
+    readings = iter([0.0, 0.0, 0.0])
+    calls: list[int] = []
+
+    def clock() -> float:
+        calls.append(1)
+        return next(readings, 2.0e17)
+
+    monkeypatch.setattr(doc_parser, "time", SimpleNamespace(monotonic=clock))
+    src = tmp_path / "d.docx"
+    src.write_bytes(_docx([f"paragraph {n}" for n in range(10)]))
+    result = normalize_to_file(
+        "office", "extracted", src, tmp_path / "out.txt", deadline=1.0e17
+    )  # flake-ok: a fixed deadline the injected clock passes, never a wait
+    assert (result.ok, result.reason) == (False, "timeout")
+    assert len(calls) > 3
+
+
+@pytest.mark.parametrize("cap", [None, 10], ids=["text-fits", "text-over-the-cap"])
+def test_a_pptx_read_whose_last_slide_crosses_the_deadline_is_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: int | None
+) -> None:
+    """The deadline passes while the last slide is parsed: no text and no ``too_large`` come back."""
+    pytest.importorskip("defusedxml")
+    parsed: list[int] = []
+    real_lines = doc_parser._slide_lines
+
+    def lines(root):
+        parsed.append(1)
+        return real_lines(root)
+
+    # The parser's clock is injected: it reads "before the deadline" until the slide is parsed.
+    monkeypatch.setattr(doc_parser, "_slide_lines", lines)
+    monkeypatch.setattr(
+        doc_parser, "time", SimpleNamespace(monotonic=lambda: 2.0e17 if parsed else 0.0)
+    )
+    if cap is not None:
+        monkeypatch.setattr(formats_docs, "EXTRACT_MAX_CHARS", cap)
+    src = tmp_path / "p.pptx"
+    src.write_bytes(_pptx("slide text"))
+    result = normalize_to_file(
+        "office", "extracted", src, tmp_path / "out.txt", deadline=1.0e17
+    )  # flake-ok: a fixed deadline the injected clock passes, never a wait
+    assert parsed
+    assert (result.ok, result.reason) == (False, "timeout")
 
 
 def test_the_public_parser_still_refuses_a_sensitive_path(repo: Path) -> None:

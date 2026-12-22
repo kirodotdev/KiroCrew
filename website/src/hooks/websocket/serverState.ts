@@ -16,7 +16,7 @@ import { api, type CredentialRedactionState } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { recoverableQueryClients } from '../../api/queryClient'
 import { refreshDashboardReads } from '../../api/dashboardRefresh'
-import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
+import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_GOALS_QUERY_PREFIX, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { threadLiveStore, type ThreadReplyFrame } from '../../state/threadLiveStore'
 import { threadQueryKey, threadsQueryKey } from '../../api/threads'
@@ -71,6 +71,10 @@ export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promis
   if (moved || unknownAndNowOn) purgeDocumentBodiesForRedactionChange(qc)
 }
 
+/** Read by Settings > Voice and the speed control; re-read one at a time, so a
+ *  first read already in flight is followed by a fresh one. */
+const VOICE_CONFIG_KEY = ['voiceConfig'] as const
+
 interface RefreshTarget {
   queryKey: readonly unknown[]
   exact?: boolean
@@ -85,6 +89,8 @@ const CRON_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['cron-jobs'] },
   { queryKey: ['crons'] },
   { queryKey: ['cron-history-all'] },
+  // An open job's Logs tab (`JobLogsView`), so the row a run's end writes shows there.
+  { queryKey: ['cron-history'] },
 ]
 
 // A default-template write is pushed as an "agents" refresh, so the roster
@@ -185,6 +191,10 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   cron_history: CRON_TARGETS,
   mcp_servers: [MCP_SERVERS_TARGET],
   artifact_folders: ARTIFACT_TARGETS,
+  // Pushed when the gateway adopts a `voice_reply` change. Its one cache,
+  // `['voiceConfig']`, is invalidated below rather than listed in
+  // `ALL_TARGETS`, so a turn-end frame does not re-read it.
+  voice: [],
 }
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
@@ -274,7 +284,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers',
+  'mcp_servers', 'voice',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -359,6 +369,8 @@ export function invalidateRefreshQueries(
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
   }
   if (cronsNamed) onCronsStale?.()
+  // Settings > Voice and the speed control read the voice config through this.
+  if (kinds.includes('voice')) refreshDashboardReads(qc, VOICE_CONFIG_KEY)
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this
@@ -389,6 +401,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // A gateway restart starts the channel host, which ends a Bot channel's
   // "restart needed" state; nothing announces that to an open Channels group.
   queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
+  // A `voice` frame missed while the socket was down: Settings > Voice and the
+  // speed control read the voice config through this query.
+  refreshDashboardReads(queryClient, VOICE_CONFIG_KEY)
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an
@@ -427,9 +442,6 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // refreshes them, and one pushed while the socket was down was never delivered.
   // Re-read what that frame would have, the templates' `used_by` included.
   for (const target of NARROW_KINDS.crons) invalidateTarget(queryClient, target)
-  // And the `cron_history` frame that a run recorded while it was down: the job
-  // dialog's Logs tab lists the runs per job under this key.
-  queryClient.invalidateQueries({ queryKey: ['cron-history'] })
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
@@ -486,6 +498,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
+  // A Bot's own goal change reaches an open Goals tab only as a `card_update`
+  // frame, so one sent while the socket was down is recovered by re-reading.
+  queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and
   // `dashboard_value_written` frames, and every one sent while the socket was down
   // is lost. Its read sets no staleTime, so without this it waits for the 60 s

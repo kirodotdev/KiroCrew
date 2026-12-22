@@ -39,6 +39,7 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_manual_rename,
     record_rename_route_access,
 )
+from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
@@ -806,8 +807,13 @@ def _clean_title(s: str) -> str:
     model followed with an unasked-for explanation. Both strip leading
     whitespace BEFORE the split, so a reply opening with a blank line keeps its
     title rather than reducing to the blank line.
+
+    A CJK mark the trim took goes back when the mark it pairs with sits inside
+    the title (``title_paired_marks``): "《三体》读后感" keeps both marks, while
+    a pair wrapping the whole title is still trimmed.
     """
-    return s.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
+    line = s.strip().split("\n", 1)[0].strip()
+    return keep_paired_marks(line, line.strip(TITLE_WRAP_CHARS).strip())
 
 
 def _title_reveal_prefixes(title: str) -> list[str]:

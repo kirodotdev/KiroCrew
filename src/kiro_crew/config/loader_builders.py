@@ -222,8 +222,13 @@ def _default_memory_mode_from(raw: object) -> str:
 
 
 def _default_approval_mode_from(raw: object) -> str:
-    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
-    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
+    """The stored All chats mode; an absent or unknown value, or a bare legacy
+    ``normal`` (the old default every full save wrote), reads as All chats off."""
+    return (
+        raw
+        if isinstance(raw, str) and raw in _sections.ALL_CHATS_VALUES
+        else _sections.ALL_CHATS_OFF
+    )
 
 
 def _folder_sort_from(raw: object, default: str) -> str:
@@ -915,6 +920,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             section.get("chat_runtime_sharing_harnesses")
         ),
         agent_started_turns=bool(section.get("agent_started_turns")),
+        kas_auto_background=section.get("kas_auto_background") is not False,
         max_subagents=section.read("max_subagents", _safe_int, 0, SUBAGENT_AUTO_MAX_CEILING),
         max_stop_hook_nudges=section.read("max_stop_hook_nudges", _safe_int, 0),
         subagent_mem_buffer_pct=section.read("subagent_mem_buffer_pct", _safe_int),
@@ -981,6 +987,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
+        resource_pressure_pct=section.read("resource_pressure_pct", _safe_int, 0, 50),
+        resource_critical_pct=section.read("resource_critical_pct", _safe_int, 0, 50),
         admission_gate=section.read("admission_gate", _safe_bool),
         # Durable task queue keys, adjacent to admission_gate because a
         # gated spawn is what the queue defers instead of refusing.
@@ -1407,22 +1415,31 @@ def _chat_runtime_sharing_harnesses(value: object) -> dict:
 def _feature_previews(value: object, default: dict) -> dict:
     """``dashboard.feature_previews`` as ``{name: bool}`` over the known preview names.
 
-    A non-object reads as *default* (nothing on). Inside it, a name this build does
-    not know and a value that is not a literal ``true``/``false`` are dropped, so a
-    hand-edited ``"yes"`` or ``1`` reads as absent (off) rather than as on.
+    A non-object reads as every preview off. Inside it, a
+    name this build does not know and a value that is not a literal ``true``/``false``
+    are dropped, so a hand-edited ``"yes"`` or ``1`` reads as absent rather than as on.
+    A name absent then reads as off, except one of
+    ``FEATURE_PREVIEW_DEFAULT_ON``, which reads as on until the person saves ``false``;
+    such a name saved with a value that is not a boolean reads as off, since it may be
+    the person's own attempt to turn it off.
     """
     if not isinstance(value, dict):
-        return default
+        # A stored value that is not an object may be the person's attempt to turn the
+        # previews off, so the default-on ones read as off too.
+        return {name: False for name in _sections.FEATURE_PREVIEW_DEFAULT_ON}
     value = dict(value)
     for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
         # A renamed preview keeps the person's saved switch under its new name.
         if new not in value and isinstance(value.get(old), bool):
             value[new] = value[old]
-    return {
+    previews = {
         name: flag
         for name, flag in value.items()
         if name in _sections.FEATURE_PREVIEW_FLAGS and isinstance(flag, bool)
     }
+    for name in _sections.FEATURE_PREVIEW_DEFAULT_ON:
+        previews.setdefault(name, name not in value)
+    return previews
 
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
@@ -1629,6 +1646,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
         tips_contextual=section.read("tips_contextual", _safe_bool),
+        tips_generated=section.read("tips_generated", _safe_bool),
+        tips_rotation=section.read("tips_rotation", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,

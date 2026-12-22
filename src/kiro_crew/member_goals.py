@@ -57,6 +57,7 @@ Blocking file IO throughout: async callers go through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import logging
@@ -104,9 +105,10 @@ REPORT_HTML_MAX_BYTES = dashboard_frame.MAX_PAGE_BYTES
 #: ``members.MEMBER_BRIEFING_MAX_CHARS`` (spelled here because this module
 #: imports no ``members``; a test pins the two equal).
 NOTES_MAX_CHARS = 4000
-#: The record file itself, as read back: a hand-edited file past this is
-#: unreadable rather than loaded whole.
+#: The record file's read cap: a hand-edited file past it is unreadable, not loaded whole.
 _RECORD_MAX_BYTES = 64 * 1024
+#: True for a write no owner watches: it is refused rather than lose a reading.
+NO_PRUNE: contextvars.ContextVar[bool] = contextvars.ContextVar("goal_no_prune", default=False)
 
 
 def _now() -> float:
@@ -718,12 +720,10 @@ def _mutate(slug: str, member: str, fn: Any) -> Any:
 
 
 def _fit(slug: str, member: str, rec: dict[str, Any]) -> bool:
-    """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`.
+    """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`; ``True`` if any.
 
-    The read cap and this budget are the same number, so every record written
-    is readable. Readings are the only part that grows without a count cap the
-    user sees; when the record is still too big with none left, the write is
-    refused (``record_too_large``). Returns whether anything was pruned.
+    The read cap is this budget, so every record written is readable. With no
+    reading left, or under :data:`NO_PRUNE`, the write is refused (``record_too_large``).
     """
     pruned = False
     while len(_payload(slug, member, rec).encode("utf-8")) > _RECORD_MAX_BYTES:
@@ -737,7 +737,7 @@ def _fit(slug: str, member: str, rec: dict[str, Any]) -> bool:
         if isinstance(removed, dict) and removed["kr"].get("readings"):
             if oldest is None or removed["kr"]["readings"][0]["at"] < oldest["readings"][0]["at"]:
                 oldest = removed["kr"]
-        if oldest is None:
+        if oldest is None or NO_PRUNE.get():
             raise GoalError("record_too_large", "the goal record is too large to save")
         oldest["readings"].pop(0)
         pruned = True
@@ -1132,20 +1132,17 @@ def restore_key_results(
     *expected_links* maps each id the card's write left to the goals it served
     then: a newer card that changed only those links is refused, not undone.
 
-    *raw_records* are the same pre-change records unscrubbed, read server-side
-    from the card's private snapshot: a record in *records* that is exactly the
-    scrubbed form of the raw one under its id is put back raw, so an Undo never
-    stores redaction placeholders in place of the real text.
+    *raw_records* are those records unscrubbed, from the card's private snapshot:
+    one whose scrubbed form matches is put back raw, never as redaction placeholders.
 
     A key-results card's Undo: *records* are the records the card read before it
     applied (scrubbed, since they travel in the card's public plan), *expected*
     the ``{text, target}`` set it applied and *expected_ids* the ids its write
     left, so the same compare-and-set as :func:`set_key_results` refuses a newer
     edit, and a set recreated since with the same wording (new ids, new
-    readings) is refused too rather than replaced. A key result the card kept is
-    still in the set under its id: it stays exactly as it is now, readings
-    recorded since the card included. Only the ones the card removed come back
-    from *records*.
+    readings) is refused too rather than replaced. A key result the card kept
+    stays as it is now, readings since included; only the removed ones come back.
+    Under :data:`NO_PRUNE`, dropping one the card added that has readings is refused.
     """
     if not isinstance(records, list):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
@@ -1189,6 +1186,9 @@ def restore_key_results(
         now = _now()
         valid = set(goal_ids(rec))
         live = {k["id"]: k for k in rec["key_results"]}
+        kept = {k["id"] for k in clean}
+        if NO_PRUNE.get() and any(live[i].get("readings") for i in live.keys() - kept):
+            raise GoalError("changed_meanwhile", "a milestone it would remove has readings now")
         # A kept key result keeps its readings as they are now and goes back to
         # the goals it served before the card; a goal removed since is not put back.
         rec["key_results"] = [

@@ -65,7 +65,7 @@ has a "not measured" value and an unmeasured field never fires.
 | Signal | Source | Read by | Fires when |
 |---|---|---|---|
 | `loop_lag` | how late the controller's own timer fired on the gateway loop | **neither track** for a cap decision (`HOST_ONLY_SIGNALS` for exec, `GATE_IGNORED_SIGNALS` for the gate); reported on the decision and retires slow start | `>= DEFAULT_LAG_DECREASE_MS` (250) |
-| `memory` | `resource_status._read_available_gb` (cgroup-clamped) | **spawn gate only** (`HOST_ONLY_SIGNALS`) | `<= resource_critical_gb` (2 GB); always **severe** |
+| `memory` | `resource_status._read_available_gb` (cgroup-clamped) | **spawn gate only** (`HOST_ONLY_SIGNALS`) | `<=` the critical line (`resource_critical_gb`, 2 GB floor, scaled by `resource_critical_pct`); always **severe** |
 | `fds` | `/proc/self/fd` or `/dev/fd` count vs `RLIMIT_NOFILE` soft | both tracks | `>= 80 %` of the limit |
 | `procs` | daemon `stats.admission.host_budget` (`procs` / `max_procs`) | both tracks | `>= 90 %` of the budget |
 | `start_latency` | `record_start(duration_ms, ...)` hook (session/new, backend initialize) | both tracks | p95 over the window `>= 30 s` |
@@ -160,7 +160,7 @@ one-increase-per-window clock.
 | **Hold** | a single soft signal for that track, or pressure inside its cooldown, or (gate) clear but inside the hysteresis band | nothing moves on that track |
 | **Progress probe** (exec) | new stream activity since the previous sample, active work at the cap, queued ready work, no provider throttle, and the same clear 5 s / 30 s window as the current regime. Free memory is not a term: the spawn floor prices every start | at most `+1` exec slot without waiting for a whole task to finish; never doubles or relaxes the init-gate success bar |
 | **Increase (slow start)** | `adaptive_slow_start` is on AND this process has never met corroborated pressure or a pause, AND the sample is clear for the track AND >= `DEFAULT_SLOW_START_CLEAN_SECS` (5) since that track's last pressure AND last increase AND (exec) >= `DEFAULT_SLOW_START_SUCCESSES` (1) since the last change AND demand at the cap. The eased success bar is the **exec track only** -- the gate still owes its flat `increase_successes` (below) | `x DEFAULT_SLOW_START_FACTOR` (2) on the track that qualified, bounded by its ceiling |
-| **Increase (congestion avoidance)** | after the first corroborated pressure or pause: the sample is clear for the track -- exec: no work signal; gate: no gate signal AND `memory >= resource_pressure_gb` (4 GB) -- AND >= `DEFAULT_INCREASE_CLEAN_SECS` (30) since that track's last pressure AND last increase AND enough work since the last change (exec: `min(DEFAULT_INCREASE_SUCCESSES, cap)`, i.e. one wave of the CURRENT cap; gate: `DEFAULT_INCREASE_SUCCESSES` (20) backend inits) AND demand at the cap (exec: `running + queued >= cap`; gate: `queued > 0` or `in_flight >= capacity`) | `+1` on the track that qualified, bounded by its ceiling; at most one increase per window per track |
+| **Increase (congestion avoidance)** | after the first corroborated pressure or pause: the sample is clear for the track -- exec: no work signal; gate: no gate signal AND `memory >=` the tight line (`resource_pressure_gb`, 4 GB floor, scaled by `resource_pressure_pct`) -- AND >= `DEFAULT_INCREASE_CLEAN_SECS` (30) since that track's last pressure AND last increase AND enough work since the last change (exec: `min(DEFAULT_INCREASE_SUCCESSES, cap)`, i.e. one wave of the CURRENT cap; gate: `DEFAULT_INCREASE_SUCCESSES` (20) backend inits) AND demand at the cap (exec: `running + queued >= cap`; gate: `queued > 0` or `in_flight >= capacity`) | `+1` on the track that qualified, bounded by its ceiling; at most one increase per window per track |
 | **Idle recovery** (exec) | the exec cap is below the fresh-start value (the ceiling), the exec track has had NO demand (`running + queued == 0`) and no work signal for `DEFAULT_IDLE_RECOVERY_SECS` (60), AND >= one window since the last exec increase | `+1` toward the fresh-start value, never past it. Demand or any work signal restarts the idle clock; loop lag and memory do not |
 | **Idle recovery** (gate) | the gate is below `spawn_concurrency_initial`, the sample is clear for the gate, and `DEFAULT_IDLE_RECOVERY_SECS` (60) have passed since its last gate signal AND its last cut, AND >= one window since its last increase. Demand is not required: a cut must not outlive its evidence because no start happens to be queued at the cap | `+1` toward `spawn_concurrency_initial`, never past it; growth beyond still earns on backend inits |
 | **Pause** (gate) | memory below critical (`gate_severe`) for `severe_samples` (2) consecutive samples; loop lag never pauses it | gate at its floor; `paused`. The exec cap is untouched; running work untouched |
@@ -408,8 +408,12 @@ Pinned by
 in a subprocess because this suite's `sys.modules` already holds whatever else
 imported it.
 
-Memory thresholds reuse `resource_pressure_gb` / `resource_critical_gb`; they
-shape the spawn gate only. The controller subscribes to all of these (bar the
+Memory thresholds are the advisory's own lines
+(`resource_status.resolve_memory_lines`, critical not clamped to tight), so they follow
+`resource_pressure_gb` / `resource_critical_gb` and their `_pct` pair; they shape the
+spawn gate only. Each tick re-reads them off the loop (`_follow_memory_lines`), so a
+total that moved without a config edit (the agents slice appearing) moves the gate's
+lines with the posture's. The controller subscribes to all of these (bar the
 inert `adaptive_initial`) through `live.watch_object` and
 re-parameterises the policy in place (`update_params`): a lowered ceiling clamps,
 a raised one does not lift the live cap (it is earned), and a mode switch to

@@ -512,6 +512,7 @@ def safe_read_file_bytes_nolink(
     within_root_is_canonical: bool = False,
     admit_hardlinked: Callable[[str, bytes], bool] | None = None,
     canonical_gate: bool = False,
+    opened_path_allowed: Callable[[str], bool] | None = None,
 ) -> bytes | None:
     """Like :func:`safe_read_file_bytes` but also rejects hardlinked inodes.
 
@@ -548,6 +549,12 @@ def safe_read_file_bytes_nolink(
     as :func:`safe_read_file` does: inline off the event loop, bounded on it, the
     same gate list either way. Its caller is ``agent_capabilities._read_spec``, the
     spec read behind the member start and the Capabilities pane.
+
+    *opened_path_allowed* is a caller's own policy question asked of the OPENED
+    descriptor's real path, after containment and the sensitive-path check and
+    before any byte is read; a ``False`` answer, or a path that cannot be named,
+    refuses the read. Asked of the descriptor rather than of a resolved name, so a
+    link swapped between the caller's own check and this open cannot pass it.
 
     That final-component refusal comes from
     :func:`kiro_crew.platform_compat.open_file_no_reparse`, not from an
@@ -626,6 +633,11 @@ def safe_read_file_bytes_nolink(
                 return None  # opened inode escapes the approved tree
             if sensitive(fd_real):
                 _note_validated_read_refusal("sensitive", st.st_nlink)
+                return None
+        if opened_path_allowed is not None:
+            opened_real = fd_real if within_root is not None else _fd_real_path(fd)
+            if opened_real is None or not opened_path_allowed(opened_real):
+                _note_validated_read_refusal("not_allowed", st.st_nlink)
                 return None
         with os.fdopen(fd, "rb") as fh:
             data = bounded_read(fh, read_limit + 1)

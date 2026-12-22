@@ -125,6 +125,29 @@ def test_the_placeholder_sign_in_lands_in_that_homes_vault(tmp_path, monkeypatch
     assert fke.os.environ["KIROCREW_HOME"] == str(tmp_path / "other")
 
 
+def test_the_placeholder_sign_in_keeps_a_sign_in_the_home_already_holds(tmp_path):
+    """A reused pod home with a real sign-in keeps it; seeding again is harmless."""
+    from datetime import datetime, timezone
+
+    from kiro_crew.auth.store import KasToken, TokenStore
+
+    home = tmp_path / "home"
+    real = KasToken(
+        access_token="real-account",
+        expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+        provider="BuilderId",
+        identity="builder_id",
+    )
+    TokenStore(home).save(real)
+    with pytest.raises(ValueError, match="already holds a sign-in"):
+        fke.seed_placeholder_sign_in(home)
+    assert TokenStore(home).load("builder_id").access_token == "real-account"
+    fresh = tmp_path / "fresh"
+    fke.seed_placeholder_sign_in(fresh)
+    fke.seed_placeholder_sign_in(fresh)
+    assert TokenStore(fresh).load("builder_id").access_token == "e2e-placeholder-token"
+
+
 def test_the_placeholder_sign_in_never_writes_the_default_home(tmp_path, monkeypatch):
     """The default data home holds the operator's real sign-in, so it is refused."""
     monkeypatch.setenv("HOME", str(tmp_path / "os-home"))

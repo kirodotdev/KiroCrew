@@ -656,14 +656,17 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Four past the base. The state carries ``closed``, ``tombstones`` and
+        # Five past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
         # Each item carries ``pending_since`` and ``pending_wake_at``, which a
         # savepoint without them would resume short of. Each event line keeps up to
         # ``WORK_EVENT_TEXT_LIMIT`` characters, so a savepoint holding lines cut at
-        # the shared ``TEXT_LIMIT`` would resume serving the cut lines.
-        state_version=_FOLD_STATE_VERSION_BASE + 4,
+        # the shared ``TEXT_LIMIT`` would resume serving the cut lines. A bound item
+        # carries ``_peer_deliverable_seq`` and a remote worker's row its crew
+        # (``worker_instance_id``): a savepoint without them would take the peer's
+        # rows again and read them as the hub's own.
+        state_version=_FOLD_STATE_VERSION_BASE + 5,
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,

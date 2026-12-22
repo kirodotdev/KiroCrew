@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 
 from kiro_crew.jsonl_util import UnreadableRecord, open_regular_nofollow, strict_records
+from kiro_crew.platform_compat_links import is_link_or_junction
 
 #: Largest reflog or :data:`_PSEUDO_REFS` file read; a bigger one keeps the worktree.
 _MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -39,9 +40,9 @@ def history_commits(wt, dest: str) -> set[str] | None:
     keeps an entry's old endpoint), and what ``ORIG_HEAD``, ``REBASE_HEAD`` and every
     line of ``FETCH_HEAD`` name: commits as a rule, though a fetch by name can leave a
     tag in ``FETCH_HEAD``. ``None`` keeps the worktree: a repository whose refs are not
-    stored as files (``reftable``, so no reflog files to read), a link in ``logs/``
-    or in place of a file, a file that cannot be read whole, or a name in one of
-    them that is not a full object name (:data:`_OBJECT_NAME`).
+    stored as files (``reftable``, so no reflog files to read), a link (a symlink or a
+    Windows junction) in ``logs/`` or in place of a file, a file that cannot be read
+    whole, or a name in one of them that is not a full object name (:data:`_OBJECT_NAME`).
     """
     fmt = wt._run_git(["rev-parse", "--show-ref-format"], dest)
     if fmt.returncode != 0 or not _stores_refs_as_files(fmt.stdout.strip()):
@@ -57,11 +58,11 @@ def history_commits(wt, dest: str) -> set[str] | None:
             if lines is not None:
                 found.update(line.split(None, 1)[0] for line in lines if line.strip())
         logs = Path(folder, "logs")
-        if logs.is_symlink():
+        if is_link_or_junction(logs):
             return None
         if logs.is_dir():
             for current, dirs, files in os.walk(logs, followlinks=False, onerror=_raise):
-                if any(Path(current, d).is_symlink() for d in dirs):
+                if any(is_link_or_junction(Path(current, d)) for d in dirs):
                     return None
                 for name in files:
                     lines = _lines(Path(current, name))

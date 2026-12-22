@@ -24,7 +24,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.62.0",
+    "agent_version": "1.63.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -197,7 +197,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "chatcmpl-6",
+        "message_id": "chatcmpl-5",
         "text": "done"
       }
     ],
@@ -212,7 +212,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1226,
+      1235,
       1,
       0,
       0

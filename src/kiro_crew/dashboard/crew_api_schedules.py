@@ -31,6 +31,7 @@ Who may call:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -54,9 +55,9 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, app_credential_refusal_now
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
-from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, Caller
+from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, WORKSPACE_FIELD, Caller
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
@@ -66,6 +67,7 @@ from kiro_crew.dashboard.crew_api_responses import Refusal, parse_request
 from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag, readable_run, runs_of
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.host_timezone import is_local_timezone
+from kiro_crew.shared_crew.admission_entry import run_initiator
 from kiro_crew.validation import MAX_CRON_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -199,9 +201,15 @@ def _spec(job: Any) -> dict[str, Any]:
     return spec
 
 
-def served(job: Any) -> dict[str, Any]:
-    """The contract's ``Schedule`` for *job*."""
-    next_at = compute_next_run_ts(job) if job.enabled else None
+def served(job: Any, waiting_until: float | None = None) -> dict[str, Any]:
+    """The contract's ``Schedule`` for *job*.
+
+    *waiting_until* is the job's ``CronService.run_waiting_until``: a due run waiting
+    out its start delay starts then, so that is its next run, not the next match.
+    """
+    next_at = None
+    if job.enabled:
+        next_at = waiting_until if waiting_until is not None else compute_next_run_ts(job)
     last_run: dict[str, Any] | None = None
     if job.crew_api_run_at and job.crew_api_status:
         # One record, written together (``crew_api_schedule_runs.set_outcome``):
@@ -395,7 +403,8 @@ async def _list(request: web.Request) -> web.Response:
         page, has_more = _page(list(by_id), request.query.get("after"), limit)
     except _Invalid as invalid:
         return await _refused(request, op, 400, "invalid_request", str(invalid))
-    rows = [served(by_id[schedule_id]) for schedule_id in page]
+    listed = [by_id[schedule_id] for schedule_id in page]
+    rows = [served(job, crons.run_waiting_until(job.id)) for job in listed]
     await _audit(request, op, f"grant={who.grant_id or '-'} schedules={len(rows)}")
     return web.json_response(
         {
@@ -468,6 +477,16 @@ async def _create(request: web.Request) -> web.StreamResponse:
             return await _refused(
                 request, op, 400, "invalid_request", "no such conversation", param="conversation"
             )
+        if WORKSPACE_FIELD in record:
+            # A scheduled run does not bind the conversation's working directory.
+            return await _refused(
+                request,
+                op,
+                400,
+                "invalid_request",
+                "a conversation made with crew cannot run on a schedule",
+                param="conversation",
+            )
     fields = {
         "name": name,
         "model": model,
@@ -530,9 +549,16 @@ async def _count_and_add(
     conversation: str,
 ) -> web.Response:
     """Count the caller's schedules and add one. Under ``ScheduleRuns.create_lock``:
-    only this gateway's routes make a schedule, so no two creates share the last place."""
+    only this gateway's routes make a schedule, so no two creates share the last place,
+    and a revoke's cleanup (:func:`remove_grant_schedules`) waits for the write."""
     op = CREATE_OPERATION
     crons = _crons(request)
+    if who.grant_id is not None:
+        # Token auth judged the credential before the wait for the lock: a grant revoked
+        # meanwhile is refused here as the app's next request is.
+        refused = await app_credential_refusal_now(request)
+        if refused is not None:
+            return refused
     try:
         if who.grant_id is not None:
             jobs = await crons.list_jobs_async(include_disabled=True)
@@ -644,7 +670,7 @@ async def _update(request: web.Request) -> web.Response:
         return await _not_found(request, op)
     request.app["state"].push_refresh("crons")
     await _audit(request, op, f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job.id}")
-    return web.json_response(served(job))
+    return web.json_response(served(job, crons.run_waiting_until(job.id)))
 
 
 # ── delete ──────────────────────────────────────────────────────────────────
@@ -673,6 +699,9 @@ async def _delete(request: web.Request) -> web.Response:
         return await _not_found(request, op)
     # The store's removal leaves a run in flight alone; end it as Cancel run does.
     await end_removed_runs(crons, [job.id])
+    runs = runs_of(request.app["state"])
+    if runs is not None:
+        runs.refused.pop(job.id, None)
     request.app["state"].push_refresh("crons")
     await _audit(request, op, f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job.id}")
     return web.json_response({"id": ID_PREFIX + job.id, "object": "schedule", "deleted": True})
@@ -686,6 +715,15 @@ async def _run(request: web.Request) -> web.StreamResponse:
     who = await _caller(request, op)
     if isinstance(who, web.Response):
         return who
+    # Only the caller is checked before a replay. The schedule lookup and the Bot check
+    # run for a run about to start, so a keyed retry of an accepted run replays even
+    # after the schedule is deleted.
+    schedule = {"schedule": request.match_info["schedule_id"]}
+    return await idempotency.run_once(request, schedule, lambda: _run_now(request, who))
+
+
+async def _run_now(request: web.Request, who: _Who) -> web.Response:
+    op = RUN_OPERATION
     try:
         job = await _own(request, who)
         # An unreadable store finds no job: answer that, not a 404.
@@ -696,15 +734,6 @@ async def _run(request: web.Request) -> web.StreamResponse:
         return await _unavailable(request, op)
     if job is None:
         return await _not_found(request, op)
-    # The caller's own checks above run before a replay; the Bot check below runs only
-    # for a run about to start, so a keyed retry of an accepted run still replays.
-    return await idempotency.run_once(
-        request, {"schedule": ID_PREFIX + job.id}, lambda: _run_now(request, who, job)
-    )
-
-
-async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
-    op = RUN_OPERATION
     if who.credential is not None:
         try:
             await asyncio.to_thread(crew_api_grant_turn.admit, who.credential, job.agent_id)
@@ -712,6 +741,8 @@ async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
             # The schedule is the caller's and what it runs is not allowed now; the
             # code (``model_not_found``) tells it from an unknown schedule.
             return await _refused(request, op, refused.status, refused.code, refused.message)
+    # Admitted under the caller who asked for it, as their own turns are.
+    initiator = await run_initiator(request)
     job_id = job.id
     runs = runs_of(request.app["state"])
     crons = _crons(request)
@@ -731,6 +762,7 @@ async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
         on_done=lambda: runs.settle(
             job_id, promised, caller, job.agent_id, job.message, readable_run(job)
         ),
+        initiator=initiator,
     )
     if not started:
         runs.forget(job_id, response_id)
@@ -750,9 +782,16 @@ async def remove_grant_schedules(state: Any, grant_id: str) -> int:
     crons = getattr(state, "crons", None)
     if crons is None:
         return 0
-    removed = await crons.remove_jobs_by_owner(owner_tag(grant_id))
+    runs = runs_of(state)
+    # After a create that judged the grant before the revoke has written its schedule.
+    async with runs.create_lock if runs is not None else contextlib.nullcontext():
+        removed = await crons.remove_jobs_by_owner(owner_tag(grant_id))
     # The store's removal leaves the runs in flight alone; end them as Cancel run does.
     await end_removed_runs(crons, removed)
+    runs = runs_of(state)
+    if runs is not None:
+        for job_id in removed:
+            runs.refused.pop(job_id, None)
     if removed:
         state.push_refresh("crons")
     return len(removed)

@@ -402,7 +402,17 @@ class _MirroredSessionMcp(NamedTuple):
 
 
 async def _session_work_dir(self: AcpRuntime, cwd: str | Path | None = None) -> str | Path:
-    """Resolve an ACP cwd without re-authorizing a mutable macOS pathname."""
+    """Resolve an ACP cwd without re-authorizing a mutable macOS pathname.
+
+    A conversation bound to a working directory is checked again first, right
+    before its cwd goes out (``launch.refuse_moved_workspace``)."""
+    from kiro_crew import session_mounts
+
+    session_key = (getattr(self, "_governance_scope", None) or ("",))[0]
+    if session_mounts.confined(session_key):
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        await asyncio.to_thread(refuse_moved_workspace, session_key)
     if self._bound_workspace_fd is None:
         resolved = cwd if cwd else self._work_dir
         from kiro_crew.session_work_dir import _is_disposable_dir_name

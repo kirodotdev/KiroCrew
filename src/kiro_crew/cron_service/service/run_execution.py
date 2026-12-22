@@ -407,7 +407,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     idle=terminal.idle_run and status == "success",
                 )
                 if not quiet:
-                    await self._history.append(record)
+                    claim.history_written = await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
             except Exception:

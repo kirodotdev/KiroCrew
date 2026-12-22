@@ -25,6 +25,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import runtime_death
+from kiro_crew.acp.liveness import ToolCallState
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS, _STARTED_TURN_CONSUMPTION
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
@@ -855,8 +856,10 @@ def _health_tab(
 
 
 def _running_child(parent: str = "dashboard:main") -> SubagentInfo:
+    """A running child flagged stalled outside any tool call: the fact a notice states."""
     info = make_info(parent=parent)
     info.done = False
+    info.stalled = True
     return info
 
 
@@ -867,7 +870,7 @@ async def test_a_health_notice_starts_an_idle_parents_turn_through_the_queue_dra
     slot = _health_tab(done, monkeypatch)
 
     took = await done.manager_kwargs["on_health_notice"](
-        _running_child(), "stuck SECRET", reason="long_running"
+        _running_child(), "stuck SECRET", reason="stalled"
     )
 
     assert took is True
@@ -881,7 +884,7 @@ async def test_a_health_notice_starts_an_idle_parents_turn_through_the_queue_dra
             "textInjected": True,
             "commands_off": True,
             "expansions_off": True,
-            "subagentHealth": {"id": "a1", "reason": "long_running"},
+            "subagentHealth": {"id": "a1", "reason": "stalled"},
         },
     )
     slot.queue_remove_by_id.assert_not_called()
@@ -894,7 +897,7 @@ def test_a_health_notice_turn_is_attributed_to_the_runtime() -> None:
 
 
 @pytest.mark.parametrize(
-    "why", ["running", "queued", "paused", "stopped", "stale", "finished", "refused"]
+    "why", ["running", "queued", "paused", "stopped", "stale", "in_tool", "finished", "refused"]
 )
 @pytest.mark.asyncio
 async def test_a_health_notice_is_never_left_waiting_in_a_parents_queue(
@@ -910,6 +913,10 @@ async def test_a_health_notice_is_never_left_waiting_in_a_parents_queue(
     info = _running_child()
     info.done = why == "finished"
     info.stalled = why != "stale"  # "stale": the stalled run streamed again
+    if why == "in_tool":  # waiting on its own tool call, which is not idle
+        info._tool_tracker.dispatch(
+            "call-1", ToolCallState(title="bash", command="sleep 840", is_shell=True)
+        )
 
     took = await done.manager_kwargs["on_health_notice"](info, "stuck", reason="stalled")
 
@@ -932,7 +939,7 @@ async def test_a_health_notice_never_wakes_a_session_other_than_the_parents(
     slot.linked_session_key = "dashboard:other"
 
     took = await done.manager_kwargs["on_health_notice"](
-        _running_child(), "stuck", reason="long_running"
+        _running_child(), "stuck", reason="stalled"
     )
 
     assert took is False
@@ -954,7 +961,7 @@ async def test_a_health_notice_wakes_only_a_dashboard_parent(
     done.tabs[parent] = "linked-tab"
 
     took = await done.manager_kwargs["on_health_notice"](
-        _running_child(parent), "stuck", reason="long_running"
+        _running_child(parent), "stuck", reason="stalled"
     )
 
     assert took is False
@@ -968,7 +975,7 @@ async def test_a_health_notice_for_a_dashboard_parent_with_no_tab_is_declined(
     done.tabs.clear()
 
     took = await done.manager_kwargs["on_health_notice"](
-        _running_child(), "stuck", reason="long_running"
+        _running_child(), "stuck", reason="stalled"
     )
 
     assert took is False
