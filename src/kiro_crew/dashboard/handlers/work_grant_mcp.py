@@ -464,13 +464,14 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
-    try:
-        _clear(record_key, None)
-        logger.warning("grant on %s dropped at revive", record_key)
-        return True
-    except Exception as exc:  # noqa: BLE001 - see the docstring
-        logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
-        return False
+    for _attempt in range(2):  # another write on the record first: read it again, once
+        try:
+            _clear(record_key, None)
+            logger.warning("grant on %s dropped at revive", record_key)
+            return True
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
+    return False
 
 
 def _clear(session_key: str, slot: Any) -> str | None:
