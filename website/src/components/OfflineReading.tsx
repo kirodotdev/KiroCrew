@@ -21,9 +21,9 @@ function useEnter() {
 
 /** A key that would change a held text field. Moving, selecting and copying
  *  (Ctrl/Cmd+C or A) stay native; cut, paste, undo and typing are refused. */
-const FIELD_NAV_KEYS = new Set(['Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Shift', 'Control', 'Meta', 'Alt'])
+const FIELD_NAV_KEY = /^(?:Tab|Escape|Arrow(?:Left|Right|Up|Down)|Home|End|Page(?:Up|Down)|Shift|Control|Meta|Alt)$/
 function editsField(e: KeyboardEvent): boolean {
-  if (FIELD_NAV_KEYS.has(e.key)) return false
+  if (FIELD_NAV_KEY.test(e.key)) return false
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'a')) return false
   return true
 }
