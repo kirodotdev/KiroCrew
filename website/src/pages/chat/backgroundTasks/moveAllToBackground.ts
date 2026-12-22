@@ -112,7 +112,8 @@ function movableCallIds(s: RootState, slot: string, tasks: readonly BackgroundTa
 
 /** Answer the shortcut for *slot* while its engine can move a call; `null`
  *  answers nothing. Called by the one composer that owns the chord: the main
- *  chat's, or in split view the grid's focused pane (`ChatPane`). */
+ *  chat's, in split view the grid's focused pane (`ChatPane`), or on the
+ *  Members page a Bot's own thread (`MembersPageThread`). */
 export function useMoveToBackgroundShortcut(slot: string | null): void {
   const list = useBackgroundTasks(slot)
   const store = useAppStore()

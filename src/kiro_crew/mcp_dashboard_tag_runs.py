@@ -22,10 +22,13 @@ from kiro_crew.mcp_dashboard_caller_scope import (
     _visible_chat_slots,
 )
 from kiro_crew.mcp_dashboard_folder_tree import (
+    SESSION_SORT_MANUAL,
     _chat_folder_order,
     _chat_folder_paths,
+    _chat_session_sort_mode,
     _pinned_sidebar_order,
     _slot_group,
+    _stored_pin_order_note,
 )
 from kiro_crew.mcp_dashboard_references import (
     _get_rows,
@@ -491,10 +494,17 @@ def _run_chat_session_pin_move(args: dict[str, Any], ctx: ToolContext) -> str:
         key for key in order if key in by_key and _slot_group(by_key[key], known_ids) == group
     ]
     position = in_group.index(slot_key) + 1
-    return redact(
+    moved = (
         f"Moved pinned session `{slot_key}` {where} in {group_label}; it is now "
-        f"pinned #{position} of {len(in_group)} there."
+        f"pinned #{position} of {len(in_group)} there in the stored pinned order."
     )
+    # The stored order is drawn only under the Manual session sort. Under any
+    # other the write lands but the sidebar does not move, so say that instead
+    # of letting the agent report a change the person cannot see.
+    session_sort, session_sort_err = _chat_session_sort_mode()
+    if session_sort != SESSION_SORT_MANUAL:
+        moved = f"{moved} {_stored_pin_order_note(session_sort, session_sort_err)}"
+    return redact(moved)
 
 
 def _run_chat_tag_column_list(args: dict[str, Any], ctx: ToolContext) -> str:

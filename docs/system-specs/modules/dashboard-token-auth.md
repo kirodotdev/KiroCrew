@@ -1632,6 +1632,7 @@ An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-
 - On an `/api/` path the 403 body says why and what clears it (`app_scope_refusal.py`): `code` is `app_disabled` when the owner-enable marker is gone (the prime and the allowlist read both record it, and it outranks every other cause), `app_permission_not_approved` when a declared entry the owner has not approved covers the path, `app_permission_not_declared` when no declared entry covers it, and `app_permission_unavailable` when the grant could not be read or an update is swapping the app's files. `error` holds the cause and the steps in text the app can log; for the first three codes that includes the app's page (`/apps/detail/<name>`) where the owner clicks "Enable" or "Approve new permissions", and `pending_approval` lists the held-back entries that cover the path. The wording reads only what the allowlist read stored beside its entry under the same timestamp (`_app_grant_facts`, filled by `_read_grant_facts` through `apps.manager.held_back_app_grants`), so the refusal path reads no disk, and a failure there never changes the allowlist. Any other path keeps `_deny`'s sign-in page with its fixed reason, because that page quotes the reason unescaped.
 - It is enforced in **every** middleware branch that admits a token (the normal cookie/query-param flow and the cross-app `/apps/<other>/api` reverse-proxy re-check) — otherwise an app token could reach a mixed internal path (e.g. `/api/chat`, `/api/spawn`) with no app identity set and be mistaken for the dashboard user (privilege escalation).
 - It is a **no-op for dashboard-user tokens** (empty `app` claim), which bypass the gate entirely.
+- The internal-secret branch publishes the app it derives from the calling session (`derive_caller_app`) for the ownership checks and does not apply this scope. PUT and DELETE `/api/mcp/servers/{name}` apply it in the handler (`handlers/mcp.py` `api_mcp_server_detail`): an attested internal caller whose session belongs to an installed app gets the same 403 and `app_scope_check` row as that app's token. A local grant's claim (`local-grant:<id>`) has no `permissions.api` and is not held to one.
 
 ### 2. `urls.py` / `origin.py` — Dashboard URL & Bind Address Resolution
 
@@ -2402,7 +2403,20 @@ the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banne
 shows only if that answer is not `tokenAccepted`. The try is spent until a request
 proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
 the banner, so an exchange that is accepted without restoring requests, or a
-refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
+refused one, reaches the banner on the next 403 instead of asking again. A
+terminal refresh answering `no_refresh_cookie` means this browser holds no
+session at all (a first visit, cookies gone, or a page reloaded after a revoked
+chain, whose refresh cookie the gateway cleared), so nothing expired:
+`website/src/api/refreshOnce.ts` records that in `website/src/api/signInState.ts`,
+and the two surfaces raised after that answer, the banner lead and the gateway
+status capsule, say "not signed in" (the capsule with no claim about the
+gateway). Any other terminal answer keeps the expiry wording, and the first 2xx
+clears the flag. The sign-in sentence an auth-refused request's `ApiError`
+carries and the prerequisite gate's sign-in screen are built before the refresh
+answers, so they use one sentence that gives only the sign-in step, which fits
+both cases, and no request waits on the refresh. Every one of them names only
+the `kirocrew token` command: a gateway started off a terminal prints its
+Dashboard link without a token. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also

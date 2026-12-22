@@ -1270,13 +1270,13 @@ class AgentConfig:
             "min(cpus, 4) for TOKIO_WORKER_THREADS and RAYON_NUM_THREADS; on other "
             "hosts no default is set. kirocrew "
             "doctor shows the value in force. A value set here wins, e.g. "
-            '{"TOKIO_WORKER_THREADS": "8"}. Only '
-            "TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are accepted, each a "
-            "decimal integer string from 1 to 1024; any other "
-            "entry is ignored with a warning. Kiro Crew's own agent environment "
-            "scrub still applies. Every process the agent runs (tools, MCP servers, "
-            "your own programs) inherits these variables too. Takes effect on the "
-            "next spawn.",
+            '{"TOKIO_WORKER_THREADS": "8"}. Only TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are '
+            "accepted, each a decimal integer string from 1 to 1024. kirocrew config set with a "
+            "key and a value refuses any other name; an entry that reaches the file anyway (a "
+            "hand edit, config set --file, a value that is not such a string) is ignored with a "
+            "warning. Kiro Crew's own agent environment scrub still applies. Every process the "
+            "agent runs (tools, MCP servers, your own programs) inherits these variables too. "
+            "Takes effect on the next spawn.",
         ),
     )
     env: dict[str, str] = field(

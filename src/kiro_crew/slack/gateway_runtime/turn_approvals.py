@@ -281,6 +281,11 @@ def _interactive_approval(
         _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
         if _guard_held:
             _person_only.setdefault("person_only", True)
+        from kiro_crew.messaging import owner_grants
+
+        # Nor is it for a run a non-owner's channel turn reached: only the owner's press.
+        if owner_grants.asking_run_withheld():
+            _person_only.setdefault("person_only", True)
         _held_call = _held_call or bool(_person_term)
         _trust_grant_eligible = _child_grant_eligible and (_plan_only or not _held_call)
         if _held_call:
@@ -481,8 +486,13 @@ def _interactive_approval(
                     )
                 return _by_host(True)
 
-        # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if (safety_override().is_active() or _channel_yolo) and _trust_grant_eligible:
+        # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI. Neither
+        # answers for a run a non-owner's channel turn reached (``messaging.owner_grants``).
+        if (
+            (safety_override().is_active() or _channel_yolo)
+            and _trust_grant_eligible
+            and not owner_grants.asking_run_withheld()
+        ):
             return _by_host(True)
 
         if self.dashboard_state:
@@ -506,7 +516,8 @@ def _interactive_approval(
 
             _safe_title = redact(event.title)
 
-            _parent_slot_key = approval_slot or None
+            # A slot's Trust is the owner's grant too.
+            _parent_slot_key = None if owner_grants.asking_run_withheld() else approval_slot or None
 
             if _parent_slot_key:
                 _ps = (self.dashboard_state._slots or {}).get(_parent_slot_key)

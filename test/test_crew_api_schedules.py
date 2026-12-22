@@ -295,6 +295,24 @@ async def test_an_app_creates_lists_changes_and_deletes_its_schedule(client) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_run_waiting_out_its_start_delay_is_the_next_run(client) -> None:
+    # Hourly: its next match is an hour after it was made, so every read below agrees on it.
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+    crons = client.state.crons
+    # The due-scan claimed this match's run, which waits out its start delay.
+    claim = crons._claim_run(job_id, "scheduled")
+    claim.waiting_until = 1_700_000_500.0
+    _, listed = await _call(client, "GET", schedules.PATH)
+    assert listed["data"][0]["next_run_at"] == 1_700_000_500
+    _, changed = await _call(client, "PATCH", _item(created["id"]), {"name": "Renamed"})
+    assert changed["next_run_at"] == 1_700_000_500
+    crons._runs.release(job_id, claim)
+    _, listed = await _call(client, "GET", schedules.PATH)
+    assert listed["data"][0]["next_run_at"] == created["next_run_at"]
+
+
+@pytest.mark.asyncio
 async def test_each_caller_reaches_only_its_own_schedules(client) -> None:
     _, mine = await _create(client)
     _, owners = await _create(client, {**ASK, "model": OWNER_MODEL}, headers=AS_OWNER)
@@ -1535,6 +1553,27 @@ async def test_a_keyed_run_replays_after_the_bot_is_taken_from_the_grant(client)
     fresh = {**_as_grant(), "Idempotency-Key": "run-2"}
     response, body = await _call(client, "POST", _item(created["id"], run=True), {}, fresh)
     _error(response, body, 404, "model_not_found")
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_run_replays_after_the_schedule_is_deleted(client) -> None:
+    # The schedule is looked up only for a run about to start. Another key, no key or
+    # another grant's same key finds it gone.
+    _, created = await _create(client)
+    path = _item(created["id"], run=True)
+    keyed = {**_as_grant(), "Idempotency-Key": "run-1"}
+    first, one = await _call(client, "POST", path, {}, keyed)
+    assert first.status == 202, one
+    await _settled(client, created["id"])
+    response, deleted = await _call(client, "DELETE", _item(created["id"]))
+    assert response.status == 200, deleted
+    again, two = await _call(client, "POST", path, {}, keyed)
+    assert again.status == 202, two
+    assert two == one
+    other = {**_as_grant(OTHER_GRANT), "Idempotency-Key": "run-1"}
+    for headers in ({**_as_grant(), "Idempotency-Key": "run-2"}, _as_grant(), other):
+        response, body = await _call(client, "POST", path, {}, headers)
+        _error(response, body, 404, "not_found")
 
 
 @pytest.mark.asyncio

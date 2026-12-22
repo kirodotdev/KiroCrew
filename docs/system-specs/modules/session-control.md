@@ -939,8 +939,11 @@ an ordinary folder the person may rename, move or delete. Agent sync does the
 same for each V2 store it retires (`installed_agents`). Nothing else unlocks a
 home; a config read that finds no Bot never does. Accepted gap: a Bot removed
 by hand-editing `config.json` leaves its home locked. The sidebar draws the subtree
-the same way: no menu, no new-chat control, no rename, no drag, no drop
-(`isMateManaged`). Folders a Bot
+the same way: no write in its menu, no new-chat control, no rename, no drag, no
+drop (`isMateManaged`). The home and every folder inside it other than an empty
+one open a menu, by right-click or ⋯, holding one item that opens the Bot on the
+Bots page (`MateFolderOpenItem`). The item is disabled while no roster row names
+the Bot, and in the IDE's embedded Sessions pane. Folders a Bot
 made before this rule are left where they are. Pinned in
 `test/test_mate_folders.py`.
 
