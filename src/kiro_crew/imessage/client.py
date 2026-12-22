@@ -205,6 +205,13 @@ class IMessageInbound:
     is_from_me: bool = False
     #: The bridge's ISO 8601 message date: the original send's date on a late copy.
     created_at: str = ""
+    #: The address of the Mac's own account the row was sent to
+    #: (``destination_caller_id``); empty when the bridge does not report it.
+    destination: str = ""
+    #: Set by the transport's ``receive`` when it files the row under its
+    #: destination: the chat the reply goes to, where typing is shown, while
+    #: ``chat_selector`` stays the source chat that is marked read.
+    typing_selector: dict[str, Any] | None = None
     #: Set by the transport's ``receive`` on a message a person sent, so its turn
     #: starts FOREGROUND (kiro_crew.start_priority); False on anything built elsewhere.
     person_origin: bool = False
@@ -251,6 +258,7 @@ def parse_inbound(message: dict[str, Any]) -> IMessageInbound | None:
         is_group=bool(message.get("is_group")),
         is_from_me=bool(message.get("is_from_me")),
         created_at=_str(message.get("created_at")),
+        destination=_str(message.get("destination_caller_id")),
     )
 
 

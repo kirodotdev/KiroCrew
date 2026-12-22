@@ -79,11 +79,16 @@ class IMessageRenderer(Renderer):
         *,
         chat_selector: dict[str, Any] | None = None,
         session_key: str = "",
+        typing_selector: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(capabilities)
         self._client = client
         self._handle = handle
         self._selector = dict(chat_selector or {})
+        # The reply's chat, when it is not the chat the message came from.
+        self._typing_selector = (
+            dict(typing_selector) if typing_selector is not None else self._selector
+        )
         self._session_key = session_key
         self._buf: list[str] = []
         self._last_typing = 0.0
@@ -251,10 +256,10 @@ class IMessageRenderer(Renderer):
         return redact_for_display(to_plaintext(self.text()), _default_redactor)[0]
 
     async def _poke_typing(self, *, force: bool = False) -> None:
-        if not self._selector:
+        if not self._typing_selector:
             return
         now = time.monotonic()
         if not force and now - self._last_typing < _TYPING_THROTTLE_S:
             return
         self._last_typing = now
-        await self._client.send_typing(self._selector)
+        await self._client.send_typing(self._typing_selector)

@@ -70,8 +70,11 @@ class _FakeClient:
 
 
 class _FakeTransport:
-    def __init__(self, client: Any, *, allowed_handles: Any, dispatch: Any) -> None:
+    def __init__(
+        self, client: Any, *, allowed_handles: Any, dispatch: Any, stored_handle: Any
+    ) -> None:
         self.client = client
+        self.stored_handle = stored_handle
         self.allowed_handles = allowed_handles
         self.dispatch = dispatch
         self.connected = False
@@ -91,6 +94,9 @@ class _FakeDispatcher:
 
     async def handle_message(self, inbound: Any) -> None:
         return None
+
+    def stored_handle(self, normalized: str) -> str:
+        return ""
 
 
 @pytest.fixture

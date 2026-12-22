@@ -186,6 +186,23 @@ class TestTypingIndicator:
         assert client.typing_calls == []
 
     @pytest.mark.asyncio
+    async def test_typing_goes_to_the_reply_chat_and_the_source_is_marked_read(self) -> None:
+        client = FakeClient()
+        reply_chat = {"chat_identifier": HANDLE}
+        renderer = _renderer(client, typing_selector=reply_chat)
+        await renderer.on_turn_start()
+        assert client.read_calls == [SELECTOR]
+        assert client.typing_calls == [reply_chat]
+
+    @pytest.mark.asyncio
+    async def test_typing_needs_only_the_reply_chat(self) -> None:
+        client = FakeClient()
+        reply_chat = {"chat_identifier": HANDLE}
+        renderer = _renderer(client, chat_selector={}, typing_selector=reply_chat)
+        await renderer.on_turn_start()
+        assert client.typing_calls == [reply_chat]
+
+    @pytest.mark.asyncio
     async def test_a_bridge_without_typing_still_completes_the_turn(self) -> None:
         client = FakeClient(typing=False, read=False)
         renderer = _renderer(client)

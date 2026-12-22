@@ -8,7 +8,9 @@ sample rather than against prose.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -18,6 +20,8 @@ from kiro_crew.imessage.client import IMessageInbound, parse_inbound
 from kiro_crew.imessage.transport import (
     IMESSAGE_CAPABILITIES,
     IMESSAGE_SAFE_MESSAGE_CHARS,
+    OWN_HANDLE_MAX_CHARS,
+    OWN_HANDLES_MAX,
     IMessageTransport,
 )
 from kiro_crew.messaging.transport import InboundMessage
@@ -370,3 +374,137 @@ class TestOutboundAndLifecycle:
     def test_the_client_is_exposed_not_hidden(self) -> None:
         transport, client, _ = _transport(OWNER)
         assert transport.client is client
+
+
+MAC = "mac@example.com"
+
+
+def _row(sender: str, destination: str, text: str = "hi") -> IMessageInbound:
+    inbound = _recorded("watch_message_direct")
+    inbound.handle = sender
+    inbound.destination = destination
+    inbound.text = text
+    return inbound
+
+
+class TestOwnerTextFiledUnderTheMacsAddress:
+    """One Apple Account on the iPhone and the Mac: Messages can file the owner's
+    text in the chat of the Mac's own address, with that address as the sender
+    and the owner's handle as the destination."""
+
+    @pytest.mark.asyncio
+    async def test_it_is_dispatched_as_the_owners_handle(self) -> None:
+        transport, client, dispatched = _transport(OWNER)
+        await transport.receive(_row(OWNER, MAC, "first"))
+        with patch("kiro_crew.imessage.transport.sel") as sel:
+            await transport.receive(_row(MAC, OWNER, "second"))
+        assert [(m.handle, m.text) for m in dispatched] == [(OWNER, "first"), (OWNER, "second")]
+        # The echo ledger is keyed on the handle a reply is sent to.
+        assert client.echo_checks[-1].handle == OWNER
+        # Typing is shown in the owner's chat, where the reply goes.
+        assert dispatched[0].typing_selector is None
+        assert dispatched[1].typing_selector == {"chat_identifier": OWNER}
+        # The rewrite is audited, with neither address in the clear.
+        audit = sel.return_value.log_api_access.call_args.kwargs
+        assert audit["outcome"] == "attributed_to_destination"
+        assert MAC not in audit["caller"] and OWNER not in audit["resources"]
+
+    @pytest.mark.asyncio
+    async def test_it_takes_the_spelling_of_the_owners_latest_ordinary_row(self) -> None:
+        # The session key is built from the handle, so another spelling would
+        # open a second conversation. An ordinary row keeps its own.
+        transport, _, dispatched = _transport("owner@example.com")
+        with patch("kiro_crew.imessage.transport.sel"):
+            for sender in ("Owner@example.com", "OWNER@example.com"):
+                await transport.receive(_row(sender, MAC))
+                await transport.receive(_row(MAC, "owner@example.com"))
+        assert [m.handle for m in dispatched] == ["Owner@example.com"] * 2 + [
+            "OWNER@example.com"
+        ] * 2
+
+    @pytest.mark.asyncio
+    async def test_a_stranger_texting_the_owners_number_is_still_dropped(self) -> None:
+        # The owner's number is an address of the Mac's account too, so strangers'
+        # rows carry it as their destination. The sender must be the Mac's own.
+        transport, _, dispatched = _transport(OWNER)
+        await transport.receive(_row(OWNER, MAC))
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row("+15559999999", OWNER))
+        assert [m.handle for m in dispatched] == [OWNER]
+
+    @pytest.mark.asyncio
+    async def test_a_sender_the_mac_never_received_at_is_not_its_own(self) -> None:
+        transport, _, dispatched = _transport(OWNER)
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row(MAC, OWNER))
+        assert dispatched == []
+
+    @pytest.mark.asyncio
+    async def test_an_unlisted_destination_is_not_adopted(self) -> None:
+        transport, _, dispatched = _transport(OWNER)
+        await transport.receive(_row(OWNER, MAC))
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row(MAC, "+15559999999"))
+        assert [m.handle for m in dispatched] == [OWNER]
+
+    @pytest.mark.asyncio
+    async def test_the_agents_own_rows_teach_no_address(self) -> None:
+        transport, _, dispatched = _transport(OWNER)
+        own = _row(OWNER, MAC)
+        own.is_from_me = True
+        await transport.receive(own)
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row(MAC, OWNER))
+        assert dispatched == []
+
+    @pytest.mark.asyncio
+    async def test_with_both_addresses_listed_each_row_keeps_its_sender(self) -> None:
+        # Both are the Mac's addresses and both are allowed, so the row cannot
+        # say which one is the owner's: rewriting would move the ordinary chat too.
+        transport, _, dispatched = _transport(OWNER, MAC)
+        await transport.receive(_row(OWNER, MAC, "first"))
+        await transport.receive(_row(MAC, OWNER, "second"))
+        assert [m.handle for m in dispatched] == [OWNER, MAC]
+
+    @pytest.mark.asyncio
+    async def test_a_handle_removed_live_is_not_rerouted_until_added_back(self) -> None:
+        transport, _, dispatched = _transport(OWNER, MAC)
+        await transport.receive(_row(OWNER, MAC, "first"))
+        with patch("kiro_crew.imessage.transport.sel"):
+            transport.reconfigure(SimpleNamespace(allowed_handles=[OWNER]))
+            await transport.receive(_row(MAC, OWNER, "revoked"))
+            transport.reconfigure(SimpleNamespace(allowed_handles=[OWNER, MAC]))
+        await transport.receive(_row(MAC, OWNER, "back"))
+        assert [(m.handle, m.text) for m in dispatched] == [(OWNER, "first"), (MAC, "back")]
+
+    @pytest.mark.asyncio
+    async def test_an_oversized_destination_is_not_kept(self) -> None:
+        long_alias = "a" * OWN_HANDLE_MAX_CHARS + "@example.com"
+        transport, _, dispatched = _transport(OWNER)
+        await transport.receive(_row("+15550000000", long_alias, ""))
+        await transport.receive(_row(OWNER, MAC))
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row(long_alias, OWNER))
+        await transport.receive(_row(MAC, OWNER))
+        assert [m.handle for m in dispatched] == [OWNER, OWNER]
+
+    @pytest.mark.asyncio
+    async def test_the_remembered_addresses_are_bounded_oldest_first(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        transport, _, dispatched = _transport(OWNER)
+        await transport.receive(_row(OWNER, MAC))
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.imessage.transport"):
+            for n in range(OWN_HANDLES_MAX + 1):
+                await transport.receive(_row("+15550000000", f"alias{n}@example.com", ""))
+        with patch("kiro_crew.imessage.transport.sel"):
+            await transport.receive(_row(MAC, OWNER))
+        assert [m.handle for m in dispatched] == [OWNER]
+        # Two addresses were dropped, and the operator is told once.
+        evicted = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.imessage.transport"
+            and "forgetting the oldest" in r.getMessage()
+        ]
+        assert len(evicted) == 1

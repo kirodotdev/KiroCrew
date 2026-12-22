@@ -99,7 +99,10 @@ async def maybe_start_imessage(orch: "GatewayOrchestrator") -> "IMessageClient |
             service=cfg.imessage.service,
         )
         transport = IMessageTransport(
-            client, allowed_handles=allowed_handles, dispatch=dispatcher.handle_message
+            client,
+            allowed_handles=allowed_handles,
+            dispatch=dispatcher.handle_message,
+            stored_handle=dispatcher.stored_handle,
         )
         # The dispatcher's config applier pushes a reloaded allow-list at the
         # transport, so it needs the handle the construction cycle above stopped
