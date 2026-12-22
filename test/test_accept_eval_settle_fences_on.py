@@ -278,7 +278,7 @@ class _SlowScript:
     def evaluate_document(self, doc: dict[str, Any]) -> tuple[dict[str, Any], int]:
         item_id = doc["items"][0]["id"]
         try:
-            self._run_bounded([item_id], timeout=self.shipped)
+            self._run_bounded([item_id], timeout=self.shipped)  # flake-ok: a fake clock
         except subprocess.TimeoutExpired:
             return {"results": [{"id": item_id, "verdict": "error", "evidence": "300s"}]}, 0
         return {"results": [{"id": item_id, "verdict": "pass", "evidence": "ok"}]}, 0
