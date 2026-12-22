@@ -221,6 +221,41 @@ async def _seed_page(hub: LiveHub, sess: LiveSession, relay: Relay, target_id: s
         hub._emit(sess)
 
 
+async def tab_infos(hub: LiveHub, parent_key: str) -> list[dict[str, str]] | None:
+    """Address and title of each of *parent_key*'s own live tabs, or ``None`` with no browser.
+
+    Only a tab the parent owns, the relay still lists and the parent's current browser
+    context holds. Read from the browser itself (``Target.getTargetInfo``); the caller
+    applies the slot's page policy.
+    """
+    parent = hub._sessions.get(parent_key)
+    relay = parent.relay if parent is not None else None
+    if parent is None or parent.view_of or relay is None or getattr(relay, "closed", False):
+        return None
+    owned = sorted(
+        t
+        for t in parent.targets
+        if tab_alive(relay, t) and in_parent_context(hub, parent_key, relay, t)
+    )
+
+    async def _info(target_id: str) -> dict[str, str] | None:
+        try:
+            reply = await relay.send("Target.getTargetInfo", {"targetId": target_id})
+        except Exception:  # noqa: BLE001 - a tab that cannot be read is not listed
+            return None
+        info = reply.get("targetInfo") if isinstance(reply, dict) else None
+        if not isinstance(info, dict):
+            return None
+        return {
+            "target_id": target_id,
+            "url": str(info.get("url") or ""),
+            "title": str(info.get("title") or ""),
+        }
+
+    found = await asyncio.gather(*(_info(t) for t in owned))
+    return [i for i in found if i is not None]
+
+
 async def target_url(relay: Relay, target_id: str) -> str | None:
     """The address *target_id* shows now, from the browser itself, or ``None`` when unknown."""
     try:
