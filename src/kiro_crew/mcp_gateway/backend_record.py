@@ -341,8 +341,7 @@ async def reap(path: Path, *, reason: str) -> int:
 
     Best-effort and never raises. The record is removed afterwards whatever
     happened to each entry: it describes a generation that is gone, and leaving
-    it would only let a later reap read it again. A copy's scope that did not stop
-    goes on a record of its own (:func:`_keep_units`). On Windows the trees are
+    it would only let a later reap read it again. On Windows the trees are
     stopped together, as many at a time as the loop's default executor runs,
     not one after another: each stop is a tree walk on a worker thread. A reap
     of more trees still takes longer, and the gain is smaller for trees of

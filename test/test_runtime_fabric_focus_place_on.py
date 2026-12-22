@@ -245,12 +245,23 @@ async def test_on_a_focused_worker_start_closed_while_it_waits_for_a_place_retur
 @pytest.mark.asyncio
 async def test_on_extra_focus_after_queued_background_starts_gets_the_next_place(monkeypatch):
     """BACKGROUND starts queued before the focus do not take the first place freed:
-    main skips those at the cap, so a focus never waits behind them there."""
+    main skips those at the cap, so a focus never waits behind them there. The order
+    asserted is the one places are given in: a start's later reads run off the loop, so
+    the order the starts themselves begin in says nothing about the queue."""
     from kiro_crew.dashboard.ws import _handle_slot_focused
 
     slots = {key: _ChatSlot(key) for key in ("t1", "t2", "b1", "b2", "t3")}
     with patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()):
         state, kept, prev, starts, finish, waiting = await _hold_every_place(monkeypatch, slots)
+        placed: list[asyncio.Task] = []
+        wait_for_place = fab._start_place
+
+        async def noting_start_place(priority):
+            joined = await wait_for_place(priority)
+            placed.append(asyncio.current_task())
+            return joined
+
+        monkeypatch.setattr(fab, "_start_place", noting_start_place)
         bgs = [
             chat_runner.schedule_eager_spawn(state, slots[k], debounce=0.0) for k in ("b1", "b2")
         ]
@@ -259,18 +270,13 @@ async def test_on_extra_focus_after_queued_background_starts_gets_the_next_place
         await async_wait_until(lambda: third in waiting or third.done())
         try:
             finish.set()
-            first_two = {
-                await asyncio.wait_for(starts.get(), timeout=30.0),
-                await asyncio.wait_for(starts.get(), timeout=30.0),
-            }
+            began = {await asyncio.wait_for(starts.get(), timeout=30.0) for _ in range(3)}
         finally:
             await _settle(slots, (*kept, *bgs, third), finish)
-        rest = []
-        while not starts.empty():
-            rest.append(starts.get_nowait())
-        key = chat_runner.effective_session_key
-        assert key(slots["t3"]) in first_two, (sorted(first_two), rest)
-    assert len(rest) == 1
+        assert placed[0] is third
+        assert set(placed[1:]) == set(bgs)
+        assert began == {chat_runner.effective_session_key(slots[k]) for k in ("t3", "b1", "b2")}
+        assert starts.empty()
     assert fab.place_sem()._value == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
 
 
