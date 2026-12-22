@@ -6906,7 +6906,10 @@ The mechanism is one extra window plus one env value, applied at three seams:
   A process launched for one session gets the value in its environment
   (`launch_fabric.session_scratch`), a child of another harness included. The digest
   is of the chat's key, so a resume that is handed its recorded directory finds the
-  folder again (the ownership check below still hands back no directory two chats'
+  folder again. A chat recorded on a directory it has no folder in (it worked there with
+  the fabric off) keeps the directory itself, so its files stay where it left them:
+  `open_folder(recorded=True)`, asked by its own process's launch, puts a plain file at the
+  folder's name, and every later start reads that (the ownership check below still hands back no directory two chats'
   trees recorded). A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one
