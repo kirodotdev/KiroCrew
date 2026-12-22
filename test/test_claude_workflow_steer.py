@@ -947,7 +947,8 @@ def test_a_cancelled_message_is_forgotten_behind_the_shared_sessions_provider(
     _run(tmp_path, scenario)
 
 
-def test_only_the_message_a_later_try_takes_stops_waiting(monkeypatch) -> None:
+def test_only_the_message_a_later_try_takes_stops_waiting(monkeypatch, caplog) -> None:
+    caplog.set_level("WARNING", logger=ws.logger.name)
     monkeypatch.setattr(ws, "MAX_REFUSED", 2)
     client, _reader, _sent = _steering_client()
     state = _calls(client).steer
@@ -959,8 +960,13 @@ def test_only_the_message_a_later_try_takes_stops_waiting(monkeypatch) -> None:
     ws.note_taken(client, "b")
     assert state.asked_at is None
     # Past the bound a text is not known, so no later try ends the wait for it.
+    assert not _said(caplog)
     for text in ("a", "b", "c"):
         ws.note_refused(client, STEER_ORIGIN_USER, text)
+    [said] = _said(caplog)
+    assert "over 2 refused messages wait" in said
+    # A refused text can be of any length, so none is kept.
+    assert all(isinstance(key, int) for key in state.refused)
     for text in ("a", "b", "c"):
         ws.note_taken(client, text)
     assert state.asked_at is not None

@@ -75,7 +75,7 @@ QUIET_SECS = 0.05
 #: caller queues its text after some awaits of its own, and an agent's next frame can
 #: start such a turn before that.
 ASK_CARRY_SECS = 10.0
-#: Texts of refused messages told apart. One past it waits as one of unknown text.
+#: Refused messages told apart. One past it waits as one of unknown text, and the log says so.
 MAX_REFUSED = 32
 #: How often a stopped agent-started turn is checked for its end.
 STOP_POLL_SECS = 0.2
@@ -104,8 +104,9 @@ class WorkflowSteer:
     #: Since when a person's refused message counts (monotonic, :data:`ASK_CARRY_SECS`);
     #: None once it was served or taken back.
     asked_at: float | None = None
-    #: The texts it counts for, at most :data:`MAX_REFUSED`; "" is one no steer names.
-    refused: set[str] = field(default_factory=set)
+    #: The ``hash`` of each text it counts for, at most :data:`MAX_REFUSED`, so no text is
+    #: kept; that of "" stands for a message no steer names.
+    refused: set[int] = field(default_factory=set)
     #: A turn has ended for that message.
     gave_way: bool = False
     #: That message was refused in the turn being read, so it counts from that turn's end.
@@ -245,8 +246,15 @@ def note_refused(reader: Any, origin: str, text: str = "") -> None:
         state.asked_at = time.monotonic()
         state.asked_here = True
         state.gave_way = False
-        known = text in state.refused or len(state.refused) < MAX_REFUSED
-        state.refused.add(text if known else "")
+        key = hash(text)
+        if key not in state.refused and len(state.refused) >= MAX_REFUSED:
+            logger.warning(
+                "over %d refused messages wait: a later one waits for the turn's end even if "
+                "a new try takes it",
+                MAX_REFUSED,
+            )
+            key = hash("")
+        state.refused.add(key)
 
 
 def note_taken(reader: Any, text: str) -> None:
@@ -257,8 +265,8 @@ def note_taken(reader: Any, text: str) -> None:
     waits for the turn's own end; key them by id once ``steer`` is given one.
     """
     state = _state(reader)
-    if state is not None and text in state.refused:
-        state.refused.discard(text)
+    if state is not None and hash(text) in state.refused:
+        state.refused.discard(hash(text))
         if not state.refused:
             _forget(state)
 
