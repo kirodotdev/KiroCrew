@@ -285,6 +285,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.acp.launch", "launch"),
         ("kiro_crew.acp.runtime_spawn_launch", "_engine_scope_argv"),
+        ("kiro_crew.session_allocation_parts.joined_start", "_wait_for_joined_start"),
         ("kiro_crew.acp.runtime_spawn_launch", "_spawn_admitted"),
         ("kiro_crew.acp.runtime_spawn_launch", "_with_return_gate"),
         ("kiro_crew.cold_start_sizing", "_resolve"),

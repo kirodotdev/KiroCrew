@@ -151,3 +151,92 @@ async def test_a_persons_turn_does_not_hold_the_calls_an_outliving_task_makes(
         gate.people = 0
         gate.release_all()
         pool.shutdown(wait=True)
+
+
+async def _held_until_told(kind: str, monkeypatch) -> bool:
+    """Whether a background start's call waits while a person's turn runs."""
+    monkeypatch.setattr(cpu_lane, "THREAD_HOLD_MAX_SECS", FALLBACK_TIMEOUT_SECS)
+    gate = cpu_lane.ThreadGate()
+    pool = GatedEnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-js", gate=gate)
+    announced, joined = asyncio.Event(), asyncio.Event()
+
+    async def start() -> None:
+        cpu_lane.set_priority(StartPriority.BACKGROUND)
+        cpu_lane.PERSON_PLACEMENT.set(kind == "focus")
+        announced.set()
+        await joined.wait()
+        release = await cpu_lane.background_place()
+        await asyncio.get_running_loop().run_in_executor(pool, lambda: None)
+        release()
+
+    task = asyncio.create_task(start(), context=contextvars.copy_context())
+    await announced.wait()
+    build_gate = cpu_lane._background_gate()
+    gate.person_started()
+    build_gate.people += 1
+    try:
+        if kind == "joined":
+            cpu_lane.person_waits_on(task)
+        joined.set()
+        await async_wait_until(lambda: task.done() or bool(build_gate._waiters or gate._held))
+        held = not task.done()
+        build_gate.people -= 1
+        build_gate._wake()
+        gate.person_ended()
+        await finished(task, "the start")
+        return held
+    finally:
+        gate.people = 0
+        gate.release_all()
+        pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, held",
+    [
+        ("worker", True),  # nobody waits on it: it yields to the person's turn
+        ("focus", False),  # the pre-warm of a chat a person just opened
+        ("joined", False),  # the person's message now waits for this very start
+    ],
+)
+async def test_a_start_a_person_waits_for_is_not_held_behind_that_person(
+    kind, held, runtime_fabric_on, monkeypatch
+):
+    assert await _held_until_told(kind, monkeypatch) is held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_a_persons_claim_joined_to_a_pre_warm_lifts_its_hold(on, monkeypatch):
+    from kiro_crew.session_allocation_parts.joined_start import _wait_for_joined_start
+
+    (
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+        if on
+        else monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    )
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def prewarm() -> bool:
+        cpu_lane.set_priority(StartPriority.BACKGROUND)
+        await go.wait()
+        started.set()
+        return cpu_lane.THREAD_GATE.background_now()
+
+    task = asyncio.create_task(prewarm(), context=contextvars.copy_context())
+    service = SimpleNamespace(
+        _owner=SimpleNamespace(
+            _cfg=SimpleNamespace(
+                agent=SimpleNamespace(session_start_timeout_secs=FALLBACK_TIMEOUT_SECS)
+            )
+        )
+    )
+    entry = (started, StartPriority.BACKGROUND, True, object(), task)
+    claim = asyncio.create_task(
+        _wait_for_joined_start(service, "dashboard:a", entry, StartPriority.FOREGROUND)
+    )
+    await async_wait_until(lambda: bool(started._waiters))
+    go.set()
+    await finished(claim, "the person's claim")
+    assert await finished(task, "the pre-warm") is (not on)
