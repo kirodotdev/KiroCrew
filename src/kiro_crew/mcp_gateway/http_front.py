@@ -49,7 +49,9 @@ Who may call
   is ``400`` and reaches no backend.
 * A request to a server that is not Kiro Crew's waits for the session's verdict under
   the organization's sandbox rule and is served only when no sandbox is required
-  (:mod:`kiro_crew.mcp_gateway.http_rule`); a per-chat copy starts under the same gate.
+  (:mod:`kiro_crew.mcp_gateway.http_rule`). Every session's opening passes the same gate
+  (:meth:`_VirtualSession.open`), whatever asked for it: a request, an event stream's
+  rejoin, an open ahead of any request, a per-chat copy's start.
   One to Kiro Crew's own servers never waits, and is refused only when the engine could
   not read the rules.
 
@@ -601,6 +603,17 @@ class _VirtualSession:
         self.request_callers: dict[str, CallerContext] = {}
 
     async def open(self, serve: ServeVirtual) -> None:
+        """Connect to the daemon's stub handler and get the backend, starting it if none runs.
+
+        The one place a session's backend is asked for, so the organization's rule is
+        asked here (``http_rule.held_back``), before anything opens. ``ConnectionError``
+        or ``OSError`` when it does not open; then nothing of it stays open.
+        """
+        refusal = await http_rule.held_back(self.grant, self.server)
+        if refusal is not None:
+            raise ConnectionError(refusal)
+        if self.closed:
+            raise ConnectionError("the MCP session is closed")
         mine, theirs = socket.socketpair()
         daemon_end: Any = theirs
         try:
@@ -628,23 +641,29 @@ class _VirtualSession:
             serve(daemon_reader, daemon_writer, identity), name=f"mcp-http-{self.server}"
         )
         self.tasks.append(self.serve_task)
+        try:
+            await self._attach(reader)
+        except BaseException:
+            self.close()  # it hangs up now, not with the garbage collector
+            raise
+        self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
+
+    async def _attach(self, reader: asyncio.StreamReader) -> None:
+        """Register on the daemon and wait until it says the backend is ready."""
         register = dict(self.grant.registers[self.server])
         register["stub_uuid"] = str(uuid.uuid4())
         await self._write(register)
         first = await self._read_control(reader)
         if first.get("type") != "registered":
-            self.close()
             raise ConnectionError(f"the daemon refused the register: {first.get('reason')}")
         await self._write({"type": "ensure_backend", "wait_budget_secs": _ENSURE_BUDGET_SECS})
         while True:
             frame = await self._read_control(reader)
             if frame.get("type") == "ready":
-                break
+                return
             if frame.get("type") in ("queued", "keepalive", "pong"):
                 continue
-            self.close()
             raise ConnectionError(f"no backend for {self.server}: {frame.get('reason')}")
-        self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
 
     async def _read_control(self, reader: asyncio.StreamReader) -> dict[str, Any]:
         line = await reader.readline()
