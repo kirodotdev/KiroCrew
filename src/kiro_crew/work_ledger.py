@@ -1348,7 +1348,6 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         resolved_within,
         unlink_lock_in_hold,
     )
-    from kiro_crew.session_ledger_layout import ledger_key as _ledger_key  # noqa: F401
     from kiro_crew.work_vocab import (  # noqa: F401
         WORK_ASK_LABEL_CHARS,
         WORK_ASK_MAX_OPTIONS,
