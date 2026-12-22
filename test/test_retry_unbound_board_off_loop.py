@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,11 +16,14 @@ from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
 
 @pytest.fixture
-def board_threads(monkeypatch) -> list[int]:
+def board_threads(monkeypatch, tmp_path: Path) -> list[int]:
     seen: list[int] = []
-    monkeypatch.setattr(
-        work_ledger, "conductor_dir", lambda key: seen.append(threading.get_ident())
-    )
+
+    def board(key: str) -> Path:
+        seen.append(threading.get_ident())
+        return tmp_path
+
+    monkeypatch.setattr(work_ledger, "conductor_dir", board)
     monkeypatch.setattr(work_ledger, "list_work_items", lambda key: [])
     monkeypatch.setattr(batch, "stored_specs", lambda board, closed: {})
     return seen

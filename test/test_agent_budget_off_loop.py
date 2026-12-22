@@ -169,7 +169,7 @@ async def test_a_stalled_reading_holds_no_message_past_the_bound(clock, monkeypa
     """The thread the readings share is stuck on another probe (a dead mount)."""
     from kiro_crew.fabric_engine_capacity import PRIORITY_PERSON
 
-    monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 0.01)
+    monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 0.01)  # flake-ok: the bound under test
     host = _Host(free=50)
     host.answer.clear()
     budget = host.budget()
@@ -177,7 +177,7 @@ async def test_a_stalled_reading_holds_no_message_past_the_bound(clock, monkeypa
         # No reading at all: the floor, and never a lifted spawn floor.
         await finished(budget.acquire("chat", priority=PRIORITY_PERSON), "the first message")
         assert budget.limit() == budget._floor and budget.below_danger_line() is True
-        monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 3600.0)
+        monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", 3600.0)  # flake-ok: never waited
         await finished(budget.acquire("chat", priority=PRIORITY_PERSON), "one to a running chat")
     finally:
         host.answer.set()

@@ -67,7 +67,7 @@ async def run_admitted(
         if runtime_fabric_on():
             # A person's window opens here, admitted: background work is not held while
             # the message waits for its turn at the gate.
-            with person_window(asker.start_priority is StartPriority.FOREGROUND):
+            with person_window(getattr(asker, "start_priority", None) is StartPriority.FOREGROUND):
                 return await turns._run(asker, text, source, text_injected=generated, **kwargs)
         return await turns._run(asker, text, source, text_injected=generated, **kwargs)
 

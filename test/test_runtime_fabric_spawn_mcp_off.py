@@ -7,6 +7,7 @@ absent. On, the fabric reads it and refuses both, as before.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -49,8 +50,14 @@ def test_a_continue_with_a_string_mcp_servers_continues_off(fabric):
         match_info={"agent_id": "conv-1"},
     )
     if fabric:
-        assert (resp.status, cov._payload(resp)["code"]) == (400, "invalid_field_type")
-        mgr.continue_conversation.assert_not_called()
+        # The manager (a stand-in here) writes the grant inside its own claim.
+        from kiro_crew.dashboard.continue_mcp_grant import grant_for_continue
+
+        grant = mgr.continue_conversation.call_args.kwargs["_grant"]
+        assert grant._raw == "slack"
+        done, _keys, refusal = asyncio.run(grant_for_continue(None, "slack", "conv-1", "p"))
+        assert done is None and refusal is not None
+        assert (refusal.status, cov._payload(refusal)["code"]) == (400, "invalid_field_type")
     else:
         assert resp.status == 200, resp.text
         assert "mcp_servers" not in mgr.continue_conversation.call_args.kwargs

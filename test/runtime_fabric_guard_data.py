@@ -1071,7 +1071,6 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
     "kiro_crew.mcp_tools.spawn": frozenset({"runtime_fabric_on"}),
     "kiro_crew.messaging.dispatch": frozenset(
         {
-            "Coroutine",
             "cast",
             "contextlib",
             "continue_timed_out_calls",
