@@ -5770,6 +5770,56 @@ paths:
       x-crew-available-to: owner
       x-crew-coverage: done
       x-crew-stability: experimental
+  /v1/crew/bot-messaging/bots/{bot}/home:
+    put:
+      operationId: put_v1_crew_bot_messaging_bots_bot_home
+      summary: Open a Bot's home channel, the chat its Bot page shows
+      tags:
+      - bot-messaging
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: bot
+        in: path
+        required: true
+        description: The Bot's member slug
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The Bot's home channel, made on first open, with the caller among its people
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: bots:chat
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-coverage: done
+      x-crew-stability: experimental
   /v1/crew/token:
     post:
       operationId: post_v1_crew_token
