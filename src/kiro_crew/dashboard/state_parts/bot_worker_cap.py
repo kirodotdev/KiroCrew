@@ -41,6 +41,42 @@ _BOT_SESSIONS: dict[str, str] = {}
 _RECORDS_READ: set[str] = set()
 
 
+def _may_be_worker(slot: Any) -> bool:
+    """Whether *slot* may be a Bot's worker whose saved record says so: read it to know."""
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import _CRON_CREATOR_PREFIX
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    if getattr(slot, "agent", "") == MATE_WORKER_AGENT:
+        return True
+    # A member record never sits on the default store (``MemoryStoreRef``).
+    creator = str(getattr(slot, "_created_by", "") or "")
+    return bool(
+        creator
+        and not creator.startswith(_CRON_CREATOR_PREFIX)
+        and bool(getattr(slot, "memory_store", ""))
+    )
+
+
+def worker_identity_unresolved(slot: Any) -> bool:
+    """Whether *slot* may be a Bot's worker and this process has not read its record yet.
+
+    A restored worker is known as one only once :func:`count_restored_workers` (or a
+    turn) reads its saved record, so until then it must not read as a session: a
+    caller that grants a session's rights refuses it meanwhile. Never raises; an
+    unreadable slot reads as unresolved.
+    """
+    try:
+        if not _may_be_worker(slot):
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+        from kiro_crew.members_parts.member_sessions import _slot_part
+
+        part = _slot_part(slot_history_key(slot))
+        return part not in _RECORDS_READ and part not in _BOT_SESSIONS
+    except Exception:  # noqa: BLE001 -- unknown keeps a session's rights refused
+        return True
+
+
 def own_worker_member(execution: Any) -> str:
     """The Bot's ``member_id`` when *execution* is one of its own workers, else ``""``."""
     from kiro_crew.mate_worker import is_own_worker_execution
@@ -190,8 +226,7 @@ async def count_restored_workers(state: "DashboardState") -> None:
     next pass. Both tables are first pruned to the live keys.
     """
     from kiro_crew.dashboard.chat_utils import slot_history_key
-    from kiro_crew.dashboard.slot_persistence.metadata_codec import _CRON_CREATOR_PREFIX
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT, note_worker_session
+    from kiro_crew.mate_worker import note_worker_session
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
     live = list(state._slots.values())
@@ -206,15 +241,7 @@ async def count_restored_workers(state: "DashboardState") -> None:
         if not crewmate_worker_member_id(key := slot_history_key(slot))
         and _slot_part(key) not in _BOT_SESSIONS
         and _slot_part(key) not in _RECORDS_READ
-        and (
-            getattr(slot, "agent", "") == MATE_WORKER_AGENT
-            # A member record never sits on the default store (``MemoryStoreRef``).
-            or (
-                (creator := str(getattr(slot, "_created_by", "") or ""))
-                and not creator.startswith(_CRON_CREATOR_PREFIX)
-                and bool(getattr(slot, "memory_store", ""))
-            )
-        )
+        and _may_be_worker(slot)
     ]
     if not pending:
         return

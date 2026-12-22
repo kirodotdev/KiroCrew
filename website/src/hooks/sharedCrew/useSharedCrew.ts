@@ -122,14 +122,20 @@ export function useViewerIsNotOwner(client?: QueryClient) {
  *  until the gateway says so, and on a failed read. A Bot's chat keeps them the
  *  owner's (the decision record on teammates in a session);
  *  the caller decides that. */
-export function useViewerClearsOwnerGate(client?: QueryClient): boolean {
+export function useViewerClearsOwnerGate(client?: QueryClient) {
   const query = useQuery({
     queryKey: [...sharedCrewKeys.viewer, 'owner-gate-ok'],
     queryFn: context => readQueryAfterRenewal(context, () => api.viewerOwnerGateOk()),
     staleTime: 60_000,
     retry: false,
   }, client)
-  return query.data === true
+  // `failed` and `retry` as on `useViewerIsNotOwner`: a read that failed with no
+  // answer yet keeps the controls hidden and is said, with a way to read again.
+  return {
+    clears: query.data === true,
+    failed: query.data === undefined && !!query.error,
+    retry: query.refetch,
+  }
 }
 
 /** A teammate's own principal for the account surfaces, read only once

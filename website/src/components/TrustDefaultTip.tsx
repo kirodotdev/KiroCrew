@@ -39,7 +39,8 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
   const due = useSyncExternalStore(subscribeTrustDefaultTip, trustDefaultTipDue, () => false)
   const ownerCheck = useViewerIsNotOwner(dashboardQueryClient)
   // The owner, or a teammate outside a Bot's chat: they hold the All chats pill too.
-  const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
+  const gateCheck = useViewerClearsOwnerGate(dashboardQueryClient)
+  const clearsOwnerGate = gateCheck.clears
   // The server's own answer, per chat: a session, not a Bot's or a bound chat.
   const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
   const owner = ownerCheck.owner || (clearsOwnerGate && teammateSession)
@@ -56,8 +57,12 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
   // A read the tip rests on failed while it is due: say so, with a retry,
   // rather than drop the tip without a word. The owner gate stays closed.
   const readFailed = due && focused && !remote && !busy && !hidden && !show
-    && (ownerCheck.failed || (owner && cfg === undefined && cfgQuery.isError))
-  const retry = () => { if (ownerCheck.failed) void ownerCheck.retry(); else void cfgQuery.refetch() }
+    && (ownerCheck.failed || (gateCheck.failed && teammateSession && !ownerCheck.owner) || (owner && cfg === undefined && cfgQuery.isError))
+  const retry = () => {
+    if (ownerCheck.failed) void ownerCheck.retry()
+    else if (gateCheck.failed) void gateCheck.retry()
+    else void cfgQuery.refetch()
+  }
   const title = i18nT('components.approvalModePicker.trust_default_tip_title')
   return (
     <Popover open={show || readFailed}>

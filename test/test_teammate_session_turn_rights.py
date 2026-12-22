@@ -554,3 +554,28 @@ def test_the_slot_row_says_where_a_teammate_holds_the_controls(tmp_path) -> None
     assert state.serialize_slot(session)["teammate_session"] is True
     assert state.serialize_slot(linked)["teammate_session"] is False
     assert state.serialize_slot(bot)["teammate_session"] is False
+
+
+def test_a_restored_slot_that_may_be_a_bots_worker_is_not_a_session_until_read(tmp_path) -> None:
+    """After a restart the worker set is empty: an unread worker record keeps the rights refused."""
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.dashboard.state_parts import bot_worker_cap
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.members_parts.member_sessions import _slot_part
+
+    state = _make_state(tmp_path)
+    worker = state.get_or_create_slot("w1")
+    worker.agent = MATE_WORKER_AGENT
+    plain = state.get_or_create_slot("p1")
+    assert is_teammate_session(worker) is False
+    assert state.serialize_slot(worker)["teammate_session"] is False
+    assert is_teammate_session(plain) is True
+    # Once its record is read and it is not a Bot's worker, it is a session again.
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    key = _slot_part(slot_history_key(worker))
+    bot_worker_cap._RECORDS_READ.add(key)
+    try:
+        assert is_teammate_session(worker) is True
+    finally:
+        bot_worker_cap._RECORDS_READ.discard(key)

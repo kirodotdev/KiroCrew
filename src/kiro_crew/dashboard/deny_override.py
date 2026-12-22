@@ -409,9 +409,19 @@ def is_teammate_session(slot: Any) -> bool:
     app- or workflow-bound slot is neither. Never raises; unreadable is not a session.
     """
     try:
+        # ``import ... as`` and an attribute read: a from-import of a facade fires a
+        # ``__path__`` probe per call (``test_facade_read_budget``).
+        import kiro_crew.dashboard.state as _state
         from kiro_crew.dashboard.background_tasks import is_bot_slot
 
-        return slot is not None and slot_is_owners(slot) and not is_bot_slot(slot)
+        return (
+            slot is not None
+            and slot_is_owners(slot)
+            and not is_bot_slot(slot)
+            # A restored slot that may be a Bot's worker is not a session until its
+            # saved record is read (``count_restored_workers``).
+            and not _state.worker_identity_unresolved(slot)
+        )
     except Exception:  # noqa: BLE001 -- unreadable keeps today's teammate refusal
         return False
 

@@ -160,6 +160,7 @@ from kiro_crew.dashboard.state_parts.bot_worker_cap import (  # noqa: E402,F401 
     read_worker_execution,
     refresh_bot_session,
     worker_cap_refusal,
+    worker_identity_unresolved,
 )
 from kiro_crew.dashboard.state_parts.chat_slot import (  # noqa: E402,F401 -- re-exported; see state_parts
     _ChatSlot,

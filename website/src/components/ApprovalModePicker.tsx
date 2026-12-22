@@ -314,7 +314,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // once the gateway confirms the owner, or a teammate outside a Bot's chat.
   // Anyone else's press would be refused.
   const { owner } = useViewerIsNotOwner(dashboardQueryClient)
-  const clearsOwnerGate = useViewerClearsOwnerGate(dashboardQueryClient)
+  const { clears: clearsOwnerGate } = useViewerClearsOwnerGate(dashboardQueryClient)
   // The server's own answer, per chat: a session, not a Bot's or a bound chat.
   const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
   const ownerControls = !remote && (owner || (clearsOwnerGate && teammateSession))

@@ -5,6 +5,7 @@ vi.mock('../api/client', () => ({
   api: {
     chatMode: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(true),
+    viewerOwnerGateOk: vi.fn().mockResolvedValue(true),
     dashboardConfig: vi.fn().mockResolvedValue({ default_approval_mode: 'normal' }),
   },
 }))
@@ -18,6 +19,7 @@ import {
 } from '../components/trustDefaultTipRecord'
 import { createTestStore } from './helpers'
 import { setActiveSlot } from '../store/chatSlice'
+import { sseSlots } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
@@ -34,9 +36,11 @@ function Where() {
 }
 
 /** The picker for `slotKey`, with `focusedKey` as the page's focused chat. */
-function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | null = slotKey) {
+function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | null = slotKey, sessions = false) {
   const store = createTestStore()
   store.dispatch(setActiveSlot(focusedKey))
+  // The server's row flag: a teammate holds the controls only where it is true.
+  if (sessions) store.dispatch(sseSlots([A, B, C, D].map(key => ({ key, teammate_session: true })) as never))
   const ui = (key: string, m: string) => (
     <Provider store={store}>
       <MemoryRouter>
@@ -59,8 +63,8 @@ const pickTrust = () => {
 }
 
 /** Switch three different dashboard chats to Trust through the real picker. */
-async function switchThreeChats() {
-  const view = renderPicker(A)
+async function switchThreeChats(sessions = false) {
+  const view = renderPicker(A, 'normal', A, sessions)
   for (const key of [A, B, C]) {
     view.rerender(key)
     pickTrust()
@@ -75,6 +79,7 @@ beforeEach(() => {
   queryClient.clear()
   vi.mocked(api.chatMode).mockReset().mockResolvedValue({})
   vi.mocked(api.viewerOwnerOk).mockReset().mockResolvedValue(true)
+  vi.mocked(api.viewerOwnerGateOk).mockReset().mockResolvedValue(true)
   vi.mocked(api.dashboardConfig).mockReset().mockResolvedValue({ default_approval_mode: 'normal' } as never)
 })
 afterEach(() => {
@@ -141,7 +146,24 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('a teammate never sees it', async () => {
+  it('a teammate sees it in a session, as the owner does', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    await switchThreeChats(true)
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+  })
+
+  it("a teammate's failed access check says so with a retry", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('gateway unreachable'))
+    await switchThreeChats(true)
+    expect(await screen.findByText(CHECK_FAILED)).toBeInTheDocument()
+    expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
+    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+  })
+
+  it('a teammate never sees it outside a session', async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     await switchThreeChats()
     await waitFor(() => expect(queryClient.getQueryState(OWNER_KEY)?.status).toBe('success'))
