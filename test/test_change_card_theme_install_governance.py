@@ -618,6 +618,29 @@ def test_a_re_preview_keeps_the_proposers_agents(tmp_path, decisions, themes_roo
     assert ("denied", AGENT) in [(d["outcome"], d.get("agent")) for d in decisions]
 
 
+def test_the_press_asks_admission_off_the_event_loop(tmp_path, monkeypatch, themes_root):
+    # Admission reads the profile store (a directory scan) for each agent, so a
+    # card press must not run it on the gateway's event loop.
+    import threading
+
+    _install(_SILENT)
+    state = _State()
+    state._slots[SLOT].agent = AGENT
+    rec = _stored_card(state, _source(tmp_path), SK, (AGENT,))
+    on_loop: list[bool] = []
+
+    def _admission(**_k: Any) -> web.Response:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return web.json_response({"error": "stop here", "code": "test_stop"}, status=403)
+
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", _admission)
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert on_loop == [False]
+
+
 def test_theme_card_proposer_reads_the_stored_record():
     rec = {"session_key": SK, "context": {"proposer_agents": [AGENT, 3, ""]}}
     assert theme_handlers.theme_card_proposer(rec) == ("", ())

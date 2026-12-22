@@ -1225,7 +1225,9 @@ async def api_themes_install(request: web.Request) -> web.Response:
 
             live = _caller_agents(request.app["state"], key)
             agents = tuple(dict.fromkeys((*recorded, *live)))
-    refused = _theme_install_admission(session_key=key, agents=agents)
+    # The agents are read on the loop, where the slots change; admission reads the
+    # profile store (a directory scan) for each one, so it runs in a worker thread.
+    refused = await asyncio.to_thread(_theme_install_admission, session_key=key, agents=agents)
     if refused is not None:
         return refused
 
