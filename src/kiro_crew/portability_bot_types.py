@@ -106,6 +106,13 @@ NOTICES: tuple[str, ...] = (
 #: importer that does not know Bot stores clears and refills on Replace.
 BOT_ARTIFACTS_DIR = "bot-artifacts"
 
+#: Store files of an artifact directory that are not part of the page the package
+#: serves: the comment thread is the exporting install's own. The export leaves them
+#: out of ``bot-artifacts/<P>/`` and the import leaves them out of the stage, so they
+#: neither leave the source in an archive nor are ever installed. Keys are paths below
+#: ``artifacts/<P>/``, as tuples of parts.
+UNSTAGED_ARTIFACT_FILES: frozenset[tuple[str, ...]] = frozenset({("comments.json",)})
+
 #: The archive tree an instance export carries a Bot's allowlisted folder files under
 #: (``bot-members/<slug>/``); the import installs them add-only to the data home's
 #: ``members/<slug>/``. Never ``members/``: that is a whole-tree snapshot component,

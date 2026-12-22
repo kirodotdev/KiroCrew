@@ -49,6 +49,7 @@ from kiro_crew.portability_bot_types import (
     MAX_CREWMATE_FILE_BYTES,
     MAX_RECORD_BYTES,
     MEMBER_STORES_NOT_CARRIED,
+    UNSTAGED_ARTIFACT_FILES,
     BoundedReadError,
     carried_member_file,
     carried_pin,
@@ -397,6 +398,19 @@ def _keep_member_file(rel: PurePath) -> bool:
     return carried_member_file(rel.parts[2:]) and _pf._keep_for_export(rel)
 
 
+def _keep_package_file(rel: PurePath) -> bool:
+    """The walk filter for ``artifacts/<P>/``: the export's own, minus the unstaged files.
+
+    A file the import never stages (:data:`UNSTAGED_ARTIFACT_FILES`: the comment
+    thread) is not carried, so it does not leave this install in an archive that
+    cannot restore it. One filter serves the zip writer and the size measured before
+    it, since both walk :func:`iter_bot_store_files`.
+    """
+    from kiro_crew import portability as _pf
+
+    return rel.parts[2:] not in UNSTAGED_ARTIFACT_FILES and _pf._keep_for_export(rel)
+
+
 def _open_member_file(mc_real: str, rel: PurePath) -> int | None:
     """A descriptor for the one export file *rel*, or ``None`` when it is not carried.
 
@@ -437,7 +451,8 @@ def iter_bot_store_files(
     ``carried_member_file`` admits (:func:`_member_store_files`: the record's files
     opened by name, ``dashboard/versions/`` walked, ``briefing.md`` and
     ``welcome_claimed.json`` opened by name), then every regular file under
-    ``artifacts/<P>/`` that ``portability._keep_for_export`` admits, where ``P`` is
+    ``artifacts/<P>/`` that ``portability._keep_for_export`` admits and the import
+    stages (:func:`_keep_package_file`: not the comment thread), where ``P`` is
     the package that Bot carries (:func:`_carried_package`: the record's pin, or for a
     record that runs its template the package its newest retained versions pin while it
     is still this Bot's). *arcrel* is the archive
@@ -491,7 +506,7 @@ def iter_bot_store_files(
             continue
         carried_packages.add(package)
         for rel, fd in _pf._walk_contained(
-            mc_real, PurePath(ARTIFACTS_DIR, package), _pf._keep_for_export
+            mc_real, PurePath(ARTIFACTS_DIR, package), _keep_package_file
         ):
             yield PurePath(BOT_ARTIFACTS_DIR, *rel.parts[1:]), fd
 

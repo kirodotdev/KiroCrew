@@ -481,8 +481,9 @@ memory. A `meta.json`
 whose `REFUSED_META_FIELDS` entry holds anything but the store's empty value
 (`REFUSED_META_EMPTY`) is refused: the package is not installed, the record
 still is, and the part is `page_not_rebuilt` / `artifact_rejected`.
-The comment sidecar `comments.json` is not installed (`UNSTAGED_ARTIFACT_FILES`), so
-a Bot's dashboard comments do not travel; the `STRIPPED_META_FIELDS` remote-copy pointers are removed, so
+The comment sidecar `comments.json` is neither carried by the export nor installed
+(`UNSTAGED_ARTIFACT_FILES`), so a Bot's dashboard comments do not travel and no
+archive holds them; the `STRIPPED_META_FIELDS` remote-copy pointers are removed, so
 a published dashboard restores unpublished. When this install keeps the Bot's
 dashboard record but lacks its `artifacts/<P>/`, a carried package that passes the
 check against the destination record's pin is published add-only (`restored`);

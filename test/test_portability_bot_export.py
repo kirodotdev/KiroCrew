@@ -190,6 +190,34 @@ class TestCarriedStores:
         assert _under(names, "bot-artifacts/library-page") == set()
         assert manifest["contents"]["bot_store_files"] == len(CARRIED) + 3
 
+    def test_a_packages_comment_thread_is_not_carried(self, patched_config_dir, mates_dir):
+        # The import never stages ``comments.json`` (``UNSTAGED_ARTIFACT_FILES``), so an
+        # archive that held it could not restore it: the thread would only leave this
+        # install. The export leaves it out, and its file count does not include it.
+        from kiro_crew.portability_bot_types import UNSTAGED_ARTIFACT_FILES
+
+        mc = patched_config_dir
+        _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
+        _member_store(mc, "atlas", "atlas-dash")
+        _artifact(mc, "atlas-dash")
+        sidecar = mc / "artifacts" / "atlas-dash" / "comments.json"
+        _write(sidecar, '[{"author": "owner", "text": "a private remark"}]')
+        assert ("comments.json",) in UNSTAGED_ARTIFACT_FILES
+
+        zip_bytes, manifest = create_export_zip()
+        names = _names(zip_bytes)
+
+        assert sidecar.is_file()
+        assert _under(names, "bot-artifacts/atlas-dash") == {
+            "current.html",
+            "versions.json",
+            "versions/1.html",
+        }
+        assert not [n for n in names if n.endswith("/comments.json")]
+        assert manifest["contents"]["bot_store_files"] == len(CARRIED) + 3
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            assert not any(b"a private remark" in zf.read(i) for i in zf.infolist())
+
     def test_a_record_over_the_page_cap_still_carries_its_package(
         self, patched_config_dir, mates_dir
     ):
@@ -381,6 +409,8 @@ class TestFootprint:
         _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
         _member_store(mc, "atlas", "atlas-dash")
         _artifact(mc, "atlas-dash")
+        # The comment thread is neither written nor measured (it is never staged).
+        _write(mc / "artifacts" / "atlas-dash" / "comments.json", '[{"text": "remark"}]')
 
         def _measure() -> tuple[int, int]:
             return portability_stream._measure_nonsession_footprint(

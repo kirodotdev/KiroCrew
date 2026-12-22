@@ -1890,7 +1890,8 @@ artifact serves or widen its allowed source roots) holds anything but exactly th
 store's empty value, type included (`REFUSED_META_EMPTY`), installs nothing; the
 package may hold only `meta.json`, `current.html` and `versions/v<n>.html` up to its
 version, every version bound to that Bot and `current.html` equal to the highest;
-the comment sidecar `comments.json` is never staged (`UNSTAGED_ARTIFACT_FILES`); and the
+the comment sidecar `comments.json` is never carried by the export and never staged
+(`UNSTAGED_ARTIFACT_FILES`); and the
 `STRIPPED_META_FIELDS` remote-copy pointers are removed before publish, so the
 archive cannot point a restored artifact at a local file or a remote publication.
 The sibling is removed on any failure, and a cross-device move

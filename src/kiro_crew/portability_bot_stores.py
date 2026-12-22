@@ -110,6 +110,7 @@ from kiro_crew.portability_bot_types import (
     BOT_ARTIFACTS_DIR,
     BOT_MEMBERS_DIR,
     MAX_RECORD_BYTES,
+    UNSTAGED_ARTIFACT_FILES,
     ImportedBot,
     PartOutcome,
     carried_member_file,
@@ -185,12 +186,6 @@ _FILE_MODE = 0o600
 #: A version file name the gate admits: ``v<n>.html`` with ``n`` written as the store
 #: writes it (``versions/v{n}.html``), so no leading zero.
 _VERSION_FILE_RE = re.compile(r"v([1-9][0-9]*)\.html")
-
-#: Store files of an artifact directory that are not part of the page the package
-#: serves and are left out of the stage, so they are never installed: the comment
-#: thread is the exporting host's.
-UNSTAGED_ARTIFACT_FILES: frozenset[tuple[str, ...]] = frozenset({("comments.json",)})
-
 
 _FAILURES: tuple[type[BaseException], ...] = (OSError, pinned_fs.PinnedPathRefusal, ValueError)
 
