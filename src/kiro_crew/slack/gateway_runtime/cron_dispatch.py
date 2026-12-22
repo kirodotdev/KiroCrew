@@ -659,7 +659,7 @@ async def _cron_stream_with_posttoken_resume(
     from copy import copy
 
     from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL
-    from kiro_crew.cron_turn_agents import cron_turn_agent
+    from kiro_crew.cron_turn_agents import cron_turn_agent, cron_turn_trust
     from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.security import StreamRedactor
@@ -740,13 +740,19 @@ async def _cron_stream_with_posttoken_resume(
     _fb_state: FallbackState | None = None
     # A turn a background job's end started is read, not sent; its continue is a prompt.
     agent_started = bool(stream_kwargs.pop("agent_started", False))
+    # The turn's per-call Trust check, for the browser card (``cron_turn_trust``).
+    trust_holds = stream_kwargs.pop("trust_holds", None)
     msg = message
     try:
         while True:
             try:
                 # A spawn from this turn is judged as the agent its tool gate judges
                 # it as, so one task profile decides both (``cron_turn_agents``).
-                with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                # Under the job's Trust its browser steps run unasked too.
+                with (
+                    cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")),
+                    cron_turn_trust(stream_kwargs.get("session_key"), trust_holds),
+                ):
                     pending_snapshot = 0.0
                     text = await stream_and_collect(
                         client,

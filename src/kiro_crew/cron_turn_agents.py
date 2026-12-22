@@ -34,6 +34,9 @@ from contextlib import ExitStack, contextmanager
 #: Session key -> (the noting turn's own token, the agent that turn is judged as).
 _AGENTS: dict[str, tuple[object, str]] = {}
 
+#: Session key -> (the noting turn's own token, whether that turn's Trust still holds).
+_TRUST: dict[str, tuple[object, Callable[[], bool]]] = {}
+
 #: Dashboard slot key -> (the note its running report turn holds, what to call if
 #: other words end it first) (:func:`report_turn_note`).
 _SLOT_NOTES: dict[str, tuple[ExitStack, Callable[[], None] | None]] = {}
@@ -65,6 +68,41 @@ def running_cron_agent(session_key: str) -> str:
     """The agent the running cron turn on *session_key* is judged as, or ``""``."""
     held = _AGENTS.get(session_key)
     return held[1] if held is not None else ""
+
+
+@contextmanager
+def cron_turn_trust(session_key: object, holds: Callable[[], bool] | None) -> Iterator[None]:
+    """Note that the cron turn on *session_key* runs under its job's Trust, while it runs.
+
+    *holds* is the turn's own per-call Trust check (the job, or the Bot that made it,
+    is still on Trust: ``owner_grant.fire_approval_mode`` on the scheduler's current
+    record), so a job switched off Trust mid-turn stops counting at the next read.
+    ``None``, or a key that is not a cron key, notes nothing. The browser card reads
+    it (``browser_card_ask.trusts_all_tools``): js, cdp, http_get and upload then run
+    unasked, as every other call of that turn does.
+    """
+    if holds is None or not isinstance(session_key, str) or not session_key.startswith("cron:"):
+        yield
+        return
+    token = object()
+    _TRUST[session_key] = (token, holds)
+    try:
+        yield
+    finally:
+        held = _TRUST.get(session_key)
+        if held is not None and held[0] is token:
+            del _TRUST[session_key]
+
+
+def cron_turn_trusted(session_key: str) -> bool:
+    """Whether a cron turn is running on *session_key* under a Trust that still holds."""
+    held = _TRUST.get(session_key)
+    if held is None:
+        return False
+    try:
+        return held[1]() is True
+    except Exception:  # noqa: BLE001 - an unreadable job grants nothing
+        return False
 
 
 @contextmanager

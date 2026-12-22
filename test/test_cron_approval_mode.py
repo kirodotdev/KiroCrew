@@ -78,7 +78,11 @@ class TestCronApprovalModeGateway:
         captured = {}
 
         async def fake_stream(client, msg, **kwargs):
+            from kiro_crew.cron_turn_agents import cron_turn_trusted
+
             captured.update(kwargs)
+            # What the browser card reads for this turn while it streams.
+            captured["browser_trusted"] = cron_turn_trusted(kwargs["session_key"])
             return "done"
 
         job = CronJob(
@@ -118,6 +122,8 @@ class TestCronApprovalModeGateway:
     def test_auto_mode_passes_auto_approve_and_a_live_auto_check(self) -> None:
         captured = self._run_cron_callback("auto")
         assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
+        # Its browser steps run without a card, by the same check.
+        assert captured["browser_trusted"] is True
         # The callback approves while ``auto`` holds; a mid-turn policy deny asks
         # instead (RFC LTS edition D9).
         approve = captured["on_tool_approval"]
@@ -127,6 +133,7 @@ class TestCronApprovalModeGateway:
         captured = self._run_cron_callback("")
         assert captured["approval_policy"] == ToolApprovalPolicy.HOOK_BASED
         assert captured["on_tool_approval"] is not None
+        assert captured["browser_trusted"] is False
 
     def test_a_bots_grant_runs_the_turn_auto_and_rechecks_each_call(self) -> None:
         """A job whose Bot grant holds (``owner_grant``) runs as an ``auto`` job does."""
@@ -137,6 +144,7 @@ class TestCronApprovalModeGateway:
         ):
             captured = self._run_cron_callback("")
             assert captured["approval_policy"] == ToolApprovalPolicy.AUTO_APPROVE
+            assert captured["browser_trusted"] is True
             approve = captured["on_tool_approval"]
             assert asyncio.run(approve(MagicMock())) is True
             # The Bot's Profile is lowered mid-turn: the next call goes to the prompt.

@@ -517,6 +517,12 @@ async def _cron_run_single(
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
+
+        def _trust_holds() -> bool:
+            # Read from the scheduler's current record of the job, so a switch off
+            # Trust asks at the next call.
+            return _fire_mode(current_job(self.cron_svc, job)) == "auto"
+
         _turn_kwargs: dict[str, Any] = dict(
             job_name=job.name,
             directive_refusals=_directive_refusals,
@@ -552,9 +558,7 @@ async def _cron_run_single(
                             + f": {job.name}",
                             on_host_decision=cancelled_wait_raises,
                         ),
-                        # Read from the scheduler's current record of the job,
-                        # so a switch off Trust asks at the next call.
-                        holds=lambda: _fire_mode(current_job(self.cron_svc, job)) == "auto",
+                        holds=_trust_holds,
                     )
                     if _single_mode == "auto"
                     else self._interactive_approval(
@@ -566,6 +570,8 @@ async def _cron_run_single(
                     )
                 ),
             ),
+            # The same check lets the turn's browser steps run without a card.
+            trust_holds=_trust_holds if _single_mode == "auto" else None,
             on_tool_gate=_gate.note,
             # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
             # which a later change or a policy deny can withdraw per request but

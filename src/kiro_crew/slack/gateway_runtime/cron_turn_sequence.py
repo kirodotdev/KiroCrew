@@ -521,6 +521,17 @@ async def _cron_run_sequence(
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
+
+                    def _seq_trust_holds() -> bool:
+                        # The scheduler's current record of the job, so a switch off
+                        # Trust asks at the next call.
+                        return (
+                            effective_job_approval_mode(
+                                getattr(current_job(self.cron_svc, job), "approval_mode", "")
+                            )
+                            == "auto"
+                        )
+
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
@@ -557,14 +568,7 @@ async def _cron_run_sequence(
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
                                     ),
-                                    # The scheduler's current record of the job, so
-                                    # a switch off Trust asks at the next call.
-                                    holds=lambda: effective_job_approval_mode(
-                                        getattr(
-                                            current_job(self.cron_svc, job), "approval_mode", ""
-                                        )
-                                    )
-                                    == "auto",
+                                    holds=_seq_trust_holds,
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -573,6 +577,12 @@ async def _cron_run_sequence(
                                     on_host_decision=cancelled_wait_raises,
                                 )
                             ),
+                        ),
+                        # The same check lets the step's browser steps run without a card.
+                        trust_holds=(
+                            _seq_trust_holds
+                            if effective_job_approval_mode(job.approval_mode) == "auto"
+                            else None
                         ),
                         on_tool_gate=_gate.note,
                         # Held as the prompt was taken; withdrawn per request, never added.

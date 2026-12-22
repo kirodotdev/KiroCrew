@@ -698,6 +698,44 @@ async def test_each_sequence_step_hands_the_gate_its_alias_not_its_template(monk
     ]
 
 
+@pytest.mark.parametrize(("mode", "trusted"), [("auto", True), ("", False)])
+@pytest.mark.asyncio
+async def test_each_trust_sequence_step_hands_its_browser_card_the_jobs_trust(
+    monkeypatch, mode, trusted
+):
+    """A Trust job's step passes its per-call Trust check on, so its browser
+    steps run without a card (``cron_turn_agents.cron_turn_trust``); a Normal
+    job's step passes none."""
+    from kiro_crew.slack import gateway
+
+    write_member_home(config_dir(), "alpha", "beta")
+    loader._invalidate_config_cache()
+    cfg = KiroCrewConfig.load()
+    gw, callback = await _cron_callback(monkeypatch, cfg)
+    _let_sequence_complete(monkeypatch, gw)
+    seen = []
+
+    async def stream(_client, _message, **kw):
+        holds = kw.get("trust_holds")
+        seen.append(None if holds is None else holds())
+        return "done", 0
+
+    monkeypatch.setattr(gateway, "_cron_stream_with_posttoken_resume", stream)
+    job = CronJob(
+        id="seq-trust",
+        name="sequence trust",
+        message="task",
+        agent_sequence=["beta", "alpha"],
+        approval_mode=mode,
+    )
+    # The scheduler's current record of the job, which the check re-reads per call.
+    gw.cron_svc = MagicMock()
+    gw.cron_svc.get_job = {job.id: job}.get
+
+    assert await callback(job) == "done"
+    assert seen == ([True, True] if trusted else [None, None])
+
+
 @pytest.mark.parametrize(
     ("agent_id", "member", "expected"),
     [

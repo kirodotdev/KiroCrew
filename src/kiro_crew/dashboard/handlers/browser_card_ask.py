@@ -21,7 +21,9 @@ which every call reaches:
   strict sandbox's hidden folders. A "read" grant and an app's slot never cover
   either;
 * any of the four on a person's dashboard slot that trusts all tools, or that a live
-  YOLO reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fences
+  YOLO reaches, or in a scheduled job's turn running under that job's Trust (a
+  ``cron:`` key, ``cron_turn_agents.cron_turn_trusted``), runs without a card
+  (:func:`trusts_all_tools`); the own-tab fences
   still hold ``js`` and ``cdp`` to the caller's tabs, the navigate gate still holds
   ``http_get``, and an ``upload`` still sends nothing the strict sandbox hides from
   the agent (that file goes on the card, ``needs_card``);
@@ -105,6 +107,18 @@ RUN_TEXT = (
     "a sub-agent run cannot run js, cdp, http_get or upload, whatever mode the chat that "
     "started the work is in, so the step was not run; do not try it again: report the "
     "step and why you need it to whoever started this run"
+)
+#: ``needs_person`` for a scheduled job's turn (a ``cron:`` key) not under the job's Trust.
+CRON_TEXT = (
+    "js, cdp, http_get and upload ask the user on a card, and a scheduled job's run has "
+    "no dashboard window that can show one, so the step was not run; they run without "
+    "a card only when the job's Approval is Trust"
+)
+#: ``needs_person`` for a Trust job's upload of a file in a folder the sandbox hides.
+CRON_HIDDEN_TEXT = (
+    "this upload includes a file in a folder the sandbox hides from the agent, which only "
+    "a person can send from a card, and a scheduled job's run has no dashboard window "
+    "that can show one, so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
 #: ``typed_answer``'s error: the person typed words on the card instead of a choice.
@@ -494,6 +508,8 @@ async def open_card(
     # result tab may raise this approval card is the owner's decision.
     slot_key = dashboard_slot_key(session_key) if session_key.startswith("dashboard:") else ""
     if not slot_key or not isinstance(slots, dict) or slot_key not in slots:
+        if session_key.startswith("cron:"):
+            return harness_ops.refusal("needs_person", CRON_HIDDEN_TEXT if hidden else CRON_TEXT)
         return harness_ops.refusal("needs_person", RUN_TEXT if run else NOBODY_TEXT)
     if _crew_worker_refusal(state, slot_key, session_key) is not None:
         return harness_ops.refusal(
@@ -605,10 +621,16 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     (``tool_approval._slot_is_trusted``, ``is_yolo_active`` with ``yolo_reaches``), so
     the card lifts exactly where the chat's other tool calls run unasked. Only a
     person's dashboard slot, and never in a Dashboard card's turn: an app's slot and a
-    card's turn keep the card.
+    card's turn keep the card. A scheduled job's turn (a ``cron:`` key) has no slot:
+    it runs unasked while its job's Trust holds, the same per-call check its other
+    calls run by (``cron_turn_agents.cron_turn_trusted``).
     """
     if op not in OPS:
         return False
+    if session_key.startswith("cron:"):
+        from kiro_crew.cron_turn_agents import cron_turn_trusted
+
+        return cron_turn_trusted(session_key)
     slot = _person_slot(state, session_key)
     if slot is None or asks_nobody(state, session_key, request):
         return False
@@ -681,6 +703,8 @@ async def gate(
 
 __all__ = [
     "ALLOW",
+    "CRON_HIDDEN_TEXT",
+    "CRON_TEXT",
     "DENY",
     "OPS",
     "approved_trust_host",
