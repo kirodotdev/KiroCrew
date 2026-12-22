@@ -6070,7 +6070,7 @@ names the type. The text fallbacks in `llm_helpers_parts/backend_errors.py`
 (`is_prompt_busy`, `is_context_overflow_error`, `acp_error_is_session_not_found`,
 `acp_error_needs_sign_in`), the knowledge worker's sign-in checks
 (`knowledge/llm_pool_session.py::_kas_signed_out`,
-`knowledge/llm_pool.py::_kiro_cli_signed_out`), the task queue's dependency classifier
+`knowledge/llm_pool_refusals.py::_kiro_cli_signed_out`), the task queue's dependency classifier
 (`taskq/dependency.py::classify_exception`, which returns no signal, so no adapter
 reads the gateway's status) and the machine-mode token refusal (`agent_sdk/kas_machine.py::raise_turn_error`) skip an
 error that carries it, and the dashboard runner's reset-and-requeue gate reads a busy

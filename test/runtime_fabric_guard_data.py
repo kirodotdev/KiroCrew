@@ -841,7 +841,7 @@ OFF_PINNED: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._liveness_probe_loop"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._spawn_once"),
         # Callers of a switch-valued function (SWITCH_VALUE_PROXIES).
-        ("kiro_crew.env", "sanitize_spec_env"),
+        ("kiro_crew.env_spec", "sanitize_spec_env"),
         ("kiro_crew.mcp_tools.table", "ToolTable.list"),
         ("kiro_crew.mcp_tools.table", "ToolTable.validate"),
         # Readers of switch-derived state: _spare_evicted and _spawns_cut are written
@@ -1292,7 +1292,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/edition_locks.py": "L1",
     "src/kiro_crew/embeddings_settings.py": "L3",
     "src/kiro_crew/enqueue_only_pool.py": "L3",
-    "src/kiro_crew/env.py": "L5b-1",
+    "src/kiro_crew/env_spec.py": "L5b-1",
     "src/kiro_crew/eventlog/activity_index.py": "L7a",
     "src/kiro_crew/eventlog/service.py": "L7a",
     "src/kiro_crew/execution_context.py": "L5b-2",
