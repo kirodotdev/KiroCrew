@@ -108,7 +108,10 @@ def _openclaw_context(
         openclaw_home = env.get("OPENCLAW_HOME", "").strip()
         profile_base = _expand_root(openclaw_home, home) if openclaw_home else home
         profile_workspace = profile_base / ".openclaw" / f"workspace-{profile}"
-        if profile_workspace.is_dir():
+        # _stat_kind, not is_dir(): before Python 3.14 is_dir() raises on a
+        # permission error, and an unreadable optional workspace must be
+        # skipped instead of aborting discovery of every other source.
+        if onboarding_scan._stat_kind(profile_workspace) == "dir":
             workspace_paths.append(profile_workspace)
     if (root / "workspace").is_dir():
         workspace_paths.append(root / "workspace")

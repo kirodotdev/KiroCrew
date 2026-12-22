@@ -167,6 +167,30 @@ class TestSourceDetection:
         assert not any(item.get("failed") for item in plan["skipped"])
         assert not any(item["reason"] == "workspace_unavailable" for item in plan["skipped"])
 
+    def test_openclaw_unreadable_profile_workspace_does_not_abort_the_preview(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        (home / ".openclaw").mkdir(parents=True)
+        (home / ".openclaw-work").mkdir()
+        blocked = home / ".openclaw" / "workspace-work"
+        real_is_dir = Path.is_dir
+
+        def deny_traversal(path: Path) -> bool:
+            if path == blocked:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_is_dir(path)
+
+        monkeypatch.setattr(Path, "is_dir", deny_traversal)
+
+        plan = _api().preview_import(
+            ["openclaw"],
+            home=home,
+            env={"OPENCLAW_PROFILE": "work"},
+        )
+
+        assert not any(item.get("failed") for item in plan["skipped"])
+
     def test_openclaw_profile_selects_profile_state_and_default_workspace(
         self, tmp_path: Path
     ) -> None:
