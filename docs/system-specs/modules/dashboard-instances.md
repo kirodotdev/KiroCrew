@@ -156,7 +156,8 @@ field that shows it, and the seconds left before the next press). The state read
 bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
-waiting for the Crew's owner. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
 spend the 30 s. The bar shows a failing script, a failed read and a refused press as
 error notices.
 

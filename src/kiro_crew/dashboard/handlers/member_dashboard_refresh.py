@@ -67,6 +67,19 @@ def _scrub(text: str) -> str:
     return redact_via_context(redact_exfiltration_urls(text)[0])
 
 
+class RefreshStateUnreadable(RuntimeError):
+    """The page in force, its records or its jobs could not be read: the answer would
+    be a guess, so the route says so instead of answering "no scripts" or "no data"."""
+
+
+#: The routes' answer when :class:`RefreshStateUnreadable` is raised: the bar shows its
+#: read-failed notice instead of hiding itself or showing made-up states.
+_UNREADABLE = {
+    "error": "the Dashboard refresh state could not be read; try again in a moment",
+    "code": "refresh_state_unreadable",
+}
+
+
 def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Each refresh entry of the page in force, with its latest record's times.
 
@@ -79,9 +92,9 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
 
     try:
         _version, package = page_refresh.applied_package(slug)
-    except page_refresh.PageUnreadable:
+    except page_refresh.PageUnreadable as exc:
         logger.warning("dashboard refresh: %r's page in force cannot be read", slug)
-        return []
+        raise RefreshStateUnreadable(str(exc)) from None
     entries = [e for e in (package or {}).get("refresh") or [] if isinstance(e, dict)]
     if not entries:
         return []
@@ -99,8 +112,11 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
             # Not warm yet (a gateway start): fold it in the background, so the next
             # read -- the bar polls -- has the ages.
             slot_prime.schedule(slot, "custom")
-        except Exception:
-            logger.debug("dashboard refresh: %r's custom fold is not readable", slug, exc_info=True)
+        except Exception as exc:
+            logger.warning(
+                "dashboard refresh: %r's custom fold is not readable", slug, exc_info=True
+            )
+            raise RefreshStateUnreadable("the records could not be read") from exc
     failed_by_type: dict[str, dict[str, Any]] = {}
     for failure in failures:
         writer = str(failure.get("writer") or "") if isinstance(failure, dict) else ""
@@ -161,15 +177,16 @@ def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[st
 
 async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
     """``{job id: type}`` for Bot *slug*'s refresh jobs, plus ``{"off:<type>": type}``
-    for each one that is off; ``{}`` when unreadable."""
+    for each one that is off; ``{}`` with no scheduler. A listing that fails raises
+    :class:`RefreshStateUnreadable`: read as empty, every off job would look on."""
     crons = getattr(request.app.get("state"), "crons", None)
     if crons is None:
         return {}
     prefix = f"{page_refresh.MANAGED_PREFIX}{slug}:"
     try:
         jobs = await page_refresh.refresh_jobs(crons, slug)
-    except Exception:
-        return {}
+    except Exception as exc:
+        raise RefreshStateUnreadable("the refresh jobs could not be listed") from exc
     off = {j.managed_by[len(prefix) :] for j in jobs if getattr(j, "enabled", True) is False}
     out = {j.id: j.managed_by[len(prefix) :] for j in jobs}
     # The types whose job is off (new or changed, waiting for the owner, or paused),
@@ -192,7 +209,10 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
         )
         if owner_denied is not None:
             return owner_denied
-    sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+    try:
+        sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+    except RefreshStateUnreadable:
+        return web.json_response(_UNREADABLE, status=503)
     wait = _wait_s(_presses(request), slug, time.monotonic())
     return web.json_response({"sources": sources, "wait_s": wait})
 
@@ -244,7 +264,11 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+    try:
+        sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
+    except RefreshStateUnreadable:
+        # The scripts started; only the state read after them failed.
+        return web.json_response({**_UNREADABLE, "started": started}, status=503)
     return web.json_response(
         {"ok": True, "started": started, "sources": sources, "wait_s": int(PRESS_FLOOR_S)}
     )

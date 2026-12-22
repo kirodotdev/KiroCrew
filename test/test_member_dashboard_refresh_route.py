@@ -7,11 +7,15 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.dashboard.handlers import member_dashboard_refresh as route
 from kiro_crew.testing.clock import ManualClock
+
+#: The real reader, before ``_wire`` stubs it.
+_REAL_SOURCES = route._sources
 
 
 def _wire(monkeypatch) -> list[tuple]:
@@ -37,6 +41,11 @@ def _wire(monkeypatch) -> list[tuple]:
     monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
     monkeypatch.setattr(page_refresh, "run_page_refresh", run)
     monkeypatch.setattr(route, "_sources", lambda _slug, _types=None: [{"type": "ci", "at": None}])
+
+    async def no_jobs(_request: Any, _slug: str) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(route, "_job_types", no_jobs)
     return ran
 
 
@@ -191,3 +200,33 @@ def test_the_refresh_bar_masks_with_the_platform_redactor(monkeypatch) -> None:
 
     monkeypatch.setattr(context, "redact_via_context", lambda text: text.replace("hush", "[X]"))
     assert member_dashboard_refresh._scrub("CI hush") == "CI [X]"
+
+
+def test_an_unreadable_page_reads_as_unreadable_never_as_no_scripts(monkeypatch) -> None:
+    """The bar shows its read-failed notice: a page that cannot be read is not a page
+    with no refresh scripts, which would hide the bar."""
+    _wire(monkeypatch)
+
+    def unreadable(_slug: str) -> Any:
+        raise page_refresh.PageUnreadable("pin does not hash to its digest")
+
+    monkeypatch.setattr(page_refresh, "applied_package", unreadable)
+    monkeypatch.setattr(route, "_sources", _REAL_SOURCES)
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app={}
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 503
+    assert json.loads(response.body)["code"] == "refresh_state_unreadable"
+
+
+def test_a_job_listing_that_fails_is_not_read_as_no_jobs(monkeypatch) -> None:
+    """Read as empty, every job that is off would look on."""
+
+    async def fails(_crons: Any, _slug: str) -> list[Any]:
+        raise OSError("cron store busy")
+
+    monkeypatch.setattr(page_refresh, "refresh_jobs", fails)
+    request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=object())})
+    with pytest.raises(route.RefreshStateUnreadable):
+        asyncio.run(route._job_types(request, "ada-bot"))
