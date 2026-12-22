@@ -167,8 +167,8 @@ async def _budget_claim(
     the engine class, which is a person's too for a person's own chat whatever turn
     starts it (``FabricRuntimeOwnership.is_person_chat``). *throttle* answers whose rate
     limit the turn runs under, asked for agent work only. With the runtime fabric off it
-    does nothing at all, as main's
-    claim path has none of it: no probe, no pause, no budget, no class.
+    does nothing at all, as main's claim path has none of it: no probe, no pause, no
+    budget, no class.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
