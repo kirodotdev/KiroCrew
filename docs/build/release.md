@@ -491,7 +491,7 @@ AWS credentials but never `contents: write`.
 `CHANGELOG.md`; for a promotion, bytes insiders actually received), so the lanes
 then publish independently of one another. `github-release` therefore waits on
 the complete required set -- `publish-cli`, all six Linux format/arch lanes,
-`publish-docker`, `sign-and-notarize`, `sign-and-notarize-arm64` and
+`publish-docker`, `publish-helm`, `sign-and-notarize`, `sign-and-notarize-arm64` and
 `sign-and-notarize-x64` -- rather than on macOS alone, so a
 version cannot become publicly visible while a required lane failed. It is the
 same set `record-promotion` requires, and
