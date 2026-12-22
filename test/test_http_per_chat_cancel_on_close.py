@@ -143,7 +143,7 @@ async def test_a_copy_that_closes_with_its_last_grant_is_sent_no_cancel():
     reply = await finished(call, "the revoked session's call")
 
     assert copy.closed and virtual.closed
-    assert "ended mid-call" in reply["error"]["message"]
+    assert "ended mid-call, so it may or may not have executed" in reply["error"]["message"]
     for task in list(copy._closing):
         await finished(task, "the closed session's cancels")
     assert virtual.sent == [] and not copy.orphaned

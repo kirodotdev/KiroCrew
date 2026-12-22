@@ -271,10 +271,13 @@ async def test_a_question_left_open_by_a_closed_session_no_longer_keeps_the_copy
     virtual.events.put_nowait(_ask("s-1"))
     await _relayed(virtual, chat)
     _taken(chat)  # the client read it, then went away without an answer
-    assert not copy.idle_stop_due(copy.last_activity + kas_mcp_lazy.SESSION_IDLE_SECS)
+    # A second past the idle time: adding it to a monotonic reading and taking the
+    # reading off again can round below it.
+    idle = kas_mcp_lazy.SESSION_IDLE_SECS + 1
+    assert not copy.idle_stop_due(copy.last_activity + idle)
     chat.close()
     await asyncio.gather(*chat._refusals)
-    assert copy.idle_stop_due(copy.last_activity + kas_mcp_lazy.SESSION_IDLE_SECS)
+    assert copy.idle_stop_due(copy.last_activity + idle)
 
 
 @pytest.mark.parametrize(

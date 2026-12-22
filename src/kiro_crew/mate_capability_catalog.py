@@ -578,7 +578,9 @@ def lookup(
     that match while the worker lacks them (``gateway_only``). Names only, each
     shown as it is or counted in ``<key>_more`` (:func:`_lookup_names`), never a
     description, a transport or a tool list, so the answer stays a few hundred
-    characters whatever the install holds. A worker tool counts only when the spec selects it
+    characters whatever the install holds. With the Runtime Fabric on, ``gateway_unread``
+    says this gateway's MCP config could not be read whole, so ``gateway_only`` may miss a
+    server. A worker tool counts only when the spec selects it
     (:func:`_callable_tools`). Blocking (the gateway list reads the MCP config).
 
     Advisory at the tool level: a tool name is compared literally, and the
@@ -598,11 +600,13 @@ def lookup(
         return _lookup_names("servers", has)
     from kiro_crew.mcp_discovery import _managed_tools_in_process, list_servers
 
+    unread = False
     try:
         rows = list_servers()
     except Exception:  # noqa: BLE001 - an unreadable config lists no gateway server
         logger.warning("MCP config unreadable; the lookup reads no gateway server", exc_info=True)
         rows = []
+        unread = True
     tools: dict[str, list[str]] = {}
     switched_on: list[str] = []
     for row in rows:
@@ -632,6 +636,11 @@ def lookup(
     out: dict[str, Any] = {"worker_has": bool(matches), **_lookup_names("matches", matches)}
     if lacks:
         out.update(_lookup_names("gateway_only", lacks))
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import mcp_config_unread  # noqa: PLC0415 -- on only
+
+        if unread or mcp_config_unread():
+            out["gateway_unread"] = True
     return out
 
 

@@ -259,6 +259,12 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
     person = getattr(old, "kas_folder_hooks_projected", False) is True
+    if runtime_fabric_on():
+        # Before anything is closed: a chat whose agent now has the engine start MCP
+        # servers itself leaves a shared engine, or has them held back on it.
+        from kiro_crew.acp.engine_native_leave import settle_engine_native  # noqa: PLC0415
+
+        await settle_engine_native(self, agent)
     # Whether this apply sent ``session/close``: after it the engine holds nothing
     # of the session, so a failed load cannot fall back to the resident copy.
     closed = False

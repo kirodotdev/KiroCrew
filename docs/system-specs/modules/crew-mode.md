@@ -7546,7 +7546,10 @@ conductor, a Bot's or not, can also ask before it dispatches with
 conducting worker, else the named agent's spec in the caller's project -- the
 server names, or for a `query` a yes or no with the matching servers or tools
 and the switched-on gateway servers the worker lacks
-(`mate_capability_catalog.lookup`, names only, 30 per list then a count). A goal
+(`mate_capability_catalog.lookup`, names only, 30 per list then a count). With the
+runtime fabric on, a query answer also carries `gateway_unread` when an MCP config file
+the gateway reads cannot be used (`worker_mcp_selection.mcp_config_unread`), so a missing
+match never reads as "this gateway has no such server". A goal
 conductor names the ones an item needs in `mcp_servers` (its `kirocrew-worker`
 otherwise starts with `kirocrew-core` and `kirocrew-work` only, on claude, codex,
 KAS and pi) and grants one to a worker that asks with `work_grant_mcp`

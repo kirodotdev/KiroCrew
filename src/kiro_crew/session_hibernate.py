@@ -11,7 +11,9 @@ returns its lease (the process dies with its last holder), on a process of its
 own it ends the process. The conversation stays on disk, and the next message
 reaches it through the usual resume: the session map still names the session
 id, so the start loads it (``session/load``). Nothing is shown to the person,
-because nothing about the conversation changed.
+because nothing about the conversation changed; the model is told once that its tool
+processes started again (:func:`return_note`). A session that carries a server which may
+keep state in its process stays until the idle timeout (:func:`holds_tool_state`).
 
 What hibernation must NOT do is run the session's expiry early. Expiry
 (``on_session_expire``: consolidating the transcript into memory) belongs to the
@@ -80,17 +82,57 @@ def resumable(owner: Any, key: str, provider: Any) -> bool:
     return not stateless or owner._is_continuable_key(key) is True
 
 
+def holds_tool_state(session: Any) -> bool:
+    """Whether *session* carries an MCP server that is not one of Kiro Crew's own.
+
+    Such a server may keep state in its process or per connection (an open page, a
+    login, a cursor), which the session's end loses and nothing brings back; Crew's own
+    keep theirs on disk. Read from the session's own MCP report, in memory: the servers
+    its start was sent, the ones its agent's spec leaves enabled after any narrowing, and
+    the ones the engine reported ready. A spec with more servers than the report keeps
+    names for counts as holding one.
+    """
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    report = session.provider.mcp_session_report()
+    if report is None:
+        return False
+    if report.declared_omitted:
+        return True
+    said = report.payload() or {}
+    names = {*report.declared, *said.get("configured", ()), *said.get("ready", ())}
+    crew = {mcp_server_alias(name) for name in KIROCREW_BIN_MCP_SERVERS}
+    return any(mcp_server_alias(name) not in crew for name in names)
+
+
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether something about *session* rules out an early hibernation.
+
+    An MCP server that may keep state (:func:`holds_tool_state`), or work or a workspace
+    its end would lose (:func:`_holds_work`). Such a session keeps the ordinary idle
+    timeout and the hold, exactly as without hibernation. A turn, and so an open approval,
+    holds the semaphore and is skipped before this is asked. An unreadable answer keeps
+    the session resident.
+    """
+    try:
+        if holds_tool_state(session):
+            return True
+    except Exception:
+        cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
+        return True
+    return _holds_work(cleanup, key, session)
+
+
+def _holds_work(cleanup: SessionCleanup, key: str, session: Any) -> bool:
+    """Whether ending *session* now would lose work or a workspace nothing brings back.
 
     All read synchronously: background work its harness launched (a backgrounded
     command or Workflow, at any age: the hold window only bounds the ordinary
     expiry), an armed monitor loop bound to its slot, and the session verdict
     (``fabric_session_verdict.may_hibernate_early``) over :func:`resumable` and
-    :func:`workspace_hold`, asked last: the only one that reads the disk. Such a
-    session keeps the ordinary idle timeout and the hold, exactly as without
-    hibernation. A turn, and so an open approval, holds the semaphore and is skipped
-    before this is asked. An unreadable answer keeps the session resident.
+    :func:`workspace_hold`, asked last: the only one that reads the disk. An
+    unreadable answer counts as holding some.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
@@ -112,6 +154,26 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     except Exception:
         cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
         return True
+
+
+async def holds_live_work(sessions: Any, key: str) -> bool:
+    """Whether a reset of *key*'s session would end work it holds.
+
+    *sessions* is the gateway's session manager. The idle sweep's questions, asked for a
+    session that leaves a shared engine inside its turn (``acp.engine_native_leave``):
+    its attached sub-agents first, the only one that awaits, then :func:`_holds_work` and
+    an injection on its way. Not :func:`holds_tool_state`: that turn's re-injection
+    starts the session's MCP servers again on either engine. A caller that acts on False
+    with no await in between acts on the present. A session the manager does not hold
+    cannot be judged, so it counts as busy.
+    """
+    cleanup = sessions._cleanup_boundary()
+    if await cleanup._has_attached_subagents(key):
+        return True
+    session = sessions._sessions.get(key)
+    if session is None:
+        return True
+    return _holds_work(cleanup, key, session) or cleanup._injection_pending(key)
 
 
 def limit_for(
@@ -151,6 +213,45 @@ def defer_expiry(
     return True
 
 
+#: Sessions a sweep hibernated whose next prompt has not said so yet, oldest first.
+_left_early: dict[str, None] = {}
+_LEFT_EARLY_MAX = 4096
+
+_RETURN_NOTE = (
+    "[SESSION RESUMED — while this session was idle its tool processes were stopped to "
+    "free memory, and they have started again. Anything a tool kept only in its own "
+    "process (a shell's variables or directory, an open page, a login, loaded data) is "
+    "gone; the conversation and the files on disk are unchanged. Set such state up again "
+    "before relying on it.]\n\n"
+)
+
+
+def note_left_early(key: str) -> None:
+    """Record that a sweep hibernated *key*, so its return says so once."""
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(key)
+    if len(_left_early) >= _LEFT_EARLY_MAX:
+        _left_early.pop(next(iter(_left_early)))
+    _left_early[key] = None
+
+
+def return_note(session_key: str | None, *, has_history: bool) -> str:
+    """The line the first prompt after *session_key*'s hibernation carries, else ``""``.
+
+    With the runtime fabric off no session hibernates, so its tools live until the idle
+    timeout. A session that starts with no history of its own (*has_history* false: a new
+    conversation under the key) had no tools to lose, so its record is dropped unsaid.
+    """
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(session_key or "")
+    if key not in _left_early:
+        return ""
+    del _left_early[key]
+    return _RETURN_NOTE if has_history else ""
+
+
 async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
     """Fire the expiry of every hibernated session whose idle timeout has passed.
 
@@ -160,6 +261,8 @@ async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
     hibernated = cleanup.state.hibernated
     if not hibernated:
         return
+    from kiro_crew.messaging.link import canonical_key
+
     live = cleanup._owner._sessions
     for key, due in list(hibernated.items()):
         if key in live:
@@ -168,6 +271,8 @@ async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
         if now < due:
             continue
         hibernated.pop(key, None)
+        # Past the ordinary timeout its tools would have ended with the fabric off too.
+        _left_early.pop(canonical_key(key), None)
         callback = cleanup._owner.on_session_expire
         if not callback:
             continue

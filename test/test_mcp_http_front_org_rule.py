@@ -2,7 +2,8 @@
 
 On main the engine decides every server that is not Kiro Crew's: under an
 organization's sandbox rule it refuses a stdio server while Kiro's sandbox is not
-running, and starts it inside that sandbox while it runs. Over the front the engine
+running, and starts it inside that sandbox while it runs; where a session only asked for
+the sandbox it starts the server either way. The frames do not tell the two apart. Over the front the engine
 starts nothing for such a server, so gatewayd holds each of a session's requests to
 one until the session's verdict is known (``mcp_gateway.http_rule``), a per-chat copy
 starts under the same gate, and a session whose verdict hands its servers back to the
@@ -22,7 +23,7 @@ from mcp_http_front_helpers import release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, http_rule, http_session
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 GOV = http_rule.GOVERNANCE
 SBX = http_rule.SANDBOX
@@ -37,6 +38,7 @@ def _clean():
     release()
     http_session._GRANTED.clear()
     http_front._GRANTS.clear()
+    http_rule._HANDED_BACK.clear()
 
 
 # ── the verdict ──
@@ -49,14 +51,16 @@ def _clean():
         (None, {"status": "unavailable"}, http_rule.PENDING),
         ({"isEnterprise": False}, None, http_rule.NOT_IN_FORCE),
         ({"isEnterprise": False}, {"status": "unavailable"}, http_rule.NOT_IN_FORCE),
-        ({"isEnterprise": False}, {"status": "running"}, http_rule.NOT_IN_FORCE),
+        ({"isEnterprise": False}, {"status": "active"}, http_rule.NOT_IN_FORCE),
         ({"isEnterprise": True}, {"status": "unavailable"}, http_rule.PENDING),
         ({"policyState": "undecided"}, {"status": "unavailable"}, http_rule.PENDING),
         ({"policyState": "unavailable"}, None, http_rule.STOPPED),
         ({"policyState": "in-force"}, None, http_rule.PENDING),
         ({"policyState": "in-force"}, {"status": "disabled"}, http_rule.NOT_IN_FORCE),
-        ({"policyState": "in-force"}, {"status": "unavailable"}, http_rule.REFUSE),
-        ({"policyState": "in-force"}, {"status": "running"}, http_rule.HAND_BACK),
+        # A session that asked for the sandbox where bubblewrap is missing and one whose
+        # organization requires it get this same pair: the engine decides.
+        ({"policyState": "in-force"}, {"status": "unavailable"}, http_rule.HAND_BACK),
+        ({"policyState": "in-force"}, {"status": "active"}, http_rule.HAND_BACK),
         ({"policyState": "in-force"}, {"status": "starting"}, http_rule.PENDING),
     ],
 )
@@ -107,48 +111,130 @@ def test_frames_before_the_start_answer_name_the_verdict_at_bind(sent: list) -> 
     http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "unavailable"})
     assert sent == []
     http_rule.bind(runtime, "s1", STUB)
-    assert sent == [("/sock", STUB, http_rule.REFUSE)]
+    assert sent == [("/sock", STUB, http_rule.HAND_BACK)]
     # The re-grant after a gatewayd restart replays the record, verdict included.
-    assert record.frame["rule"] == http_rule.REFUSE
+    assert record.frame["rule"] == http_rule.HAND_BACK
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.HAND_BACK
     # A later frame that changes the verdict is sent again; an equal one is not.
-    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "unavailable"})
-    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "running"})
-    assert sent[1:] == [("/sock", STUB, http_rule.HAND_BACK)]
-    assert http_rule.handed_back(runtime, "dashboard:chat-a")
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "active"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "disabled"})
+    assert sent[1:] == [("/sock", STUB, http_rule.NOT_IN_FORCE)]
+    # The newer frame overrides the kept hand-back.
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.PENDING
 
 
-def test_each_session_gets_its_own_verdict_across_many_starts(sent: list) -> None:
+def test_five_hundred_sessions_early_frames_pair_with_their_own_grant(sent: list) -> None:
     runtime = _runtime()
     want: dict[str, str] = {}
     for n in range(500):
         sid, stub = f"s{n}", f"stub-{n}"
         _record(stub, f"dashboard:chat-{n}", {THIRD: []})
-        status = ("disabled", "unavailable", "running")[n % 3]
-        http_rule.note_frame(runtime, GOV, {"sessionId": sid, "policyState": "in-force"})
+        status, policy = (
+            ("disabled", "in-force"),
+            ("active", "in-force"),
+            ("unavailable", "in-force"),
+            ("active", "unavailable"),
+        )[n % 4]
+        http_rule.note_frame(runtime, GOV, {"sessionId": sid, "policyState": policy})
         http_rule.note_frame(runtime, SBX, {"sessionId": sid, "status": status})
-        want[stub] = {
-            "disabled": http_rule.NOT_IN_FORCE,
-            "unavailable": http_rule.REFUSE,
-            "running": http_rule.HAND_BACK,
-        }[status]
+        want[stub] = (
+            http_rule.NOT_IN_FORCE,
+            http_rule.HAND_BACK,
+            http_rule.HAND_BACK,
+            http_rule.STOPPED,
+        )[n % 4]
+    # Every start's frames came before its session/new answer: nothing is sent yet.
+    assert sent == [] and len(runtime._http_rule_frames) == 500
     for n in reversed(range(500)):
         http_rule.bind(runtime, f"s{n}", f"stub-{n}")
     assert {stub: rule for _path, stub, rule in sent} == want
     assert len(sent) == 500
+    for n in range(500):
+        http_rule.forget(runtime, f"s{n}")
+    assert runtime._http_rule_frames == {} and runtime._http_rule_bound == {}
 
 
 def test_a_session_end_drops_its_frames_and_keeps_the_hand_back(sent: list) -> None:
     runtime = _runtime()
     _record(STUB, "dashboard:chat-a", {THIRD: []})
     http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
-    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "running"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "active"})
     http_rule.bind(runtime, "s1", STUB)
     http_rule.forget(runtime, "s1")
     assert "s1" not in runtime._http_rule_frames
     assert "s1" not in runtime._http_rule_bound
-    # The chat keeps main's entries on this engine process for every later assembly.
-    assert http_rule.handed_back(runtime, "dashboard:chat-a")
-    assert not http_rule.handed_back(runtime, "dashboard:chat-b")
+    # The chat keeps main's entries for its next start, on whatever engine process.
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.HAND_BACK
+    assert http_rule.start_rule("dashboard:chat-b") == http_rule.PENDING
+
+
+@pytest.mark.parametrize("status", ["active", "disabled"])
+def test_a_handed_back_start_with_no_grant_still_hears_the_rule_end(
+    sent: list, status: str
+) -> None:
+    # Sharing off: none of Crew's own servers is on the front, so nothing is granted.
+    runtime = _runtime()
+    http_rule._keep_handed_back("dashboard:chat-a", True)
+    http_rule.note_handed_back_start(runtime, STUB, "dashboard:chat-a")
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": status})
+    http_rule.bind(runtime, "s1", STUB)
+    want = http_rule.HAND_BACK if status == "active" else http_rule.PENDING
+    assert http_rule.start_rule("dashboard:chat-a") == want and sent == []
+    http_rule.forget(runtime, "s1")
+    assert not any(runtime.__dict__.values())
+
+
+def test_the_kept_hand_backs_are_bounded_and_the_latest_stay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(http_rule, "_HANDED_BACK_MAX", 2)
+    for n in ("a", "b", "a", "c"):
+        http_rule._keep_handed_back(f"dashboard:chat-{n}", True)
+    assert list(http_rule._HANDED_BACK) == ["dashboard:chat-a", "dashboard:chat-c"]
+
+
+@pytest.mark.parametrize(
+    ("policy", "status"),
+    [("in-force", "disabled"), ("undecided", "active"), ("unavailable", "active")],
+)
+def test_only_a_hand_back_is_kept_for_the_next_start(sent: list, policy: str, status: str) -> None:
+    runtime = _runtime()
+    _record(STUB, "dashboard:chat-a", {THIRD: []})
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": policy})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": status})
+    http_rule.bind(runtime, "s1", STUB)
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.PENDING
+
+
+@pytest.mark.parametrize("servers", [{THIRD: []}, {"kirocrew-core": []}])
+def test_a_start_longer_than_the_front_holds_a_request_is_handed_back(
+    sent: list, servers: dict
+) -> None:
+    # The front refused the session's third-party handshakes at the bound, before the
+    # engine named any rule, and the engine dropped those servers for the session.
+    runtime = _runtime()
+    record = _record(STUB, "dashboard:chat-a", servers)
+    record.granted_at -= http_rule.RULE_WAIT_SECS + 1
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    http_rule.bind(runtime, "s1", STUB)
+    # A repeated frame does not take it back before the turn.
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    want = http_rule.HAND_BACK if THIRD in servers else http_rule.NOT_IN_FORCE
+    assert [rule for _path, _stub, rule in sent] == [want]
+    provider = _Provider(runtime, "s1")
+    http_rule.hand_back_at_turn(provider)
+    assert provider.marked == (1 if THIRD in servers else 0)
+
+
+@pytest.mark.parametrize("carried", [None, http_rule.NOT_IN_FORCE])
+def test_a_verdict_named_while_a_regrant_was_sent_is_sent_again(sent: list, carried: Any) -> None:
+    record = _record(STUB, "dashboard:chat-a", {THIRD: []})
+    http_rule.resend_if_changed(STUB, record, carried)
+    assert sent == []
+    record.frame["rule"] = http_rule.NOT_IN_FORCE
+    http_rule.resend_if_changed(STUB, record, carried)
+    assert len(sent) == (1 if carried is None else 0)
 
 
 def test_a_frame_naming_no_session_or_another_method_is_not_kept(sent: list) -> None:
@@ -178,22 +264,20 @@ def test_a_session_still_pending_at_its_turn_is_handed_back(sent: list) -> None:
     assert provider.marked == 1
     assert record.frame["rule"] == http_rule.HAND_BACK
     assert sent == [("/sock", STUB, http_rule.HAND_BACK)]
-    assert http_rule.handed_back(runtime, "dashboard:chat-a")
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.HAND_BACK
 
 
-@pytest.mark.parametrize("status", ["disabled", "unavailable"])
-def test_a_session_with_a_serving_or_refusing_verdict_is_not_reloaded(
-    sent: list, status: str
-) -> None:
+@pytest.mark.parametrize("policy", ["in-force", "unavailable"])
+def test_a_session_the_rule_serves_or_stops_is_not_reloaded(sent: list, policy: str) -> None:
     runtime = _runtime()
     _record(STUB, "dashboard:chat-a", {THIRD: []})
-    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
-    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": status})
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": policy})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "disabled"})
     http_rule.bind(runtime, "s1", STUB)
     provider = _Provider(runtime, "s1")
     http_rule.hand_back_at_turn(provider)
     assert provider.marked == 0
-    assert not http_rule.handed_back(runtime, "dashboard:chat-a")
+    assert http_rule.start_rule("dashboard:chat-a") == http_rule.PENDING
 
 
 def test_a_session_serving_only_the_control_plane_is_never_handed_back(sent: list) -> None:
@@ -205,10 +289,9 @@ def test_a_session_serving_only_the_control_plane_is_never_handed_back(sent: lis
     assert provider.marked == 0 and sent == []
 
 
-@pytest.mark.asyncio
-async def test_a_handed_back_chat_keeps_its_other_servers_as_stubs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def assembly(monkeypatch: pytest.MonkeyPatch):
+    """``served_over_http`` with the front's grant recorded: ``call`` and ``seen``."""
     from kiro_crew.acp import fabric_runtime_session_setup as setup
     from kiro_crew.agent_sdk.backends_mcp import ACP_BACKEND_KAS
 
@@ -216,20 +299,89 @@ async def test_a_handed_back_chat_keeps_its_other_servers_as_stubs(
 
     async def serve(*args: Any, confined: bool = False, **kwargs: Any) -> list:
         seen.append(confined)
-        return []
+        return ["granted"]
 
     monkeypatch.setattr(setup, "serve_over_http", serve)
     monkeypatch.setattr(setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(setup, "session_confined", lambda runtime: False)
     monkeypatch.setattr(setup, "_per_chat_launch", lambda *a: None)
-    runtime = SimpleNamespace(
-        _mcp_gateway_socket="/sock", pid=UNALLOCATABLE_PID, acp_backend=ACP_BACKEND_KAS
+    monkeypatch.setattr(setup, "_mcp_registry_mode", lambda: False)
+
+    async def call(session_key: str, entries: list) -> list:
+        # A new runtime each time, as after a hibernation.
+        runtime = SimpleNamespace(
+            _mcp_gateway_socket="/sock", pid=UNALLOCATABLE_PID, acp_backend=ACP_BACKEND_KAS
+        )
+        return await setup.served_over_http(runtime, session_key, "tok", entries, "/w")
+
+    return SimpleNamespace(call=call, seen=seen, setup=setup)
+
+
+@pytest.mark.asyncio
+async def test_a_handed_back_chat_keeps_its_other_servers_as_stubs(assembly: Any) -> None:
+    await assembly.call("dashboard:chat-a", [])
+    http_rule._keep_handed_back("dashboard:chat-a", True)
+    # Every later assembly on any engine: a grant mid-placement, a reinjection, a wake.
+    await assembly.call("dashboard:chat-a", [])
+    await assembly.call("dashboard:chat-a", [])
+    await assembly.call("dashboard:chat-b", [])
+    assert assembly.seen == [False, True, True, False]
+    # A gateway restart starts with no kept rule, and so from PENDING.
+    http_rule._HANDED_BACK.clear()
+    await assembly.call("dashboard:chat-a", [])
+    assert assembly.seen[-1] is False
+
+
+@pytest.mark.asyncio
+async def test_under_a_declared_registry_the_front_replaces_nothing(
+    assembly: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.kas_registry_loopback import mark_control_plane_pointers
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+
+    monkeypatch.setattr(assembly.setup, "_mcp_registry_mode", lambda: True)
+    names = sorted(KIROCREW_BIN_MCP_SERVERS)
+    entries = [
+        {"name": n, "command": "/usr/bin/python3", "args": ["-m", http_session.STUB_MODULE]}
+        for n in names
+    ]
+    out = await assembly.call("dashboard:chat-a", entries)
+    assert out is entries and assembly.seen == []
+    # So each of Crew's servers still reaches the engine as a registry pointer.
+    kept = mark_control_plane_pointers(out)
+    assert [e["name"] for e in kept if e["_meta"]["kiro"]["type"] == "registry"] == names
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_engine_waits_for_stays_its_stub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # KAS sends the rule frames only once a ``waitForReady`` server is ready, so on the
+    # front its handshake would wait for a verdict that waits for it.
+    asked: list[dict] = []
+
+    async def grant(path: str, frame: dict) -> tuple:
+        asked.append(frame["servers"])
+        return 4242, 7, list(frame["servers"]), []
+
+    monkeypatch.setattr(http_session, "_grant", grant)
+    monkeypatch.setattr(http_session.http_listener, "held_port", lambda path: 4242)
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda path: 7)
+
+    def stub(name: str, **more: Any) -> dict[str, Any]:
+        args = ["-m", http_session.STUB_MODULE, "--server", name]
+        return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **more}
+
+    entries = [
+        stub("kirocrew-core", waitForReady=True),
+        stub(THIRD),
+        stub("waited", waitForReady=True),
+    ]
+    out = await http_session.serve_over_http(
+        "/sock", os.getpid(), "dashboard:chat-a", STUB, entries
     )
-    await setup.served_over_http(runtime, "dashboard:chat-a", "tok", [], "/w")
-    runtime._http_rule_handed_back = {"dashboard:chat-a"}
-    await setup.served_over_http(runtime, "dashboard:chat-a", "tok", [], "/w")
-    await setup.served_over_http(runtime, "dashboard:chat-b", "tok", [], "/w")
-    assert seen == [False, True, False]
+    assert [e.get("type") for e in out] == ["http", "http", None]
+    assert out[2] is entries[2] and sorted(asked[0]) == [THIRD, "kirocrew-core"]
 
 
 @pytest.mark.asyncio
@@ -301,7 +453,7 @@ def test_a_session_serving_an_opted_in_crew_server_is_not_handed_back(sent: list
     runtime = _runtime()
     _record(STUB, "dashboard:chat-a", {"kirocrew-core": [], "kirocrew-secrets": []})
     http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
-    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "running"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "active"})
     http_rule.bind(runtime, "s1", STUB)
     provider = _Provider(runtime, "s1")
     http_rule.hand_back_at_turn(provider)
@@ -309,7 +461,7 @@ def test_a_session_serving_an_opted_in_crew_server_is_not_handed_back(sent: list
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rule", [http_rule.REFUSE, http_rule.STOPPED, http_rule.HAND_BACK])
+@pytest.mark.parametrize("rule", [http_rule.STOPPED, http_rule.HAND_BACK])
 async def test_a_ruled_out_server_is_refused_and_a_free_one_served(rule: str) -> None:
     assert await http_rule.held_back(_grant(http_rule.NOT_IN_FORCE), THIRD) is None
     why = await http_rule.held_back(_grant(rule), THIRD)
@@ -355,8 +507,8 @@ def test_a_regrant_carries_the_verdict_and_a_first_grant_none() -> None:
     assert grant.rule == http_rule.PENDING
     http_rule.take_from_frame(grant, {"rule": "anything else"})
     assert grant.rule == http_rule.PENDING
-    http_rule.take_from_frame(grant, {"rule": http_rule.REFUSE})
-    assert grant.rule == http_rule.REFUSE and grant.rule_known.is_set()
+    http_rule.take_from_frame(grant, {"rule": http_rule.HAND_BACK})
+    assert grant.rule == http_rule.HAND_BACK and grant.rule_known.is_set()
 
 
 class _Virtual:
@@ -389,7 +541,7 @@ async def test_a_per_chat_copy_starts_nothing_the_rule_holds(
     _Virtual.opened = 0
     copy = http_per_chat.copy_for("rule-copy", THIRD, "rk", lambda: (_Virtual(), None))
     try:
-        for rule in (http_rule.PENDING, http_rule.REFUSE, http_rule.HAND_BACK):
+        for rule in (http_rule.PENDING, http_rule.STOPPED, http_rule.HAND_BACK):
             grant = _grant(rule)
             session = http_per_chat.PerChatSession(copy, lambda sid: None)
             session.admit = lambda g=grant: http_rule.held_back(g, THIRD)
@@ -407,6 +559,68 @@ async def test_a_per_chat_copy_starts_nothing_the_rule_holds(
         assert _Virtual.opened == 1 and copy.running
     finally:
         copy.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [http_rule.NOT_IN_FORCE, http_rule.HAND_BACK, None])
+async def test_uncached_requests_racing_a_late_rule_wait_once_and_start_nothing_before_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, late: Any
+) -> None:
+    """Many handshakes and lists on a copy with no record, then a late rule or none."""
+    from kiro_crew.mcp_gateway import per_chat_record
+
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    if late is None:
+        monkeypatch.setattr(http_rule, "RULE_WAIT_SECS", 0)
+    _Virtual.opened = 0
+    grant, asked = _grant(), []
+
+    async def admit() -> Any:
+        asked.append(1)
+        return await http_rule.held_back(grant, THIRD)
+
+    copy = http_per_chat.copy_for(f"race-{late}", THIRD, "rk-race", lambda: (_Virtual(), None))
+    try:
+        sessions = [http_per_chat.PerChatSession(copy, lambda sid: None) for _ in range(20)]
+        calls = []
+        for n, session in enumerate(sessions):
+            session.admit = admit
+            method = "initialize" if n % 2 == 0 else "tools/list"
+            msg = {"jsonrpc": "2.0", "id": n, "method": method, "params": {}}
+            calls.append(asyncio.ensure_future(session.request(msg)))
+        await async_wait_until(lambda: len(asked) == 20)
+        assert _Virtual.opened == 0
+        if late is not None:
+            assert not any(c.done() for c in calls)
+            http_front._GRANTS["d"] = grant  # type: ignore[assignment]
+            frame = {"stub_session_token": STUB, "rule": late}
+            http_rule.apply_rule(frame, os.getpid(), os.getpid())
+        replies = [await finished(c, "a held request") for c in calls]
+        served = late == http_rule.NOT_IN_FORCE
+        assert all(("error" not in r) is served for r in replies)
+        # One wait each, no second ask; one start for all of them, or none.
+        assert len(asked) == 20 and _Virtual.opened == (1 if served else 0)
+    finally:
+        copy.close()
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_does_not_know_the_rule_frame_is_asked_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    async def ask(path: str, frame: dict) -> dict:
+        asked.append(frame["type"])
+        return {"type": "error", "reason": "unknown frame"}
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    runtime = _runtime()
+    _record(STUB, "dashboard:chat-a", {"kirocrew-core": []})
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "isEnterprise": False})
+    http_rule.bind(runtime, "s1", STUB)
+    await finished(asyncio.gather(*http_rule._SENDS), "the sent rule")
+    assert asked == ["http_rule"]
 
 
 # ── the front, end to end ──
@@ -466,12 +680,12 @@ async def test_the_front_holds_a_third_party_request_until_the_verdict_and_refus
             # Kiro Crew's own server is never held.
             async with http.post(base + "kirocrew-core", json=init, headers=auth) as resp:
                 assert (await resp.json())["result"] == {"m": "initialize"}
-            # REFUSE: main's engine refuses the server; so does the front.
+            # HAND_BACK: the engine decides the server, so the front serves it no more.
             http_rule.apply_rule(
-                {"stub_session_token": STUB, "rule": "refuse"}, os.getpid(), os.getpid()
+                {"stub_session_token": STUB, "rule": "hand_back"}, os.getpid(), os.getpid()
             )
             async with http.post(base + THIRD, json=init, headers=auth) as resp:
-                assert "not running" in (await resp.json())["error"]["message"]
+                assert "starts or refuses" in (await resp.json())["error"]["message"]
             # NOT_IN_FORCE: served, as main's engine starts it.
             http_rule.apply_rule(
                 {"stub_session_token": STUB, "rule": "not_in_force"}, os.getpid(), os.getpid()
@@ -508,12 +722,12 @@ async def test_a_verdict_gatewayd_did_not_take_is_sent_again_until_it_does(
         return answer
 
     monkeypatch.setattr(http_session, "_ask", ask)
-    # The rule now refuses, and the frame that says so is lost: gatewayd would go on
+    # The servers go back to the engine now, and the frame that says so is lost: gatewayd would go on
     # serving under the old verdict.
-    http_rule._set(_runtime(), STUB, record, http_rule.REFUSE, "s1")
+    http_rule._set(STUB, record, http_rule.HAND_BACK, "s1")
     await asyncio.gather(*http_rule._SENDS)
     await http_rule.resend_owed("/sock", 8)  # another daemon: its re-grant carries it
     assert len(asked) == 1
     for _ in range(3):
         await http_rule.resend_owed("/sock", 7)
-    assert asked == [http_rule.REFUSE] * 3 and record.rule_taken == http_rule.REFUSE
+    assert asked == [http_rule.HAND_BACK] * 3 and record.rule_taken == http_rule.HAND_BACK

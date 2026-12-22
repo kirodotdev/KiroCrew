@@ -206,28 +206,29 @@ A server gatewayd keeps one copy per chat holds no process while the chat does n
 
 A grant names, per server, whether it is shared or per-chat (`http_front._Grant.per_chat`: copy key, record key, launch). A per-chat server opens nothing ahead (`_open_ahead` skips it). Its MCP sessions are `http_per_chat.PerChatSession`s on one `PerChatCopy` per copy key. The key is the chat (scope owner), the server, the launch identity and a digest of the whole normalized launch (`per_chat_copy.launch_digest`: wrap arguments, environment, folder, slice, rlimit profile, CPU class, wrapped, scoped), never logged or stored, and the declaring agent named in the register (whose declared env the copy is started with): two grants whose launches or agents differ in anything never share a copy, and a copy is only ever started from its own launch; a sub-agent of the chat's own agent on its chat's engine has the same spawn record and joins the chat's copy, and a sub-agent of another agent gets a copy of its own. A session KAS opens again after a 404, an expiry or a re-grant joins the same copy and a browser keeps its page. While no copy runs, `initialize` and the four list methods are answered from the record (`per_chat_record`), `ping` and `logging/setLevel` here, and `notifications/initialized` is kept. Any other request, or one the record cannot answer, starts the copy: one `_VirtualSession` carrying the launch, made from the grant of the session whose request starts it (`PerChatSession.open_virtual`; a grant's end closes its sessions, so a copy that outlived its first grant restarts on a live one of that chat), on the daemon's stub handler, so admission, the approval re-check, the caller block and the MCP Apps path are the stub path's. The recorded handshake (the chat's own `initialize`) is replayed, then `notifications/initialized` and the log level, and every list the chat was answered before that start, from the record or by a copy that ended idle, is asked again (`PerChatCopy.given_lists` keeps a digest of each answer, at most `per_chat_record.MAX_LISTS`); one that now differs from what this chat was given is written to the record (while unpinned) and announced with its `list_changed` notification on every session of that copy, and no other. Request ids are rewritten per session (`kirocrew-per-chat-<n>`) because the sessions share one connection, and a chat's `notifications/cancelled` names the rewritten id of its call (`PerChatSession.send`; one naming no call of that session in flight is dropped), so a stopped call stops, one still waiting for the copy to start included: it is never sent (`PerChatSession.unsent`). A call's `progressToken` is rewritten to that id too, and its progress goes to its session alone, under its own token (`test_http_per_chat_calls.py`); a server request (any frame with a method and an id: `roots/list`, `sampling/createMessage`, `elicitation/create`) goes only to the copy's one live session, or, when it names a call (`relatedRequestId`), to the session that made that call (`PerChatCopy._owner_for`), and to none while a closed session's call may still run at the server (`PerChatCopy.orphaned`, below). The server names the backend's own id (`gw-<pid>-<n>`); with the fabric on the daemon puts the copy's id for that call in its place (`per_chat_copy.named_by_copy`), and one it cannot place says only that a call is meant, so it goes to the one live session whose calls are every request in flight. Otherwise the server is answered -32601 `not delivered: ...` as `backend_routing`'s refusal is, one warning is logged and no hazard is recorded, since the copy already runs per chat; no session is ever picked as a guess (`test_http_per_chat_owner.py`). At most `http_front_events.MAX_OPEN_ASKS` requests of one copy's server stay open, each under an id of at most `MAX_ASK_ID_CHARS`; one past that is answered with an error and those already with a client keep their way back. A session's event queue holds `MAX_QUEUED_EVENTS` frames and about `MAX_QUEUED_BYTES`, the oldest refused or dropped first (`test_mcp_http_front_retained.py`). The session is handed the request under an id of the copy's own (`kirocrew-per-chat-ask-<nonce>-<generation>-<n>`), kept in `PerChatCopy._owner_of` under `(generation, the server's id)` (`_ask`); an answer reaches the server, in the server's id, only from that session and only while the request is open (`PerChatCopy.answer`), and any other is dropped (its POST is still answered 202). The generation moves on when a start opens a new connection, and when the relay reads the daemon's answer that the backend under the connection ended (`backend gone: ...`, or a refused replacement; `http_per_chat.server_lost`; the front's pump hands a per-chat connection's copy of that answer to the relay as well as to its caller, so it is read behind every frame that server sent first). Then every request still open is void: its session gets `notifications/cancelled` naming its id, and a late answer to it reaches no server, so it never settles the next server's request that reuses its id. A server that asks again under an id still open voids the first: its backend was replaced with no call in flight, so no such answer came. The server's own `notifications/cancelled` for a request goes to that request's session alone, in its id. A session that closes (`PerChatCopy.session_closed`: its grant revoked or gone, its MCP session deleted, or pushed past the cap, as by the session KAS opens again after its own expires) leaves nothing open: each request it was asked is refused to the server (`not delivered: the MCP session closed`), and while the copy goes on running for another grant of the chat each of its calls still in flight is cancelled there, under the copy's ids (`notifications/cancelled`, as the close of a shared or private session's connection cancels its calls in `connection._teardown_connection`), and counts in `orphaned` until the server answers a `ping` sent behind the cancels, which it reads after them; a request it sent for a cancelled call before it read the cancel comes before that answer and is refused (`test_http_per_chat_generation.py`). A copy that closes ends its connection, which cancels its calls the same way, so it is sent no cancel (`test_http_per_chat_cancel_on_close.py`). A server that answers a cancelled call anyway, or whose answer was already on its way, reaches no session of the chat: the copy's relay drops an answer no request of the copy's waits for (`PerChatCopy._answered`, `test_http_front_late_answer.py`). A server that dies with no call in flight sends no such answer: a request it left open stays open until it is answered or its id is asked again, and an answer to it reaches the server that replaced it, which asked nothing under that id. A copy released while it starts holds nothing: `PerChatCopy.close` also closes the connection a start is opening, and after every await on the start path (the open, the replayed handshake, `notifications/initialized`, `logging/setLevel`, each list asked again) a copy closed meanwhile closes what it opened, assigns nothing and answers the call with an error. A chat holds at most one live copy of one launch: starts are serialized on the copy, and a start whose caller hangs up (KAS gives up on a request after 60 s and closes its session) closes the connection it opened, which cancels its backend still queued at the spawn gate, so the next session's start never adds a second (two spawns in one second after a gatewayd restart; `test_http_per_chat_one_copy.py`). A start that fails answers that call with a JSON-RPC error naming the failure (`the MCP server '<name>' did not start: <reason>`); the record still answers the lists, and the next start waits 1, 2, 4 ... up to 60 s. A chat's `initialize` whose start leaves the copy's failure count at 1 (the first failure since its last start that worked, `_failures == 1`) waits for that next start (1 s) and answers its outcome instead, since the engine drops a server whose handshake fails for the whole session; a second failure is answered, and a session that ended during that wait is answered `the chat's session ended` and starts nothing (`test_http_per_chat_first_start.py`). `test_http_per_chat.py` pins each of these. Every start first asks the organization's sandbox rule gate (`PerChatCopy._ensure`'s `admit`, `http_rule.held_back` for the session's grant): a start the gate refuses starts nothing and answers the gate's reason (see "The organization's sandbox rule on the HTTP front").
 
-An idle chat holds no copy, by the launcher's own rules (`kas_mcp_lazy`). Every answer an unpinned copy gives to a list request is written to the record, and so is a list any copy answers "method not found" (the record's `unsupported` entry, which the launcher reads nothing from and a new handshake answer drops with the lists), so once one chat has had them answered, KAS's whole session start is answered from the record and starts nothing. That start, in `@kiro/agent` 0.66.117 (`syncResourcesAndTools`), is `initialize`, `notifications/initialized`, then `tools/list` for a server with tools, `resources/list` and `resources/templates/list` for one with resources and `prompts/list` for one with prompts, each with params `{}`; the puppeteer server has no resource templates and answers that list "method not found", which is why a record holding only the lists still started a copy. A copy that served only requests that pin nothing in a `session` server (`kas_mcp_lazy.STATELESS_REQUESTS`) ends once nothing is in flight (no start, no recheck after one and no call past its start: `PerChatCopy._ensuring`; a call whose copy is gone after its start answers "ended mid-call") and its sessions were quiet for the launcher's own idle time (`kas_mcp_lazy.SESSION_IDLE_SECS`, `PerChatCopy.idle_stop_due`), checked on the daemon's idle sweep (`daemon.sweepers._idle_sweeper`, every `idle_timeout_secs / 4`), so it ends at that time or the first sweep after it; its sessions stay and the next request that needs the server starts it again. A copy that served a call stays until the chat ends, as the launcher's pinned server does. Since the lists come from the record, a start that fails no longer drops the server at session start: the chat keeps the server and the call fails with the start's error. `test_http_per_chat_idle.py` replays that session start and pins each of these.
+An idle chat holds no copy, by the launcher's own rules (`kas_mcp_lazy`), except that the launcher keeps a server it had to start again and a copy may be stopped again. Every answer an unpinned copy gives to a list request is written to the record, and so is a list any copy answers "method not found" (the record's `unsupported` entry, which the launcher reads nothing from and a new handshake answer drops with the lists), so once one chat has had them answered, KAS's whole session start is answered from the record and starts nothing. That start, in `@kiro/agent` 0.66.117 (`syncResourcesAndTools`), is `initialize`, `notifications/initialized`, then `tools/list` for a server with tools, `resources/list` and `resources/templates/list` for one with resources and `prompts/list` for one with prompts, each with params `{}`; the puppeteer server has no resource templates and answers that list "method not found", which is why a record holding only the lists still started a copy. A copy that served only requests that pin nothing in a `session` server (`kas_mcp_lazy.STATELESS_REQUESTS`) ends once nothing is in flight (no start, no recheck after one and no call past its start: `PerChatCopy._ensuring`; a call whose copy is gone after its start answers "ended mid-call") and its sessions were quiet for the launcher's own idle time (`kas_mcp_lazy.SESSION_IDLE_SECS`, `PerChatCopy.idle_stop_due`), checked on the daemon's idle sweep (`daemon.sweepers._idle_sweeper`, every `idle_timeout_secs / 4`), so it ends at that time or the first sweep after it; its sessions stay and the next request that needs the server starts it again. A copy that served a call stays until the chat ends, as the launcher's pinned server does. Since the lists come from the record, a start that fails no longer drops the server at session start: the chat keeps the server and the call fails with the start's error. `test_http_per_chat_idle.py` replays that session start and pins each of these.
 
 One chat's copy never makes another chat do anything. A changed list is announced only to the copy's own sessions, and only from the recheck after a start (`PerChatCopy._recheck_lists`): when this chat was answered from the record and its copy now answers differently. A list answer given to a request (`forward`) announces nothing, since the asker already holds it; another chat sees a new record at its next list request or session start. A list answer enters the record other chats read only while the copy has served no request that can hold state (`pinned`): a pinned copy's lists can carry that chat's state (a browser server's `resources/list` names its screenshots), so they go to the asker only; "method not found" is recorded either way. Two chats whose copies answer one list differently therefore settle at once, and so does one chat whose server answers differently on every call (`test_http_per_chat_list_changed.py`). KAS acts on a `list_changed` only when the server's handshake says `listChanged` for that kind (`@kiro/agent` 0.66.117, `_setupListChangedHandlers`), and the puppeteer server says `{"tools": {}, "resources": {}}`, so every `initialize` answer the per-chat path sends the engine, from the record or from the copy, says `listChanged: true` on each of `tools`, `prompts` and `resources` the server declared (`http_per_chat.announced_handshake`): no key is added and no other field is touched, and the record keeps the server's own answer byte for byte, so shareability, hazards and the pool key never see it. The pooled path through the front is untouched: there gatewayd only relays a server's own `list_changed` (`backend_routing._GLOBAL_BROADCAST_NOTIFICATIONS`) and originates none. `test_http_per_chat_list_changed.py` pins it, with a test engine that acts on a notification only under 0.66.117's condition.
 
-Two known limits stay. The lazy launcher announces a changed list the same way and does not set the flag (`kas_mcp_lazy.py`, `LazyServer._refreshed`, line 926 at this writing), so KAS drops it there for a server that does not declare `listChanged`. And the record key's `binary_version` is the command's hash (`stub_register.py`, `_binary_version`, line 215 at this writing), which for a node script is node's, so an in-place package upgrade keeps the key and its old lists; on the per-chat path the stale list heals at the copy's first real start, through the announcement above.
+Two known limits stay. The lazy launcher announces a changed list the same way and does not set the flag (`kas_mcp_lazy.py`, `LazyServer._refreshed`), so KAS drops it there for a server that does not declare `listChanged`. And the record key's `binary_version` is the command's hash (`stub_register.py`, `_binary_version`, line 215 at this writing), which for a node script is node's, so an in-place package upgrade keeps the key and its old lists; on the per-chat path the stale list heals at the copy's first real start, through the announcement above.
 
 ## The grant names a per-chat server only when every condition holds
 
-A KAS session's grant frame carries its engine's launch (`runtime_session_setup._per_chat_launch`, `ACP_BACKEND_KAS` by positive identity, and only when the engine's spawn kept a record). gatewayd reads off the loop what it needs before it applies the grant (`http_front.prepare_per_chat`): each server's Register frame (`_build_registers`, which reads env sidecars and hashes binaries, so it never runs on the loop; `test_mcp_http_front_register.py`), and no launch unless the sender is the daemon's owner, the launch parses within its bounds and `per_chat_copy.reproducible` holds, plus the servers whose declared env names a vault secret (`per_chat_copy.declares_a_secret`, which also answers yes when the sidecar cannot be read; a re-grant asks it only for the names in its `per_chat_names`, the only servers whose placement the answer decides there, so each re-grant is recorded as when every server was asked, `test_mcp_http_front_regrant_secrets.py`). `apply_grant` then serves a server per chat only when all of these hold: a launch, not the control plane, no vault secret, and gatewayd keeps that launch one copy per chat (`_kept_per_chat`: a register that does not ask to pool, which is every stub while sharing is switched off with servers still stubbed, the Settings state in which each chat otherwise got a stub and a private backend at chat start; or a poolable register with a hazard retreat on record for its exact launch, the `retreated` probe gatewayd installs). The answer lists it in `served` (so the gateway turns its stub into an `http` element, as for a shared server) and in `per_chat`, which the gateway keeps on its re-grant record as `per_chat_names`. A re-grant serves those names per chat again, from the launch the re-grant carries, after the same secret and control-plane checks as a first grant, and serves them not at all when the restarted daemon cannot reproduce it or a check fails: the element then answers 404, a bounded failure, never a shared or daemon-environment backend. Everything else is unchanged and keeps its stub or its element: no launch (another harness, no spawn record), a session with no key (pre-warmed), no front (`http_listener.SUPPORTED`), a chat confined past `standard` (its stubs carry `session_confinement.PER_CHAT_ENV`, and `http_session.serve_over_http` grants it only the control plane), Crew's own servers (served shared, as before), a person's server with sharing off (a launcher element, never a stub, so never in the frame), and a remote server (not a stub, `http_session._stub_argv`). The token, the Host check, the handed-over socket and the pinned OAuth callback are untouched. `test_http_per_chat_grant.py` pins each condition.
+A KAS session's grant frame carries its engine's launch (`runtime_session_setup._per_chat_launch`, `ACP_BACKEND_KAS` by positive identity, and only when the engine's spawn kept a record). gatewayd reads off the loop what it needs before it applies the grant (`http_front.prepare_per_chat`): each server's Register frame (`_build_registers`, which reads env sidecars and hashes binaries, so it never runs on the loop; `test_mcp_http_front_register.py`), and no launch unless the sender is the daemon's owner, the launch parses within its bounds and `per_chat_copy.reproducible` holds, plus the servers whose declared env names a vault secret (`per_chat_copy.declares_a_secret`, which also answers yes when the sidecar cannot be read; a re-grant asks it only for the names in its `per_chat_names`, the only servers whose placement the answer decides there, so each re-grant is recorded as when every server was asked, `test_mcp_http_front_regrant_secrets.py`). `apply_grant` then serves a server per chat only when all of these hold: a launch, not the control plane, no vault secret, and gatewayd keeps that launch one copy per chat (`_kept_per_chat`: a register that does not ask to pool, which is every stub while sharing is switched off with servers still stubbed, the Settings state in which each chat otherwise got a stub and a private backend at chat start; or a poolable register with a hazard retreat on record for its exact launch, the `retreated` probe gatewayd installs). That probe answers yes, no or unknown (`_retreated` returns `None` when no probe is installed or it raised, with a WARNING naming the server), and unknown is served per chat as yes is: a copy of its own costs a process, a shared one could mix chats a hazard was seen in. A register no pool key can be built from (`_per_chat_keys` returns `None`) is not served per chat: it keeps its stub on a first grant, answers 404 on a re-grant, and the rest of the grant stands. The answer lists it in `served` (so the gateway turns its stub into an `http` element, as for a shared server) and in `per_chat`, which the gateway keeps on its re-grant record as `per_chat_names`. A re-grant serves those names per chat again, from the launch the re-grant carries, after the same secret and control-plane checks as a first grant, and serves them not at all when the restarted daemon cannot reproduce it or a check fails: the element then answers 404, a bounded failure, never a shared or daemon-environment backend. Everything else is unchanged and keeps its stub or its element: no launch (another harness, no spawn record), a session with no key (pre-warmed), no front (`http_listener.SUPPORTED`), a chat confined past `standard` (its stubs carry `session_confinement.PER_CHAT_ENV`, and `http_session.serve_over_http` grants it only the control plane), Crew's own servers (served shared, as before), a person's server with sharing off (a launcher element, never a stub, so never in the frame), and a remote server (not a stub, `http_session._stub_argv`). The token, the Host check, the handed-over socket and the pinned OAuth callback are untouched. `test_http_per_chat_grant.py` pins each condition.
 
 ## The organization's sandbox rule on the HTTP front
 
 With the Runtime Fabric on, every server the front serves reaches the engine as an
 `http` element, so the engine starts none of them itself. Under an organization's
 sandbox rule main's engine refuses each stdio server it would start while Kiro's
-sandbox is not running, and starts it inside that sandbox while it runs. The front
-gives each session the same answer for every server that is not Kiro Crew's own
-(`mcp_gateway/http_rule.py`). Kiro Crew's own servers are every name in
+sandbox is not running, and starts it inside that sandbox while it runs. Where the
+organization requires nothing and a session only asked for the sandbox, the engine
+starts the server either way. The front gives each session the same answer for every
+server that is not Kiro Crew's own (`mcp_gateway/http_rule.py`). Those are every name in
 `mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`, the set main's rule path names
 (`kas_registry_loopback._is_control_plane`). They never wait for the verdict and are
-served under every verdict but `stopped`: under `refuse` main serves their stubs over
-its loopback web entries, and under `hand_back` the engine starts their stubs itself.
+served under every verdict but `stopped`: where the engine refuses their stubs main
+serves them over its loopback web entries, and elsewhere the engine starts them itself.
 Under `stopped` main does not route around the engine's refusal, so the start fails at
 Kiro Crew's first server (`KAS managed MCP initialization failed`); the front refuses
 them too, so the start fails the same way.
@@ -235,16 +236,40 @@ them too, so the start fails the same way.
 The verdict reads the latest `_kiro/governance/state` and `_kiro/sandbox/status` frame
 the engine sent for the session (`http_rule.verdict`). `isEnterprise: false` with no
 `policyState` is `not_in_force`. `policyState: unavailable` is `stopped`. Under
-`policyState: in-force` the sandbox frame decides: `disabled` is `not_in_force`,
-`unavailable` is `refuse`, `running` is `hand_back`. Anything else, or no frame yet,
-is `pending`. For a server that is not Kiro Crew's, `not_in_force` serves it, and
-`refuse` and `stopped` refuse it.
-`hand_back` refuses it on the front, and the session's entries are sent to the engine
-again as main's before its turn (close plus `session/load`,
-`http_rule.hand_back_at_turn`), so the engine starts the server inside its sandbox;
-every later assembly for that chat on that engine process keeps them so
-(`http_rule.handed_back`, read by `fabric_runtime_session_setup.served_over_http` as a
-confined session). A session still `pending` at its first turn is handed back.
+`policyState: in-force` the sandbox frame decides: `disabled` is `not_in_force`, and
+`active` (the sandbox runs) and `unavailable` (it was asked for and does not) are both
+`hand_back`. KAS names no other status (0.66.179). Anything else, or no frame yet, is
+`pending`. For a server that is not Kiro Crew's, `not_in_force` serves it and `stopped`
+refuses it. `hand_back` refuses it on the front, and the session's entries are sent to
+the engine again as main's before its turn (close plus `session/load`,
+`http_rule.hand_back_at_turn`), so the engine decides as on main: it starts the server,
+inside its sandbox or not, or refuses it. The gateway cannot decide for it. The frames
+carry no "required": measured with an organization that requires no sandbox, a session
+that asks for one where `bwrap` is missing gets `in-force` and `unavailable`, the pair a
+requiring organization gives, and main serves its servers.
+
+The hand-back is kept per chat (`http_rule.start_rule`), in the gateway's memory and not
+on the provider or the runtime, because an idle hibernation ends both. Every later
+assembly reads it: a server granted mid-placement, a panel MCP write's reinjection, a
+recovery, the load of the hand-back itself, and the start after a hibernation, which so
+sends one `session/load` and has no handshake refused.
+`fabric_runtime_session_setup.served_over_http` asks
+`fabric_session_verdict.http_replace_scope`, whose answer `control_plane` leaves only
+Kiro Crew's own servers on the front. A frame that says `not_in_force` ends it.
+`not_in_force` is never kept, and a gateway restart keeps nothing: both start `pending`.
+
+A session still `pending` at its first turn is handed back. So is one whose start took
+longer than the front holds a request (below): the engine has dropped the servers the
+front refused meanwhile. A server that declares `waitForReady` never goes on the front
+(`http_session.serve_over_http` keeps its stub): KAS answers `session/new`, and sends
+both frames, only once such a server is ready, so its handshake would wait for a verdict
+that waits for it.
+
+Under a declared MCP registry (`agent.mcp_registry_mode`, or the security policy's) the
+scope is `none`: the front replaces nothing. The engine drops every entry that is not a
+registry pointer, and only a stdio entry can carry the mark
+(`kas_registry_loopback.mark_control_plane_pointers`), so an agent that lists Crew's
+servers itself would lose the ones the front replaced.
 
 The gateway's reader loop keeps the two frames per KAS session (`http_rule.note_frame`).
 The engine sends both before it answers `session/new` (KAS 0.66.179, measured on a real
@@ -254,13 +279,12 @@ bound (`http_session.note_http_session` calls `http_rule.bind`). The gateway wri
 verdict into the grant record (so the re-grant after a gatewayd restart carries it as
 the frame's `rule`) and sends gatewayd an `http_rule` control frame
 (`daemon/control.py`, owner only, like `http_grant`; `http_rule.apply_rule`). A later
-frame that changes the verdict to another decided one sends another; one that goes back
-to undecided changes nothing, as the engine keeps the servers it already runs. The
+frame that changes the verdict to another decided one sends another, and so does a re-grant
+that was on the wire when the verdict was named (`http_rule.resend_if_changed`); one that
+goes back to undecided changes nothing, as the engine keeps the servers it already runs. The
 record keeps which verdict the daemon answered for (`_Granted.rule_taken`), and one it
 did not is sent again on every liveness pong (`http_rule.resend_owed`), so a lost frame
-never leaves an old verdict serving. A server the session's start waits for
-(`waitForReady`) keeps its stub: the engine answers `session/new` only once it is up, and
-the verdict is bound by that answer (`http_session._waited`). The session's end drops its frames
+never leaves an old verdict serving. The session's end drops its frames
 (`http_rule.forget`).
 
 gatewayd holds every third-party request on a grant whose verdict is `pending` for at
@@ -280,8 +304,15 @@ copy. A grant's answer names `rule_gate` (`http_rule.FRONT_RULE_VERSION`) and th
 daemon's pong names `front_rule`; the gateway serves only its control plane over the
 front from a daemon whose grant answer does not name it (`http_session._grant`).
 
-Known limits: an `http_rule` frame that is lost leaves the grant on its last verdict
-until the next liveness pong. A session with no turn is never handed back, and its third-party servers stay refused
+Known limits: the engine's sandbox is one per process, so when one session on a shared
+engine turns it on, every session there gets the new `_kiro/sandbox/status` and each one
+with a third-party server is handed back at its next turn (one reload; the servers then
+run from main's entries); a third-party call it makes before that turn is refused. On
+main only the session that asked is touched. The frame is not ignored, because a change
+of the organization's own sandbox setting arrives as the same lone frame. Kiro Crew
+itself never sends that option. An `http_rule` frame that is lost leaves the grant on its
+last verdict until the next liveness pong. A
+session with no turn is never handed back, and its third-party servers stay refused
 on the front. A pooled server whose shared backend is already up is opened ahead at the
 grant (`_open_ahead`) only once the verdict lets it. A request to one of
 Kiro Crew's own servers that reaches gatewayd before the session's `stopped` verdict is
@@ -441,10 +472,17 @@ each answer no call awaits to the copy's relay instead, which reads the answer t
 ping it sends behind a closed session's cancels and drops a late one
 (`PerChatCopy._answered`). So neither a session's own GET stream nor any session of a
 per-chat copy gets a late answer (`test_http_front_late_answer.py`). After the drain `http_front_stop.stop()` drops every grant,
-so a call still running gets `-32603 the MCP session ended`, as before
-(`test_mcp_http_front_stop_drain.py`). Any other request the client sends during the drain
-needs a new connection and so reaches the next daemon, unless a question holds the
-listener open (above). When no client withholds a request body, the worst clean stop is
+so a call still running gets `-32603 the MCP session ended, so it may or may not have
+executed. Check the current state before calling it again.` (`http_front.OUTCOME_UNKNOWN`,
+`test_mcp_http_front_stop_drain.py`): the front cannot tell how far the server got, so it
+neither says to retry nor sends the call again. `DRAIN_SECS` (10 s) is longer than one
+call normally takes: with 60 chats sending at once on one engine the measured P95 of a
+tool call was 2.1 s. What outlasts it is a call held on purpose (an unanswered
+`ask_question`, a `wait`, a wave), up to two hours, so a longer deadline would save none
+of those and would add its length to every restart with one pending. Any other request
+the client sends during the drain needs a new connection and so reaches the next daemon,
+unless a question holds the listener open (above). When no client withholds a request
+body, the worst clean stop is
 `DRAIN_SECS` + `POOL_SHUTDOWN_SECS` + `COPY_SCOPE_STOPS_SECS` plus the front's
 teardown, which no longer waits on a stream, inside the manager's grace:
 `TOTAL_SHUTDOWN_BUDGET_SECS` (20 s, main's) plus `shutdown_budget.copy_scope_stops_secs()`
@@ -473,8 +511,8 @@ is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down
 drops all of them, and the next session start grants again.
 
-A request a server answers within `_ANSWER_AS_JSON_SECS` (10 s) gets a plain JSON
-reply. A call held longer (an unanswered `ask_question`, a `wait`, a
+A request a server answers within `_ANSWER_AS_JSON_SECS` (10 s; a `tools/call` within
+`_CALL_AS_JSON_SECS`, 1 s) gets a plain JSON reply. A call held longer (an unanswered `ask_question`, a `wait`, a
 `spawn_sub_agents` waiting on its children) is answered as an SSE stream instead:
 headers at once, a `: keepalive` comment every `_SSE_KEEPALIVE_SECS` (15 s), then the
 one `message` event, as streamable HTTP allows. The engine's HTTP client ends a
@@ -485,3 +523,27 @@ The front puts no time bound of its own on a call, as the stdio path puts none: 
 call ends when its server answers, its virtual session closes or its caller hangs up,
 and each tool bounds its own hold (`wait` 1800 s, a question card's window 1800 s,
 a `spawn_sub_agents` wave up to 7200 s).
+
+A daemon that dies under a call (`kill -9`, a crash) answers nothing, so the next daemon
+does. A held call's stream opens with an empty event whose id names the call
+(`http_front_stream.call_event`, `call:<JSON-RPC id>`). An MCP client whose response
+stream ends early asks for the rest with a GET carrying that id in `Last-Event-ID` (KAS
+0.66.179: after 1 s, at most twice more); with no id it asks for nothing, and the call
+hung to the engine's idle limit (300 s for an http server, or the server's own
+`requestTimeout`). The gateway holds the listening socket, so the GET waits for the next
+daemon and for the session's re-grant like any request, and is answered on its own stream
+with that call's `-32603 the MCP connection was cut during this call, so it may or may not
+have executed` (`_answer_cut_call`). It needs the live grant and a server the grant
+serves, never the session: after a crash the session often cannot be rebuilt
+(`http_front._rejoin`), and a `405` would leave the client waiting. Nothing is submitted
+again. A call cut before its stream opened ends at once in the engine as `fetch failed`,
+which does not say the call may have run; that is why a `tools/call` is streamed after
+1 s. The other requests keep 10 s, because a session start's one re-attempt reads that
+text (`acp.mcp_reattempt`). `test_mcp_http_front_cut_call.py`.
+
+A per-chat copy dies with its daemon, and its server's state with it. The next call on it
+reaches the new daemon under the old session id: when the session cannot be rebuilt it is
+answered `404` before anything is submitted, and the engine reports that it is unknown
+whether the call took effect and opens the server again; when it can (`_rejoin`), the call
+runs once, on a new copy with no state. An error of the old connection (its cut call, its
+old id, its `DELETE`) never ends the session the engine opened after it.

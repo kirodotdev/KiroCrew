@@ -180,20 +180,37 @@ def test_an_answer_to_a_closed_connection_is_dropped() -> None:
 
 
 def test_the_accept_loop_ends_when_its_socket_fails() -> None:
+    readable, writer = socket.socketpair()
+    keep, closed = socket.socketpair()
+    writer.send(b"x")
+
     class _Sock:
+        """A listener that is ready: first with a client that has gone, then broken."""
+
         calls = 0
+
+        def fileno(self) -> int:
+            return readable.fileno()
 
         def accept(self) -> Any:
             self.calls += 1
             if self.calls == 1:
-                raise socket.timeout()
+                raise BlockingIOError()
             raise OSError("closed")
 
-    asker = kas_mcp_lazy._AskSocket(None, None)
+        def __enter__(self) -> "_Sock":
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
     sock = _Sock()
-    asker.sock = sock  # type: ignore[assignment]
-    asker._accept(sock, lambda: True)  # type: ignore[arg-type]
+    with readable, writer, keep:
+        kas_mcp_lazy._AskSocket(None, None)._accept(
+            sock, closed, lambda: True  # type: ignore[arg-type]
+        )
     assert sock.calls == 2
+    assert closed.fileno() == -1
 
 
 # -- start turns ---------------------------------------------------------------

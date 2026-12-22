@@ -158,6 +158,7 @@ def test_off_a_kas_worker_spec_reads_mains_checkout_first_order(monkeypatch, tmp
 def test_off_an_app_agent_gets_no_tool_search_loader(monkeypatch, off):
     from kiro_crew.acp import kas_app_loader
 
-    monkeypatch.setattr(kas_app_loader, "_owning_app", lambda agent: "some-app")
+    monkeypatch.setattr(kas_app_loader, "registered_by_app", lambda agent, source: True)
     spec = {"name": "app-agent", "tools": ["@some-server"]}
     assert kas_app_loader.with_app_tool_search_loader("app-agent", spec) is spec
+    assert kas_app_loader.with_app_tool_search_loader("app-agent", spec, bound=True) is spec

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.runtime_ownership import table
+from kiro_crew.session_hibernate import holds_live_work
 
 if TYPE_CHECKING:  # pragma: no cover
     from kiro_crew.dashboard.server import DashboardState
@@ -34,8 +35,9 @@ def is_person_chat(slot: Any) -> bool:
 
 
 def bind(state: DashboardState) -> None:
-    """Let the lease table ask *state*'s tabs whose chat a session key is. Both live as
-    long as the gateway, so the table holds *state* itself."""
+    """Let the lease table ask *state*'s tabs whose chat a session key is, and its session
+    manager what work a session holds. All live as long as the gateway, so the table
+    holds *state* itself."""
 
     def person_chat(session_key: str) -> bool:
         if not session_key.startswith(_SESSION_PREFIX):
@@ -46,4 +48,6 @@ def bind(state: DashboardState) -> None:
             slot is not None and effective_session_key(slot) == session_key and is_person_chat(slot)
         )
 
-    cast("FabricRuntimeOwnership", table()).person_chats = person_chat
+    leases = cast("FabricRuntimeOwnership", table())
+    leases.person_chats = person_chat
+    leases.live_work = lambda session_key: holds_live_work(state.sessions, session_key)

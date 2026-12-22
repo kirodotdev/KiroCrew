@@ -1,4 +1,10 @@
-"""The GET side of the loopback MCP front: a session's server-to-client event stream.
+"""The event streams of the loopback MCP front: a session's GET, and a held call's POST.
+
+A held call's stream opens with an event id naming the call (:func:`call_event`). When
+gatewayd dies under it, the engine's MCP client asks for the rest of that stream with a
+GET carrying the id (``Last-Event-ID``), which waits on the gateway's held listener for
+the next daemon; that daemon answers the call's error (:func:`_answer_cut_call`). With no
+id the client asks for nothing and the call hangs to the engine's own idle limit.
 
 Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
 (``http_front._handle_get``, ``http_front._next_event``) and owns everything these
@@ -11,6 +17,52 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, Optional
+
+#: What a call gets when its answer was lost with its session or its daemon: the model
+#: reads it as the tool's error. It never says to retry, since the call may have run.
+OUTCOME_UNKNOWN = (
+    "it may or may not have executed. Check the current state before calling it again."
+)
+_CALL_EVENT = "call:"
+#: The longest event id sent: it comes back in a header, bounded by ``_MAX_FIELD_SIZE``.
+_MAX_EVENT_ID = 1024
+
+
+def call_event(req_id: Any) -> bytes:
+    """The empty event that opens a held call's stream, or nothing for an overlong id."""
+    event_id = _CALL_EVENT + json.dumps(req_id)
+    return f"id: {event_id}\ndata: \n\n".encode() if len(event_id) <= _MAX_EVENT_ID else b""
+
+
+def _cut_call(request: Any) -> Optional[dict[str, Any]]:
+    """The answer to the held call whose cut stream *request* resumes, or ``None``."""
+    event_id = request.headers.get("Last-Event-ID", "")
+    if not event_id.startswith(_CALL_EVENT):
+        return None
+    try:
+        req_id = json.loads(event_id[len(_CALL_EVENT) :])
+    except ValueError:
+        return None
+    if isinstance(req_id, bool) or not isinstance(req_id, (int, str)):
+        return None
+    message = f"the MCP connection was cut during this call, so {OUTCOME_UNKNOWN}"
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": message}}
+
+
+async def _answer_cut_call(request: Any, answer: dict[str, Any]) -> Any:
+    """End a held call whose stream was cut: its one answer, never a second submit.
+
+    Needs the grant and the server only, not the session: after a crash the daemon may
+    be unable to rebuild it (``http_front._rejoin``), and a ``405`` would leave the
+    client waiting.
+    """
+    from aiohttp import web
+
+    headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+    response = web.StreamResponse(headers=headers)
+    await response.prepare(request)
+    await response.write(b"event: message\ndata: " + json.dumps(answer).encode() + b"\n\n")
+    return response
 
 
 async def _next_event(session: Any) -> Optional[dict[str, Any]]:
@@ -52,6 +104,9 @@ async def _handle_get(request: Any) -> Any:
         return front._refuse(request, 401)
     session_id = request.headers.get("Mcp-Session-Id", "")
     server = request.match_info.get("server", "")
+    # Ahead of the rule: it serves and rebuilds nothing, and a refusal's 405 would hang it.
+    if (cut := _cut_call(request)) is not None and server in grant.registers:
+        return await _answer_cut_call(request, cut)
     if server in grant.registers:
         refusal = await http_rule.held_back(grant, server)
         if refusal is not None:  # as a POST: neither served nor rebuilt

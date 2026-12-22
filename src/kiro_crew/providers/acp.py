@@ -866,7 +866,9 @@ class AcpProvider(LLMProvider):
                 # docstrings of ``kas_subagent_sharing`` and ``workflows.shared_nodes``
                 # are main's and still list "serves no other chat" as a condition:
                 # this is the one condition left out here, so a sub-agent or a step
-                # takes a process its chat shares. Its user servers still join its
+                # takes a process its chat shares. The condition still holds for one the
+                # engine would start MCP servers for itself, asked where its agent is
+                # known (``fabric_session_verdict.child_may_ride``). Its user servers still join its
                 # chat's by the engine's dedupe that docstring describes, because it
                 # takes its chat's scope (``kas_mcp_session_scope.share_parent_scope``).
                 return runtime_hosts_subagents(getattr(self._client, "_runtime", None))

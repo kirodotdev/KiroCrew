@@ -27,8 +27,9 @@ handshake, and then lets the server go while nothing depends on its process:
 When the process may go (``--mode session``, the one mode): the server may keep
 state between calls (a browser, a thought history, a memo). Before the first such
 request the process holds nothing but the handshake, so it is stopped once the
-session has been quiet for ``--idle`` seconds. After the first such request it
-stays until the session ends, exactly as before. ``--mode shared``, which a
+session has been quiet for ``--idle`` seconds, once: a server started again after that
+stop stays, or one that indexes its workspace on start would do it over and over. After
+the first such request it stays until the session ends too, exactly as before. ``--mode shared``, which a
 declaration an engine already holds may still name, runs as ``session``.
 
 With ``--cache DIR --key KEY`` (the launch module passes both, KEY a digest of the
@@ -41,9 +42,11 @@ still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
 
 Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
 (this launcher's parent) are between their start and their handshake answer at
-once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
-process that starts every server of 99 sessions at once otherwise ran out of
-process ids (``spawn ... EAGAIN``).
+once, counted with lock files under ``DIR/starts`` (``flock``, ``msvcrt.locking`` on
+Windows). An engine process that starts every server of 99 sessions at once otherwise
+ran out of process ids (``spawn ... EAGAIN``). A start holds its turn for at most
+:data:`_SLOT_HOLD_SECS`: servers stuck in their handshake must not hold up another
+chat's healthy one. The server keeps starting without it.
 
 The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
 starts through its launcher, which picks the package against settings and
@@ -53,10 +56,13 @@ A server that exits on its own ends this launcher with the server's exit status,
 so KAS sees the same failure it saw without it. Only a stop this launcher chose
 is hidden. The server runs in a process group of its own, which a stop signals as
 a whole (``npx`` runs the server as a grandchild); a signal to this launcher stops
-the server first. On Windows the group is ended with ``taskkill /T``, started from
-the full path ``--taskkill PATH`` names (the launch module resolves it from the
-system directory): a bare name would be looked up in the current directory first.
-Without it only the server's own process is ended.
+the server first. On Windows each run of the server is held in a job object
+(:class:`_WindowsJob`): a stop ends everything in it, a grandchild whose parent has
+gone included, and so does the end of this launcher, however it ends. Where no job can
+be made the tree is ended with ``taskkill /T``, started from the full path
+``--taskkill PATH`` names (the launch module resolves it from the system directory): a
+bare name would be looked up in the current directory first. Without either only the
+server's own process is ended.
 
 Standard library only, and run as a file with ``-I -S``: one of these runs per
 session per server, so it must not import the package or ``site``.
@@ -71,9 +77,11 @@ the server has at that moment.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import queue
+import selectors
 import shutil
 import signal
 import socket
@@ -104,8 +112,9 @@ _STATELESS_REQUESTS = LIST_METHODS | {
 }
 #: The requests that open a server for a client: replayed to a restarted process.
 _HANDSHAKES = frozenset({"initialize", "server/discover"})
-#: How often a running server is asked its lists again (``--recheck``, seconds), and a
-#: change announced to the sessions it serves. A new session does not wait for this:
+#: How often a running server is asked again for the lists it did not declare
+#: ``listChanged`` for (``--recheck``, seconds), and a change announced to the sessions
+#: it serves. A new session does not wait for this:
 #: its start asks a running launcher on its socket (:class:`_AskSocket`). A recheck
 #: every second costs a list request per running server per second, and still leaves
 #: the first chat after a change on the old list.
@@ -118,8 +127,6 @@ LIVE_KEY_CHARS = 16
 _SOCKET_PATH_MAX = 100
 #: How long an ask waits for the server's list answers.
 _ASK_ANSWER_SECS = 5.0
-#: How often the socket's accept loop looks whether it was closed.
-_ACCEPT_POLL_SECS = 1.0
 
 
 def _names_unknown_tool(msg: dict[str, Any]) -> bool:
@@ -155,13 +162,159 @@ _CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in met
 #: The longest a start waits for a turn before it goes ahead without one.
 _SLOT_WAIT_SECS = 60.0
 _SLOT_POLL_SECS = 0.1
+#: The longest a start keeps its turn while its handshake is unanswered.
+_SLOT_HOLD_SECS = 10.0
 #: How many servers of one engine process may be starting at once.
 START_CAP = 4
 
 try:
     import fcntl
-except ImportError:  # Windows: starts are not taken in turns there.
+except ImportError:  # Windows: a turn is a byte locked with ``msvcrt`` there.
     fcntl = None  # type: ignore[assignment]
+try:
+    msvcrt: Any = importlib.import_module("msvcrt")
+except ImportError:
+    msvcrt = None
+
+
+def _lock_turn(fd: int) -> bool:
+    """Take the turn file *fd* is open on, without waiting; False while another holds it."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock_turn(fd: int) -> None:
+    """Windows frees a closed file's locks when it gets to it, so free this one first."""
+    if fcntl is None and msvcrt is not None:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
+#: ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK``, as in
+#: ``kas_env_shim``: the job ends its members when its last handle closes, and a server
+#: that asks for ``CREATE_BREAKAWAY_FROM_JOB`` may still detach a process.
+_JOB_LIMITS = 0x2000 | 0x0800
+#: ``JobObjectExtendedLimitInformation``, the information class of the struct.
+_JOB_EXTENDED_LIMITS = 9
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _job_limits() -> Any:
+    """``JOBOBJECT_EXTENDED_LIMIT_INFORMATION`` holding :data:`_JOB_LIMITS`.
+
+    A copy of ``platform_compat_native._JobObjectExtendedLimitInformation`` (this file
+    imports nothing of the package). ``ctypes`` is imported here: only Windows needs it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _Basic),
+            ("IoInfo", ctypes.c_ulonglong * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    info = _Extended()
+    info.BasicLimitInformation.LimitFlags = _JOB_LIMITS
+    return info
+
+
+def _windows_apis() -> tuple[Any, Any]:
+    """``(kernel32, ntdll)`` with the signatures :class:`_WindowsJob` calls."""
+    import ctypes
+
+    load = ctypes.WinDLL  # type: ignore[attr-defined]
+    kernel32, ntdll = load("kernel32", use_last_error=True), load("ntdll")
+    handle, integer = ctypes.c_void_p, ctypes.c_int
+    kernel32.CreateJobObjectW.argtypes = [handle, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = handle
+    kernel32.SetInformationJobObject.argtypes = [handle, integer, handle, ctypes.c_uint32]
+    kernel32.SetInformationJobObject.restype = integer
+    kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel32.AssignProcessToJobObject.restype = integer
+    kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint32]
+    kernel32.TerminateJobObject.restype = integer
+    kernel32.CloseHandle.argtypes = [handle]
+    kernel32.CloseHandle.restype = integer
+    ntdll.NtResumeProcess.argtypes = [handle]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    return kernel32, ntdll
+
+
+class _WindowsJob:
+    """The Windows job one run of the server lives in, with everything it starts.
+
+    The server is created suspended (:data:`_CREATE_SUSPENDED`), put in the job and
+    then let run, so nothing it starts is outside. The handle is this process's alone
+    and is never inherited, so the kernel ends the job when this launcher ends.
+    """
+
+    def __init__(self, kernel32: Any, ntdll: Any, handle: int) -> None:
+        self.kernel32, self.ntdll, self.handle = kernel32, ntdll, handle
+
+    @classmethod
+    def make(cls) -> _WindowsJob | None:
+        """A new empty job, or ``None`` where one cannot be made."""
+        try:
+            import ctypes
+
+            kernel32, ntdll = _windows_apis()
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+            info = _job_limits()
+            if not kernel32.SetInformationJobObject(
+                handle, _JOB_EXTENDED_LIMITS, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                kernel32.CloseHandle(handle)
+                return None
+            return cls(kernel32, ntdll, handle)
+        except Exception:
+            # Containment only: a host that cannot make the job still runs the server.
+            return None
+
+    def hold(self, process: int) -> bool:
+        """Put the suspended *process* (its handle) in the job, then let it run.
+
+        Whether the job holds it; ``OSError`` when it cannot be let run.
+        """
+        held = bool(self.kernel32.AssignProcessToJobObject(self.handle, process))
+        if self.ntdll.NtResumeProcess(process) < 0:
+            raise OSError("the MCP server could not be resumed after its start")
+        return held
+
+    def end(self) -> None:
+        """End every process in the job. Idempotent."""
+        handle, self.handle = self.handle, 0
+        if handle:
+            self.kernel32.TerminateJobObject(handle, 1)
+            self.kernel32.CloseHandle(handle)
 
 
 class _DiskCache:
@@ -228,6 +381,9 @@ class _AskSocket:
     def __init__(self, directory: str | None, key: str | None) -> None:
         self.path: str | None = None
         self.sock: socket.socket | None = None
+        #: Closed with the socket: its other end wakes the accept loop, which otherwise
+        #: sleeps until a session start connects.
+        self.closing: socket.socket | None = None
         if not directory or not key or not key.isalnum() or os.name == "nt":
             return
         if not hasattr(socket, "AF_UNIX"):
@@ -249,22 +405,27 @@ class _AskSocket:
                 pass
             sock.bind(self.path)
             sock.listen(16)
-            sock.settimeout(_ACCEPT_POLL_SECS)
+            sock.setblocking(False)
+            self.closing, closed = socket.socketpair()
         except OSError:
             sock.close()
             return
         self.sock = sock
-        threading.Thread(target=self._accept, args=(sock, on_ask), daemon=True).start()
+        threading.Thread(target=self._accept, args=(sock, closed, on_ask), daemon=True).start()
 
-    def _accept(self, sock: socket.socket, on_ask: Any) -> None:
-        while self.sock is sock:
-            try:
-                conn, _ = sock.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                return
-            threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
+    def _accept(self, sock: socket.socket, closed: socket.socket, on_ask: Any) -> None:
+        """Answer connections until the other end of *closed* is; then close both."""
+        with sock, closed, selectors.DefaultSelector() as ready:
+            ready.register(sock, selectors.EVENT_READ)
+            ready.register(closed, selectors.EVENT_READ)
+            while closed not in [key.fileobj for key, _ in ready.select()]:
+                try:
+                    conn, _ = sock.accept()
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    return
+                threading.Thread(target=self._answer, args=(conn, on_ask), daemon=True).start()
 
     @staticmethod
     def _answer(conn: socket.socket, on_ask: Any) -> None:
@@ -277,25 +438,28 @@ class _AskSocket:
 
     def close(self) -> None:
         sock, self.sock = self.sock, None
+        closing, self.closing = self.closing, None
         if sock is None or self.path is None:
             return
         try:
             os.unlink(self.path)
         except OSError:
             pass
-        sock.close()
+        if closing is not None:
+            closing.close()
 
 
 class _StartSlots:
     """At most *cap* starts at once among the launchers of one engine process."""
 
     def __init__(self, directory: str | None, cap: int) -> None:
-        self.dir = os.path.join(directory, "starts") if directory and cap > 0 and fcntl else None
+        usable = bool(directory and cap > 0 and (fcntl or msvcrt))
+        self.dir = os.path.join(directory, "starts") if usable and directory else None
         self.cap = cap
 
     def acquire(self) -> int | None:
         """A held turn (an open, locked fd), or ``None`` when turns are not taken."""
-        if self.dir is None or fcntl is None:
+        if self.dir is None:
             return None
         owner = os.getppid()
         try:
@@ -313,38 +477,46 @@ class _StartSlots:
                     )
                 except OSError:
                     return None
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if _lock_turn(fd):
                     return fd
-                except OSError:
-                    os.close(fd)
+                os.close(fd)
             if time.monotonic() > deadline:
                 return None
             time.sleep(_SLOT_POLL_SECS)
 
     def _sweep(self) -> None:
-        """Remove the turn files of engine processes that are gone."""
+        """Remove the turn files of engine processes that are gone.
+
+        On Windows, where ``os.kill(pid, 0)`` ends the process it names, no pid is
+        asked: a file any process holds open refuses to be deleted, and one nobody
+        holds is a turn nobody has.
+        """
         assert self.dir is not None
         for name in os.listdir(self.dir):
             pid = name.split(".", 1)[0]
-            if not pid.isdigit():
+            if not pid.isdigit() or (fcntl is not None and not self._gone(int(pid))):
                 continue
-            # The signal-0 probe, not platform_compat.pid_exists: this file runs as
-            # ``python -I -S`` and imports nothing of kiro_crew. POSIX only: the
-            # turns are flock files, so ``self.dir`` is None where fcntl is absent.
             try:
-                os.kill(int(pid), 0)
-            except ProcessLookupError:
-                try:
-                    os.unlink(os.path.join(self.dir, name))
-                except OSError:
-                    pass
+                os.unlink(os.path.join(self.dir, name))
             except OSError:
                 pass
+
+    @staticmethod
+    def _gone(pid: int) -> bool:
+        # The signal-0 probe, not platform_compat.pid_exists: this file runs as
+        # ``python -I -S`` and imports nothing of kiro_crew. POSIX only (:meth:`_sweep`).
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
 
 
 def _release(fd: int | None) -> None:
     if fd is not None:
+        _unlock_turn(fd)
         try:
             os.close(fd)
         except OSError:
@@ -405,6 +577,11 @@ def _list_key(method: str, params: Any) -> str:
 class _Backend:
     """One run of the server process and what is still owed on it."""
 
+    #: The job this run and everything it starts live in (Windows only).
+    job: _WindowsJob | None = None
+    #: When the run was started, on the launcher's clock (:data:`_SLOT_HOLD_SECS`).
+    started_at = 0.0
+
     def __init__(
         self, argv: list[str], slot: int | None = None, taskkill: str | None = None
     ) -> None:
@@ -424,9 +601,13 @@ class _Backend:
             if resolved is None:
                 raise FileNotFoundError(f"{argv[0]!r} is not on the server's PATH")
             argv = [resolved, *argv[1:]]
+            self.job = _WindowsJob.make()
+            if self.job is not None:
+                kwargs["creationflags"] |= _CREATE_SUSPENDED
         else:
             kwargs["process_group"] = 0
-        #: The start turn this run holds until its handshake is answered or it ends.
+        #: The start turn this run holds until its handshake is answered, it ends or
+        #: :data:`_SLOT_HOLD_SECS` have passed. Given up under the relay's lock.
         self.slot = slot
         try:
             # An argv list, never a shell: the server command the spec names, as KAS runs it.
@@ -437,7 +618,10 @@ class _Backend:
                 stderr=None,
                 **kwargs,
             )
+            if self.job is not None:
+                self._enter_job(self.job)
         except BaseException:
+            self.end_job()
             self.release_slot()
             raise
         self.stopping = False
@@ -449,6 +633,20 @@ class _Backend:
         self.replayed_listen = False
         self.ready = threading.Event()
         self.ready_ok = False
+
+    def _enter_job(self, job: _WindowsJob) -> None:
+        try:
+            held = job.hold(int(getattr(self.proc, "_handle")))
+        except BaseException:
+            self.proc.kill()
+            raise
+        if not held:
+            self.end_job()
+
+    def end_job(self) -> None:
+        job, self.job = self.job, None
+        if job is not None:
+            job.end()
 
     def release_slot(self) -> None:
         slot, self.slot = self.slot, None
@@ -527,6 +725,7 @@ class _Backend:
             except subprocess.TimeoutExpired:
                 self._signal_group(kill=True)
                 self.proc.wait(_STOP_GRACE_SECS)
+        self.end_job()
         if os.name != "nt":
             # The server ended first, but a grandchild (``npx``'s node) may live on in
             # the group it was started in. The group id is the server's own pid, which
@@ -541,6 +740,9 @@ class _Backend:
         if not isinstance(pid, int) or pid <= 1:
             return
         if os.name == "nt":
+            if self.job is not None:
+                self.end_job()
+                return
             if not self.taskkill:
                 # No trusted path: a bare ``taskkill`` would be looked up in the
                 # current directory first, so only the server's own process ends.
@@ -575,7 +777,9 @@ class LazyServer:
         recheck_secs: float = LIST_RECHECK_SECS,
         asker: _AskSocket | None = None,
         taskkill: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.clock = clock
         self.cache = cache or _DiskCache(None, None)
         #: Windows' ``taskkill`` by full path (``--taskkill``), for each server run.
         self.taskkill = taskkill
@@ -587,8 +791,12 @@ class LazyServer:
         #: server that changes its own tools without ``list_changed`` would
         #: otherwise keep the old list for every session KAS serves through it.
         self.recheck_secs = recheck_secs
-        #: When the server's lists were last asked or answered (monotonic).
-        self.lists_checked_at = time.monotonic()
+        #: When the server's lists were last asked or answered (:attr:`clock`).
+        self.lists_checked_at = clock()
+        #: The capabilities the server declared in its handshake answer.
+        self.capabilities: dict[str, Any] = {}
+        #: Whether an idle stop has ended a run: the next one is not stopped early.
+        self.stopped_once = False
         #: The ``_meta`` of the session's latest request: a stateless-protocol server
         #: needs that envelope on every request, a re-asked list included.
         self.last_meta: Any = None
@@ -617,9 +825,13 @@ class LazyServer:
         self.pinned = False
         #: The client's open ``subscriptions/listen`` request (its line and id key).
         self.listen: tuple[bytes, str] | None = None
-        self.last_activity = time.monotonic()
+        self.last_activity = clock()
         self.exit_code: int | None = None
         self.done = threading.Event()
+        #: Set to have :meth:`watch_idle` read its next deadline again.
+        self.wake = threading.Event()
+        #: The deadline :meth:`watch_idle` sleeps until; ``None``: until woken.
+        self.watching: float | None = None
         self._shim_seq = 0
 
     # -- output ---------------------------------------------------------------
@@ -649,6 +861,7 @@ class LazyServer:
         backend = _Backend(
             self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
         )
+        backend.started_at = self.clock()
         threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
         return backend
 
@@ -674,6 +887,7 @@ class LazyServer:
             sys.stderr.write(f"kas_mcp_lazy: the MCP server did not start again: {exc}\n")
             return None
         self.backend = backend
+        self._watch_sooner()  # its turn has a deadline while the wait below is on
         if self.init_request is None:
             # No handshake: the server takes its protocol era from its first
             # request (the 2026 SDK), so the lists served from memory are asked
@@ -716,15 +930,33 @@ class LazyServer:
         # for, so that request stays the first the server sees.
         self.recheck_due = True
 
-    def _recheck_lists(self, backend: _Backend) -> None:
-        """Ask the running server every list it answered, again. Holds the lock."""
-        self.lists_checked_at = time.monotonic()
-        if not self.lists:
-            return
-        stateless = (
-            self.init_request is None or self.init_request.get("method") == "server/discover"
+    def _stateless(self) -> bool:
+        return self.init_request is None or self.init_request.get("method") == "server/discover"
+
+    def _unannounced_lists(self) -> list[str]:
+        """The recorded lists the server did not say it announces changes of.
+
+        Only these are asked again on a timer. A stateless server's announcements come
+        on the session's ``subscriptions/listen`` stream, so without one none do.
+        """
+        if self._stateless() and self.listen is None:
+            return sorted(self.lists)
+        return sorted(
+            key
+            for key in self.lists
+            if not isinstance(declared := self.capabilities.get(key.split("/", 1)[0]), dict)
+            or declared.get("listChanged") is not True
         )
-        self._refresh_lists(backend, sorted(self.lists), self.last_meta if stateless else None)
+
+    def _recheck_lists(self, backend: _Backend, list_keys: list[str] | None = None) -> None:
+        """Ask the running server *list_keys*, or every list it answered, again.
+
+        Holds the lock.
+        """
+        self.lists_checked_at = self.clock()
+        list_keys = sorted(self.lists) if list_keys is None else list_keys
+        if list_keys:
+            self._refresh_lists(backend, list_keys, self.last_meta if self._stateless() else None)
 
     def _refresh_lists(self, backend: _Backend, list_keys: list[str], meta: Any) -> None:
         """Ask the server again for each of *list_keys*. Holds the lock.
@@ -747,6 +979,8 @@ class LazyServer:
     def _record(self, list_key: str | None, result: Any) -> None:
         """Keep the handshake (``None``) or a list answer in the file. Holds the lock."""
         if list_key is None:
+            declared = result.get("capabilities") if isinstance(result, dict) else None
+            self.capabilities = declared if isinstance(declared, dict) else {}
             if not self.init_key:
                 return
             self.disk, same = with_handshake(self.disk, self.init_key, result)
@@ -815,10 +1049,12 @@ class LazyServer:
                     self._mark_ready(backend, "result" in msg)
                     return
                 if purpose == "\0quiet":
+                    self._watch_sooner()
                     return
                 if purpose and purpose.startswith("\0refresh\0"):
                     self._refreshed(purpose[len("\0refresh\0") :], msg)
                     self._wake_asks()
+                    self._watch_sooner()
                     return
                 if purpose == "\0init":
                     if "result" in msg:
@@ -831,13 +1067,14 @@ class LazyServer:
                     # The session called a tool the server does not have: its list
                     # is stale, so it is asked again and a change announced.
                     self._recheck_lists(backend)
-                self.last_activity = time.monotonic()
+                self.last_activity = self.clock()
             elif method is not None and has_id:
                 self.asked.add(_key(msg.get("id")))
             elif method in _LIST_CHANGED:
                 stale = _LIST_CHANGED[method]
                 for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
                     self.lists.pop(list_key, None)
+            self._watch_sooner()
         self.send_raw(line)
 
     def _refreshed(self, list_key: str, msg: dict[str, Any]) -> None:
@@ -845,7 +1082,7 @@ class LazyServer:
         if "result" not in msg:
             return
         result = msg["result"]
-        self.lists_checked_at = time.monotonic()
+        self.lists_checked_at = self.clock()
         self._record(list_key, result)
         if self.lists.get(list_key) == result:
             return
@@ -860,6 +1097,7 @@ class LazyServer:
         backend.mark_ready(ok)
         if ok and self.backend is backend:
             self.asker.open(self.answer_ask)
+        self._watch_sooner()
 
     def _wake_asks(self) -> None:
         """Answer the asks once no list asked again is still owed. Holds the lock."""
@@ -893,7 +1131,7 @@ class LazyServer:
         except ValueError:
             msg = None
         with self.lock:
-            self.last_activity = time.monotonic()
+            self.last_activity = self.clock()
             if not isinstance(msg, dict):
                 if self.backend is not None:
                     self.backend.write(line)
@@ -905,6 +1143,7 @@ class LazyServer:
                 self._client_notification(method, line)
             else:
                 self._client_request(msg, method, line)
+            self._watch_sooner()
 
     def _client_answer(self, msg: dict[str, Any], line: bytes) -> None:
         answered = _key(msg.get("id"))
@@ -971,13 +1210,10 @@ class LazyServer:
         list_key = _list_key(method, params) if method in LIST_METHODS else ""
         if list_key and (self.backend is None or starting) and list_key in self.lists:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": self.lists[list_key]})
-            if (
-                self.backend is None
-                and time.monotonic() - self.lists_checked_at >= self.recheck_secs
-            ):
+            if self.backend is None and self.clock() - self.lists_checked_at >= self.recheck_secs:
                 # Answered from memory while nothing runs: start the server behind it,
                 # whose replayed handshake asks every list again (``_after_handshake``).
-                self.lists_checked_at = time.monotonic()
+                self.lists_checked_at = self.clock()
                 threading.Thread(target=self._warm, daemon=True).start()
             return
         if method not in _STATELESS_REQUESTS:
@@ -999,45 +1235,91 @@ class LazyServer:
         with self.lock:
             if self.owed.pop(_key(req_id), None) is None:
                 return
+            self._watch_sooner()
         self._error(req_id, "the MCP server is not accepting requests")
 
     # -- stopping -------------------------------------------------------------
+    def _may_idle_stop(self, backend: _Backend) -> bool:
+        """Whether *backend* may be stopped once the session has been quiet long enough."""
+        return not (self.pinned or self.stopped_once or self.owed or self.asked) and (
+            backend.ready.is_set() and backend.ready_ok
+        )
+
     def idle_stop_due(self, now: float) -> bool:
         backend = self.backend
         return (
             backend is not None
-            and not self.pinned
-            and backend.ready.is_set()
-            and backend.ready_ok
-            and not self.owed
-            and not self.asked
-            and now - self.last_activity >= self.idle_secs
+            and self._may_idle_stop(backend)
+            and now >= self.last_activity + self.idle_secs
         )
 
+    def next_deadline(self) -> float | None:
+        """When the running server next needs something of :meth:`watch_idle`.
+
+        ``None``: nothing until the session or the server does something. Holds the lock.
+        """
+        backend = self.backend
+        if backend is None:
+            return None
+        if backend.slot is not None:
+            return backend.started_at + _SLOT_HOLD_SECS
+        if not (backend.ready.is_set() and backend.ready_ok):
+            return None
+        due = [self.last_activity + self.idle_secs] if self._may_idle_stop(backend) else []
+        if self._unannounced_lists():
+            due.append(self.lists_checked_at + self.recheck_secs)
+        return min(due, default=None)
+
+    def _watch_sooner(self) -> None:
+        """Wake :meth:`watch_idle` if it sleeps past the next deadline. Holds the lock.
+
+        A deadline that moved later wakes nobody: it is read again at the old one.
+        """
+        due = self.next_deadline()
+        if due is not None and (self.watching is None or due < self.watching):
+            self.watching = due
+            self.wake.set()
+
+    def watch_step(self) -> float | None:
+        """Do what is due now; how long :meth:`watch_idle` may sleep then (``None``: until woken)."""
+        with self.lock:
+            now = self.clock()
+            backend = self.backend
+            if (
+                backend is not None
+                and backend.slot is not None
+                and now >= backend.started_at + _SLOT_HOLD_SECS
+            ):
+                backend.release_slot()
+            # An idle stop wins: a recheck in flight would otherwise keep the
+            # server from ever going idle.
+            if backend is None or not self.idle_stop_due(now):
+                if (
+                    backend is not None
+                    and backend.ready.is_set()
+                    and backend.ready_ok
+                    and now >= self.lists_checked_at + self.recheck_secs
+                    and (unannounced := self._unannounced_lists())
+                ):
+                    self._recheck_lists(backend, unannounced)
+                self.watching = self.next_deadline()
+                return None if self.watching is None else max(0.0, self.watching - now)
+            self.backend = None
+            self.stopped_once = True
+            self.watching = None
+            self._no_server()
+            backend.stopping = True
+        # Outside the lock: a request arriving meanwhile starts a new process.
+        backend.stop()
+        return 0.0
+
     def watch_idle(self) -> None:
-        tick = max(0.05, min(1.0, self.idle_secs / 4))
-        while not self.done.wait(tick):
-            with self.lock:
-                now = time.monotonic()
-                running = self.backend
-                # An idle stop wins: a recheck in flight would otherwise keep the
-                # server from ever going idle.
-                if not self.idle_stop_due(now):
-                    if (
-                        running is not None
-                        and running.ready.is_set()
-                        and running.ready_ok
-                        and now - self.lists_checked_at >= self.recheck_secs
-                    ):
-                        self._recheck_lists(running)
-                    continue
-                backend = self.backend
-                assert backend is not None
-                self.backend = None
-                self._no_server()
-                backend.stopping = True
-            # Outside the lock: a request arriving meanwhile starts a new process.
-            backend.stop()
+        """Sleep from one deadline to the next; an idle launcher wakes for nothing."""
+        while True:
+            self.wake.clear()  # first, so a wake for what is read below is not lost
+            if self.done.is_set():
+                return
+            self.wake.wait(self.watch_step())
 
     def finish(self, code: int) -> None:
         with self.lock:
@@ -1049,6 +1331,7 @@ class LazyServer:
         if backend is not None:
             backend.stop()
         self.done.set()
+        self.wake.set()
 
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()
