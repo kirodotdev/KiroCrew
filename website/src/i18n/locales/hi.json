@@ -14328,6 +14328,16 @@
         "extraction_effort_label": "एक्सट्रैक्शन एफ़र्ट",
         "effort_hint": "कोई स्तर चुनने तक, डिफ़ॉल्ट रूप से High effort चलता है।",
         "effort_model_unknown_hint": "मॉडल रनटाइम पर चुना जाता है, इसलिए effort तभी लागू होता है जब चुना गया मॉडल उसे सपोर्ट करता हो। डिफ़ॉल्ट High effort चलता है।"
+      },
+      "audience": {
+        "all_sources": "सभी स्रोत",
+        "global": "वैश्विक (सभी Bot)",
+        "global_only": "सिर्फ़ वैश्विक",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot सूची लोड नहीं हो सकी।",
+        "for_bot": "केवल Bot {{name}} के लिए",
+        "removed_bot": "हटाया गया एक Bot",
+        "add_for": "किसके लिए"
       }
     },
     "localStorageDebug": {
@@ -22461,6 +22471,8 @@
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
     "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "knowledge_docs_failed": "इस Bot के Knowledge स्रोत नहीं पढ़े जा सके।",
+    "knowledge_docs": "इस Bot का ज्ञान: {{formatted}}",
     "undecodable_files_title": "मेमोरी से बाहर: मान्य UTF-8 नहीं",
     "undecodable_files_fix": "मेमोरी फ़ोल्डर की हर फ़ाइल को UTF-8 टेक्स्ट के रूप में सहेजो: {{files}}",
     "undecodable_files_more": "और {{more}}"

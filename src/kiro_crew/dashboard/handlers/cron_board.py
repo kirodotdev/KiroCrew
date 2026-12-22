@@ -221,6 +221,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
         from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.dashboard import crew_api_schedule_runs
 
         # One read of each MCP source for the whole list.
         mcp_check = McpCheck()
@@ -242,6 +243,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # only one a consumer here wants. Host-written at creation, so an
                 # app cannot claim another app's jobs by supplying it.
                 "app": app_owner_name(j.created_by) or None,
+                # A Crew API schedule: its run reads none of the chat, model, approval,
+                # minimal-context or channel settings, so the job form leaves them out.
+                "crew_api_schedule": crew_api_schedule_runs.is_schedule_job(j),
                 # Whether the USER paused this job, as opposed to execution pausing
                 # it after repeated failures. Both land as `enabled=False`, so
                 # `enabled` alone cannot tell them apart -- and the difference is the

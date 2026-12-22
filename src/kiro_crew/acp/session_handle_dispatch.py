@@ -33,7 +33,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -401,7 +401,12 @@ async def _dispatch_events(
                         0.01,
                         min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
                     )
-                msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
+                msg = await workflow_agent_calls.next_frame(
+                    self,
+                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    _get_wait,
+                    none_is_silence=False,
+                )
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None

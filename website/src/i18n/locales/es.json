@@ -14681,6 +14681,16 @@
         "extraction_effort_label": "Esfuerzo de extracción",
         "effort_hint": "Por defecto se usa effort High hasta que elijas un nivel.",
         "effort_model_unknown_hint": "El modelo se elige en tiempo de ejecución, así que el effort solo se aplica cuando el modelo resuelto lo admite. Por defecto se usa effort High."
+      },
+      "audience": {
+        "all_sources": "Todas las fuentes",
+        "global": "Global (todos los Bots)",
+        "global_only": "Solo global",
+        "show_documents_for": "Bot",
+        "bots_failed": "No se pudieron cargar los Bots.",
+        "for_bot": "Solo para el Bot {{name}}",
+        "removed_bot": "un Bot eliminado",
+        "add_for": "Disponible para"
       }
     },
     "localStorageDebug": {
@@ -22983,6 +22993,8 @@
     "copy_reason_bot_deleted": "{{target}} se eliminó. Para deshacer esto, crea un bot con su memoria.",
     "copy_reason_restored": "Detenida: la memoria de {{store}} se restauró desde una copia de seguridad. Copia de nuevo para continuar.",
     "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar.",
+    "knowledge_docs_failed": "No se pudieron leer las fuentes de Knowledge de este Bot.",
+    "knowledge_docs": "Conocimiento de este Bot: {{formatted}}",
     "undecodable_files_title": "Fuera de la memoria: no es UTF-8 válido",
     "undecodable_files_fix": "Guarda cada archivo de la carpeta de memoria como texto UTF-8: {{files}}",
     "undecodable_files_more": "+{{more}} más"

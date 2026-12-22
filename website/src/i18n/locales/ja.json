@@ -13975,6 +13975,16 @@
         "extraction_effort_label": "抽出の effort",
         "effort_hint": "「デフォルト」はレベルを選ぶまで High の effort で動きます。",
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
+      },
+      "audience": {
+        "all_sources": "すべてのソース",
+        "global": "グローバル（すべての Bot）",
+        "global_only": "グローバルのみ",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot の一覧を読み込めませんでした。",
+        "for_bot": "Bot {{name}} 専用",
+        "removed_bot": "削除された Bot",
+        "add_for": "対象"
       }
     },
     "localStorageDebug": {
@@ -21939,6 +21949,8 @@
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
     "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "knowledge_docs_failed": "この Bot の Knowledge ソースを読み込めませんでした。",
+    "knowledge_docs": "この Bot の知識: {{formatted}}",
     "undecodable_files_title": "記憶から除外：有効な UTF-8 ではありません",
     "undecodable_files_fix": "記憶フォルダー内の各ファイルを UTF-8 テキストとして保存してください：{{files}}",
     "undecodable_files_more": "他 {{more}} 件"
