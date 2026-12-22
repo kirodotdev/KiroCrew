@@ -226,7 +226,7 @@ _CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S = 5.0
 #: The most UTF-8 bytes of envelope ``settings`` that may carry Crew's file ask
 #: rules: the SDK passes ``settings`` to the CLI as ONE argument, and a spawn past
 #: the platform's argument limit fails with ``E2BIG``.
-_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 96_000
+_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 120_000
 
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
