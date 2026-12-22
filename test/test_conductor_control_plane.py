@@ -1383,3 +1383,45 @@ async def test_a_batch_whose_session_title_is_not_text_is_refused_whole(monkeypa
     assert (reply["code"], reply["error"]) == ("invalid_value", "session_title must be a string")
     assert wl.list_work_items(CONDUCTOR_A) == []
     assert not list((wl.conductor_dir(CONDUCTOR_A) / batch.BATCH_DIR).glob("*.json"))
+
+
+@pytest.mark.asyncio
+async def test_the_summary_keeps_a_steer_behind_many_newer_reports():
+    (item_id,) = _board(1)
+    wl.apply_person_steer(CONDUCTOR_A, item_id, "use the other branch")
+    for index in range(routes._MAX_EVENT_TAIL):
+        for status in ("question", "progress"):
+            wl.apply_worker_report(CONDUCTOR_A, item_id, status=status, summary=f"r{index}")
+    (row,) = (await _read("?summary=true"))["needs_you"]
+    assert row["item_id"] == item_id and "steer" in row["needs"]
+    wl.apply_conductor_action(CONDUCTOR_A, "decide", item_id=item_id, decision="ok")
+    page = await _read("?summary=true")
+    assert all("steer" not in r["needs"] for r in page["needs_you"])
+
+
+@pytest.mark.asyncio
+async def test_a_listed_row_carries_its_failure_count_and_a_reply_is_listed(monkeypatch):
+    monkeypatch.setattr("kiro_crew.work_preview.remote_dispatch", lambda: True)
+    (item_id,) = _board(1)
+    wl.apply_worker_report(CONDUCTOR_A, item_id, status="reply", summary="it is main")
+    wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=item_id, verdict="fail", fails=2)
+    (row,) = (await _read("?summary=true"))["needs_you"]
+    assert (row["fails"], row["needs"][0], row["summary"]) == (2, "reply", "it is main")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_a_report_that_copies_the_recoverys_trace_is_stored_as_the_workers(monkeypatch, on):
+    """The recovery counts its tries on the item's summary; off, the text is main's."""
+    from kiro_crew.dashboard.worker_recovery import tries_spent
+
+    (item_id,) = _board(1)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if on else "0")
+    said = "Auto-resume 6/6: the agent process died"
+    body = {"status": "progress", "summary": said}
+    resp = await routes.api_work_report(
+        _req("POST", "/api/work-ledger/report", body=body, sk="chat-w0")
+    )
+    assert resp.status == 200, resp.text
+    stored = wl.read_work_item(CONDUCTOR_A, item_id).summary
+    assert (stored, tries_spent(stored)) == ((f"Worker: {said}", 0) if on else (said, 6))
