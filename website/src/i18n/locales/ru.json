@@ -16075,7 +16075,20 @@
         "audit_empty": "Пересекающихся навыков нет.",
         "audit_modal_title": "Пересекающиеся навыки",
         "audit_pending_badge": "Ожидает",
-        "audit_related_failed": "Не удалось проверить связанные навыки."
+        "audit_related_failed": "Не удалось проверить связанные навыки.",
+        "versions": "Версии",
+        "version_label": "v{{version}}",
+        "restore_version": "Восстановить v{{version}}",
+        "versions_load_failed": "Не удалось загрузить сохранённые версии.",
+        "restore_version_failed": "Не удалось восстановить v{{version}}.",
+        "restore_version_conflict": "v{{version}} не восстановлена: навык изменился после открытия v{{version}}. Изменения ниже теперь показывают новый текст. Проверь их и снова нажми «Восстановить v{{version}}».",
+        "restore_version_hint": "Восстановление сначала сохраняет действующий текст как новую версию, чтобы его можно было вернуть.",
+        "versions_live": "действует: v{{version}}",
+        "version_live_until": "действовала до {{date}}",
+        "version_load_failed": "Не удалось загрузить эту версию.",
+        "version_is_live": "Этот текст сейчас действует.",
+        "restore_version_done": "v{{version}} восстановлена как v{{live}}. Заменённый текст сохранён как v{{saved_as}}.",
+        "restore_version_scripts": "Скрипты навыка остаются как есть."
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "Markdown-соглашения, которые читает агент. Режим включения каждого файла решает когда: всегда, только для подходящих файлов или по требованию. Глобальные файлы лежат в ~/.kiro/steering и действуют везде; файлы рабочей области — в <project>/.kiro/steering и только для этого проекта.",

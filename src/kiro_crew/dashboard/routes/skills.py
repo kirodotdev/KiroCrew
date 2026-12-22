@@ -55,6 +55,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/skills/-/inject-on-trigger", handlers.api_skill_inject_on_trigger)
     app.router.add_get("/api/skills/-/uninstalled", handlers.api_skills_uninstalled)
     app.router.add_post("/api/skills/-/restore-builtin", handlers.api_skill_restore_builtin)
+    app.router.add_post("/api/skills/-/restore-version", handlers.api_skill_restore_version)
     # Skill context budget (read-only cost analysis with alias folding).
     app.router.add_get("/api/skills/-/budget", handlers.api_skills_budget)
     # Project-skills trust grants (per-directory consent). Registered before the
@@ -64,6 +65,8 @@ def register(app: web.Application) -> None:
     app.router.add_delete("/api/skills/-/trust", handlers.api_skills_trust_revoke)
     app.router.add_get("/api/skills/{name:.+}/-/tree", handlers.api_skill_tree)
     app.router.add_get("/api/skills/{name:.+}/-/file", handlers.api_skill_file)
+    app.router.add_get("/api/skills/{name:.+}/-/versions", handlers.api_skill_versions)
+    app.router.add_get("/api/skills/{name:.+}/-/versions/{version}", handlers.api_skill_version)
     app.router.add_get("/api/skills/{name:.+}", handlers.api_skill_detail)
     app.router.add_put("/api/skills/{name:.+}", handlers.api_skill_detail)
     app.router.add_delete("/api/skills/{name:.+}", handlers.api_skill_detail)

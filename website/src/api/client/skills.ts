@@ -1,8 +1,8 @@
 /**
  * Prompts and skills: prompt (Agent SOP) CRUD, the skill list, project
  * trust, skill detail/tree/file and CRUD, the pending auto-skill queue, pin and
- * inject-on-trigger, the context budget, and skill discovery, preview and
- * install.
+ * inject-on-trigger, a learned skill's saved versions and their restore, the
+ * context budget, and skill discovery, preview and install.
  */
 
 import { withDeadline } from '../../lib/withDeadline'
@@ -54,6 +54,27 @@ export interface AgentPluginRecord {
 export interface AgentPluginsResponse {
   plugins: AgentPluginRecord[]
   index_error: string | null
+}
+
+/** `GET /api/skills/{name}/-/versions`: a learned (`auto/`) skill's saved
+ *  versions, newest first. `saved_at` is when that text stopped being live. */
+export interface SkillVersionsResponse {
+  current_version: number
+  versions: { version: number; saved_at: string }[]
+}
+
+/** `GET /api/skills/{name}/-/versions/{version}`: `diff` runs from the live text
+ *  to what a restore of this version writes, both redacted. `base_hash` is the
+ *  live file's sha256 and `restored_hash` the sha256 of the text a restore
+ *  writes: `restoreSkillVersion` sends both back. `live` is true when this
+ *  version's text is the live text already. */
+export interface SkillVersionDetail {
+  diff: string
+  base_hash: string
+  restored_hash: string
+  live: boolean
+  /** The skill has a `scripts/` folder, which a restore leaves as it is. */
+  has_scripts: boolean
 }
 
 export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }: ClientTransport) {
@@ -161,6 +182,22 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
       get('/api/skills/-/uninstalled').then(j) as Promise<{ uninstalled: string[] }>,
     /** Reinstall a deleted shipped skill. Throws ApiError 404 `not_uninstalled`. */
     restoreBuiltinSkill: (name: string) => post('/api/skills/-/restore-builtin', { name }).then(j),
+    skillVersions: (name: string) =>
+      get('/api/skills/' + name.split('/').map(encodeURIComponent).join('/') + '/-/versions')
+        .then(j) as Promise<SkillVersionsResponse>,
+    skillVersion: (name: string, version: number) =>
+      get('/api/skills/' + name.split('/').map(encodeURIComponent).join('/') + '/-/versions/' + version)
+        .then(j) as Promise<SkillVersionDetail>,
+    /** Put a saved version back; the live text is saved as a new version first.
+     *  Throws ApiError 409 `content_conflict` when the live text or the text to
+     *  write changed after the read whose hashes are sent here. */
+    restoreSkillVersion: (name: string, version: number, detail: SkillVersionDetail) =>
+      post('/api/skills/-/restore-version', {
+        name,
+        version,
+        base_hash: detail.base_hash,
+        restored_hash: detail.restored_hash,
+      }).then(j) as Promise<{ ok: true; saved_as: number; version: number }>,
     /** Context budget: cost data for the skill control plane. */
     skillsBudget: () => get('/api/skills/-/budget').then(j) as Promise<import('../../types').SkillBudgetResponse>,
     /** Multi-provider skill discovery (skills.sh, etc.). An empty query with

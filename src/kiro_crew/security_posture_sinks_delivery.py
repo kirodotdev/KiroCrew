@@ -715,7 +715,9 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "LLM-authored auto-skill candidate content (SKILL.md, scripts, and nested "
         ".meta.json values/keys) is redacted at the pending detail-read choke "
         "before it is returned by the dashboard skills API, and again in-place "
-        "before an approved candidate is promoted to the live skills dir.",
+        "before an approved candidate is promoted to the live skills dir. A saved "
+        "version's restore diff, and the text a restore makes live, are redacted "
+        "the same way.",
     ),
     (
         "Diagnostics support bundle",

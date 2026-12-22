@@ -203,6 +203,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.skills import PendingDismissRefused  # noqa: F401
     from kiro_crew.skills import SkillHasNestedSkills  # noqa: F401
     from kiro_crew.skills import SkillReadRefusal  # noqa: F401
+    from kiro_crew.skills import SKILL_WRITE_LOCK as _CORE_SKILL_WRITE_LOCK  # noqa: F401
     from kiro_crew.skills_drafting import drafting_state  # noqa: F401
     from kiro_crew.skills_drafting import last_check  # noqa: F401
     from kiro_crew.skills_pending_busy import PendingCandidateBusy  # noqa: F401

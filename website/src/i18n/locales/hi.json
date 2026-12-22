@@ -15301,7 +15301,20 @@
         "audit_empty": "कोई ओवरलैप करने वाली स्किल नहीं।",
         "audit_modal_title": "ओवरलैप करने वाली स्किल",
         "audit_pending_badge": "लंबित",
-        "audit_related_failed": "संबंधित स्किल की जाँच नहीं हो सकी।"
+        "audit_related_failed": "संबंधित स्किल की जाँच नहीं हो सकी।",
+        "versions": "संस्करण",
+        "version_label": "v{{version}}",
+        "restore_version": "v{{version}} पुनर्स्थापित करो",
+        "versions_load_failed": "सहेजे गए संस्करण लोड नहीं हो सके।",
+        "restore_version_failed": "v{{version}} पुनर्स्थापित नहीं हो सका।",
+        "restore_version_conflict": "v{{version}} खोलने के बाद स्किल बदल गया, इसलिए v{{version}} पुनर्स्थापित नहीं हुआ। नीचे के बदलाव अब नया टेक्स्ट दिखाते हैं। उन्हें जाँचो, फिर दोबारा v{{version}} पुनर्स्थापित करो दबाओ।",
+        "restore_version_hint": "पुनर्स्थापित करने से पहले लाइव टेक्स्ट नए संस्करण के रूप में सहेजा जाता है, ताकि तुम इसे वापस कर सको।",
+        "versions_live": "लाइव: v{{version}}",
+        "version_live_until": "{{date}} तक लाइव",
+        "version_load_failed": "यह संस्करण लोड नहीं हो सका।",
+        "version_is_live": "यह टेक्स्ट अभी लाइव है।",
+        "restore_version_done": "v{{version}} को v{{live}} के रूप में पुनर्स्थापित किया गया। बदला गया टेक्स्ट v{{saved_as}} के रूप में सहेजा गया है।",
+        "restore_version_scripts": "स्किल की स्क्रिप्ट जैसी हैं वैसी ही रहती हैं।"
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "एजेंट जो Markdown नियम पढ़ता है। हर फ़ाइल का समावेशन मोड तय करता है कब: हमेशा, केवल मेल खाती फ़ाइलों के लिए, या माँग पर। वैश्विक फ़ाइलें ~/.kiro/steering में हैं और हर जगह लागू होती हैं; कार्यक्षेत्र फ़ाइलें <project>/.kiro/steering में हैं और केवल उसी परियोजना पर लागू होती हैं।",

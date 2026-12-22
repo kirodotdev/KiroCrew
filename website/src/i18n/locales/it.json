@@ -15688,7 +15688,20 @@
         "audit_empty": "Nessuna skill sovrapposta.",
         "audit_modal_title": "Skill sovrapposte",
         "audit_pending_badge": "In attesa",
-        "audit_related_failed": "Impossibile verificare le skill correlate."
+        "audit_related_failed": "Impossibile verificare le skill correlate.",
+        "versions": "Versioni",
+        "version_label": "v{{version}}",
+        "restore_version": "Ripristina v{{version}}",
+        "versions_load_failed": "Impossibile caricare le versioni salvate.",
+        "restore_version_failed": "Impossibile ripristinare v{{version}}.",
+        "restore_version_conflict": "v{{version}} non è stata ripristinata perché la skill è cambiata dopo che hai aperto v{{version}}. Le modifiche qui sotto ora mostrano il nuovo testo. Controllale, poi premi di nuovo Ripristina v{{version}}.",
+        "restore_version_hint": "Ripristina salva prima il testo attivo come nuova versione, così puoi annullarlo.",
+        "versions_live": "attiva: v{{version}}",
+        "version_live_until": "attiva fino al {{date}}",
+        "version_load_failed": "Impossibile caricare questa versione.",
+        "version_is_live": "Questo testo è attivo ora.",
+        "restore_version_done": "v{{version}} ripristinata come v{{live}}. Il testo sostituito è salvato come v{{saved_as}}.",
+        "restore_version_scripts": "Gli script della skill restano come sono."
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "Convenzioni Markdown che l’agente legge. La modalità di inclusione di ogni file decide quando: sempre, solo per i file corrispondenti o su richiesta. I file globali stanno in ~/.kiro/steering e valgono ovunque; quelli del workspace stanno in <project>/.kiro/steering e valgono solo per quel progetto.",

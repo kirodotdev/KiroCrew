@@ -26,6 +26,7 @@ import { useProvider } from '../../providers'
 import type { Skill } from '../../types'
 import SkillContextBudget from './SkillContextBudget'
 import InjectionRow from './SkillInjectionRow'
+import SkillVersionsRow from './SkillVersionsRow'
 import { SKILL_SORTS, pendingCreatedAt, siblingUpdates, sortByCreated, sortSkills, type SkillSort } from './skillSort'
 import { bestFilterMatch } from '../../utils/filterSelection'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -850,6 +851,7 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
                     state belongs to one skill and must not follow the
                     selection to the next. */}
                 <InjectionRow key={selectedSkill.key} skill={selectedSkill} />
+                <SkillVersionsRow key={`${selectedSkill.key}/-/versions`} skill={selectedSkill} />
                 <div className="flex-1 min-h-0 p-3">
                   <SkillDirectoryBrowser key={selectedSkill.key} skillKey={selectedSkill.key} skill={selectedSkill} />
                 </div>
@@ -1311,7 +1313,7 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
                   ? ` ${i18nT('pages.overview.skillsTab.version_range', { from: detail.from_version, to: detail.to_version })}`
                   : ''}
               </div>
-              <DiffBlock code={detail.diff} complete />
+              <DiffBlock code={detail.diff} complete escapeHidden />
             </>
           ) : isUpdate ? (
             <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
@@ -1673,6 +1675,10 @@ function PendingSkillsPanel({
       qc.invalidateQueries({ queryKey: ['skills-pending'] })
       qc.invalidateQueries({ queryKey: ['skills-audit'] })
       qc.invalidateQueries({ queryKey: ['skills'] })
+      // An approved update saves the text it replaced as a new version, and every
+      // open restore diff of that skill started from the old text.
+      qc.invalidateQueries({ queryKey: ['skill-versions'] })
+      qc.invalidateQueries({ queryKey: ['skill-version'] })
       if (alsoDismiss && alsoDismiss.length > 0) dismissOlder.mutate(alsoDismiss)
     },
   })

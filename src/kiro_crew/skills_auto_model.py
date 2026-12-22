@@ -82,6 +82,11 @@ VERSIONS_DIRNAME = ".versions"
 # Cap on retained per-skill version snapshots; oldest are pruned past this.
 MAX_SKILL_VERSIONS = 20
 
+# The highest version number a snapshot name may carry: nine digits, the numbers the
+# dashboard's version routes take. The snapshot listing, numbering and pruning read
+# no name above it, and a write that would need a higher number is refused.
+MAX_SKILL_VERSION_NUMBER = 999_999_999
+
 # ── Pending-staged observer hook ──────────────────────────────────────────────
 # A candidate can be staged by ANY ``SkillsLoader`` instance (consolidation uses
 # the ContextBuilder's loader; dashboard requests build their own), so the

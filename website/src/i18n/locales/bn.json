@@ -15301,7 +15301,20 @@
         "audit_empty": "কোনো ওভারল্যাপিং স্কিল নেই।",
         "audit_modal_title": "ওভারল্যাপিং স্কিল",
         "audit_pending_badge": "অপেক্ষমাণ",
-        "audit_related_failed": "সম্পর্কিত স্কিল যাচাই করা যায়নি।"
+        "audit_related_failed": "সম্পর্কিত স্কিল যাচাই করা যায়নি।",
+        "versions": "ভার্সন",
+        "version_label": "v{{version}}",
+        "restore_version": "v{{version}} পুনরুদ্ধার করো",
+        "versions_load_failed": "সংরক্ষিত ভার্সনগুলো লোড করা যায়নি।",
+        "restore_version_failed": "v{{version}} পুনরুদ্ধার করা যায়নি।",
+        "restore_version_conflict": "v{{version}} খোলার পরে স্কিলটি বদলে গেছে, তাই v{{version}} পুনরুদ্ধার করা হয়নি। নিচের পরিবর্তনগুলো এখন নতুন লেখা দেখায়। সেগুলো দেখে নাও, তারপর আবার v{{version}} পুনরুদ্ধার করো চাপো।",
+        "restore_version_hint": "পুনরুদ্ধার করার আগে লাইভ লেখাটি একটি নতুন ভার্সন হিসেবে সংরক্ষিত হয়, যাতে তুমি এটি ফেরাতে পারো।",
+        "versions_live": "লাইভ: v{{version}}",
+        "version_live_until": "{{date}} পর্যন্ত লাইভ",
+        "version_load_failed": "এই ভার্সনটি লোড করা যায়নি।",
+        "version_is_live": "এই লেখাটি এখন লাইভ।",
+        "restore_version_done": "v{{version}} কে v{{live}} হিসেবে পুনরুদ্ধার করা হয়েছে। বদলানো লেখাটি v{{saved_as}} হিসেবে সংরক্ষিত আছে।",
+        "restore_version_scripts": "স্কিলের স্ক্রিপ্টগুলো যেমন আছে তেমনই থাকে।"
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "এজেন্ট যে Markdown নিয়ম পড়ে। প্রতিটি ফাইলের অন্তর্ভুক্তির মোড ঠিক করে কখন: সবসময়, শুধু মিলে যাওয়া ফাইলের জন্য, নাকি চাহিদামতো। গ্লোবাল ফাইল ~/.kiro/steering এ থাকে এবং সর্বত্র প্রযোজ্য; ওয়ার্কস্পেস ফাইল <project>/.kiro/steering এ থাকে এবং শুধু সেই প্রকল্পে প্রযোজ্য।",

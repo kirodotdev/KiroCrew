@@ -15688,7 +15688,20 @@
         "audit_empty": "Aucune skill en chevauchement.",
         "audit_modal_title": "Skills en chevauchement",
         "audit_pending_badge": "En attente",
-        "audit_related_failed": "Impossible de vérifier les compétences associées."
+        "audit_related_failed": "Impossible de vérifier les compétences associées.",
+        "versions": "Versions",
+        "version_label": "v{{version}}",
+        "restore_version": "Restaurer v{{version}}",
+        "versions_load_failed": "Impossible de charger les versions enregistrées.",
+        "restore_version_failed": "Impossible de restaurer v{{version}}.",
+        "restore_version_conflict": "v{{version}} n'a pas été restaurée, car la compétence a changé après l'ouverture de v{{version}}. Les modifications ci-dessous montrent maintenant le nouveau texte. Vérifie-les, puis appuie de nouveau sur Restaurer v{{version}}.",
+        "restore_version_hint": "Restaurer enregistre d'abord le texte actif comme nouvelle version, pour que tu puisses l'annuler.",
+        "versions_live": "active : v{{version}}",
+        "version_live_until": "active jusqu'au {{date}}",
+        "version_load_failed": "Impossible de charger cette version.",
+        "version_is_live": "Ce texte est actif maintenant.",
+        "restore_version_done": "v{{version}} restaurée en tant que v{{live}}. Le texte remplacé est enregistré comme v{{saved_as}}.",
+        "restore_version_scripts": "Les scripts de la compétence restent tels quels."
       },
       "steeringTab": {
         "always_on_markdown_conventions_injected_into_eve": "Conventions Markdown que l’agent lit. Le mode d’inclusion de chaque fichier décide quand : toujours, uniquement pour les fichiers correspondants, ou à la demande. Les fichiers globaux se trouvent dans ~/.kiro/steering et s’appliquent partout ; ceux de l’espace de travail sont dans <project>/.kiro/steering et ne s’appliquent qu’à ce projet.",
