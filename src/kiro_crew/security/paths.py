@@ -844,8 +844,8 @@ def _anchored_home_targets(
     # interpreter, since no bounded-call deadline is armed (``_outside_bounded_call``),
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
-    # adapter on expiry rather than starting it unmasked.
-    resolved = _resolve_root_anchors(str(Path.home()))
+    # adapter on expiry rather than starting it unmasked. The mask takes no WSL profile.
+    resolved = _resolve_root_anchors(str(Path.home()), profiles=False)
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -1205,8 +1205,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
         _WSL_LISTING_LOCK,
+        _WSL_LISTING_TTL_SECS,
         _WSL_WINDOWS_USERS,
         _profiles_under,
+        _wsl_listed,
         _wsl_listing,
         _wsl_windows_profiles,
     )
