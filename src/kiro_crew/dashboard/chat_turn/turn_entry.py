@@ -21,7 +21,10 @@ from kiro_crew.dashboard.background_tasks import (
     wake_follows_chat_mode,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
-from kiro_crew.dashboard.chat_trust_restart import FOREIGN_WRITE_UNSAVED_ROW, foreign_write_saved
+from kiro_crew.dashboard.chat_trust_restart import (
+    FOREIGN_WRITE_SAVE_FAILED_ROW,
+    foreign_write_saved,
+)
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener, turn_opens_in_chat_mode
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
@@ -785,9 +788,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     if _marks_wake and not foreign_write_saved(state, slot):
         slot.append(
             "error",
-            FOREIGN_WRITE_UNSAVED_ROW,
+            FOREIGN_WRITE_SAVE_FAILED_ROW,
             "msg msg-err",
-            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
+            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_SAVE_FAILED),
         )
         return _Flow.END
 

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.chat_trust_restart import FOREIGN_WRITE_UNSAVED_ROW, foreign_write_saved
+from kiro_crew.dashboard.chat_trust_restart import (
+    FOREIGN_WRITE_SAVE_FAILED_ROW,
+    foreign_write_saved,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
@@ -151,9 +154,9 @@ async def _turn_kas_workflows(
             if not foreign_write_saved(state, slot):
                 slot.append(
                     "error",
-                    FOREIGN_WRITE_UNSAVED_ROW,
+                    FOREIGN_WRITE_SAVE_FAILED_ROW,
                     "msg msg-err",
-                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED),
+                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_FOREIGN_WRITE_SAVE_FAILED),
                 )
                 state.push_slots_update()
                 return _Flow.END

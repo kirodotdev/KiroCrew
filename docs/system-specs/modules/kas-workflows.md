@@ -680,6 +680,9 @@ abandoned, about two and a half minutes after the restart.
   others, and a control answers an error. No hook, or no open chat, answers yes; a
   hook that raises answers no. An observe turn of a channel-origin run checks the same
   before it spends its token (`holds_observe`), so a refused one can be sent again.
+  A run's origin is kept in memory only, so a run a restart interrupted has unknown
+  origin: driving it again marks its chat, whose next job-wake turn then asks even
+  though the restart kept the chat clean. That errs toward asking, by intent.
 - A reconnect marker message (`Reconnect workflow runs (reconnect <token>)`) runs
   `reattach` from a chat turn and writes one line per run in the chat; the model is
   sent nothing. While the switch is off its turn only spends the token

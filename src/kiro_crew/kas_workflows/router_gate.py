@@ -324,10 +324,7 @@ def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
 
 
 #: Why a run of channel or unknown origin was not driven (:func:`_may_drive`).
-DRIVE_REFUSED = (
-    "Kiro Crew could not save that this chat may now take in content from a run "
-    "someone else may have started, so the run was not driven. Try again in a moment."
-)
+DRIVE_REFUSED = "Try again. The run was not driven."
 
 
 def _may_drive(self: KasWorkflowRouter, slot_key: str | None) -> bool:

@@ -114,7 +114,7 @@ async def test_an_owners_observe_turn_keeps_its_token_while_the_record_holds_the
     assert calls["observe"] == 0
     # Not spent: sending it again once the record can go reads the run's end.
     assert router.observe_token(message) in router._observes
-    assert _texts(slot, "error") == [chat_trust_restart.FOREIGN_WRITE_UNSAVED_ROW]
+    assert _texts(slot, "error") == [chat_trust_restart.FOREIGN_WRITE_SAVE_FAILED_ROW]
 
 
 _ENDED = {"status": "completed", "workflowName": "investigate", "parentSessionId": "acp-parent"}

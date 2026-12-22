@@ -130,7 +130,7 @@ const NOTICE_FAMILIES = {
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
   remote_crew_read_only: { role: 'error', card: 'error' },
   cron_run_read_only: { role: 'error', card: 'error' },
-  foreign_write_unsaved: { role: 'error', card: 'error' },
+  foreign_write_save_failed: { role: 'error', card: 'error' },
   archive_failed_turn_cancelled: { role: 'error', card: 'error' },
   queued_message_dropped: { role: 'notice', card: 'notice', tone: 'warn' },
   send_dropped: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -249,7 +249,7 @@ const COPY_KEY = {
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
   remote_crew_read_only: 'pages.chat.gatewayNotice.remote_crew_read_only',
   cron_run_read_only: 'pages.chat.gatewayNotice.cron_run_read_only',
-  foreign_write_unsaved: 'pages.chat.gatewayNotice.foreign_write_unsaved',
+  foreign_write_save_failed: 'pages.chat.gatewayNotice.foreign_write_save_failed',
   archive_failed_turn_cancelled: 'pages.chat.gatewayNotice.archive_failed_turn_cancelled',
   queued_message_dropped: 'pages.chat.gatewayNotice.queued_message_dropped',
   send_dropped: 'pages.chat.gatewayNotice.send_dropped',
@@ -622,8 +622,8 @@ const LEGACY: readonly Legacy[] = [
     token: 'cron_run_read_only',
   },
   {
-    re: /^Not run: this chat could not save that the message came from someone else, so the agent did not get it\. Send it again in a moment\.$/u,
-    token: 'foreign_write_unsaved',
+    re: /^Send this message again\. The agent did not get it\.$/u,
+    token: 'foreign_write_save_failed',
   },
   {
     re: /^⚠\uFE0F? Archiving this tab failed after its running turn was cancelled\. The tab was kept, but that turn did not finish -- re-send to continue\.$/u,

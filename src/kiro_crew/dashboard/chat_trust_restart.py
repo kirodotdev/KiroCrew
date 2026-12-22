@@ -322,11 +322,8 @@ def note_wake_mark_changed() -> None:
 
 
 #: The row a turn refused by :func:`foreign_write_saved` leaves in its chat (its notice
-#: token is ``gateway_notice.GATEWAY_NOTICE_FOREIGN_WRITE_UNSAVED``).
-FOREIGN_WRITE_UNSAVED_ROW = (
-    "Not run: this chat could not save that the message came from someone else, "
-    "so the agent did not get it. Send it again in a moment."
-)
+#: token is ``gateway_notice.GATEWAY_NOTICE_FOREIGN_WRITE_SAVE_FAILED``).
+FOREIGN_WRITE_SAVE_FAILED_ROW = "Send this message again. The agent did not get it."
 
 
 def foreign_write_saved(state: Any, slot: Any) -> bool:
