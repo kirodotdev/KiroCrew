@@ -1262,14 +1262,14 @@ class KnowledgeConfig:
         metadata=_meta(
             "Auto-Add Documents",
             "Let the agent add documents it comes across during normal work to the "
-            "Knowledge Library, so they become searchable later. The agent reads the "
+            "Global library, so every chat can search them later. The agent reads the "
             "document with its own tools, under your approval, and hands over the "
             "text -- Kiro Crew fetches nothing itself, so the doc-ingest host "
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
-            "default: the Library should only hold what you asked it to hold. "
-            "A bot adds to its own source, which only that bot, its workers and you "
-            "read, whether this is on or off. Renamed from auto_ingest_doc_links, which is still accepted.",
+            "default: the Global library should only hold what you asked it to hold. "
+            "A bot's own library, which only that bot, its workers and you read, does "
+            "not need this. Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )
     folder_ingest_chunk_budget: int = field(

@@ -350,12 +350,17 @@ agent's: the `knowledge_add_document` MCP tool. A document for the Global row is
 gated off by default on `knowledge.auto_add_documents`, which keeps the shared
 library to what the owner asked it to hold; a bot's document goes to that bot's own
 row (§ Audience) whatever the switch says, since only that bot, its workers and the
-owner read it, as with the bot's own memory (`add_agent_document_route` asks
-`knowledge_writer` first, so a session it cannot vouch for gets 409
-`member_identity_unavailable` before the switch is read; then refuses a bot's incognito
-or temporary session, a worker or child it started included, with 403
-`restricted_session`, read from the attested execution's `memory_mode` and the live
-`_is_restricted_session` test; then the switch only for a caller that is no bot).
+owner read it, as with the bot's own memory. `add_agent_document_route` reads the whole
+body first and decides after it, so a grant lost or a chat turned incognito during the
+upload stops the write (`test_a_right_lost_during_the_upload_adds_nothing`):
+`knowledge_writer`, so a session it cannot vouch for gets 409
+`member_identity_unavailable`; then 403 `restricted_session` for a bot's incognito
+or temporary session, a worker or child it started included, read from the attested
+execution's `memory_mode` and the live `_is_restricted_session` test; then the switch,
+only for a caller that is no bot. An incognito chat that is no bot's keeps following
+the switch alone: that is a choice, not a gap.
+A bot with no member id has no row of its own: its documents go to the Global row and
+obey the switch, and its prompt says nothing of a library of its own.
 **Nothing registers a file or folder on its own.**
 
 **No auto-registration of any kind.** There is no workspace drop folder, no

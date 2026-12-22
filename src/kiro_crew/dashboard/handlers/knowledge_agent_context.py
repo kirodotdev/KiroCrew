@@ -249,6 +249,17 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
+    pipeline = _pipeline(request)
+    if not pipeline:
+        return web.json_response(
+            {"error": "pipeline not configured", "code": "pipeline_unavailable"}, status=503
+        )
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    # Decided after the body is in, so a grant lost or a chat turned incognito
+    # during the upload stops the write.
     # A bot's document goes to that bot's own source, read from its session.
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
@@ -271,15 +282,6 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
             },
             status=403,
         )
-    pipeline = _pipeline(request)
-    if not pipeline:
-        return web.json_response(
-            {"error": "pipeline not configured", "code": "pipeline_unavailable"}, status=503
-        )
-    body, body_err = await read_bounded_json(request, max_bytes=None)
-    if body_err is not None:
-        return body_err
-    assert body is not None  # read_bounded_json returns (dict, None) on success
     result = await add_agent_document(
         pipeline,
         title=str(body.get("title") or ""),

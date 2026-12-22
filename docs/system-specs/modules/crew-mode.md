@@ -4976,6 +4976,17 @@ returns a piece, `crewmate_prompts.fill(key, **values)` fills its named
 assembler, every key an assembler names exists, and no sentence of any piece
 is left as a literal in those modules.
 
+A Bot with a member id is also told of its own knowledge library, per session:
+`conductor.knowledge_item` at its desk, right after `conductor.crew_log_section`, and
+`worker.knowledge` after the identity its own worker gets
+(`mate_worker.is_own_worker_execution`). Both name what goes there with
+`knowledge_add_document` (an SOP or runbook, a long write-up, a research result, a
+retro), to search it with `local_knowledge_search` before that work is done again, and
+what stays in memory; the worker also names the `source_uri` in its report's
+`artifacts`. A Bot with no member id has no such library (its documents go to the Global
+one), so it and its worker are told neither. That is why the text is not in
+`worker.principles`: the worker template is shared and cannot tell the two apart.
+
 Every crewmate-only concept and tool is named once in the conductor's own
 system section: `conductor.crew_log_section` (`[YOUR CREW LOG, DASHBOARD AND
 TOOLS]`), added after `[HOW YOU WORK]` at the desk, a phrase each: the crew
@@ -4986,10 +4997,7 @@ asked for a style, with a missing fact recorded as a new crew-log event type;
 the Kiro Crew docs search (`search_docs`, `find_ui` on `kirocrew-guide`, which
 both the conductor's fixed servers and the worker's base config mount);
 `work_ledger_record` / `work_ledger_read`, `save_goal_report`, `save_notes`;
-the Bot's own knowledge library (`knowledge_add_document`, `local_knowledge_search`)
-for the text it or its workers will want again (an SOP or runbook, a long write-up,
-a research result, a retro), searched before that work is done again, beside memory
-for short facts and rules and the notes for work in flight; the worker's kit, the capability card that adds to it, the Profile's
+the worker's kit, the capability card that adds to it, the Profile's
 Permissions reaching its sessions, and its own worktree under the crew/
 prefix. `test_every_crewmate_only_tool_is_named_in_the_assembled_conductor_prompt`
 reads the tool names from the `kirocrew-mate`, `kirocrew-panel`,
@@ -5000,10 +5008,7 @@ exempt list (`panel_templates`, `work_brief`, `work_report`,
 because its per-turn note names it (`dashboard/page_offer.py`), and its tool
 description says to call it only when that note does. The worker's principles add one line: facts the
 Bot's Dashboard depends on are recorded as crew-log events, through the
-tools that record them. It keeps text the Bot will want again in the Bot's
-knowledge with `knowledge_add_document`, names its `source_uri` in the report's
-`artifacts`, and searches `local_knowledge_search` before it does that work again.
-It also says its project directory is the Bot's
+tools that record them. It also says its project directory is the Bot's
 own worktree on `<prefix><crewmate>/<repo>` (`crew/` unless another prefix
 is set, shown by `git branch --show-current`), to commit there and name further
 branches under that prefix, to rebase onto the default branch itself when it

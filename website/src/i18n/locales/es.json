@@ -14673,7 +14673,7 @@
         "pool_size_label": "Extraction pool size",
         "pool_size_desc": "Workers de extracción simultáneos. Más workers = indexación más rápida, mayor pico de uso de recursos.",
         "auto_add_label": "Auto-add documents",
-        "auto_add_desc": "Permite que el agente añada a la Biblioteca de conocimiento los documentos que lee durante el trabajo normal.",
+        "auto_add_desc": "Permite que los agentes añadan a la biblioteca Global los documentos que leen durante el trabajo normal. La biblioteca propia de un Bot no lo necesita.",
         "auto_artifacts_label": "Auto-add saved artifacts",
         "auto_artifacts_desc": "Refleja en la Biblioteca de conocimiento los documentos que guardas como artefactos.",
         "load_failed": "Failed to load settings.",

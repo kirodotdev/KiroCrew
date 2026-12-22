@@ -13967,7 +13967,7 @@
         "pool_size_label": "Extraction pool size",
         "pool_size_desc": "Concurrent extraction workers. More workers = faster indexing, higher peak resource usage.",
         "auto_add_label": "Auto-add documents",
-        "auto_add_desc": "Let the agent add documents it reads during normal work to the Knowledge Library.",
+        "auto_add_desc": "에이전트가 일반 작업 중에 읽은 문서를 전체 라이브러리에 추가하도록 허용합니다. Bot 자체 라이브러리에는 이 설정이 필요하지 않습니다.",
         "auto_artifacts_label": "Auto-add saved artifacts",
         "auto_artifacts_desc": "Mirror documents you save as artifacts into the Knowledge Library.",
         "load_failed": "Failed to load settings.",

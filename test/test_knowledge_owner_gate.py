@@ -283,6 +283,75 @@ async def test_a_live_incognito_chat_with_the_switch_on(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lost", "code"),
+    [
+        ("grant", "grant_memory_read_only"),
+        ("incognito", "restricted_session"),
+        ("switch", "auto_add_documents_disabled"),
+        ("", None),
+    ],
+    ids=["grant-revoked", "turned-incognito", "switch-off", "nothing-lost"],
+)
+async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, code):
+    """The route decides after the whole body is in: a grant revoked, a bot chat
+    turned incognito, or the switch turned off while a document uploads stops it."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import crew_api_app_turn as app_turn
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.handlers import knowledge_agent_context as route_module
+
+    grants = MagicMock()
+    grants.memory_setting.return_value = "read_write"
+    switch = SimpleNamespace(auto_add_documents=True)
+    # A plain chat for the switch, which stops no bot; a bot's chat for the rest.
+    member = None if lost == "switch" else "member-a"
+
+    async def scope_of(_request):
+        return _member_scope("dashboard:x", True, member)
+
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: grants)
+    monkeypatch.setattr(
+        kh.KiroCrewConfig, "load", classmethod(lambda cls: MagicMock(knowledge=switch))
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    claims: dict = {"internal_auth": True}
+    if lost == "grant":
+        claims["app"] = f"{app_turn.LOCAL_GRANT_APP_PREFIX}grt_0123456789abcdef"
+    app = _make_app(MagicMock(), claims, [])
+    state = app["state"]
+    state._restricted_keys = set()
+    state._slots = {}
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
+    read_body = route_module.read_bounded_json
+
+    async def read_then_lose(request, **kwargs):
+        read = await read_body(request, **kwargs)
+        if lost == "grant":
+            grants.memory_setting.return_value = "none"
+        elif lost == "incognito":
+            state._restricted_keys.add("dashboard:x")
+        elif lost == "switch":
+            switch.auto_add_documents = False
+        return read
+
+    monkeypatch.setattr(route_module, "read_bounded_json", read_then_lose)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "dashboard:x"},
+        )
+        body = await resp.json()
+    assert (resp.status, body.get("code")) == (403 if code else 200, code)
+    assert add_doc.await_count == (0 if code else 1)
+
+
+@pytest.mark.asyncio
 async def test_internal_secret_caller_keeps_source_delete(real_store):
     sid = real_store.add_source(name="n", source_type="url", uri="https://example.com/b")
     seen: list = []

@@ -420,6 +420,8 @@ def build_member_section(
     soul_override: tuple[str, bool] | None = None,
     dashboard_state: Any = None,
     crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -431,6 +433,10 @@ def build_member_section(
     ``crew_text_out``, when given, receives each piece of Kiro Crew's own text
     the identity carries (the Slack seat's brief), so the essentials cap can
     count it on top as it counts a conductor's charter.
+
+    ``own_library`` is false for a turn whose execution record carries no member id:
+    its documents go to the Global library whatever the config row says.
+    ``own_worker`` is ``mate_worker.is_own_worker_execution`` for the turn.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
     handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
@@ -647,6 +653,17 @@ def build_member_section(
             parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
         parts.append(_prompt("conductor.crew_log_section"))
+    # Only a Bot with a member id has a knowledge library of its own; without one
+    # its documents go to the Global library, so it is told nothing of this.
+    row_member_id = getattr(crew, "member_id", "")
+    if own_library and row_member_id:
+        if not desk_withheld:
+            parts.append(_prompt("conductor.knowledge_item"))
+        elif own_worker:
+            worker_knowledge = _prompt("worker.knowledge")
+            parts.append(worker_knowledge)
+            if crew_text_out is not None:
+                crew_text_out.append(worker_knowledge)
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
@@ -739,6 +756,7 @@ def build_v2_essentials(
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
     soul_override: tuple[str, bool] | None = None,
+    own_worker: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -811,6 +829,8 @@ def build_v2_essentials(
         briefing_out=briefing,
         soul_override=soul_override,
         crew_text_out=crew_text,
+        own_library=member_is_id,
+        own_worker=own_worker,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal

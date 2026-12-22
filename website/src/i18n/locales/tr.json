@@ -14952,7 +14952,7 @@
         "retry": "Yeniden dene"
       },
       "settings": {
-        "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",
+        "auto_add_desc": "Ajanların normal çalışma sırasında okudukları belgeleri Genel kitaplığa eklemesine izin verin. Bir Bot'un kendi kitaplığı için bu gerekmez.",
         "auto_add_label": "Belgeleri otomatik ekle",
         "auto_artifacts_desc": "Yapıt olarak kaydettiğiniz belgeleri Bilgi Kitaplığı'na yansıtın.",
         "auto_artifacts_label": "Kaydedilen yapıtları otomatik ekle",
