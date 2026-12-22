@@ -64,6 +64,7 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), crew('cd-2', 7779)], warm_set_cap: 5 })
   vi.mocked(api.connectInstance).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' } as never)
+  vi.mocked(api.refreshInstanceToken).mockReset().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' } as never)
 })
 
 describe('InstancesViewport gives the pane in front the keyboard (#55285)', () => {
@@ -247,6 +248,26 @@ describe('InstancesViewport gives the pane in front the keyboard (#55285)', () =
     const before = frame('cd-2').getAttribute('src')
     act(() => { store.dispatch(setWarm({ id: 'cd-2', conn: { port: 7779, token: 'tok-auto' } })) })
     expect(frame('cd-2').getAttribute('src')).toBe(before)
+  })
+
+  it('an auth-recovery mint reaches the kept page even if a render re-arms the hold first', async () => {
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    let mint!: (v: unknown) => void
+    vi.mocked(api.refreshInstanceToken).mockReturnValueOnce(new Promise(r => { mint = r }) as never)
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    await screen.findByTestId('instances-viewport-kept-pane-tunnel')
+    // The page asks for a fresh credential; a tab switch re-renders before it lands.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-auth-expired' }, origin: 'http://127.0.0.1:7779', source: (frame('cd-2') as HTMLIFrameElement).contentWindow }))
+    })
+    expect(api.refreshInstanceToken).toHaveBeenCalled()
+    act(() => { store.dispatch(setActiveId('cd-1')) })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await act(async () => { mint({ state: 'connected', local_port: 7779, token: 'tok-auth' }) })
+    await waitFor(() => expect(frame('cd-2').getAttribute('src')).toContain('tok-auth'))
   })
 
   it('Reconnect on the same port re-mints the tunnel without navigating the kept page', async () => {

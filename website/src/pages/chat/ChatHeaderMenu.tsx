@@ -145,7 +145,8 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   const [signInPending, setSignInPending] = useState(false)
   const [signInFailure, setSignInFailure] = useState('')
   const signIn = (name: string) => {
-    if (!activeSlot || signInPending) return
+    // A menu left open as the pane went offline: refuse before the send.
+    if (!activeSlot || signInPending || !paneOnline) return
     setSignInPending(true)
     setSignInFailure('')
     // The gateway matches the server's name, not the words around it, so the
@@ -167,7 +168,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   const renderSignIn = (name: string) => (
     <DropdownMenuItem
       data-testid="mcp-session-sign-in"
-      disabled={signInPending}
+      disabled={signInPending || !paneOnline}
       onSelect={event => {
         event.preventDefault()
         signIn(name)

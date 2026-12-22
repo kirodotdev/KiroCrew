@@ -36,6 +36,9 @@ interface KeptRefs {
   until: Record<string, number>
   /** A mint `holdKeptSrc` just held: its page never left, so it is still ready. */
   heldReady: Record<string, string>
+  /** Panes waiting on an auth-recovery mint: no hold is armed for them until
+   *  that credential has reached the document (`holdKeptSrc` lets it through). */
+  recovering: Record<string, boolean>
 }
 
 export function useKeptOfflineState(): KeptOfflineState {
@@ -47,7 +50,7 @@ export function useKeptOfflineState(): KeptOfflineState {
     // Back: ask for the tunnel status now instead of at the next poll.
     if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
   }, [queryClient])
-  const refs = useRef<KeptRefs>({ hold: {}, until: {}, heldReady: {} }).current
+  const refs = useRef<KeptRefs>({ hold: {}, until: {}, heldReady: {}, recovering: {} }).current
   return { readsRef, paneOnline, setPaneOnline, refs }
 }
 
@@ -63,7 +66,7 @@ export function keptPaneView(kept: KeptOfflineState, id: string | null, pane: {
 }, now: number = Date.now()): { keep: boolean; showCard: boolean } {
   const keep = id !== null && pane.warm && !pane.live && !pane.timedOut && pane.ready && !!kept.readsRef.current[id]
   const { hold, until } = kept.refs
-  if (id !== null && keep && pane.src) { hold[id] = pane.src; delete until[id] }
+  if (id !== null && keep && pane.src && !kept.refs.recovering[id]) { hold[id] = pane.src; delete until[id] }
   else if (id !== null && hold[id] && until[id] === undefined) until[id] = now + HOLD_GRACE_MS
   // The card: the tunnel is not connected and the pane does not yet say it is back.
   return { keep, showCard: keep && kept.paneOnline[id] !== true }
@@ -87,6 +90,11 @@ export function holdKeptSrc(
   kept: KeptRefs, id: string, cached: { load: string; src: string } | undefined,
   load: string, port: number, seq: number, relayed: boolean,
 ): { load: string; src: string } | null {
+  // An auth-recovery mint navigates, whatever was armed since it was asked for.
+  if (kept.recovering[id] && cached && cached.load !== load) {
+    delete kept.recovering[id]; delete kept.hold[id]; delete kept.until[id]
+    return null
+  }
   const armed = kept.hold[id]
   if (armed && kept.until[id] !== undefined && Date.now() > kept.until[id]) { delete kept.hold[id]; delete kept.until[id] }
   if (!kept.hold[id] || !cached || relayed || cached.src !== armed) return null
@@ -102,6 +110,7 @@ export function holdKeptSrc(
 export function releaseKept(kept: KeptRefs, id: string): void {
   delete kept.hold[id]
   delete kept.until[id]
+  kept.recovering[id] = true
   delete kept.heldReady[id]
 }
 

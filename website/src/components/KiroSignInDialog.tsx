@@ -73,6 +73,11 @@ export function KiroSignInDialog({
   reauth?: boolean
 }) {
   const close = () => onOpenChange(false)
+  // An embedded pane that goes offline closes the dialog, which cancels any
+  // pending login: a provider picked offline could only fail. A top-level page
+  // always reads online here.
+  const paneOnline = usePaneOnline()
+  useEffect(() => { if (open && !paneOnline) onOpenChange(false) }, [open, paneOnline, onOpenChange])
   // The device-code screen hands its back control to this header (next to the
   // title), so the way back to the choices sits where a dialog's back sits. The
   // screen keeps its own heading and hint under this header's "Sign in to Kiro".
