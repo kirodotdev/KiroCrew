@@ -21117,20 +21117,21 @@
       "section_register_hook": "Webhook 回调",
       "section_resource_subscription": "资源订阅",
       "managed": "托管",
-      "col_name": "名称",
       "col_kind": "类型",
       "col_owner": "所有者",
       "col_target": "目标",
       "col_next": "下次运行",
       "col_last": "上次运行",
       "col_state": "状态",
-      "col_open": "打开",
       "open": "打开",
       "none": "无",
       "store_unreadable": "无法读取此存储：{{error}}",
       "load_failed": "无法加载自动化。请重新加载页面；如果仍然失败，请查看网关日志。",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "共 {{n}} 项"
+      "total": "共 {{n}} 项",
+      "next_when": "下次 {{when}}",
+      "last_when": "上次 {{when}}",
+      "partial": "部分存储无法读取，这些计数未包含它们。",
+      "incomplete": "不完整"
     }
   },
   "privacyDisclosure": {

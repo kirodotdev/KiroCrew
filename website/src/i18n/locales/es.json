@@ -22149,20 +22149,21 @@
       "section_register_hook": "Callbacks de webhook",
       "section_resource_subscription": "Suscripciones a recursos",
       "managed": "Gestionado",
-      "col_name": "Nombre",
       "col_kind": "Tipo",
       "col_owner": "Propietario",
       "col_target": "Destino",
       "col_next": "Próxima ejecución",
       "col_last": "Última ejecución",
       "col_state": "Estado",
-      "col_open": "Abrir",
       "open": "Abrir",
       "none": "Ninguno",
       "store_unreadable": "No se pudo leer este almacén: {{error}}",
       "load_failed": "No se pudieron cargar las automatizaciones. Recarga la página; si vuelve a fallar, revisa el registro del gateway.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "Total: {{n}}"
+      "total": "Total: {{n}}",
+      "next_when": "Próxima {{when}}",
+      "last_when": "Última {{when}}",
+      "partial": "Algunos almacenes no se pudieron leer, así que estos recuentos no los incluyen.",
+      "incomplete": "incompleto"
     }
   },
   "privacyDisclosure": {

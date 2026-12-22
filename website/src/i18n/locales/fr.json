@@ -22149,20 +22149,21 @@
       "section_register_hook": "Rappels de webhook",
       "section_resource_subscription": "Abonnements aux ressources",
       "managed": "Géré",
-      "col_name": "Nom",
       "col_kind": "Type",
       "col_owner": "Propriétaire",
       "col_target": "Cible",
       "col_next": "Prochaine exécution",
       "col_last": "Dernière exécution",
       "col_state": "État",
-      "col_open": "Ouvrir",
       "open": "Ouvrir",
       "none": "Aucun",
       "store_unreadable": "Impossible de lire ce stockage : {{error}}",
       "load_failed": "Impossible de charger les automatisations. Rechargez la page ; si l’échec persiste, consultez le journal de la passerelle.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "Total : {{n}}"
+      "total": "Total : {{n}}",
+      "next_when": "Prochaine {{when}}",
+      "last_when": "Dernière {{when}}",
+      "partial": "Certains stockages n’ont pas pu être lus : ces totaux ne les comptent pas.",
+      "incomplete": "incomplet"
     }
   },
   "privacyDisclosure": {

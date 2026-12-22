@@ -21633,20 +21633,21 @@
       "section_register_hook": "Webhook कॉलबैक",
       "section_resource_subscription": "संसाधन सदस्यताएँ",
       "managed": "प्रबंधित",
-      "col_name": "नाम",
       "col_kind": "प्रकार",
       "col_owner": "स्वामी",
       "col_target": "लक्ष्य",
       "col_next": "अगला रन",
       "col_last": "पिछला रन",
       "col_state": "स्थिति",
-      "col_open": "खोलें",
       "open": "खोलें",
       "none": "कोई नहीं",
       "store_unreadable": "यह स्टोर पढ़ा नहीं जा सका: {{error}}",
       "load_failed": "ऑटोमेशन लोड नहीं हो सके। पेज फिर से लोड करें; अगर फिर भी विफल हो, तो गेटवे लॉग देखें।",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "कुल {{n}}"
+      "total": "कुल {{n}}",
+      "next_when": "अगला {{when}}",
+      "last_when": "पिछला {{when}}",
+      "partial": "कुछ स्टोर पढ़े नहीं जा सके, इसलिए ये गिनतियाँ उन्हें शामिल नहीं करतीं।",
+      "incomplete": "अधूरा"
     }
   },
   "privacyDisclosure": {

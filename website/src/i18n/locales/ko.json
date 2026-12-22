@@ -21117,20 +21117,21 @@
       "section_register_hook": "Webhook 콜백",
       "section_resource_subscription": "리소스 구독",
       "managed": "관리됨",
-      "col_name": "이름",
       "col_kind": "종류",
       "col_owner": "소유자",
       "col_target": "대상",
       "col_next": "다음 실행",
       "col_last": "마지막 실행",
       "col_state": "상태",
-      "col_open": "열기",
       "open": "열기",
       "none": "없음",
       "store_unreadable": "이 저장소를 읽을 수 없습니다: {{error}}",
       "load_failed": "자동화를 불러올 수 없습니다. 페이지를 새로 고치세요. 다시 실패하면 게이트웨이 로그를 확인하세요.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "총 {{n}}개"
+      "total": "총 {{n}}개",
+      "next_when": "다음 {{when}}",
+      "last_when": "마지막 {{when}}",
+      "partial": "일부 저장소를 읽을 수 없어 이 개수에 포함되지 않았습니다.",
+      "incomplete": "불완전"
     }
   },
   "privacyDisclosure": {

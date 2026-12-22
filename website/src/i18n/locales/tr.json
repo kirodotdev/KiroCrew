@@ -22358,20 +22358,21 @@
       "section_register_hook": "Webhook geri çağrıları",
       "section_resource_subscription": "Kaynak abonelikleri",
       "managed": "Yönetilen",
-      "col_name": "Ad",
       "col_kind": "Tür",
       "col_owner": "Sahip",
       "col_target": "Hedef",
       "col_next": "Sonraki çalışma",
       "col_last": "Son çalışma",
       "col_state": "Durum",
-      "col_open": "Aç",
       "open": "Aç",
       "none": "Yok",
       "store_unreadable": "Bu depo okunamadı: {{error}}",
       "load_failed": "Otomasyonlar yüklenemedi. Sayfayı yeniden yükleyin; yine başarısız olursa ağ geçidi günlüğünü kontrol edin.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "Toplam {{n}}"
+      "total": "Toplam {{n}}",
+      "next_when": "Sonraki {{when}}",
+      "last_when": "Son {{when}}",
+      "partial": "Bazı depolar okunamadı, bu yüzden bu sayılar onları içermiyor.",
+      "incomplete": "eksik"
     }
   },
   "privacyDisclosure": {

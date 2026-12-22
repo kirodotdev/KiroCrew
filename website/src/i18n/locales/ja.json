@@ -21117,20 +21117,21 @@
       "section_register_hook": "Webhook コールバック",
       "section_resource_subscription": "リソースのサブスクリプション",
       "managed": "管理対象",
-      "col_name": "名前",
       "col_kind": "種類",
       "col_owner": "所有者",
       "col_target": "対象",
       "col_next": "次回の実行",
       "col_last": "前回の実行",
       "col_state": "状態",
-      "col_open": "開く",
       "open": "開く",
       "none": "なし",
       "store_unreadable": "このストアを読み取れませんでした: {{error}}",
       "load_failed": "オートメーションを読み込めませんでした。ページを再読み込みしてください。再び失敗する場合はゲートウェイのログを確認してください。",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "合計 {{n}} 件"
+      "total": "合計 {{n}} 件",
+      "next_when": "次回 {{when}}",
+      "last_when": "前回 {{when}}",
+      "partial": "一部のストアを読み取れなかったため、これらの件数には含まれていません。",
+      "incomplete": "不完全"
     }
   },
   "privacyDisclosure": {

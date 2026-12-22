@@ -21633,20 +21633,21 @@
       "section_register_hook": "Webhook-Callbacks",
       "section_resource_subscription": "Ressourcen-Abonnements",
       "managed": "Verwaltet",
-      "col_name": "Name",
       "col_kind": "Art",
       "col_owner": "Besitzer",
       "col_target": "Ziel",
       "col_next": "Nächster Lauf",
       "col_last": "Letzter Lauf",
       "col_state": "Status",
-      "col_open": "Öffnen",
       "open": "Öffnen",
       "none": "Keine",
       "store_unreadable": "Dieser Speicher konnte nicht gelesen werden: {{error}}",
       "load_failed": "Die Automatisierungen konnten nicht geladen werden. Lade die Seite neu; schlägt es erneut fehl, prüfe das Gateway-Protokoll.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "Gesamt: {{n}}"
+      "total": "Gesamt: {{n}}",
+      "next_when": "Nächster {{when}}",
+      "last_when": "Letzter {{when}}",
+      "partial": "Einige Speicher konnten nicht gelesen werden, daher fehlen sie in diesen Zahlen.",
+      "incomplete": "unvollständig"
     }
   },
   "privacyDisclosure": {

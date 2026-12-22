@@ -22149,20 +22149,21 @@
       "section_register_hook": "Callbacks de webhook",
       "section_resource_subscription": "Assinaturas de recursos",
       "managed": "Gerenciado",
-      "col_name": "Nome",
       "col_kind": "Tipo",
       "col_owner": "Proprietário",
       "col_target": "Destino",
       "col_next": "Próxima execução",
       "col_last": "Última execução",
       "col_state": "Estado",
-      "col_open": "Abrir",
       "open": "Abrir",
       "none": "Nenhum",
       "store_unreadable": "Não foi possível ler este armazenamento: {{error}}",
       "load_failed": "Não foi possível carregar as automações. Recarregue a página; se falhar de novo, verifique o log do gateway.",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "Total: {{n}}"
+      "total": "Total: {{n}}",
+      "next_when": "Próxima {{when}}",
+      "last_when": "Última {{when}}",
+      "partial": "Alguns armazenamentos não puderam ser lidos, então estas contagens não os incluem.",
+      "incomplete": "incompleto"
     }
   },
   "privacyDisclosure": {

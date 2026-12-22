@@ -21633,20 +21633,21 @@
       "section_register_hook": "Webhook কলব্যাক",
       "section_resource_subscription": "রিসোর্স সাবস্ক্রিপশন",
       "managed": "পরিচালিত",
-      "col_name": "নাম",
       "col_kind": "ধরন",
       "col_owner": "মালিক",
       "col_target": "লক্ষ্য",
       "col_next": "পরবর্তী রান",
       "col_last": "শেষ রান",
       "col_state": "অবস্থা",
-      "col_open": "খুলুন",
       "open": "খুলুন",
       "none": "কিছু নেই",
       "store_unreadable": "এই স্টোর পড়া যায়নি: {{error}}",
       "load_failed": "অটোমেশন লোড করা যায়নি। পেজটি আবার লোড করুন; আবারও ব্যর্থ হলে গেটওয়ে লগ দেখুন।",
-      "kind_count": "{{kind}} {{n}}",
-      "total": "মোট {{n}}"
+      "total": "মোট {{n}}",
+      "next_when": "পরবর্তী {{when}}",
+      "last_when": "শেষ {{when}}",
+      "partial": "কিছু স্টোর পড়া যায়নি, তাই এই গণনায় সেগুলো নেই।",
+      "incomplete": "অসম্পূর্ণ"
     }
   },
   "privacyDisclosure": {

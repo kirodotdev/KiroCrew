@@ -12,8 +12,8 @@ import type { AutomationRow, AutomationsResponse } from '../api/client'
 
 /**
  * The Automations tab of Customize (Feature Preview `automations`): every trigger store's
- * rows, read-only, in three groups. Time starts open, Watches and Events closed,
- * and a group's open state is kept in this browser.
+ * rows, read-only, under three sub-tabs (Time, Watches, Events) with counts, as list
+ * rows that open in place to their details. The open sub-tab is kept in this browser.
  */
 
 const row = (overrides: Partial<AutomationRow>): AutomationRow => ({
@@ -53,60 +53,77 @@ describe('AutomationsTab', () => {
   })
   afterEach(() => localStorage.clear())
 
-  it('shows the total of every store and groups rows by trigger, Time open and the rest closed', async () => {
+  const openRow = async (user: ReturnType<typeof userEvent.setup>, testId: string) => {
+    await user.click(within(screen.getByTestId(testId)).getByRole('button'))
+  }
+
+  it('shows the total, one sub-tab per trigger with its count, and Time first', async () => {
     renderWithProviders(<AutomationsTab />)
     expect(await screen.findByTestId('automations-total')).toHaveTextContent('Total 6')
+    expect(screen.getByTestId('automations-tab-time')).toHaveAttribute('data-state', 'active')
+    expect(screen.getByTestId('automations-tab-time')).toHaveTextContent('Time3')
+    expect(screen.getByTestId('automations-tab-watches')).toHaveTextContent('Watches2')
+    expect(screen.getByTestId('automations-tab-events')).toHaveTextContent('Events1')
 
-    expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'false')
-    // A closed group still counts its rows, per kind.
-    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveTextContent('Watches2')
-    const counts = screen.getByTestId('automations-group-watches-counts')
-    expect(counts).toHaveTextContent('Loops 1')
-    expect(counts).toHaveTextContent('Patrols 1')
-    expect(counts).not.toHaveTextContent('Monitors')
-    expect(screen.queryByTestId('automations-loops')).toBeNull()
-
-    // Time: a schedule opens its job; a check-in is marked managed and opens its Bot.
+    // Time: schedules (the managed stale-wake job among them), check-ins, HEARTBEAT.md.
     const schedules = screen.getByTestId('automations-schedules')
-    expect(within(schedules).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/schedule?job=c1')
-    // A managed maintenance job is a schedule, not a check-in: listed here, marked.
+    expect(within(schedules).getByText('Morning digest')).toBeInTheDocument()
     expect(within(schedules).getByText('stale wake')).toBeInTheDocument()
     expect(within(schedules).getAllByText('Managed')).toHaveLength(1)
-    expect(within(screen.getByTestId('automations-check_ins')).queryByText('stale wake')).toBeNull()
     const checkIns = screen.getByTestId('automations-check_ins')
-    expect(within(checkIns).getByText('Managed')).toBeInTheDocument()
-    expect(within(checkIns).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/members?member=scout')
+    expect(within(checkIns).getByText('Daily Goal Reminder')).toBeInTheDocument()
+    expect(within(checkIns).queryByText('stale wake')).toBeNull()
     // A missing store is an empty section.
     expect(within(screen.getByTestId('automations-heartbeat')).getByText('None')).toBeInTheDocument()
+    // Rows are a list, not a table: nothing at narrow widths scrolls sideways.
+    expect(screen.getByTestId('automations-tab').querySelector('table')).toBeNull()
   })
 
-  it('opens and closes a group from the keyboard, and this browser keeps the choice', async () => {
+  it('opens a row in place to its details and its Open link', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<AutomationsTab />)
+    await screen.findByTestId('automations-total')
+    const button = within(screen.getByTestId('automation-row-cron-c1')).getByRole('button')
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('automation-detail-cron-c1')).toBeNull()
+    await openRow(user, 'automation-row-cron-c1')
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    const detail = screen.getByTestId('automation-detail-cron-c1')
+    expect(button).toHaveAttribute('aria-controls', detail.id)
+    expect(within(detail).getByText('default')).toBeInTheDocument()
+    expect(within(detail).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/schedule?job=c1')
+    // A check-in opens its Bot.
+    await openRow(user, 'automation-row-cron-c2')
+    expect(within(screen.getByTestId('automation-detail-cron-c2')).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/members?member=scout')
+  })
+
+  it('switches sub-tabs from the keyboard, and this browser keeps the one left open', async () => {
     const user = userEvent.setup()
     const first = renderWithProviders(<AutomationsTab />)
-    const events = await screen.findByTestId('automations-group-events-toggle')
-    events.focus()
-    await user.keyboard('{Enter}')
-    expect(events).toHaveAttribute('aria-expanded', 'true')
-    const body = document.getElementById(events.getAttribute('aria-controls')!)
-    // An unreadable store says so; the rest of the group still renders.
-    expect(body).toContainElement(screen.getByTestId('automations-webhook_source-unreadable'))
+    const time = await screen.findByTestId('automations-tab-time')
+    time.focus()
+    await user.keyboard('{ArrowRight}{ArrowRight}')
+    const events = screen.getByTestId('automations-tab-events')
+    expect(events).toHaveAttribute('data-state', 'active')
+    // An unreadable store says so; the rest of the tab still renders.
     expect(screen.getByTestId('automations-webhook_source-unreadable')).toHaveTextContent('not valid JSON')
     const subs = screen.getByTestId('automations-resource_subscription')
     expect(within(subs).getByText('file:///notes.md')).toBeInTheDocument()
-    expect(within(subs).queryByRole('link')).toBeNull()
-
-    const time = screen.getByTestId('automations-group-time-toggle')
-    time.focus()
-    await user.keyboard(' ')
-    expect(time).toHaveAttribute('aria-expanded', 'false')
+    await openRow(user, 'automation-row-resource_subscription-r1')
+    expect(within(screen.getByTestId('automation-detail-resource_subscription-r1')).queryByRole('link')).toBeNull()
     first.unmount()
 
     renderWithProviders(<AutomationsTab />)
-    expect(await screen.findByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(await screen.findByTestId('automations-tab-events')).toHaveAttribute('data-state', 'active')
+  })
+
+  it('marks an unreadable store on its sub-tab and the total, before the tab is opened', async () => {
+    renderWithProviders(<AutomationsTab />)
+    await screen.findByTestId('automations-total')
+    // Events holds the unreadable webhook store; Time is open.
+    expect(screen.getByTestId('automations-tab-events-incomplete')).toBeInTheDocument()
+    expect(screen.queryByTestId('automations-tab-time-incomplete')).toBeNull()
+    expect(screen.getByTestId('automations-partial')).toBeInTheDocument()
   })
 
   it('reads again on every visit, even under a cache that never goes stale', async () => {
@@ -121,23 +138,6 @@ describe('AutomationsTab', () => {
     mount()
     await screen.findByTestId('automations-total')
     expect(api.automations).toHaveBeenCalledTimes(2)
-  })
-
-  it('a table wider than its pane says so with an edge fade', async () => {
-    const proto = window.HTMLElement.prototype
-    vi.spyOn(proto, 'clientWidth', 'get').mockReturnValue(300)
-    vi.spyOn(proto, 'scrollWidth', 'get').mockReturnValue(900)
-    vi.spyOn(proto, 'scrollLeft', 'get').mockReturnValue(0)
-    try {
-      renderWithProviders(<AutomationsTab />)
-      const section = await screen.findByTestId('automations-schedules')
-      const scroller = section.querySelector('table')!.parentElement!
-      act(() => { scroller.dispatchEvent(new Event('scroll')) })
-      expect(await screen.findByTestId('automations-schedules-cue-right')).toBeInTheDocument()
-      expect(screen.queryByTestId('automations-schedules-cue-left')).toBeNull()
-    } finally {
-      vi.restoreAllMocks()
-    }
   })
 
   it('reads again every half minute while it is open', async () => {
@@ -159,7 +159,7 @@ describe('AutomationsTab', () => {
     vi.mocked(api).automations.mockRejectedValue(new Error('boom'))
     renderWithProviders(<AutomationsTab />)
     expect(await screen.findByTestId('automations-error')).toBeInTheDocument()
-    expect(screen.queryByTestId('automations-group-time')).toBeNull()
+    expect(screen.queryByTestId('automations-tab-time')).toBeNull()
   })
 })
 
