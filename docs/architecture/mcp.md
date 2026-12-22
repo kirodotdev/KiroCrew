@@ -2647,8 +2647,8 @@ with the configured set: the broker is stopped and started with it
 daemon's environment from spawn (`daemon.launch.env_target_resolver`) and the
 overlays are written with it. The gateway keeps running. Chats attached to the old
 daemon get their in-flight routed calls failed with a retryable error after
-`DRAIN_SECS`; a call over the loopback front gets the same drain, then the ended
-session's error. Stubs for retained targets reconnect (`stub.py`) unless they have
+`DRAIN_SECS`; a call over the loopback front gets the same drain, then an
+error saying it may or may not have executed. Stubs for retained targets reconnect (`stub.py`) unless they have
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
@@ -3053,7 +3053,7 @@ state, the virtual session and the request handlers. `http_front_probes.py` hold
 grant asks and opens before any request (is a server's backend up, is it kept one copy
 per chat, the sessions opened ahead). `http_front_stop.py` holds what ends things (a
 revoke, the sweep, room in a full table, a closed session's socket drain, the front's
-two-step stop). `http_front_stream.py` holds the GET event stream. The last three read
+two-step stop). `http_front_stream.py` holds the event streams: the GET, and what a held call's POST opens with. The last three read
 every name they share with the front, their own functions included, as
 `http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
 directly), so a patch on `http_front` reaches them; new front code goes to the module

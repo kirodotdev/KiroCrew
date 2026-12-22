@@ -145,7 +145,10 @@ async def _session(http: aiohttp.ClientSession, d: _Daemon) -> dict[str, str]:
 async def _held_call(http: aiohttp.ClientSession, d: _Daemon, headers: dict[str, str]) -> Any:
     call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "hold"}}
     async with http.post(_url(d), json=call, headers=headers) as resp:
-        return await resp.json()
+        if resp.content_type == "application/json":
+            return await resp.json()
+        data = [ln[5:] for ln in (await resp.text()).splitlines() if ln.startswith("data:")]
+        return json.loads(data[-1])
 
 
 async def _stop_begun(d: _Daemon) -> None:
@@ -179,11 +182,8 @@ async def test_a_call_that_outlasts_the_drain_gets_the_ended_sessions_error(daem
         await finished(daemon.held.wait(), "the call reaching its server")
         daemon.stop_event.set()
         reply = await finished(call, "the held call's answer")
-        assert reply == {
-            "jsonrpc": "2.0",
-            "id": 7,
-            "error": {"code": -32603, "message": "the MCP session ended"},
-        }
+        assert (reply["id"], reply["error"]["code"]) == (7, -32603)
+        assert "it may or may not have executed" in reply["error"]["message"]
         await finished(daemon.task, "the clean stop")
 
 
