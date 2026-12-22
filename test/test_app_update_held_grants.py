@@ -374,8 +374,6 @@ def test_a_pre_change_registration_with_a_damaged_app_json_marks_the_history_inc
 
 
 def test_an_update_that_approves_entries_itself_writes_a_sel_row(tmp_path, monkeypatch):
-    from kiro_crew.apps import manager_install
-
     _installed_v1(tmp_path)
     rows = []
 
@@ -383,7 +381,7 @@ def test_an_update_that_approves_entries_itself_writes_a_sel_row(tmp_path, monke
         def log_api_access(self, **row):
             rows.append(row)
 
-    monkeypatch.setattr(manager_install, "sel", lambda: _Sel())
+    monkeypatch.setattr(manager_mod, "sel", lambda: _Sel())
     assert update_app(
         _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "subagent"])
     ).ok
@@ -394,8 +392,6 @@ def test_an_update_that_approves_entries_itself_writes_a_sel_row(tmp_path, monke
 
 
 def test_a_re_registration_that_approves_entries_itself_writes_a_sel_row(monkeypatch):
-    from kiro_crew.apps import manager_external
-
     def _register(version, events):
         manifest = {"name": APP, "version": version, "permissions": {"api": [], "events": events}}
         return register_external_app(APP, version, "Test App", manifest_data=manifest)
@@ -407,7 +403,7 @@ def test_a_re_registration_that_approves_entries_itself_writes_a_sel_row(monkeyp
         def log_api_access(self, **row):
             rows.append(row)
 
-    monkeypatch.setattr(manager_external, "sel", lambda: _Sel())
+    monkeypatch.setattr(manager_mod, "sel", lambda: _Sel())
     assert _register("2.0.0", ["notification"]).ok
 
     approved = [r for r in rows if r.get("operation") == "grants_approved"]
