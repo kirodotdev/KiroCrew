@@ -1004,3 +1004,42 @@ async def test_a_second_gateway_on_one_data_home_keeps_whole_pairs(tmp_path, mon
         _CLIENT_KEY: _registration("ours"),
         _TOKENS_KEY: _sign_in("R-ours"),
     }
+
+
+@pytest.fixture
+def audited(monkeypatch) -> list[str]:
+    """The entry names the secret-read audit is told of, in order."""
+    names: list[str] = []
+    monkeypatch.setattr("kiro_crew.secrets.vault._note_reads", names.extend)
+    return names
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_is_read_but_not_served_is_audited(tmp_path, audited):
+    """Both registrations are opened to compare them, so both reads are on record."""
+    await _signed_in(tmp_path, "C2", "r2", _PATH_TOKENS_KEY)
+    _plant(tmp_path, client=_registration("C1"))
+    engine = _server(tmp_path)
+    audited.clear()
+    assert await _get(engine, _CLIENT_KEY) is None
+    assert sorted(audited) == [_CLIENT_KEY, _PATH_CLIENT_KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_client_read_for_a_write_that_fails_is_audited(tmp_path, audited, monkeypatch):
+    await _signed_in(tmp_path, "C1", "r1")
+    store = kss.McpGrantStore(tmp_path)
+    write = store._vault._write_store
+
+    def _fails_at_the_file(mutate):
+        def _then_fail(entries):
+            mutate(entries)
+            raise OSError("disk full")
+
+        write(_then_fail)
+
+    monkeypatch.setattr(store._vault, "_write_store", _fails_at_the_file)
+    audited.clear()
+    with pytest.raises(OSError, match="disk full"):
+        await store.change(lambda saved: {_CLIENT_KEY: saved.client(_CLIENT_KEY)})
+    assert audited == [_CLIENT_KEY]

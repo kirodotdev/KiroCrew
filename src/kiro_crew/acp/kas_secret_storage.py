@@ -456,11 +456,11 @@ class McpGrantStore:
         """
         self._assert_unlinked()
         saved = _SavedEntries(self._vault, self._vault._load_entries())  # noqa: SLF001
-        value = saved.served(names)
-        if value is None:
-            return None
-        self._audit(saved)
-        return value, saved.revision(names.client) or ""
+        try:
+            value = saved.served(names)
+        finally:
+            self._audit(saved)
+        return None if value is None else (value, saved.revision(names.client) or "")
 
     async def change(
         self, decide: Callable[[_SavedEntries], dict[str, str | None]]
@@ -501,12 +501,14 @@ class McpGrantStore:
             vault._write_store(_mutate)  # noqa: SLF001
         except _NothingToWrite:
             pass
-        for saved in seen:
-            self._audit(saved)
+        finally:
+            for saved in seen:
+                self._audit(saved)
         return revisions
 
     @staticmethod
     def _audit(saved: _SavedEntries) -> None:
+        """Put every entry *saved* opened on record, whatever came of the read."""
         from kiro_crew.secrets.vault import _note_reads
 
         if saved.opened:
