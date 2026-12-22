@@ -137,7 +137,8 @@ def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
     """A second permit, at main's width, for a cold start on *backend* where *sem*'s own
     width is lifted because chats share; none for a start on the sharing backend (KAS,
     ``SHARING_ON_BY_DEFAULT``) or where nothing is lifted, and none with the runtime
-    fabric off, where nothing is."""
+    fabric off, where nothing is. Taken before *sem*'s own, so a start queued here is
+    not one the identity sweep's ``sem.drain`` waits for."""
     if not runtime_fabric_on():
         return contextlib.nullcontext()
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
