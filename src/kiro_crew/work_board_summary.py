@@ -255,6 +255,11 @@ def build(
     }
 
 
+def _units(text: str) -> int:
+    """*text*'s length as KAS counts it: UTF-16 units, two for an emoji."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     """Render a ``summary=true`` read under *budget* chars (``mcp_work``'s read budget).
 
@@ -269,7 +274,7 @@ def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     limit = named if budget is None else budget
     text = mcp_work._render(doc)
     rows = doc.get("needs_you")
-    if len(text) <= limit or not isinstance(rows, list) or not rows:
+    if _units(text) <= limit or not isinstance(rows, list) or not rows:
         return text
     original = list(rows)
 
@@ -284,7 +289,7 @@ def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     kept, upper = 1, len(original)
     while kept < upper:
         middle = (kept + upper + 1) // 2
-        if len(_keep(middle)) <= limit:
+        if _units(_keep(middle)) <= limit:
             kept = middle
         else:
             upper = middle - 1

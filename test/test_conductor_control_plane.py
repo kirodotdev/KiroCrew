@@ -1449,6 +1449,32 @@ async def test_a_steer_outlives_the_event_logs_cap():
     assert all(e.kind != "steer" for e in wl.read_events(CONDUCTOR_A, item_id))
 
 
+def test_the_crew_log_fold_keeps_the_same_events_as_the_store():
+    """A rebuild compares the two by event id, and writes the fold's when they agree."""
+    from kiro_crew.crew_log.projection_work import WORK_EVENT_LIMIT, _work_add_event
+
+    item: dict[str, Any] = {"events": []}
+    kinds = [("steer", None)] + [("report", "blocked")] * (WORK_EVENT_LIMIT + 5)
+    for at, (kind, status) in enumerate(kinds):
+        _work_add_event(item, {"id": str(at), "kind": kind, "status": status, "_t": at})
+    assert len(item["events"]) == WORK_EVENT_LIMIT and item["events"][0]["kind"] == "steer"
+    assert item["events"][1]["id"] == str(len(kinds) - WORK_EVENT_LIMIT + 1)
+    _work_add_event(item, {"id": "d", "kind": "decision", "status": None, "_t": len(kinds)})
+    assert all(e["kind"] != "steer" for e in item["events"])
+
+
+def test_a_summary_page_is_cut_by_the_units_kas_counts():
+    row = {"item_id": "it_0", "needs": ["blocked"], "summary": "\U0001f600" * 400}
+    doc = {
+        "needs_you": [dict(row, item_id=f"it_{i:08d}") for i in range(40)],
+        "next_after": None,
+        "read_budget": 29_000,
+    }
+    text = work_board_summary.fit_summary(doc)
+    assert len(text.encode("utf-16-le")) // 2 <= 29_000
+    assert 0 < len(doc["needs_you"]) < 40 and doc["next_after"]
+
+
 @pytest.mark.asyncio
 async def test_a_worker_whose_seed_waits_on_its_paused_slot_is_not_silent(monkeypatch):
     wl.ensure_conductor(CONDUCTOR_A, goal="fleet")

@@ -50,10 +50,15 @@ def report_identity(row: Mapping[str, Any]) -> str:
 
 def newest_events(events: Sequence[Any], cap: int) -> list[Any]:
     """The newest *cap* of *events*, and a person's steer no decision has answered yet
-    in place of the oldest of them, however many reports came after it."""
+    in place of the oldest of them, however many reports came after it. The store's log
+    and the crew-log fold (events as dicts) both cut by it, so a rebuild agrees."""
+
+    def kind(event: Any) -> str:
+        return str(event["kind"] if isinstance(event, dict) else event.kind)
+
     kept = list(events[-cap:])
-    asks = [event for event in events if event.kind in ("steer", "decision")]
-    if asks and asks[-1].kind == "steer" and asks[-1] not in kept:
+    asks = [event for event in events if kind(event) in ("steer", "decision")]
+    if asks and kind(asks[-1]) == "steer" and asks[-1] not in kept:
         kept[0] = asks[-1]
     return kept
 
