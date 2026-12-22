@@ -850,7 +850,9 @@ class TestOpusDiscoveryCaptureExecutes:
         work.mkdir(exist_ok=True)
         python3_dir = tmp_path / "python3-bin"
         python3_dir.mkdir(exist_ok=True)
-        _write_stub(python3_dir / "python3", f'exec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n')
+        _write_stub(
+            python3_dir / "python3", f'exec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n'
+        )
         path = f"{python3_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         # A directory placed ahead of PATH lets a test substitute one utility
         # (e.g. a BSD-shaped `wc`) while everything else stays the host's.
