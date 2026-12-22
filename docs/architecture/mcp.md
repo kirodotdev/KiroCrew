@@ -2652,7 +2652,10 @@ session's error. Stubs for retained targets reconnect (`stub.py`) unless they ha
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
-(`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
+(`StubSession.target_withdrawn`), not that the gateway stopped responding. With the
+runtime fabric on, a server the rewrite took out only because it asked for its
+client's roots keeps its target for those stubs
+([mcp-shareability](../system-specs/modules/mcp-shareability.md)). Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
 reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response

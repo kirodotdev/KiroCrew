@@ -179,6 +179,16 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   The gateway start's pass widens the set it hands the wrapping sites (not the
   fingerprint) with the folder users and the session-label opt-ins, named by
   their routed spelling ("Auto-share at gateway start", below).
+  With the runtime fabric on, a server that the roots rule takes out of the set
+  keeps its target in the daemon and its env sidecar
+  (`rewriter_fabric.AttachedTargets`). No overlay names its stub, so a new session
+  starts its own copy as before. An engine session opened earlier still holds the
+  stub, re-attaches after the broker restart and gets a private backend when the
+  launch has a retreat code; its held calls are sent there once. With the switch off
+  the daemon has no target for that stub, and its call fails with "stopped being
+  shared". A server that another rule keeps per chat (the edition's list, a folder
+  user, a session-label opt-in) keeps no target. A pass with such a server never
+  comes from the cache, since the target can be read from no overlay.
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
