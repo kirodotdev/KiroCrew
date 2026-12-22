@@ -1,0 +1,18 @@
+import { queryClient as dashboardQueryClient } from '../api/queryClient'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+
+/**
+ * Who may set approval modes beyond the chat in front of them: the mode new
+ * chats start on, moving every open chat, and a chat's own YOLO. One gate for
+ * the chat menu and Settings > Chat > Sessions, so both change together.
+ *
+ * A remote session belongs to the other machine, so it never passes here.
+ *
+ * TODO(#56814): teammates in a session get the same permission settings as the
+ * owner. When the All chats route takes teammates, change this check to the
+ * one that route uses; today it is the machine owner, as that route requires.
+ */
+export function useCanSetApprovalModes(remote = false): boolean {
+  const { owner } = useViewerIsNotOwner(dashboardQueryClient)
+  return !remote && owner
+}
