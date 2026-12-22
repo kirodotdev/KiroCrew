@@ -338,7 +338,9 @@ class RequestLimitGate:
         """Kiro throttled one request for the per-user limit."""
         if not self._enabled():
             # Switched off, the gate only counts the throttle. It learns no cap and
-            # opens no cool-down, so a gate turned on during a burst starts clean.
+            # opens no cool-down. A gate turned on again keeps only what it learned
+            # while it was on, and that ends by itself: the cool-down within 120 s,
+            # the soft cap after it has held a prompt for 180 s.
             with self._lock:
                 self.throttles_total += 1
                 in_flight = self.in_flight
