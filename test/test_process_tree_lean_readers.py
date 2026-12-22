@@ -14,7 +14,6 @@ and requires the same value, or the same exception type.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import pathlib
 import select
@@ -33,6 +32,7 @@ from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew.acp import client as client_facade
 from kiro_crew.acp import fabric_runtime_process_tree as lean_mod
 from kiro_crew.acp import runtime_process_tree as rpt
+from kiro_crew.testing.module_table import load_private_copy
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the lean readers answer on Linux only"),
@@ -369,15 +369,13 @@ def test_the_stock_answer_does_not_depend_on_the_first_import(
     """The module is imported lazily, so a test's patch may be in place when it first loads."""
     stock = platform_compat.get_process_start_id
     fake = MagicMock(side_effect=lambda pid: pid * 10)
-    spec = importlib.util.spec_from_file_location("_lean_first_import", lean_mod.__file__)
-    fresh = importlib.util.module_from_spec(spec)
     with monkeypatch.context() as patched:
         if first_import_under_a_patch:
             for owner in (platform_compat, identity):
                 patched.setattr(owner, "get_process_start_id", fake)
             patched.setattr(identity, "get_process_start_identity", fake)
             patched.setattr(identity, "read_proc_stat", fake)
-        spec.loader.exec_module(fresh)
+        fresh = load_private_copy(lean_mod.__name__, "_lean_first_import", patched)
         assert not fresh._stock_linux_start_id(fake)
     assert fresh._stock_linux_start_id(stock)
     assert not fresh._stock_linux_start_id(fake)
