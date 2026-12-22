@@ -7318,7 +7318,10 @@ positive, computed at call time, so a Claude main beside KAS crewmates still
 reports the engine those crewmates need (doctor's kiro-cli rows also require no
 role on Kiro CLI). "Which roles run what" has one read,
 `crewmate_harness.configured_harness_choices(config)`: the main and crewmate
-backends, each Bot's pin and the members of an enabled failover chain.
+backends, the harness each Bot runs on (a pin where it lands, a pin that cannot
+start counting nothing, and KAS for an unpinned Bot its worker spec keeps there),
+the harness the knowledge extraction pool runs a `knowledge.extraction_backend`
+pick on, and the members of an enabled failover chain.
 `kas_selected_for_a_role`, `kas_selected_for_every_role` (the KAS-only Node verdict
 of doctor and setup) and `kiro_cli_runs_anywhere` all read it, and
 `test_role_harness_choices.py` pins, per file, the config reads that still decide
