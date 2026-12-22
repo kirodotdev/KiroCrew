@@ -231,6 +231,14 @@ class TestSafeSplitOffset:
             offset = safe_split_offset(text, limit, _default_redactor)
             assert offset == 0 or not joins_previous(text, offset)
 
+    def test_a_run_of_equal_clusters_still_gets_a_cut(self) -> None:
+        # Every cluster is 4 code points, so no power-of-two step back from the limit
+        # lands on an edge; the sample must be moved back to one.
+        text = "x" + "\U0001f469\U0001f3fd\u200d\U0001f4bb" * 1280
+        offset = safe_split_offset(text, 5120, _default_redactor)
+        assert 0 < offset <= 5120
+        assert not joins_previous(text, offset)
+
     def test_the_offset_moves_back_off_a_severed_key(self) -> None:
         head, tail = f"[{_KEY[:4]}](https://ex.test/a,b)", _KEY[4:]
         pad = "x" * 39 + " "  # glued to a letter a key with no checksum is none

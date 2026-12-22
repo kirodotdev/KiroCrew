@@ -1138,14 +1138,19 @@ def safe_split_offset(
     if limit >= len(text):
         # Nothing is severed, so there is no boundary to check.
         return len(text)
-    offset, step = limit, 0
+    offset, step, last = limit, 0, -1
     while offset > 0:
         # A cut inside a flag, a ZWJ sequence or before a combining mark is as unsafe
-        # as a severed key: the two halves show broken glyphs.
-        if not joins_previous(text, offset) and not severs_a_credential(
-            [text[:offset], text[offset:]], redactor, present
-        ):
-            return offset
+        # as a severed key: the two halves show broken glyphs. Each sample is moved
+        # back to the cluster edge first, so a run of equal-length clusters cannot
+        # hide every edge between the samples.
+        cut = offset
+        while 0 < cut and joins_previous(text, cut):
+            cut -= 1
+        if cut > 0 and cut != last:
+            last = cut
+            if not severs_a_credential([text[:cut], text[cut:]], redactor, present):
+                return cut
         step = 1 if step == 0 else step * 2
         offset = limit - step
     return 0
