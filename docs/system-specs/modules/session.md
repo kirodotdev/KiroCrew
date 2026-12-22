@@ -8203,7 +8203,8 @@ and capped at 16. On a backend whose chats share processes
 (`limits_off.shares_processes`, positive identity) `auto` leaves `_start_sem` a
 barrier only (`limits_off.UNLIMITED` permits, still drained by the identity
 sweep); Kiro CLI, Claude and every process-per-session backend keep main's width,
-and so does a cold start on such a backend on a sharing gateway: it also holds a
+and so does a cold start on such a backend on a sharing gateway, and any start once
+sharing is turned off live (the gate never shrinks): it also holds a
 permit of a second semaphore at main's width (`cold_start_sizing.unshared_permit`,
 keyed on the provider's own backend, sized at its first such start and widened wherever
 `widen_cold_start_queues` widens `_start_sem`). It takes that permit first, so a start
