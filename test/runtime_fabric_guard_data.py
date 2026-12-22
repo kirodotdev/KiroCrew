@@ -425,6 +425,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_heartbeat_sweeper"),
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_idle_sweeper"),
         ("kiro_crew.mcp_gateway.folder_scope", "record_session_folder"),
+        # A kept daemon target is not a share new chats get (rewriter_fabric.mounted_stems).
+        ("kiro_crew.dashboard.handlers.gateway_footprint", "api_mcp_gateway_footprint"),
         ("kiro_crew.mcp_gateway.footprint", "measure"),
         ("kiro_crew.mcp_gateway.footprint_probe", "_read_line"),
         ("kiro_crew.mcp_gateway.gatewayd", "_acquire_backend"),
@@ -432,6 +434,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.gatewayd", "_has_outstanding_work"),
         ("kiro_crew.mcp_gateway.gatewayd", "run_gatewayd"),
         ("kiro_crew.mcp_gateway.host_budget", "_memory_lifted"),
+        # A server a roots request withdrew keeps its daemon target (rewriter_fabric).
+        ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents"),
+        ("kiro_crew.mcp_gateway.rewriter", "rewrite_agents._mate_half._publish_mate"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._code_drift"),
         ("kiro_crew.mcp_gateway.manager", "GatewayManager._request_stand_down"),
         ("kiro_crew.mcp_gateway.manager_http_regrant", "_replay_on"),
@@ -1364,7 +1369,9 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/daemon/identity.py": "L5a",
     "src/kiro_crew/mcp_gateway/daemon/replacement.py": "L5a",
     "src/kiro_crew/mcp_gateway/daemon/sweepers.py": "L5a",
+    "src/kiro_crew/mcp_gateway/rewriter.py": "L5a",
     "src/kiro_crew/mcp_gateway/folder_scope.py": "L5a",
+    "src/kiro_crew/dashboard/handlers/gateway_footprint.py": "L5a",
     "src/kiro_crew/mcp_gateway/footprint.py": "L5a",
     "src/kiro_crew/mcp_gateway/footprint_probe.py": "L5a",
     "src/kiro_crew/mcp_gateway/gatewayd.py": "L5a",
