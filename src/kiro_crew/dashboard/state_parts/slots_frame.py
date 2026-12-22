@@ -34,6 +34,7 @@ from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     ChannelLink,
@@ -1232,6 +1233,10 @@ def _build_rows(
             )
             if d["subagents_queued"] and s.key in queued_reason_by_slot:
                 d["subagents_queued_reason"] = queued_reason_by_slot[s.key]
+            if runtime_fabric_on():
+                from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+                AGENT_BUDGET.waits.put_on_row(d, effective_session_key(s))
             if stamp_slack is not None:
                 stamp_slack(s, d)
             out.append(d)

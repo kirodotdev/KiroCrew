@@ -9,6 +9,8 @@ export interface Slot {
   running: boolean
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
+  /** What this chat's start waits for (`startWaitText`); absent while it waits for nothing. */
+  start_wait?: string
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
