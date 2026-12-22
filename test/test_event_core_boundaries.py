@@ -150,3 +150,13 @@ def test_the_delivery_path_reaches_the_watch_side_only_through_its_query_port() 
     watch = ("kiro_crew.autonudge", "kiro_crew.ledger_wake", "kiro_crew.monitoring")
     bad = {n for n in imports_of(PKG / "dashboard" / "session_deliver.py") if _under(n, watch)}
     assert not bad, f"session_deliver imports {sorted(bad)}"
+
+
+@pytest.mark.parametrize("path", _modules("automation_model"), ids=lambda p: p.name)
+def test_the_automation_model_imports_only_itself_and_the_standard_library(path: Path) -> None:
+    bad = {
+        n
+        for n in imports_of(path)
+        if not _stdlib(n) and not n.startswith("kiro_crew.automation_model")
+    }
+    assert not bad, f"{path.name} imports {sorted(bad)}"
