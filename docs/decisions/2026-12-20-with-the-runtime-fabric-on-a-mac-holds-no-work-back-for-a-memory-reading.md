@@ -33,8 +33,12 @@ apply as before.
   swap stayed at 38 to 39 GB (kernel level WARN), the gateway reported `ample`, a
   person's chat answered in 0.36 to 0.37 s, and 10 of 10 workers were accepted and
   done in 44.4 s, with nothing held.
-- Not measured: the gateway at the kernel's CRITICAL level, and main under the same
-  fill. With the preview on, nothing has run on macOS since #55007.
+- Measured on 2026-12-21 on a 24 GB Apple M2 Mac (macOS 26.2) with the real KAS engine,
+  at commit `aaa31691293` of the pull request's work, with memory filled until the
+  kernel reported WARN and then CRITICAL and 8 sub-agents asked for: main, and the
+  preview off, started none in 150 s and finished all 8 within 10 s of the memory being
+  freed; the preview on started all 8 at once and finished them in 10 s. A person's
+  chat answered in 0.7 to 1.7 s in all three. One run each, not on a smaller Mac.
 
 ## Evidence
 
