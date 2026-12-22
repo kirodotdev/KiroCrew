@@ -668,6 +668,14 @@ abandoned, about two and a half minutes after the restart.
   paused for any other reason is attached and left paused, since that pause is
   someone's decision. A run still `running` belongs to another live process and is
   left for a later try.
+- Kiro Agent folds a run's end into its parent chat's running turn itself, so before
+  the router drives a run of channel or unknown origin again (`reattach`, and every
+  resume, `retry`, `restart` and `grant` through `router_controls._redrive`) it asks
+  the dashboard's `drive_ok` hook (`router_gate._may_drive`). The hook marks the
+  parent chat as written by someone else and answers no while the kept chats record
+  still holds that chat clean (`chat_trust_restart.foreign_write_saved`); the reattach
+  then writes one line saying the run was not driven, and a control answers an error.
+  No hook, or no open chat, answers yes; a hook that raises answers no.
 - A reconnect marker message (`Reconnect workflow runs (reconnect <token>)`) runs
   `reattach` from a chat turn and writes one line per run in the chat; the model is
   sent nothing. While the switch is off its turn only spends the token
