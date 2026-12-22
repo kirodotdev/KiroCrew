@@ -1892,8 +1892,8 @@ raises instead, and nothing is written), after `invalid_client` (the card then
 asks to reconnect), or when a sign-in opened with the stored client got no answer
 on its callback in this gateway run (`crew_oauth_dcr.sign_in_opened`: one mark per
 key, for the stored client only, set once the mint row shows the link, cleared by
-any answer for that sign-in's `state` (`sign_in_answered`) or when the client is
-replaced). A server that refuses the client's redirect shows its own
+any answer for that sign-in's `state` (`sign_in_answered`; a staged client's
+answer clears nothing, even under the same id) or when the client is replaced). A server that refuses the client's redirect shows its own
 error page and never calls back, so the next Connect registers a new client
 instead of failing the same way. That client is staged (`Plan.staged`), on a card
 as on an owner-added server: the stored client and the pair it issued stay until

@@ -732,7 +732,10 @@ class SecretStorageServer:
         Only this engine keeps it, for the sign-in under way. The link names no
         server, so the entries are those this engine holds the link's client for.
         """
-        ids = parse_qs(urlsplit(url).query).get("client_id", [])
+        try:
+            ids = parse_qs(urlsplit(url).query).get("client_id", [])
+        except ValueError:
+            return  # No link anyone can open, so it names no client.
         for name, value in (*self._held.items(), *self._storing.items()):
             if _client_id(value) in ids and (names := _sign_in_names(name)) is not None:
                 self._shown[name] = value

@@ -1092,6 +1092,19 @@ def test_a_sign_in_the_server_answered_keeps_its_client(vendor, monkeypatch):
     assert len(_registered(vendor)) == 1
 
 
+def test_declining_a_staged_client_with_the_stored_id_keeps_the_mark(vendor, monkeypatch):
+    """A server may register again under one id: declining that sign-in proves nothing stored."""
+    vendor.posts["https://access.stripe.com/mcp/oauth2/register"] = [
+        (201, {"client_id": "cid-1"}, "") for _ in range(3)
+    ]
+    vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
+        (200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 60}, ""),
+    ]
+    _open_sign_ins(vendor, monkeypatch, ["code", None, "access_denied", None])
+    # The stored client is not reused: the last sign-in registers a third time.
+    assert len(_registered(vendor)) == 3
+
+
 def test_a_sign_in_that_never_showed_its_link_marks_nothing(vendor, monkeypatch):
     """A start that fails before the link is shown says nothing about the server."""
     from kiro_crew.connections import mint
