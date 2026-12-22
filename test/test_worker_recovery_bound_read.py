@@ -170,19 +170,19 @@ async def test_a_turn_cancelled_during_the_read_still_releases_and_hands_off(mon
 @pytest.mark.asyncio
 async def test_a_read_that_never_answers_does_not_hold_the_turn(monkeypatch) -> None:
     """A home that does not answer: the turn ends as a person's chat, as on main."""
-    started, go = threading.Event(), threading.Event()
+    go = threading.Event()
+    answered: list[str] = []
 
-    def stalled(_key: str) -> bool:
-        started.set()
+    def stalled(key: str) -> bool:
         _wait_for(go)
+        answered.append(key)
         return True
 
     monkeypatch.setattr(wr, "is_bound", stalled)
-    monkeypatch.setattr(wr, "BOUND_READ_SECS", 0.05)
+    monkeypatch.setattr(wr, "BOUND_READ_SECS", 0.0)
     turn = _dead()
     try:
-        await finished(wr.read_bound(turn), "the bounded read", timeout=4)
-        assert started.is_set() or turn.worker_bound is False
-        assert turn.worker_bound is False
+        await finished(wr.read_bound(turn), "the bounded read")
+        assert turn.worker_bound is False and answered == []
     finally:
         go.set()
