@@ -18,6 +18,7 @@ from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 from kiro_crew import conductor_wake
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import setup_failure_report as sfr
+from kiro_crew.dashboard import worker_recovery
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -100,3 +101,74 @@ def test_only_a_turn_with_no_session_reports(monkeypatch) -> None:
 
     asyncio.run(main())
     assert seen == ["b"]
+
+
+@pytest.mark.parametrize("rebound", [False, True])
+def test_a_worker_released_while_the_report_waited_blocks_nothing(
+    _recorded, monkeypatch: pytest.MonkeyPatch, rebound: bool
+) -> None:
+    """The binding is read before the board is waited for. A release in between leaves the
+    item open for its next worker, so the former worker's error does not land on it."""
+    from kiro_crew.dashboard.handlers import work_ledger as wlh
+
+    item_id = _bound_item()
+
+    def released(*_a: Any, **_k: Any) -> tuple[str, None]:
+        wl.apply_local_release(CONDUCTOR, item_id, worker_session_key=WORKER)
+        if rebound:
+            wl.apply_conductor_action(
+                CONDUCTOR, "bind", item_id=item_id, worker_session_key="chat-next-worker"
+            )
+        return "unit-w", None
+
+    monkeypatch.setattr(wlh, "_acting_unit", released)
+    assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == ""
+    after = wl.read_work_item(CONDUCTOR, item_id)
+    assert (after.status, after.worker_session_key) == (
+        None,
+        "chat-next-worker" if rebound else None,
+    )
+    assert _recorded == []
+
+
+def test_a_recovery_trace_for_a_former_worker_is_refused() -> None:
+    item_id = _bound_item()
+    wake = worker_recovery._iso_in(60)
+    with pytest.raises(wl.WorkLedgerError, match="not bound to that worker"):
+        wl.apply_recovery_report(
+            CONDUCTOR, item_id, summary="x", wake_at=wake, worker_key="chat-former"
+        )
+    assert wl.apply_recovery_report(
+        CONDUCTOR, item_id, summary="x", wake_at=wake, worker_key=WORKER
+    )
+
+
+def test_every_gateway_report_names_the_worker_it_is_about() -> None:
+    """Each ``record_gateway_report`` over a fabric ledger write passes ``worker_key``."""
+    import ast
+    from pathlib import Path
+
+    names = {"apply_setup_failure_report", "apply_recovery_report"}
+    seen = 0
+    for path in Path(sfr.__file__).parent.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if not any(name in text for name in names):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.Attribute) or node.attr not in names:
+                continue
+            calls = [
+                c
+                for c in ast.walk(ast.parse(text))
+                if isinstance(c, ast.Call)
+                and any(
+                    isinstance(a, ast.Attribute) and (a.lineno, a.attr) == (node.lineno, node.attr)
+                    for a in (c.func, *c.args)
+                )
+            ]
+            assert any(k.arg == "worker_key" for c in calls for k in c.keywords), (
+                path.name,
+                node.lineno,
+            )
+            seen += 1
+    assert seen == 5

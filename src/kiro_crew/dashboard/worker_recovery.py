@@ -780,7 +780,11 @@ class _Recovery:
 
         def _apply(conductor: str, item: str, *, summary: str) -> Any:
             return work_ledger.apply_recovery_report(
-                conductor, item, summary=summary, wake_at=wake_at
+                conductor,
+                item,
+                summary=summary,
+                wake_at=wake_at,
+                worker_key=_worker_key(session_key),
             )
 
         try:
@@ -814,7 +818,9 @@ class _Recovery:
             conductor_key,
             item_id,
             GONE_CONDUCTOR_SUMMARY,
-            apply=work_ledger.apply_setup_failure_report,
+            apply=functools.partial(
+                work_ledger.apply_setup_failure_report, worker_key=_worker_key(session_key)
+            ),
             operation="worker_recovery_report",
         )
         if not filed:  # a miss: ``_missed`` reads whether the item still waits for it
@@ -891,10 +897,10 @@ class _Recovery:
             conductor_key,
             item_id,
             summary,
-            apply=(
-                functools.partial(work_ledger.apply_setup_failure_report, reason="needs_human")
-                if person
-                else work_ledger.apply_setup_failure_report
+            apply=functools.partial(
+                work_ledger.apply_setup_failure_report,
+                worker_key=_worker_key(session_key),
+                reason="needs_human" if person else None,
             ),
             operation="worker_recovery_report",
         )
@@ -1362,7 +1368,9 @@ async def report_orphans(state: Any) -> int:
                 conductor_key,
                 item_id,
                 summary,
-                apply=work_ledger.apply_setup_failure_report,
+                apply=functools.partial(
+                    work_ledger.apply_setup_failure_report, worker_key=_worker_key(worker)
+                ),
                 operation="worker_recovery_report",
             )
         except Exception:  # noqa: BLE001 - one item's fault must not end the sweep

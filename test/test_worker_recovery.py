@@ -188,7 +188,7 @@ def test_past_the_bound_the_item_is_blocked_with_the_error(monkeypatch) -> None:
     asyncio.run(wr._Recovery(state)._resume("chat-w", "start_failed", "readiness timed out"))
     assert len(calls) == 1
     summary, apply = calls[0]
-    assert apply is wl.apply_setup_failure_report
+    assert apply.func is wl.apply_setup_failure_report
     assert "gave up after" in summary and "readiness timed out" in summary
 
 
@@ -295,7 +295,7 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     state = SimpleNamespace(_slots={"alive": alive, "c": conductor})
     monkeypatch.setattr(wr, "_session_key", lambda s: "dashboard:" + s.key)
     assert asyncio.run(wr.report_orphans(state)) == 1
-    assert [(i, a) for i, _s, a in calls] == [(item_id, wl.apply_setup_failure_report)]
+    assert [(i, a.func) for i, _s, a in calls] == [(item_id, wl.apply_setup_failure_report)]
     assert "not open after" in calls[0][1]
     # A conductor that is gone too has nobody to tell.
     gone = SimpleNamespace(_slots={"alive": _Slot("alive")})

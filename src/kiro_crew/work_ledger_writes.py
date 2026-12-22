@@ -17,6 +17,7 @@ from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.session_ledger_layout import ledger_key as _ledger_key
 from kiro_crew.work_ledger_records import (
     BLOCKED_REASONS,
     CODE_ALREADY_BOUND,
@@ -1030,8 +1031,23 @@ def apply_worker_report(
         return {"item": item, "event": event}
 
 
+def _require_still_bound(item: WorkItem, worker_key: str) -> None:
+    """Refuse a gateway report for *worker_key* once *item* is not that worker's.
+
+    Called under the item lock: the gateway read the worker's binding before it waited
+    for the board, and a release (its chat deleted) or a new bind can land in between.
+    An empty *worker_key* asks for no check.
+    """
+    if worker_key and _ledger_key(item.worker_session_key or "") != _ledger_key(worker_key):
+        raise WorkLedgerError(
+            f"item {item.item_id!r} is not bound to that worker",
+            code=CODE_INVALID_VALUE,
+            field="worker_session_key",
+        )
+
+
 def apply_setup_failure_report(
-    slot_key: str, item_id: str, *, summary: Any, reason: Any = None
+    slot_key: str, item_id: str, *, summary: Any, reason: Any = None, worker_key: str = ""
 ) -> dict[str, Any] | None:
     """The gateway's ``blocked`` report on a worker's item whose session failed to start.
 
@@ -1042,6 +1058,8 @@ def apply_setup_failure_report(
     decides. Written as :func:`apply_guard_report` is: ``artifacts``,
     ``pr`` and ``discussion`` are kept, and a ``done`` or a reasoned report is left
     alone (``None``: nothing written). The worker's own next report replaces it.
+    *worker_key* is the worker the report is about: an item bound to another or to none is
+    refused (``invalid_value``).
     """
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
     checked_id = _require_item_id(item_id)
@@ -1055,6 +1073,7 @@ def apply_setup_failure_report(
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        _require_still_bound(item, worker_key)
         if item.status == "done" or item.reason is not None:
             return None
         item.status = "blocked"
@@ -1068,7 +1087,7 @@ def apply_setup_failure_report(
 
 
 def apply_recovery_report(
-    slot_key: str, item_id: str, *, summary: Any, wake_at: Any
+    slot_key: str, item_id: str, *, summary: Any, wake_at: Any, worker_key: str = ""
 ) -> dict[str, Any] | None:
     """The gateway's ``progress`` trace on a worker's item when it resumes the worker.
 
@@ -1078,6 +1097,7 @@ def apply_recovery_report(
     while the resumed turn waits for its turn. Written as :func:`apply_guard_report`
     is: ``artifacts``, ``pr`` and ``discussion`` are kept, and a ``done`` or a
     reasoned report is left alone (``None``). The worker's own next report replaces it.
+    *worker_key* is checked as :func:`apply_setup_failure_report` checks it.
     """
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
     checked_wake_at = _require_wake_at(wake_at, "progress")
@@ -1090,6 +1110,7 @@ def apply_recovery_report(
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        _require_still_bound(item, worker_key)
         if item.status == "done" or item.reason is not None:
             return None
         item.status = "progress"
