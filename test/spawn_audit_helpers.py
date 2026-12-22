@@ -17,6 +17,8 @@ from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 
 BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
     {
+        # asyncio.run drives the stopped gateway import in-process.
+        "memory_cloud_sync/launch_import.py::_import",
         # boxd lifecycle: resolved operator CLI, fixed machine verbs, validated
         # generated names, saved snapshot/CPU and retention duration; no shell or
         # agent cwd, stdin DEVNULL. Needs the host login.

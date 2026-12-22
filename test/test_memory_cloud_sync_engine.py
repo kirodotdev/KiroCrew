@@ -688,3 +688,50 @@ def test_bad_listing_preserves_last_complete_cursor(a, bff):
         a.sync()
     assert err.value.kind == "unavailable"
     assert a.state().cursor == before
+
+
+def test_colliding_scrubbed_fact_keys_hold_back_the_record(a, bff):
+    import json
+
+    from redaction_structured_cases import github_classic
+
+    raw = json.dumps({github_classic(seed=i): i for i in (7, 8)})
+    a.memory.save(
+        NewItem(
+            kind="fact",
+            title="user.note",
+            text=raw,
+            meta={
+                "crew.value_json": "1",
+                "crew.source": "user_explicit",
+                "crew.confidence": "0.87",
+            },
+        ),
+        value=raw,
+    )
+    result = a.sync()
+    assert result.held == {"unrestorable": 1}
+    assert not bff.live(NAMESPACE)
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_delete_without_ack_preserves_same_key_replacement(a, bff, monkeypatch, delivered):
+    original = a.memory.save(FACT)
+    a.sync()
+    (old_id,) = bff.live(NAMESPACE)
+    a.memory.forget(original)
+    delete = CloudMemory.delete
+
+    async def lose_ack(client, record_id):
+        if delivered:
+            await delete(client, record_id)
+        raise CloudError("DeleteMemory", "unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudMemory, "delete", lose_ack)
+        with pytest.raises(CloudError):
+            a.sync()
+    a.memory.save(NewItem(kind="fact", title=FACT.title, text="Replacement"))
+    a.sync()
+    assert a.memory.texts() == bff.contents(NAMESPACE) == ["Replacement"]
+    assert old_id not in bff.live(NAMESPACE)

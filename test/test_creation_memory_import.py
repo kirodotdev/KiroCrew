@@ -35,6 +35,38 @@ def provision(monkeypatch, *, reused=False):
     return engine
 
 
+@pytest.mark.parametrize("selected", [False, True])
+def test_bootstrap_reserves_the_imported_roster_only_for_a_selected_launch(tmp_path, selected):
+    import json
+    import subprocess
+
+    from kiro_crew.agent_materialization.first_crewmate import FIRST_CREWMATE_MARKER
+    from kiro_crew.cloud import ec2, sizes
+
+    argv = ec2.build_deploy_argv(
+        tag="test",
+        tier=sizes.get_tier("balanced"),
+        vpc_id="vpc-test",
+        subnet_id="subnet-test",
+        permissions_boundary_arn="test",
+        defer_first_crewmate=selected,
+    )
+    assert ("ImportMemoryRoster=true" in argv) is selected
+    script = ec2.load_template().split('cd "$RUN_HOME"', 1)[1].split("rm -rf kirocrew", 1)[0]
+    assert 'if [ "${ImportMemoryRoster}" = true ]; then' in script
+    subprocess.run(
+        ["bash", "-eu", "-c", script],
+        cwd=tmp_path,
+        env={"ImportMemoryRoster": str(selected).lower()},
+        check=True,
+        timeout=10,
+    )
+    marker = tmp_path / ".kiro/crew" / FIRST_CREWMATE_MARKER
+    assert marker.exists() is selected
+    if selected:
+        assert json.loads(marker.read_bytes()) == {"version": 1, "created": False}
+
+
 def test_only_the_new_handle_is_addressed(monkeypatch):
     sent = []
 
@@ -84,7 +116,7 @@ def test_a_local_file_cannot_authorize_the_command(monkeypatch, tmp_path):
             launch_import._selection()
 
 
-@pytest.mark.parametrize("outcome", ["active", "pending", "crashed"])
+@pytest.mark.parametrize("outcome", ["active", "pending", "crashed", "not_ready"])
 def test_ssm_script_restarts_gateway_and_requires_worker_receipt(monkeypatch, tmp_path, outcome):
     import subprocess
 
@@ -97,12 +129,14 @@ def test_ssm_script_restarts_gateway_and_requires_worker_receipt(monkeypatch, tm
     executable(
         "systemctl",
         """echo "$1" >> "$TEST_HOME/units"
-if [ "$1" = show ]; then echo ec2-user; fi""",
+if [ "$1" = show ]; then case "$3" in User) echo ec2-user;; Environment) echo KIROCREW_PORT=18431;; esac; fi""",
     )
+    executable("curl", '[ "$8" = "http://127.0.0.1:18431/" ] && [ "$TEST_OUTCOME" = active ]')
+    executable("sleep", "exit 0")
     executable(
         "runuser",
         """cat > "$TEST_HOME/selection"
-case "$TEST_OUTCOME" in active) echo "$TEST_RECEIPT";; pending) echo staged;; crashed) exit 7;; esac""",
+case "$TEST_OUTCOME" in active|not_ready) echo "$TEST_RECEIPT";; pending) echo staged;; crashed) exit 7;; esac""",
     )
 
     def run(_iid, script, *_args, **_kwargs):
@@ -146,15 +180,19 @@ def test_create_route_through_provisioner_to_readable_destination(
     from kiro_crew.dashboard import handlers_cloud as handlers
 
     box = Box(tmp_path, monkeypatch, register=False)
+    from launch_import_snapshot import ROWS, _fact, _jsonl
+
+    box.remote.data = _jsonl([*ROWS, _fact("member:mate")])
     state = _state(tmp_path)
     engine = state.cloud_launch_engine = launch_engine.RealLaunchEngine()
     monkeypatch.setattr(engine, "preflight", lambda *_: None)
     monkeypatch.setattr(launch_engine, "_start_progress_poller", lambda *_: lambda: None)
-    monkeypatch.setattr(
-        launch_engine.ec2,
-        "deploy",
-        lambda **_: SimpleNamespace(instance_id=TARGET["instance_id"], reused=False),
-    )
+
+    def deploy(**kwargs):
+        assert kwargs["defer_first_crewmate"] is True
+        return SimpleNamespace(instance_id=TARGET["instance_id"], reused=False)
+
+    monkeypatch.setattr(launch_engine.ec2, "deploy", deploy)
     monkeypatch.setattr(engine, "begin_signin", lambda **_: FakeHandle())
     monkeypatch.setattr(engine, "register", lambda **_: None)
     monkeypatch.setattr(launch_sources, "launch_source_owner", AsyncMock(return_value=OWNER))
@@ -195,4 +233,8 @@ def test_create_route_through_provisioner_to_readable_destination(
         assert not (box.home / "memory_cloud_sync/launch-import.json").exists()
         return
     assert job.status == lj.DONE and job.import_step.state == lj.STEP_DONE, job.error
-    assert box.verify(rows=True)["config"]["agents"] == ["alice", "default"]
+    config = box.verify(rows=True)["config"]
+    assert config["agents"] == ["alice", "default", "mate"]
+    store = config["served"]["agents"]["mate"]["memory_store"]
+    assert config["served"]["memory_stores"][store]["owner_member_id"] == "mate"
+    assert (box.home / "memory_stores" / store / "memory.db").is_file()

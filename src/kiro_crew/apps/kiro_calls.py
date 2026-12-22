@@ -127,6 +127,10 @@ class KiroCallError(Exception):
         return {"error": self.message, "code": self.code, "upstream": self.upstream}
 
 
+class ReplyTooLarge(KiroCallError):
+    """The response body exceeded the transport byte limit."""
+
+
 @dataclass(frozen=True)
 class SignedCall:
     """Where one call goes and the headers that carry its credential. ``repr`` hides them."""
@@ -334,12 +338,12 @@ async def _post(url: str, body: bytes, signed: SignedCall) -> _Reply:
             ) as resp:
                 declared = resp.content_length
                 if declared is not None and declared > MAX_RESPONSE_BYTES:
-                    raise KiroCallError(502, "kiro_bad_reply", "The Kiro reply is too large.")
+                    raise ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
                 raw = bytearray()
                 async for chunk in resp.content.iter_chunked(_CHUNK):
                     raw += chunk
                     if len(raw) > MAX_RESPONSE_BYTES:
-                        raise KiroCallError(502, "kiro_bad_reply", "The Kiro reply is too large.")
+                        raise ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
                 return _Reply(resp.status, resp.headers.get("smithy-protocol", ""), bytes(raw))
     except asyncio.TimeoutError:
         raise KiroCallError(504, "kiro_unreachable", "Kiro did not answer in time.") from None

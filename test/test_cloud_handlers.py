@@ -23,7 +23,11 @@ from kiro_crew.dashboard import handlers_cloud as hc
 
 @pytest.fixture(autouse=True)
 def _posix_host(monkeypatch):
-    """Pin a POSIX platform for every test in this module.
+    pin_posix_host(monkeypatch)
+
+
+def pin_posix_host(monkeypatch):
+    """Pin a POSIX platform for tests of the provisioner route logic.
 
     On Windows ``_guard()`` answers 400 before any handler runs; ``test_windows_rejected``
     overrides this fixture to assert that.

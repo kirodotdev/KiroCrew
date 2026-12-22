@@ -1,11 +1,11 @@
 """The creation wizard's existing owner-browser source list."""
 
+import asyncio
 import logging
 
 from aiohttp import web
 
 from kiro_crew.dashboard.app_token_refusal import app_token_refusal
-from kiro_crew.memory_cloud_sync import cloud, launch_sources
 
 from ._shared import _audit, require_owner_dashboard_request
 
@@ -57,6 +57,14 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
     refused = await owner_browser_refusal(request, "memory.cloud_restore.list")
     if refused is not None:
         return refused
+    from kiro_crew.memory_cloud_sync import control
+
+    refusal = await asyncio.to_thread(control.refusal, audit_tool="memory_cloud_restore_launch")
+    if refusal:
+        reason = "unavailable" if refusal == control.UNREADABLE else refusal
+        return web.json_response({"instances": [], "reason": reason})
+    from kiro_crew.memory_cloud_sync import cloud, launch_sources
+
     try:
         instances, reason = await launch_sources.launch_sources()
     except cloud.CloudError:

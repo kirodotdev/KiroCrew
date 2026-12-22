@@ -23,7 +23,7 @@ const HELP = 'On: this Crew’s saved memory is copied to your Kiro account. Off
 const POLICY_LINE = "Your administrator's security policy turns this off. It can't be changed here."
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   api.themes.mockResolvedValue({ themes: [] })
   api.themeDetail.mockResolvedValue({})
   api.themeBoot.mockResolvedValue({})

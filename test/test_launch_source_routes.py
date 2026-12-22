@@ -174,3 +174,25 @@ def test_the_routes_are_in_every_inventory_and_in_no_internal_or_relayed_set() -
             server_internal_paths._MIXED_INTERNAL_API_PATHS,
         ):
             assert not internal_path_matches(route[1], table)
+
+
+@pytest.mark.asyncio
+async def test_disabled_owner_list_never_imports_the_catalog(gateway, monkeypatch):
+    import builtins
+
+    from kiro_crew.memory_cloud_sync import control
+
+    original = builtins.__import__
+
+    def guard(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "kiro_crew.memory_cloud_sync" and set(fromlist or ()) & {
+            "launch_sources",
+            "cloud",
+        }:
+            pytest.fail("loaded cloud implementation before feature admission")
+        return original(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(control, "refusal", lambda **kw: control.OFF_SETTING)
+    monkeypatch.setattr(builtins, "__import__", guard)
+    response = await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST))
+    assert _json(response) == {"instances": [], "reason": "sync_off"}

@@ -54,7 +54,7 @@ def _engine_tree(home: Path) -> Path:
     node = root / "node" / "bin"
     node.mkdir(parents=True)
     (node / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    os.chmod(node / "node", 0o755)
+    os.chmod(node / "node", 0o700)
     os.symlink("node", node / "nodejs")  # relative, inside the tree
     record = {
         "version": pinned_version(),
@@ -152,9 +152,14 @@ def _child_provision(request: dict) -> dict:
     # Supply a synthetic fleet seed body; admission itself writes all three files.
     admission._DEFAULT_POLICY_BODY = {"mode": "enforce", "approved": ["synthetic-approved"]}
     # `kirocrew kas install`, then `kirocrew setup --agent-only` (kirocrew-ec2.yaml).
+    from kiro_crew.agent_materialization.first_crewmate import FIRST_CREWMATE_MARKER
+
+    if request.get("import_roster", True):
+        (home / FIRST_CREWMATE_MARKER).write_text(json.dumps({"version": 1, "created": False}))
     engine_root = _engine_tree(home)
     with contextlib.redirect_stdout(sys.stderr):
         cli_setup._setup_impl(agent_only=True)
+    assert (home / "kiro/agents/kirocrew.json").is_file(), "agent installation was skipped"
     # The first gateway start: first-run steps, config adoption, the memory stores.
     run_first_run_setup()
     lp.adopt_unendorsed()
@@ -196,7 +201,7 @@ def _child_provision(request: dict) -> dict:
     store.with_signout_lock(sign_in)
     SecretVault(home).set_sync(_SECRET_NAME, _synth(_SECRET_SEED))
     _get_telemetry_salt()
-    write_text_owner_only(home / ".local_secret", os.urandom(16).hex())
+    write_text_owner_only(home / ".local_secret", _synth(491).encode("ascii")[:16].hex())
     # Derived vector files cannot be produced offline (no embedding model): stand-ins
     # of the names the store writes, to show the overlay removes them.
     (home / "graph_layout.sqlite").write_bytes(b"stale synthetic graph")
@@ -277,6 +282,9 @@ def _child_verify(request: dict) -> dict:
     facts["admission"] = admission_facts()
     reseeded = admission.seed_default_policy()
     run_first_run_setup()
+    from kiro_crew.agent_materialization.first_crewmate import create_first_crewmate_once
+
+    create_first_crewmate_once()
     facts["admission_after_first_run"] = {**admission_facts(), "reseeded": reseeded}
 
     store = default_token_store()
@@ -343,9 +351,16 @@ _CHILDREN = {"provision": _child_provision, "verify": _child_verify, "sync": _ch
 def _child(mode: str, user: Path, request: dict, outputs: list[str]) -> dict:
     """Run *mode* as its own process whose ``$HOME`` is *user*; keep its output for the leak scan."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
-    env.update(HOME=str(user), PYTHONDONTWRITEBYTECODE="1")
+    home = user / ".kiro/crew"
+    env.update(
+        HOME=str(user),
+        KIROCREW_HOME=str(home),
+        KIRO_HOME=str(home / "kiro"),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    modes = {"provision": "provision", "verify": "verify", "sync": "sync"}
     result = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), mode],
+        [sys.executable, str(Path(__file__).resolve()), modes[mode]],
         env=env,
         cwd=str(user),
         input=json.dumps(request),
@@ -444,13 +459,18 @@ def _manifest(home: Path) -> dict[str, tuple]:
 class Box:
     """One provisioned instance: its user's home directory and the fake account."""
 
-    def __init__(self, tmp_path: Path, monkeypatch, *, register: bool) -> None:
+    def __init__(
+        self, tmp_path: Path, monkeypatch, *, register: bool, import_roster: bool = True
+    ) -> None:
         self.user = tmp_path / "ec2-user"
         self.user.mkdir(mode=0o700)
         (self.user / ".launch-import-fixture").touch(mode=0o600)
         self.cloud = tmp_path / "cloud.json"
         self.outputs: list[str] = []
-        self.provisioned = self.child("provision", {"cloud": str(self.cloud), "register": register})
+        self.provisioned = self.child(
+            "provision",
+            {"cloud": str(self.cloud), "register": register, "import_roster": import_roster},
+        )
         self.home = Path(self.provisioned["home"])
         assert self.home == self.user / ".kiro" / "crew"
         # The import worker runs in this process, as `launch_import` does on the box.
@@ -541,7 +561,7 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert changed == set()
     engine = Path(box.provisioned["engine_root"]).relative_to(home).as_posix()
     engine_entries = {rel for rel in kept if rel.startswith(engine + "/")}
-    assert len(engine_entries) >= 9 and after[f"{engine}/node/bin/node"][1] == 0o755
+    assert len(engine_entries) >= 9 and after[f"{engine}/node/bin/node"][1] == 0o700
     assert after[f"{engine}/bundle/MARKER"][1] == 0o444
     assert after[f"{engine}/node/bin/nodejs"][0] == stat.S_IFLNK
     assert set(_SENSITIVE) <= kept
@@ -678,6 +698,9 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
         "private_store",
         "prior_layout",
         "roster_conflict",
+        "mate_saved_fact",
+        "mate_renamed",
+        "mate_rebound",
         "pending",
         "backup",
         "receipt",
@@ -693,7 +716,7 @@ def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
     from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
     from kiro_crew.vector_memory import VectorMemoryStore
 
-    box = Box(tmp_path, monkeypatch, register=False)
+    box = Box(tmp_path, monkeypatch, register=False, import_roster=not reason.startswith("mate_"))
     home = box.home
     if reason in ("saved_fact", "backup"):
         db = (
@@ -707,6 +730,31 @@ def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
             store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
         finally:
             store.close()
+    elif reason.startswith("mate_"):
+        from kiro_crew.vector_memory import open_member_database
+
+        row = json.loads((home / "config.json").read_bytes())["agents"]["mate"]
+        store_id = row["memory_store"]
+        if reason == "mate_saved_fact":
+            store = open_member_database(
+                home / "memory_stores" / store_id / "memory.db",
+                member_id=row["member_id"],
+                store_id=store_id,
+            )
+            try:
+                store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
+            finally:
+                store.close()
+        else:
+
+            def edit(data):
+                if reason == "mate_renamed":
+                    data["agents"]["renamed"] = data["agents"].pop("mate")
+                else:
+                    data["agents"]["mate"]["workspace"] = "default"
+                return data
+
+            update_config_locked(mutate=edit)
     elif reason == "roster_conflict":
 
         def conflicting(data):

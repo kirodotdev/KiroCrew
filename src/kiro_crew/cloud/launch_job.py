@@ -1380,6 +1380,8 @@ def run_launch(
             # Only the built-in EC2 engine takes a subnet or a custom instance type; the
             # handler refuses both elsewhere.
             extra: dict = {"subnet_id": job.subnet_id} if job.subnet_id else {}
+            if job.memory_selection:
+                extra["defer_first_crewmate"] = True
             if job.instance_type:
                 extra["instance_type"] = job.instance_type
             show_fallback, show_progress = _provision_detail_writers(job, store, s)

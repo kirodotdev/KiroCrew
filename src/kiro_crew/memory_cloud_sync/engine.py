@@ -80,6 +80,7 @@ MAX_LIVE_CHECKS_PER_PASS = 200
 MAX_GENERATION_TRIES = 3
 
 # A HELD row retains the pairing until Crew can apply the person's cloud removal.
+_OUTBOUND_DELETE = "pending_outbound_delete"
 _PENDING_REMOVAL = "pending_cloud_removal"
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -197,7 +198,11 @@ class _Pass:
 
     def _defer_removal(self, record_id: str) -> None:
         row = self.state.get(record_id)
-        if row is not None and row.status == LIVE:
+        if row is not None and row.reason == _OUTBOUND_DELETE:
+            self.state.put(
+                Row(row.record_id, DEAD, origin_id=row.origin_id, generation=row.generation)
+            )
+        elif row is not None and row.status == LIVE:
             self.state.put(replace(row, status=HELD, reason=_PENDING_REMOVAL))
 
     async def _apply_removal(self, row: Row) -> None:
@@ -242,10 +247,14 @@ class _Pass:
                 len(gone),
                 len(live),
             )
-            return
-        for row in gone:
+            gone = []
+        intents = [row for row in self.state.rows.values() if row.reason == _OUTBOUND_DELETE]
+        for row in intents + gone:
             if not await self._spend_write():
                 continue
+            if row.reason != _OUTBOUND_DELETE:
+                self.state.put(replace(row, status=HELD, reason=_OUTBOUND_DELETE))
+                await self._save(force=True)
             await self.cloud.delete(row.record_id)
             self.state.put(
                 Row(row.record_id, DEAD, origin_id=row.origin_id, generation=row.generation)
@@ -259,7 +268,9 @@ class _Pass:
             return  # deleted earlier in this push, for a record the person deleted
         digest = self.digests[local_id]
         row = self.state.for_local(local_id)
-        if row is not None and (row.reason == _PENDING_REMOVAL or row.local_fp == digest):
+        if row is not None and (
+            row.reason in (_OUTBOUND_DELETE, _PENDING_REMOVAL) or row.local_fp == digest
+        ):
             return
         sent = records.outbound(entry.item, entry.value)
         for _attempt in range(MAX_GENERATION_TRIES):
