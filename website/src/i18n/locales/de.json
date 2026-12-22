@@ -364,10 +364,7 @@
     "relay_remote_control_off_waits": "Diese Seite verbindet sich von selbst neu, sobald er wieder eingeschaltet ist.",
     "terminal_owner_only": "Nur der Besitzer der Crew kann das Terminal nutzen.",
     "do_not_disturb_manual": "Nicht stören ist aktiv, bis du es ausschaltest",
-    "do_not_disturb_until_off_short": "Bis zum Ausschalten",
-    "kiro_usage_window_short_five_hour": "5h",
-    "kiro_usage_window_short_weekly": "Wo",
-    "kiro_usage_window_short_monthly": "Mon"
+    "do_not_disturb_until_off_short": "Bis zum Ausschalten"
   },
   "appSdk": {
     "chatSession": {
@@ -2283,15 +2280,12 @@
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
       "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
       "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen.",
-      "usage_window_five_hour": "5-Stunden-Limit",
-      "usage_window_weekly": "Wochenlimit",
-      "usage_window_monthly": "Monatslimit",
-      "usage_window_pack": "Zusatzpaket",
       "usage_window_used": "{{percent}} verbraucht",
       "user_id": "Benutzer-ID",
       "copy_user_id": "Benutzer-ID kopieren",
       "user_id_copied": "Kopiert",
-      "user_id_copy_failed": "Kopieren fehlgeschlagen"
+      "user_id_copy_failed": "Kopieren fehlgeschlagen",
+      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -3622,7 +3616,8 @@
       "summary": "Zusammenfassung",
       "timeout": "Timeout",
       "timestamp": "Zeitstempel",
-      "trigger": "Auslöser"
+      "trigger": "Auslöser",
+      "held": "Nutzungslimit"
     },
     "exportSessionItem": {
       "export_json": "Für den Import exportieren (JSON)",
@@ -10322,9 +10317,6 @@
         "feature_request_form": "GitHub-Formular öffnen (verbraucht kein monatliches Kontingent)",
         "feature_request_form_hint": "Dein monatliches Kontingent ist aufgebraucht — reiche deinen Vorschlag stattdessen auf GitHub über dieses Formular ein. Dieses Formular umgeht den Agenten: Es öffnet das GitHub-Issue-Formular, das du selbst ausfüllst, und verbraucht nichts von deinem monatlichen Kontingent.",
         "limit_resets_at": "Das Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_five_hour": "Das 5-Stunden-Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_weekly": "Das wöchentliche Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_monthly": "Das monatliche Limit wird am {{time}} zurückgesetzt.",
         "limit_continue": "Nach {{time}} automatisch fortsetzen",
         "limit_continue_armed": "Dieser Chat wird um {{time}} einmal von selbst fortgesetzt. Eine vorher gesendete Nachricht bricht das ab.",
         "limit_continue_cancel": "Automatisches Fortsetzen abbrechen",
@@ -11037,7 +11029,9 @@
         "kas_route_relay": "Dein Agent läuft über kiro-cli.",
         "kas_route_bundle": "Dein Agent läuft auf der eigenen Engine von {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst."
+        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst.",
+        "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
+        "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus."
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} früherer Schritt",
@@ -13414,10 +13408,6 @@
         "pod_host_sign_in_desc_summary": "Dev-Fleet-Testrechner ohne eigene Anmeldung melden sich in deinem Namen an. Die Chats dieser Rechner zählen zu deinem Tarif.",
         "visual_refresh": "Visuelle Auffrischung",
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
-        "usage_limit_windows": "Zeiträume des Nutzungslimits",
-        "usage_limit_windows_desc": "Wenn ein Kiro-Nutzungslimit seinen Zeitraum nennt (5 Stunden, wöchentlich oder monatlich), sagt die Fehlerkarte, welches aufgebraucht ist und wann es zurückgesetzt wird, und die Nutzungsanzeige und ihr Pop-up zeigen einen Balken pro Zeitraum.",
-        "usage_limit_pause": "Agentenarbeit pausieren, bis dein Nutzungslimit zurückgesetzt wird",
-        "usage_limit_pause_desc": "Wenn das Nutzungslimit deines Tarifs aufgebraucht ist und nennt, wann es zurückgesetzt wird, warten die eigenen Sub-Agents, geplanten Jobs und Hintergrundaufgaben von {{productName}} darauf, statt fehlzuschlagen. Du erhältst eine Meldung pro Limit.",
         "background_compaction": "Lange Chats mit Kiro Agent vorab zusammenfassen",
         "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
         "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
@@ -16352,7 +16342,8 @@
       "deny_rule_remove": "Entfernen",
       "deny_offer_allow_job": "{{rule}} für diesen Job immer erlauben",
       "host_sign_in_waits": "Wartet auf Anmeldung",
-      "host_sign_in_dont_wait": "Nie auf die Anmeldung warten"
+      "host_sign_in_dont_wait": "Nie auf die Anmeldung warten",
+      "usage_limit_wait": "Wartet auf dein Nutzungslimit, läuft nach {{time}}"
     },
     "servicesTab": {
       "channels": "Chat-Plattformen",
@@ -20677,6 +20668,11 @@
       "bot_channels_status_needs_tokens": "Braucht für Socket Mode ein Bot-Token und ein App-Token",
       "bot_channels_status_denied": "Durch die Kanal-Richtlinie deiner Organisation deaktiviert",
       "bot_channels_status_hand": "In config.json eingerichtet",
+      "bot_channels_status_apply": "Läuft noch nicht mit den gespeicherten Einstellungen",
+      "bot_channels_live_caption": "Änderungen gelten beim Speichern.",
+      "bot_channels_restart_connection": "{{channel}}-Verbindung neu starten",
+      "bot_channels_restart_connection_error": "Die Verbindung konnte nicht neu gestartet werden.",
+      "bot_channels_remove_body_live": "{{name}} hört {{channel}} ab sofort nicht mehr. Die gespeicherten Tokens bleiben unter {{settings}} > {{secrets}}, wo du sie löschen kannst.",
       "bot_channels_load_error": "Die Kanäle von diesem Bot konnten nicht geladen werden.",
       "bot_channels_dialog_add": "{{name}} mit {{channel}} verbinden",
       "bot_channels_dialog_edit": "{{channel}}-Verbindung",
@@ -21057,7 +21053,6 @@
       "profile_worker_cap": "Worker gleichzeitig",
       "profile_worker_cap_hint": "So viele Sitzungen kann {{name}} höchstens gleichzeitig offen halten: seine Worker und jede Sitzung, die unter ihnen geöffnet wird. Eine Sitzung zählt, bis sie geschlossen ist, auch wenn ihre Arbeit erledigt ist, und ist die Grenze erreicht, wird eine neue abgelehnt, bis eine geschlossen wird. Deine eigenen Chats mit {{name}} und Läufe von Unteragenten zählen nicht. Nur du kannst das ändern, nicht {{name}}.",
       "profile_worker_cap_none": "Keine Grenze",
-      "profile_worker_cap_conducting": "{{limit}} („Worker können orchestrieren“ ist an)",
       "schedule_up_next": "Als Nächstes",
       "schedule_in": "Läuft in {{time}}",
       "schedule_none": "Noch nichts weckt diesen Bot von selbst.",
@@ -21145,7 +21140,7 @@
       "create_advanced_settings": "Erweiterte Einstellungen",
       "profile_worker_conducts": "Worker können orchestrieren",
       "profile_worker_conducts_switch": "Die Worker von {{name}} Teile einer Aufgabe an weitere Worker übergeben lassen",
-      "profile_worker_conducts_hint": "An: Jeder Worker, den {{name}} öffnet, kann seine Aufgabe in nachverfolgte Einträge aufteilen, dafür weitere Worker von {{name}} öffnen, sie verfolgen und ihre Ergebnisse prüfen. Diese Worker behalten Identität, Gedächtnis, Berechtigungen und Grenzen von {{name}} und zählen zu „Worker gleichzeitig“. Solange das an ist und „Worker gleichzeitig“ keine Grenze hat, sind höchstens 4 Worker von {{name}} gleichzeitig offen. Aus (Standard): Ein Worker erledigt seine Aufgabe selbst.",
+      "profile_worker_conducts_hint": "An: Jeder Worker, den {{name}} öffnet, kann seine Aufgabe in nachverfolgte Einträge aufteilen, dafür weitere Worker von {{name}} öffnen, sie verfolgen und ihre Ergebnisse prüfen. Diese Worker behalten Identität, Gedächtnis, Berechtigungen und Grenzen von {{name}} und zählen zu „Worker gleichzeitig“. Aus (Standard): Ein Worker erledigt seine Aufgabe selbst.",
       "profile_worker_conducts_failed": "Diese Einstellung konnte nicht gespeichert werden. Versuch es noch einmal.",
       "profile_starters_title": "Gesprächsstarter",
       "profile_starters_hint": "Bis zu {{max}}, einer pro Zeile, je höchstens {{chars}} Zeichen. Ein Klick sendet ihn als erste Nachricht im Chat von {{name}}.",
@@ -22256,6 +22251,7 @@
     "preview_expiry": "Die Vorschau läuft um {{time}} ab. Danach eine neue Vorschau erstellen.",
     "previous": "Vorherige Seite",
     "removed": "Diese Erinnerung wird vergessen.",
+    "removed_record": "Entfernt",
     "replace": "Suchen und ersetzen",
     "replace_hint": "Ändert Text und JSON-Zeichenfolgen. Schlüssel, Quelle und Geltungsbereich bleiben erhalten.",
     "replace_title": "Ausgewählte Erinnerungen bearbeiten",
@@ -22287,6 +22283,12 @@
     "restore_version": "„{{value}}“ wiederherstellen",
     "restore_title": "Frühere Version wiederherstellen",
     "restore_hint": "Beim Wiederherstellen wird dieser Wert als neue Version gespeichert. Frühere Versionen bleiben im Verlauf.",
+    "restore_removed_title": "Diese Erinnerung zurückholen",
+    "bring_back": "Zurückholen",
+    "keep_removed": "Entfernt lassen",
+    "keep_removed_title": "Diese Erinnerung entfernt lassen",
+    "closes_proposals": "Schließt ausstehende Vorschläge: {{count}}",
+    "show_all_proposals": "Alle Vorschläge anzeigen ({{count}})",
     "restored": "Wiederhergestellte Version",
     "restore_now": "Jetzt",
     "restore_after": "Nach dem Wiederherstellen"

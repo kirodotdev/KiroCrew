@@ -52,19 +52,20 @@ _Read = tuple[dict[str, int], dict[str, float], dict[str, float]]  # hits, last_
 #: has no route to a SkillsLoader. This holds a process-wide hook, never
 #: per-caller data, so it does not make any MCP tool stateful.
 #:
-#: Two phases on purpose. ``resolve_tool_read_keys`` is filesystem-bound, so the
-#: caller runs it off the event loop; ``credit_skill_reads`` is in-memory and
-#: runs only once the read is confirmed complete, so a denied or failed tool
-#: call leaves no delivery behind.
+#: Two phases on purpose. ``resolve_tool_read_openings`` is filesystem-bound, so
+#: the caller runs it off the event loop; ``credit_skill_reads`` is in-memory and
+#: runs only once the read is known to have delivered (a completed result, or a
+#: failed one whose output holds the file's opening), so a denied tool call, or
+#: one that never ran, leaves no delivery behind.
 
 
 class SkillReadObserver(Protocol):
-    def resolve_tool_read_keys(
+    def resolve_tool_read_openings(
         self,
         tool_name: str = "",
         raw_params: dict | None = None,
         command: str | None = None,
-    ) -> list[str]: ...
+    ) -> dict[str, str]: ...
 
     def credit_skill_reads(self, keys: list[str]) -> None: ...
 
