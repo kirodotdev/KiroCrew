@@ -202,3 +202,12 @@ async def test_shutdown_kills_every_spare_at_once(monkeypatch):
         await ro.table().release(acq.lease, keep_spare=True)
     await finished(runtime_spare.kill_spares(ro.table()), "the shutdown")
     assert all(acq.runtime.killed.is_set() for acq in placed)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_past_its_age_is_no_spare():
+    """Placement puts no chat on it, so kept it would only hold memory and a spare's place."""
+    acq = await _place("k", "dashboard:chat-1-1", _spawner())
+    acq.runtime._stale_by_age = lambda: True
+    assert await ro.table().release(acq.lease, keep_spare=True) is acq.runtime
+    assert ro.table()._entries == []

@@ -71,6 +71,7 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or not _is_kas(entry.runtime)  # harness-ok: KAS keeps a spare; every other host none
         or _holds_folder(entry)
         or not table._alive(entry)
+        or table._drained_for_age(entry)  # past its age no chat is placed on it
         or len(_spares(table)) >= _spare_limit()
     ):
         return False
