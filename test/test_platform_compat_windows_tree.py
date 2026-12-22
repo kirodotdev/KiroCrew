@@ -533,10 +533,6 @@ class TestWindowsRecycledDescendantAgeDisproof:
         assert closed == [9002]
 
     @pytest.mark.skipif(not pc.IS_WINDOWS, reason="Win32 handle-rights premise")
-    @pytest.mark.skipif(
-        pc.IS_WINDOWS and not ctypes.windll.shell32.IsUserAnAdmin(),
-        reason="an unelevated caller is refused even a query-only handle on the System process",
-    )
     def test_a_protected_process_refuses_termination_but_answers_its_creation(self):
         """Prove on a real kernel the premise every faked case above assumes.
 
@@ -560,6 +556,11 @@ class TestWindowsRecycledDescendantAgeDisproof:
         assert granted is None, "the System process granted a termination handle"
 
         instant = pc._windows_process_query_creation(system_pid)
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            # An unelevated caller is refused even a query-only handle on the
+            # System process, and the refused read is reported as unknown.
+            assert instant is None, "an unelevated caller read the System process instant"
+            return
         assert isinstance(instant, int) and instant > 0, (
             "a query-only handle could not read the System process creation instant, "
             "so the creation-order disproof cannot fire on this host"
