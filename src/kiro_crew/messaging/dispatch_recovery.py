@@ -67,7 +67,7 @@ def turn_still_due(
         check()
         return (
             session_stop_generation(sessions, session_key) == stop_gen
-            and session_conversation_generation(sessions, session_key) == conv_gen
+            and _conversation_generation_now(sessions, session_key) == conv_gen
         )
 
     return due
@@ -96,6 +96,32 @@ def conv_gen_at_claim(sessions: Any, session_key: str, read: int | None = None) 
 
     if not runtime_fabric_on():
         return None
+    return _conversation_generation_now(sessions, session_key)
+
+
+class _MapSnapshot:
+    """One moment of a ``SessionMap``'s rows, as ``max_generation`` reads them."""
+
+    def __init__(self, rows: dict[str, Any]) -> None:
+        self._data = dict(rows)  # one step under the GIL: no writer moves it meanwhile
+
+    def max_generation(self, bucket: str) -> int:
+        from kiro_crew.session_map import SessionMap
+
+        # The method under its lock decorator, so the rule stays the map's own.
+        return int(getattr(SessionMap.max_generation, "__wrapped__")(self, bucket))
+
+
+def _conversation_generation_now(sessions: Any, session_key: str) -> int:
+    """:func:`session_conversation_generation` without the map's lock, for the reads a
+    waiting re-send repeats on the event loop: a worker thread's ``batched_save`` holds
+    that lock through its disk write. ``/new`` reserves its generation on the loop, so a
+    read there sees it whole."""
+    from kiro_crew.session_map import SessionMap
+
+    live = getattr(sessions, "_session_map", None)
+    if isinstance(live, SessionMap):
+        sessions = _MapSnapshot(live._data)
     return session_conversation_generation(sessions, session_key)
 
 
