@@ -98,6 +98,22 @@ def _section(data: dict, key: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def _same_lock(a: Path, b: Path) -> bool:
+    """Whether config files *a* and *b* are serialized by one sidecar lock.
+
+    The sidecar is ``<name>.lock`` beside the file (``_config_write_lock``), so the two
+    share it when they have the same name in the same directory, compared as the file
+    system sees the directory: a path spelled through a link still matches. ``False``
+    when a directory cannot be read; the two are then locked as two files.
+    """
+    try:
+        return os.path.normcase(a.name) == os.path.normcase(b.name) and os.path.samefile(
+            a.parent, b.parent
+        )
+    except OSError:
+        return False
+
+
 def _existing_slug(name: str, entry: Any) -> str | None:
     """:func:`raw_entry_slug` of a destination agent, ``None`` when it has no valid one."""
     try:
@@ -320,7 +336,11 @@ def merge_roster(
     ``workspaces``, the ``config.json`` section with the ``config.local.json`` section
     merged over it, read under the overlay's own write lock,
     which the mutation takes after the config lock and holds until ``config.json`` is
-    renamed into place. The overlay is never written; every entry the mutation adds
+    renamed into place. An overlay that resolves to the file the config lock covers
+    (a ``config.local.json`` linked to ``config.json``) shares that lock
+    (:func:`_same_lock`): no second lock is taken, since it would wait on this
+    thread's own, and the overlay is the document read under the config lock.
+    The overlay is never written; every entry the mutation adds
     goes to ``config.json`` and into the view. A Bot whose workspace directory under the
     data home already exists is skipped with ``workspace_taken``: a folder already
     here is never adopted. So is one whose directory ``publish_member_workspace``
@@ -393,6 +413,11 @@ def merge_roster(
     added_set = frozenset(s for s in stores_added if isinstance(s, str))
     target = mc / "config.json"
     overlay_path = _lock_target(mc / "config.local.json")
+    # An overlay that resolves to the file the config lock covers (a hand-made
+    # ``config.local.json`` link to ``config.json``) shares its sidecar lock. The
+    # mutation already runs under that lock, and a second one on it would wait on
+    # this thread's own until the lock times out.
+    one_lock = _same_lock(overlay_path, _lock_target(target))
     stores_root = mc / MEMORY_STORES_DIR_NAME
     names = [n for n in archive_agents if isinstance(n, str) and not is_reserved_bot_name(n)]
     # The user-agent and crewmate-file scans, once per name, before the config lock.
@@ -432,8 +457,13 @@ def merge_roster(
         if not overlay:
             # Base lock first, overlay lock second; held until the stack closes.
             try:
-                locks.enter_context(_config_write_lock(overlay_path))
-                overlay.append(read_config_for_update(overlay_path))
+                if one_lock:
+                    # One file under one lock, held already: the overlay is the
+                    # document read under it. A copy, since entries are added to *data*.
+                    overlay.append(copy.deepcopy(data))
+                else:
+                    locks.enter_context(_config_write_lock(overlay_path))
+                    overlay.append(read_config_for_update(overlay_path))
             except ConfigReadError:
                 overlay.append("config_rejected")
             except OSError:

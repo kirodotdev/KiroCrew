@@ -2178,7 +2178,12 @@ summary are byte-identical to one built without the Bot work.
   and never changes an existing key. It judges against each of those sections of
   `config.json` with the `config.local.json` section merged over it, read under the
   overlay's own lock, which it holds until `config.json` is renamed into place; the
-  overlay is never written. Inside that mutation, per Bot and once every
+  overlay is never written. An overlay that resolves to the file the config lock
+  already covers (a `config.local.json` linked to `config.json`) shares that file's
+  sidecar lock (`portability_bot_roster._same_lock`): the mutation takes no second
+  lock, which would wait on its own thread's until the lock timed out and then skip
+  the Bot `write_failed`, and judges the overlay as the document it read under the
+  config lock. Inside that mutation, per Bot and once every
   check for it passed, `publish_member_workspace` makes its workspace directory (a
   Bot whose workspace directory already exists here, or is found by that function
   among the directories the workspaces of either config file name, is skipped

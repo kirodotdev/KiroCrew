@@ -8,6 +8,7 @@ holds reaches ``config.json``, and its lock is held until the base file is in pl
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from test_portability_bot_roster import _archive, _bot, _carry, _read, _reasons,
 
 from conftest import requires_symlinks
 from kiro_crew import portability_bot_roster as roster
-from kiro_crew.config import loader
+from kiro_crew.config import loader, loader_document
 from kiro_crew.config.loader import (
     WorkspaceConfig,
     _config_write_lock,
@@ -244,3 +245,68 @@ def test_the_overlay_lock_is_held_until_config_json_is_written(home, monkeypatch
     assert _merge_nova(home).added == ["Nova"]
     assert free_during_write == [False]
     assert _overlay_lock_free(home)
+
+
+def _sidecar(path: Path) -> Path:
+    """The lock file beside config file *path*, with its directory resolved."""
+    return path.parent.resolve() / (path.name + ".lock")
+
+
+def _refuse_a_second_lock(monkeypatch) -> list[Path]:
+    """Make a lock this thread already holds fail at once; returns the paths refused.
+
+    The real sidecar lock waits on its own holder until it times out. The stand-in asks
+    the product's record of the locks this thread holds and raises where the real one
+    would wait, so a test of that case takes no time. Every other lock is the real one.
+    """
+    real_lock = loader._config_write_lock
+    relocked: list[Path] = []
+
+    @contextlib.contextmanager
+    def lock_once(path, **kwargs):
+        held = {_sidecar(Path(key).with_suffix("")) for key in loader_document._held_lock_paths()}
+        if _sidecar(Path(path)) in held:
+            relocked.append(Path(path))
+            raise OSError("this thread already holds that lock")
+        with real_lock(path, **kwargs):
+            yield
+
+    monkeypatch.setattr(loader, "_config_write_lock", lock_once)
+    return relocked
+
+
+@requires_symlinks
+def test_an_overlay_linked_to_config_json_takes_no_second_lock(home, monkeypatch):
+    # A hand-made ``config.local.json`` link to ``config.json`` is covered by the config's
+    # own sidecar lock, which the mutation already holds. A second lock on it waits on
+    # this thread's own until the lock times out, and the Bot is then skipped
+    # ``write_failed``.
+    (home / "config.local.json").symlink_to(home / "config.json")
+    relocked = _refuse_a_second_lock(monkeypatch)
+
+    result = _merge_nova(home)
+
+    assert relocked == []
+    assert result.added == ["Nova"] and result.skipped == []
+    assert "Nova" in _read(home)["agents"]
+    # The link is the person's own: it is still a link, and config.json is still a file.
+    assert (home / "config.local.json").is_symlink()
+    assert not (home / "config.json").is_symlink()
+
+
+@requires_symlinks
+def test_an_overlay_linked_to_config_json_is_judged_as_that_document(home, monkeypatch):
+    # The linked overlay holds what config.json holds, so a Bot already here is still
+    # found there: the archive's Bot of that name with another identity is name_taken.
+    (home / "config.local.json").symlink_to(home / "config.json")
+    relocked = _refuse_a_second_lock(monkeypatch)
+
+    result = roster.merge_roster(
+        _archive(Atlas=(_bot("other", "other-mem", "member-other"), _store("other"))),
+        home,
+        stores_added=_carry(home, "other-mem"),
+    )
+
+    assert relocked == []
+    assert result.added == []
+    assert _reasons(result) == {"Atlas": "name_taken"}
