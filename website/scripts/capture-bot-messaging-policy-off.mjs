@@ -9,6 +9,9 @@
  *   new-channel-empty-<theme>     New channel with no Bots and no other people
  *   new-channel-failed-<theme>    New channel whose Bot list failed to load
  *   new-channel-loaded-<theme>    New channel with Bots and people to pick
+ *   new-channel-loading-<theme>   New channel while the people list is still out
+ *   new-channel-policy-dialog-<theme>  New channel opened before the channel list's
+ *                                 policy refusal arrived: the notice, Create off
  * It also samples the policy notice every 100 ms for 6 s and prints whether it
  * ever left the screen (a flicker), and how many channel list reads went out.
  *
@@ -61,6 +64,13 @@ async function newPage(theme, scene, counter) {
       if (scene === 'failed' && path.endsWith('/users')) return route.fulfill(refusal('bot messaging is starting'))
       if (scene === 'empty' && path.endsWith('/users')) return json(route, { me: 'zezhen', users: { zezhen: { name: 'Zezhen', kind: 'person' } } })
       if (scene === 'empty' && path.endsWith('/conversations')) return json(route, [])
+      // The people list never answers: its pickers stay loading.
+      if ((scene === 'loading' || scene === 'policy-dialog') && path.endsWith('/users')) return new Promise(() => {})
+      // The channel list is refused only after the dialog is open.
+      if (scene === 'policy-dialog' && path.endsWith('/conversations')) {
+        await new Promise(r => setTimeout(r, 4000))
+        return route.fulfill(refusal(POLICY))
+      }
     }
     if (await botMessaging(route)) return
     if (path === '/api/members' || path === '/v1/crew/owner/bots') return json(route, { members: MEMBERS, default_agent: 'kirocrew' })
@@ -84,7 +94,7 @@ async function newPage(theme, scene, counter) {
   await page.waitForTimeout(800)
   if (!(await page.getByTestId('member-roster').isVisible())) await page.getByTestId('crewmate-switcher').click()
   await page.getByTestId('bot-messaging-roster-channels').waitFor()
-  await page.waitForTimeout(800)
+  if (scene !== 'policy-dialog') await page.waitForTimeout(800)
   return page
 }
 
@@ -126,15 +136,18 @@ for (const theme of ['dark', 'light']) {
     else await rosterShot(page, `policy-new-click-${theme}`)
     await page.close()
   }
-  for (const scene of ['empty', 'failed', 'loaded']) {
+  for (const scene of ['empty', 'failed', 'loaded', 'loading', 'policy-dialog']) {
     const page = await newPage(theme, scene, { lists: 0 })
     await openNew(page)
     const dialog = page.getByTestId('bot-messaging-new-dialog')
     await dialog.waitFor()
     await dialog.getByRole('textbox').fill('test channel')
+    if (scene === 'policy-dialog') await page.getByTestId('bot-messaging-new-users-error').waitFor({ timeout: 15000 })
     await page.waitForTimeout(300)
     const text = (await dialog.textContent()) || ''
-    check(`${theme} ${scene} dialog`, /Add bots|Could not load/.test(text), JSON.stringify(text.slice(0, 160)))
+    const want = { loading: /Loading/, 'policy-dialog': /turned off by your channels policy/ }[scene] ?? /Add bots|Could not load/
+    check(`${theme} ${scene} dialog`, want.test(text), JSON.stringify(text.slice(0, 160)))
+    if (scene === 'policy-dialog') check(`${theme} policy Create off`, await page.getByTestId('bot-messaging-create').isDisabled(), 'Create disabled')
     await page.screenshot({ path: `${OUT}/${PREFIX}-new-channel-${scene}-${theme}.png` })
     await page.close()
   }

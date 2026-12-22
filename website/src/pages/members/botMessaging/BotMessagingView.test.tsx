@@ -428,6 +428,17 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
   })
 
+  it('a channel list refused by the policy says so in New channel while the people list still loads', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    expect(await screen.findByTestId('bot-messaging-new-users-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    expect(screen.queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
+  })
+
   it('a channels policy refusal of the Bot list says bot messaging is off', async () => {
     vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
     await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
