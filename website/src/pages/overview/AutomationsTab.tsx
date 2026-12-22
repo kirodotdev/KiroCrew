@@ -25,6 +25,7 @@ import { api, type AutomationRow, type AutomationStore, type AutomationsResponse
 import { Badge, Btn } from '../../components/ui'
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { fmtDateTimeNumeric, fmtNumber, fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
@@ -270,7 +271,9 @@ export default function AutomationsTab() {
     refetchInterval: REFRESH_MS,
   })
   const [tab, setTab] = useState<GroupId>(loadTab)
-  if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} testId="automations-error" askAgent />
+  // The report carries the failed request (route, status, a code such as
+  // `preview_off`), so "Ask the agent" hands over the real cause.
+  if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} report={reportForError(error)} testId="automations-error" askAgent />
   if (!data) return null
   const partial = data.stores.some(s => s.state === 'unreadable')
   return (

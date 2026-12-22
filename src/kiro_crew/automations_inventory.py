@@ -201,12 +201,18 @@ def _cron_state(job: Any) -> str:
     # ``CronJob.health`` is the one test ``kirocrew cron list`` and ``doctor``
     # use: a one-shot its own failed run disabled is failing, not paused by
     # the person.
+    # A run held for its usage limit is stored as an ``error`` but is a wait
+    # (``held_for_usage_limit``), so it reads held, as the run history does.
+    from kiro_crew.cron_service.model import held_for_usage_limit
+
     health = job.health() if callable(getattr(job, "health", None)) else None
-    if health == "auto_paused" or getattr(job, "auto_paused", False):
+    if health == "auto_paused":
         return "auto-paused"
     if not getattr(job, "enabled", True):
         return "failing (last run failed)" if health == "error" else "paused"
     status = getattr(job, "last_status", None)
+    if held_for_usage_limit(status, getattr(job, "last_error_kind", None)):
+        return "held (usage limit)"
     return _text(f"on, last {status}") if status else "on"
 
 

@@ -18,6 +18,7 @@ import pytest
 from kiro_crew import automations_inventory as inv
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
 from kiro_crew.mcp_gateway.resource_subscription_store import (
     HolderRecord,
     ResourceSubscriptionStore,
@@ -767,6 +768,41 @@ def test_a_failed_one_shot_reads_failing_and_a_user_pause_reads_paused(
 ) -> None:
     home = tmp_path / "home"
     CronService(base_dir=home).add_job(name="once", message="m", at_ts=time.time() + 3600)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    doc["jobs"][0].update(fields)
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["state"] == state
+
+
+@pytest.mark.parametrize(
+    "fields, state",
+    [
+        # A run held for its usage limit is stored as an error, but it is a wait.
+        (
+            {"last_status": "error", "last_error_kind": USAGE_LIMIT_HELD_KIND},
+            "held (usage limit)",
+        ),
+        ({"last_status": "error"}, "on, last error"),
+        ({"auto_paused": True, "enabled": False}, "auto-paused"),
+        # The person paused a job that had auto-paused: their pause is what shows.
+        (
+            {
+                "auto_paused": True,
+                "enabled": False,
+                "user_paused": True,
+                "user_pause_requested": True,
+            },
+            "paused",
+        ),
+    ],
+)
+def test_a_recurring_job_state_follows_its_health_and_usage_limit_hold(
+    tmp_path, fields, state
+) -> None:
+    home = tmp_path / "home"
+    CronService(base_dir=home).add_job(name="every", message="m", every_secs=600)
     (cron_path,) = list(home.rglob("crons.json"))
     doc = json.loads(cron_path.read_text(encoding="utf-8"))
     doc["jobs"][0].update(fields)
