@@ -852,6 +852,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         held, held_why = found, why
     rev = gs.needs_main(args.guard, args.main, data.MAIN_BASE)
+    if args.guard == "off-projection" and not args.main and _gm.landed(REPO, data.MAIN_BASE):
+        rev = None  # landed: no pin is compared with main, so none need be here
     if rev is not None and (refused := gs.refuse_without_main(rev, REPO, _gm.SPEC)) is not None:
         return refused
     is_fabric = fabric_predicate(data)
