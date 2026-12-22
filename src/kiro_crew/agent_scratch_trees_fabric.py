@@ -8,7 +8,8 @@ runtime fabric on its three seams call here instead:
   doubled past the rows the last prune kept (never below :data:`_PRUNE_FLOOR`), so
   a burst of N session starts stats each tree a bounded number of times instead of
   once per start: N starts each stating every row was N^2 stats (7% of the gateway's
-  held GIL at 100 chats). A row whose tree is gone until then is one a reader
+  held GIL at 100 chats). An index file past half its byte cap is pruned on every
+  write, as on main, so rows of gone trees never fill it. A row whose tree is gone until then is one a reader
   already re-checks (``recorded_tree`` stats the tree it returns).
 - :func:`sweep_when_due`: the live bindings are swept the same way, once the table
   doubled or is full. A binding whose tree is gone until then is one
@@ -43,8 +44,16 @@ _LIVE_AT_LAST_SWEEP = 0
 _INDEX_PARSED: tuple[tuple[object, ...], dict[str, object]] | None = None
 
 
-def _prune_due(rows: dict[str, str]) -> bool:
-    return len(rows) >= max(_PRUNE_FLOOR, 2 * _ROWS_AT_LAST_PRUNE)
+def _prune_due(root: Path, rows: dict[str, str]) -> bool:
+    from kiro_crew import agent_scratch_trees as trees
+
+    if len(rows) >= max(_PRUNE_FLOOR, 2 * _ROWS_AT_LAST_PRUNE):
+        return True
+    try:
+        size = os.lstat(root / trees.TREE_INDEX_FILENAME).st_size
+    except OSError:
+        return False
+    return size > trees._TREE_INDEX_MAX_BYTES // 2
 
 
 def prune_when_due(root: Path, rows: dict[str, str]) -> dict[str, str]:
@@ -52,7 +61,7 @@ def prune_when_due(root: Path, rows: dict[str, str]) -> dict[str, str]:
     global _ROWS_AT_LAST_PRUNE
     from kiro_crew import agent_scratch_trees as trees
 
-    if not _prune_due(rows):
+    if not _prune_due(root, rows):
         return rows
     rows = {k: v for k, v in rows.items() if trees.agent_scratch._is_plain_dir(root / v)}
     _ROWS_AT_LAST_PRUNE = len(rows)
