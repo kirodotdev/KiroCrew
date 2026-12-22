@@ -24,6 +24,7 @@ only when none does (:func:`a_source_chooses_default_mode`).
 from __future__ import annotations
 
 import os
+import plistlib
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -392,12 +393,36 @@ def a_source_keeps_commands_in_its_sandbox(
 _NO_MEMORY_ENV = ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_SIMPLE")
 
 
-def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
-    """Whether the settings file at *path* can keep Claude Code from a user memory file.
+#: Where an organization's device management puts a policy for Claude Code, beside the
+#: managed settings folder: the macOS preferences folder and domain, and the registry key
+#: read under both hives (https://code.claude.com/docs/en/managed-settings).
+_MACOS_MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+_MACOS_POLICY_PLIST = "com.anthropic.claudecode.plist"
+_WINDOWS_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
 
-    It can with ``claudeMdExcludes``, an ``env`` setting one of :data:`_NO_MEMORY_ENV`, or the
-    ``managed-only`` project-instructions value. A file that exists and cannot be read as
-    an object counts too: Crew then sends its own copy.
+
+def _settings_withhold_user_memory(data: object) -> bool:
+    """Whether parsed settings can keep Claude Code from a user memory file.
+
+    They can with ``claudeMdExcludes``, an ``env`` setting one of :data:`_NO_MEMORY_ENV`,
+    the ``managed-only`` project-instructions value, or a ``policyHelper``, whose program
+    computes settings Crew does not see. Anything that is not an object counts too: Crew
+    then sends its own copy.
+    """
+    if not isinstance(data, dict):
+        return True
+    env = data.get("env")
+    return (
+        bool(data.get("claudeMdExcludes") or data.get("policyHelper"))
+        or (isinstance(env, dict) and any(env.get(name) for name in _NO_MEMORY_ENV))
+        or "managed-only" in str(data.get("pluginConfigs"))
+    )
+
+
+def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
+    """:func:`_settings_withhold_user_memory` for the settings file or plist at *path*.
+
+    False when there is none, True when one exists and cannot be read.
     """
     try:
         raw = read_claude_settings_bytes(path, follow_links=follow_links)
@@ -406,18 +431,41 @@ def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
     if raw is None:
         return True
     try:
+        if path.suffix == ".plist":
+            return _settings_withhold_user_memory(plistlib.loads(raw))
         encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
-        data = loads_user_jsonc(raw.decode(encoding))
-    except (ValueError, RecursionError):
+        return _settings_withhold_user_memory(loads_user_jsonc(raw.decode(encoding)))
+    except Exception:  # noqa: BLE001 - plistlib raises parser errors of several kinds
         return True
-    if not isinstance(data, dict):
-        return True
-    env = data.get("env")
-    return (
-        bool(data.get("claudeMdExcludes"))
-        or (isinstance(env, dict) and any(env.get(name) for name in _NO_MEMORY_ENV))
-        or "managed-only" in str(data.get("pluginConfigs"))
-    )
+
+
+def _device_policy_withholds_user_memory() -> bool:
+    """:func:`_settings_withhold_user_memory` for a policy the device's management delivers.
+
+    On macOS the preferences for the device and for each user of it, on Windows the
+    ``Settings`` value under both hives. An existing one that cannot be read counts.
+    """
+    if platform_compat.IS_MACOS:
+        folder = _MACOS_MANAGED_PREFERENCES
+        plists = [folder / _MACOS_POLICY_PLIST, *folder.glob(f"*/{_MACOS_POLICY_PLIST}")]
+        return any(_withholds_user_memory(path) for path in plists)
+    if not platform_compat.IS_WINDOWS:
+        return False
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg`` has no attributes.
+    import winreg as _winreg
+
+    reg: Any = _winreg
+    for hive in (reg.HKEY_LOCAL_MACHINE, reg.HKEY_CURRENT_USER):
+        try:
+            with reg.OpenKey(hive, _WINDOWS_POLICY_KEY) as key:
+                value = reg.QueryValueEx(key, "Settings")[0]
+            if _settings_withhold_user_memory(loads_user_jsonc(value)):
+                return True
+        except FileNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001 - a policy that cannot be read counts
+            return True
+    return False
 
 
 def a_source_withholds_user_memory(project: str | None) -> bool:
@@ -428,15 +476,18 @@ def a_source_withholds_user_memory(project: str | None) -> bool:
     :func:`_withholds_user_memory` looks for: the files :func:`_a_source_decides` reads,
     the server-managed copy in the config directory, and the ``settings.local.json`` of a
     folder above, which Claude Code reads at the repository's root (it reads no
-    ``settings.json`` there).
+    ``settings.json`` there), and the device's own policy
+    (:func:`_device_policy_withholds_user_memory`).
 
-    shortcut: settings an organization delivers through a macOS profile or the Windows
-    registry are not read; read them when a report shows one that excludes a rule.
+    shortcut: under WSL the Windows side's policy, which an administrator can extend to
+    WSL, is not read; read it when a report shows one that excludes a rule.
     """
     from kiro_crew.acp.agent_env import agent_env_overlay
 
     overlay = agent_env_overlay()
     if any(os.environ.get(name) or overlay.get(name) for name in _NO_MEMORY_ENV):
+        return True
+    if _device_policy_withholds_user_memory():
         return True
     config_dir = claude_config_dir()
     if config_dir is not None and _withholds_user_memory(config_dir / "remote-settings.json"):

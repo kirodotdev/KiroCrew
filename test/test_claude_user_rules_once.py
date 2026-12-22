@@ -12,8 +12,12 @@ not read it. Driven through the real builder and a real Claude Code provider.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
+import plistlib
+import sys
+import types
 from pathlib import Path
 
 import member_essential_context_helpers
@@ -37,6 +41,7 @@ from kiro_crew.skills import SkillsLoader
 RULE = "TEAM-RULE-71c3"
 BODY = f"# Team rule\n\n{RULE}\n"
 PATHS_BODY = f"---\npaths:\n  - '**/*.py'\n---\n{BODY}"
+QUOTED_PATHS_BODY = f'---\n"paths": ["src/**/*.ts"]\n---\n{BODY}'
 NO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
 BARE_ENV = "CLAUDE_CODE_SIMPLE"
 
@@ -50,11 +55,11 @@ def _close_skills_loaders(close_skills_loaders):
 
 
 @pytest.fixture(autouse=True)
-def _no_host_claude_settings(tmp_path, monkeypatch):
+def _no_host_claude_settings(tmp_path, _floor_monkeypatch):
     """The host's own Claude Code settings and environment decide nothing here."""
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.delenv(NO_MEMORY_ENV, raising=False)
-    monkeypatch.delenv(BARE_ENV, raising=False)
+    _floor_monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _floor_monkeypatch.delenv(NO_MEMORY_ENV, raising=False)
+    _floor_monkeypatch.delenv(BARE_ENV, raising=False)
     # The walk above the project reaches the folders that hold pytest's own temp folder.
     read = claude_settings_sources.read_claude_settings_bytes
 
@@ -63,9 +68,15 @@ def _no_host_claude_settings(tmp_path, monkeypatch):
             raise FileNotFoundError(path)
         return read(path, **kw)
 
-    monkeypatch.setattr(claude_settings_sources, "read_claude_settings_bytes", read_own)
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(claude_settings_sources, "read_claude_settings_bytes", read_own)
+    _floor_monkeypatch.setattr(
         platform_compat, "claude_code_managed_settings_dir", lambda: tmp_path / "managed"
+    )
+    _floor_monkeypatch.setattr(
+        claude_settings_sources, "_MACOS_MANAGED_PREFERENCES", tmp_path / "preferences"
+    )
+    _floor_monkeypatch.setattr(
+        claude_settings_sources, "_WINDOWS_POLICY_KEY", r"SOFTWARE\KiroCrewTest"
     )
 
 
@@ -211,6 +222,7 @@ _LAYOUTS = {
     "hard-link": (_hard_link, 1),
     "same-text": (_same_text, 1),
     "paths-rule": (lambda home, mp: _linked_rule(home, PATHS_BODY), 1),
+    "quoted-paths-key": (lambda home, mp: _linked_rule(home, QUOTED_PATHS_BODY), 1),
     "excludes": (_settings(json.dumps({"claudeMdExcludes": ["**/team.md"]})), 1),
     "settings-env": (_settings(json.dumps({"env": {NO_MEMORY_ENV: "1"}})), 1),
     "managed-only": (_settings(json.dumps(_MANAGED_ONLY)), 1),
@@ -357,6 +369,68 @@ def test_every_settings_file_that_can_exclude_a_rule_is_read(home, tmp_path, nam
     assert plan.claude_user_memory_files(project) == frozenset()
 
 
+#: A policy an organization delivers -> whether Claude Code may then miss a user rule.
+_POLICIES = {
+    "excludes": ({"claudeMdExcludes": ["**/team.md"]}, True),
+    "env": ({"env": {NO_MEMORY_ENV: "1"}}, True),
+    "helper": ({"policyHelper": {"path": "/opt/policy"}}, True),
+    "unreadable": (None, True),
+    "unrelated": ({"cleanupPeriodDays": 20}, False),
+}
+
+
+@pytest.mark.parametrize(("policy", "withheld"), list(_POLICIES.values()), ids=list(_POLICIES))
+@pytest.mark.parametrize("folder", ["preferences", "preferences/someone"])
+def test_a_macos_policy_that_can_exclude_a_rule_keeps_crews_copy(
+    home, tmp_path, monkeypatch, folder, policy, withheld
+):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    steering = _linked_rule(home).resolve()
+    assert steering in plan.claude_user_memory_files(None)
+    plist = tmp_path / folder / "com.anthropic.claudecode.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"<plist" if policy is None else plistlib.dumps(policy))
+    assert (steering not in plan.claude_user_memory_files(None)) is withheld
+
+
+@pytest.mark.parametrize(("policy", "withheld"), list(_POLICIES.values()), ids=list(_POLICIES))
+@pytest.mark.parametrize("hive", ["machine", "user"])
+def test_a_windows_policy_that_can_exclude_a_rule_keeps_crews_copy(
+    monkeypatch, hive, policy, withheld
+):
+    values: dict[str, str] = {}
+
+    class Key:
+        def __init__(self, name):
+            self.name = name
+
+        def __enter__(self):
+            return self.name
+
+        def __exit__(self, *_exc):
+            return False
+
+    def query(name, value):
+        assert value == "Settings"
+        if name not in values:
+            raise FileNotFoundError(name)
+        return values[name], 1
+
+    registry = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE="machine",
+        HKEY_CURRENT_USER="user",
+        OpenKey=lambda name, _path: Key(name),
+        QueryValueEx=query,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert not claude_settings_sources._device_policy_withholds_user_memory()
+    values[hive] = "{not json" if policy is None else json.dumps(policy)
+    assert claude_settings_sources._device_policy_withholds_user_memory() is withheld
+
+
 @pytest.mark.parametrize(
     ("memory", "loaded"),
     [
@@ -366,6 +440,7 @@ def test_every_settings_file_that_can_exclude_a_rule_is_read(home, tmp_path, nam
         ("```\n@~/.kiro/steering/team.md\n```\n", False),
         ("```\ncode\n\n@~/.kiro/steering/team.md\n\n```\n", False),
         ("    @~/.kiro/steering/team.md\n", False),
+        ("An example:\n\n    @~/.kiro/steering/team.md\n", False),
         ("<!--\n\n@~/.kiro/steering/team.md\n\n-->\n", False),
         ("[a]: /b\n@~/.kiro/steering/team.md\n", False),
         ("---\nname: x\n\n@~/.kiro/steering/team.md\n\n---\n", False),
@@ -408,6 +483,43 @@ def test_the_rules_walk_is_bounded_and_ends_on_a_link_loop(home, monkeypatch):
     assert len(plan.claude_user_memory_files(None)) == 3
 
 
+def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatch):
+    """Both sources never end here, so a scan that collected one first would not return."""
+    team = _write(home / ".kiro/steering/team.md", BODY)
+    rule = _write(home / ".claude/rules/a.md", "# A\n")
+    monkeypatch.setattr(plan, "_CLAUDE_IMPORT_TARGETS", 4)
+    monkeypatch.setattr(plan, "_claude_user_rules", lambda _rules: itertools.repeat(rule))
+    monkeypatch.setattr(
+        plan, "_standalone_claude_imports", lambda _holder, _text: itertools.repeat(team)
+    )
+    assert plan.claude_user_memory_files(None) == {rule.resolve(), team.resolve()}
+
+
+@pytest.mark.parametrize("network", [False, True], ids=["refused", "network-path"])
+def test_a_folder_link_the_path_gate_refuses_is_never_opened(home, tmp_path, monkeypatch, network):
+    share = tmp_path / "share"
+    _write(share / "team.md", BODY)
+    _link(home / ".claude/rules/share", share)
+    own = _write(home / ".claude/rules/own.md", "# Own\n").resolve()
+    gate, scandir, opened = plan.validate_file_path, os.scandir, []
+
+    def screen(raw, **kw):
+        answer = gate(raw, **kw)
+        if answer is None or not Path(answer).is_relative_to(share.resolve()):
+            return answer
+        return "//server/share" if network else None
+
+    def scan(path="."):
+        opened.append(str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(plan, "validate_file_path", screen)
+    monkeypatch.setattr(plan.os, "scandir", scan)
+    assert plan.claude_user_memory_files(None) == {own}
+    inside = [path for path in opened if Path(path).is_relative_to(tmp_path.resolve())]
+    assert [Path(path).name for path in inside if "managed" not in Path(path).name] == ["rules"]
+
+
 def test_a_failed_read_keeps_crews_copy(home, tmp_path, monkeypatch):
     _linked_rule(home)
 
@@ -437,6 +549,16 @@ def test_the_panel_says_claude_code_loads_the_file(home, tmp_path):
     }
 
 
+def test_the_panel_keeps_the_switch_of_a_rule_linked_after_the_start(home, tmp_path):
+    """Crew still sends it, so a person can still switch it off and on."""
+    steering = _write(home / ".kiro/steering/team.md", BODY)
+    provider = _provider(tmp_path / "project")
+    _link(home / ".claude/rules/team.md", steering)
+    assert _rows(tmp_path, _ChatSlot("main"), provider) == {
+        "team.md": (plan.REACHES_YES, "", plan.SWITCH_ON)
+    }
+
+
 def test_the_panel_offers_no_empty_switch_before_the_session_starts(home, tmp_path):
     _linked_rule(home)
     _write(home / ".kiro/steering/other.md", "# Other\n")
@@ -444,6 +566,29 @@ def test_the_panel_offers_no_empty_switch_before_the_session_starts(home, tmp_pa
         "team.md": (plan.REACHES_YES, "", plan.SWITCH_NONE),
         "other.md": (plan.REACHES_YES, "", plan.SWITCH_ON),
     }
+
+
+def test_the_panel_keeps_the_row_of_a_declared_guide_claude_code_loads(home, tmp_path):
+    """A guide outside both steering trees has no row but the one its load gives it."""
+    guide = _write(home / "guides/style.md", BODY)
+    spec = {"name": "kirocrew", "resources": [f"file://{guide}"]}
+    _write(home / ".kiro/agents/kirocrew.json", json.dumps(spec))
+    _link(home / ".claude/rules/style.md", guide)
+    provider = _provider(tmp_path / "project")
+    assert _turn(tmp_path, provider).count(RULE) == 0
+    assert _rows(tmp_path, _ChatSlot("main"), provider)["style.md"] == (
+        plan.REACHES_HARNESS,
+        plan.REASON_HARNESS_NATIVE,
+        plan.SWITCH_UNAVAILABLE,
+    )
+
+
+def test_the_panel_of_a_named_agent_says_claude_code_loads_the_file(home, tmp_path):
+    _linked_rule(home)
+    _write(home / ".kiro/agents/reviewer.json", json.dumps({"name": "reviewer", "resources": []}))
+    slot = _ChatSlot("main", agent="reviewer")
+    rows = _rows(tmp_path, slot, _provider(tmp_path / "project"))
+    assert rows["team.md"][:2] == (plan.REACHES_HARNESS, plan.REASON_HARNESS_NATIVE)
 
 
 def test_the_panel_of_a_member_chat_says_claude_code_loads_the_file(home, tmp_path):
