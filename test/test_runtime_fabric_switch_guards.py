@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -697,10 +698,10 @@ def test_guard3s_cleanup_keeps_another_worktrees_entry(tmp_path: Path) -> None:
     repo = _small_checkout(tmp_path / "repo")
     other = tmp_path / "volume" / "other"
     _git(repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
-    other.parent.rename(tmp_path / "unmounted")
+    replace_with_retry(other.parent, tmp_path / "unmounted")
     with g._g3.private_tree(repo) as tree:
         pass
-    (tmp_path / "unmounted").rename(other.parent)
+    replace_with_retry(tmp_path / "unmounted", other.parent)
     assert _git(other, "status", "--porcelain") == ""
     assert not tree.exists()
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
