@@ -1310,7 +1310,6 @@ def assert_governance_paths_protected() -> None:
 
 __all__ = [
     "Decision",
-    "refusal_binds",
     "RulesetLike",
     "ScopedRuleset",
     "OrdinalControl",

@@ -816,6 +816,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_identity_headers,
     )
     from kiro_crew.mcp_core_parts.governance import (  # noqa: F401
+        _audit_builtin_allow,
         _audit_governance_deny,
         _deny_channel_agent_messaging,
         _governance_app,
@@ -823,6 +824,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _vet_channel_governance,
         _vet_memory_writes_governance,
         _vet_messaging_governance,
+        channels_refuses,
     )
     from kiro_crew.mcp_core_parts.history import (  # noqa: F401
         _HISTORY_SNIPPET_ROLES,
