@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
-from kiro_crew.usage_limit_pause import usage_hold_stands
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -105,8 +104,12 @@ def limit_hold_ends(job: Any) -> float:
     agree (:func:`~kiro_crew.usage_limit_pause.usage_hold_stands`).
     """
     ends = [getattr(job, "limit_hold_until", 0.0)]
-    if usage_hold_stands(getattr(job, "usage_hold_account", "")):
-        ends.append(getattr(job, "usage_hold_until", 0.0))
+    if usage_until := getattr(job, "usage_hold_until", 0.0):
+        # Lazy: the MCP tool servers load this module, and only a held job needs the rule.
+        from kiro_crew.usage_limit_pause import usage_hold_stands
+
+        if usage_hold_stands(getattr(job, "usage_hold_account", "")):
+            ends.append(usage_until)
     return max(
         (float(at) for at in ends if isinstance(at, (int, float)) and not isinstance(at, bool)),
         default=0.0,
