@@ -440,8 +440,8 @@ describe('Bot messaging channel pane', () => {
     await act(async () => { botMessagingView.setNewOpen(true) })
     const notice = await screen.findByTestId('bot-messaging-new-users-error')
     expect(notice).toHaveTextContent('Bot messaging is turned off by your channels policy.')
-    // The same amber off-state as the roster's notice, not a red alert.
-    expect(notice).toHaveAttribute('role', 'status')
+    // An alert: it turns off what this dialog is for. The roster keeps its amber status.
+    expect(notice).toHaveAttribute('role', 'alert')
     expect(screen.queryByTestId('bot-messaging-new-bot-empty')).toBeNull()
     fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
     expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()

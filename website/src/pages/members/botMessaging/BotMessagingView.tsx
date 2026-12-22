@@ -825,10 +825,9 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
           testId="bot-messaging-create-error"
         />
         {shownError && (
-          // No hand-off: the half-filled dialog would be lost. The policy refusal is
-          // the same amber off-state as in the roster; a failed read stays an alert.
+          // No hand-off: the half-filled dialog would be lost. Blocking: here the
+          // policy's refusal turns Create off, which is what this dialog is for.
           <ErrorNotice
-            impact={usersBlocked ? 'partial' : 'blocking'}
             title={usersBlocked ? t('pages.botMessaging.policy_off_title') : t('pages.botMessaging.new_users_failed')}
             message={usersBlocked ? t('pages.botMessaging.policy_off_body') : shownError.message || t('pages.botMessaging.new_users_failed')}
             report={reportForError(shownError)}
