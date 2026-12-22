@@ -876,6 +876,8 @@ def test_an_accepted_message_a_shared_turn_did_not_run_waits_like_a_refused_one(
         _shared(rt, chat)
         turn = await _prompt_turn(rt, chat, [])
         assert await chat.steer(TEXT) is True
+        # Else the turn can read its end first, and then it did not run the message.
+        await async_wait_until(lambda: chat._steers_proven)
         _feed(stdout, {**_SHARED_END, "result": {"stopReason": reason}})
         await await_until(turn, what="the shared turn")
         assert (_calls(chat).steer.asked_at is not None) == (reason != "end_turn")
@@ -1121,6 +1123,8 @@ def test_a_shared_steer_is_refused_at_once_until_the_open_call_is_proven(
         assert await chat.steer(TEXT) is True
         assert steered == [TEXT] and len(refused) == 2
         assert CALL in chat._active_tool_calls
+        # Else the turn can read its end first, and then notes the message once more.
+        await async_wait_until(lambda: chat._steers_proven)
         _feed(stdout, _SHARED_END)
         await await_until(turn, what="the shared turn")
 
