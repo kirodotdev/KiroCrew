@@ -76,6 +76,23 @@ async def start_front(
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
 
 
+async def drain_for_new_credential(pool: Any) -> tuple[int, int]:
+    """Retire every pooled backend but Kiro Crew's own; ``(idle ended, in use draining)``.
+
+    A backend started with the old credential keeps it, so it is replaced. Kiro Crew's own
+    servers (``Backend.control_plane``, the launch check gatewayd made before the spawn,
+    never the name) are given none and read none, and most waiting calls are theirs: an
+    unanswered question or a long wait would be cut at the drain's deadline.
+    """
+    async with pool._lock:
+        # As ``drain_all_to_bluegreen``: a spawn already running read the old credential,
+        # so ``add`` discards it and it is started again.
+        pool._drain_epoch += 1
+    moved = await pool.drain_matching_to_bluegreen(lambda b: b.control_plane is not True)
+    ended = len(await pool.reap_draining())
+    return ended, max(0, moved - ended)
+
+
 async def begin_stop() -> None:
     """The HTTP front takes no new work; its calls in flight drain with the stubs'."""
     with contextlib.suppress(Exception):

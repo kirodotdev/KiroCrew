@@ -426,6 +426,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_backend_record_writer"),
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_heartbeat_sweeper"),
         ("kiro_crew.mcp_gateway.daemon.sweepers", "_idle_sweeper"),
+        ("kiro_crew.mcp_gateway.daemon.warm_pool", "_drain_and_rewarm_on_credential_change"),
         ("kiro_crew.mcp_gateway.folder_scope", "record_session_folder"),
         # A kept daemon target is not a share new chats get (rewriter_fabric.mounted_stems).
         ("kiro_crew.dashboard.handlers.gateway_footprint", "api_mcp_gateway_footprint"),
@@ -1390,6 +1391,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/daemon/identity.py": "L5a",
     "src/kiro_crew/mcp_gateway/daemon/replacement.py": "L5a",
     "src/kiro_crew/mcp_gateway/daemon/sweepers.py": "L5a",
+    "src/kiro_crew/mcp_gateway/daemon/warm_pool.py": "L5a",
     "src/kiro_crew/mcp_gateway/rewriter.py": "L5a",
     "src/kiro_crew/mcp_gateway/folder_scope.py": "L5a",
     "src/kiro_crew/dashboard/handlers/gateway_footprint.py": "L5a",
