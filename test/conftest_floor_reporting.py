@@ -1,5 +1,5 @@
-"""Collection-time marks and failure reports: the real-symlink capability
-skip, the node id length guard, the tracked gap lists, the hook that stops the item
+"""Collection-time marks and failure reports: the real-symlink and long-path
+capability skips, the node id length guard, the tracked gap lists, the hook that stops the item
 timeout before teardown reporting, and the CI annotation text.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
@@ -12,6 +12,7 @@ are stdlib, pytest and the floor parts loaded before this one, and nothing here 
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
 import tempfile
@@ -47,6 +48,28 @@ def _root_can_create_real_symlink() -> bool:
 
 
 _ROOT_HAS_REAL_SYMLINKS = _root_can_create_real_symlink()
+
+
+_WINERROR_BUFFER_OVERFLOW = 111
+_ON_WINDOWS = os.name == "nt"
+
+
+def _root_holds_long_paths() -> bool:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        try:
+            os.makedirs(os.path.join(tmp, *(["d" * 50] * 6)))
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:
+                return False
+            if exc.errno == errno.ENOENT and _ON_WINDOWS:
+                return False
+            if getattr(exc, "winerror", None) == _WINERROR_BUFFER_OVERFLOW:
+                return False
+            raise
+        return True
+
+
+_ROOT_HOLDS_LONG_PATHS = _root_holds_long_paths()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -137,6 +160,14 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if _base_nodeid(item.nodeid) in requires_real_symlink:
                 item.add_marker(marker)
+    if not _ROOT_HOLDS_LONG_PATHS:
+        _mark_listed(
+            items,
+            _list_entries("requires-long-paths.txt") or (),
+            pytest.mark.skip(
+                reason="test builds a path of 260 characters or more; host refuses paths that long"
+            ),
+        )
 
     pc = platform_compat_or_none()
     if pc is None:
@@ -219,17 +250,22 @@ def _apply_tracked_gap_list(items, listname: str, platform_label: str) -> None:
     than part of the test's identity.
     """
     entries = _list_entries(listname)
-    if entries is None:
+    if not entries:
         return
+    _mark_listed(
+        items,
+        entries,
+        pytest.mark.xfail(
+            reason=f"known {platform_label} gap -- tracked in test/{listname}; "
+            "delete the line when it starts passing",
+            strict=True,
+        ),
+    )
+
+
+def _mark_listed(items, entries, marker) -> None:
     expected_base = {_base_nodeid(e) for e in entries if "[" not in e}
     expected_exact = {_ungrouped_nodeid(e) for e in entries if "[" in e}
-    if not expected_base and not expected_exact:
-        return
-    marker = pytest.mark.xfail(
-        reason=f"known {platform_label} gap -- tracked in test/{listname}; "
-        "delete the line when it starts passing",
-        strict=True,
-    )
     for item in items:
         if (
             _base_nodeid(item.nodeid) in expected_base

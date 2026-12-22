@@ -1,0 +1,17 @@
+# Exact tests that build a path of 260 characters or more even under a short temp
+# root such as --basetemp=C:\kb.
+#
+# The root conftest applies these skips only when a runtime probe finds that the
+# host refuses such a path (Windows with long paths off, its default). Hosts with
+# long paths on, CI runners included, keep full coverage. An entry without
+# [params] covers every case of its test. An entry with [params] covers only that
+# case. A case that fails only because the temp root itself is long does not
+# belong here.
+test/test_apps_registry_coverage_provenance.py::TestExternalRegistryCacheIdentity::test_failed_fetch_still_reclaims_legacy_files
+test/test_browser_upload_site_grant.py::test_the_summary_line_does_not_count_against_the_call_cap
+test/test_delete_session_drops_archive.py::test_a_long_stem_can_still_be_deleted
+test/test_handlers_files_upload.py::test_upload_with_a_name_past_the_file_system_limit_is_stored_shortened
+test/test_mcp_gateway_temp_result_copy.py::TestOneCopyIsBounded::test_a_path_of_the_longest_length_with_a_long_run_of_marks_copies
+test/test_portability_sessions.py::TestExportFitsImport::test_manifest_byte_cap_keeps_newest_whole_chats_and_restores_epochs[ascii]
+test/test_skill_mapping_and_lazy_default.py::TestTheFamiliesLineNamesTheRowsActuallyOmitted::test_an_oversized_early_row_does_not_shift_the_families_line
+test/test_steering_api.py::TestNameLengthBound::test_at_budget_name_is_created
