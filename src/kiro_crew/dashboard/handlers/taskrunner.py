@@ -19,6 +19,7 @@ from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
+    _run_of_key,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
@@ -464,6 +465,12 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     false``. ``"memory_default": true`` (sent only by the model's ``task_run``
     when the call named no include_memory) lets ``agent.subagent_memory`` decide.
     """
+    from kiro_crew.messaging import owner_grants
+
+    # Read before the first await, as ``api_spawn`` reads it; it only takes grants away.
+    withheld = owner_grants.dispatch_withheld(
+        request.app["state"], request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
+    )
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.start")
     if owner_denied is not None:
         return owner_denied
@@ -602,7 +609,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             optional["task_id"] = run_id
         if fabric:  # the runtime fabric's step scope; off, main's call names no servers
             optional["mcp_servers"] = None if mcp_servers is None else list(mcp_servers)
-        with principal_scope(run_principal):
+        with principal_scope(run_principal), owner_grants.dispatching(withheld):
             task_id = await state.task_runner.start_background(
                 spec_path,
                 agent=agent,

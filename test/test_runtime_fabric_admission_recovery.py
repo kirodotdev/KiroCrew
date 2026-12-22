@@ -128,7 +128,9 @@ def test_on_the_learned_cap_is_on():
 
 
 def _bound_turn(**kw: Any) -> Any:
-    return SimpleNamespace(session_key="chat-w", slot=SimpleNamespace(key="chat-w"), **kw)
+    bound = worker_recovery.is_bound("chat-w")  # as ``read_bound`` leaves it
+    slot = SimpleNamespace(key="chat-w")
+    return SimpleNamespace(session_key="chat-w", slot=slot, worker_bound=bound, **kw)
 
 
 def test_off_a_bound_workers_dead_turn_rings_the_bell(monkeypatch):
@@ -214,7 +216,7 @@ def test_off_a_failed_worker_start_files_no_report(monkeypatch):
     turn = _bound_turn(client=None, state=object(), died_notice="chat_stopped_error")
 
     async def fail() -> None:
-        setup_failure_report.note_turn_failure(turn, "boom")
+        await setup_failure_report.note_turn_failure(turn, "boom")
         await asyncio.sleep(0)
 
     asyncio.run(fail())

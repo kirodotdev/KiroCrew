@@ -258,8 +258,14 @@ frame that changes the verdict sends another. The session's end drops its frames
 gatewayd holds every third-party request on a grant whose verdict is `pending` for at
 most `RULE_WAIT_SECS` (20 s, below the engine's 60 s patience with one MCP request),
 logs how long it waited, and then serves or refuses it
-(`http_rule.held_back`, from `http_front._handle_post`). A refusal is a JSON-RPC error
-naming the reason (a notification gets `403`) and an SEL `denied` row. The per-chat
+(`http_rule.held_back`, from `http_front._handle_post` and the event stream's
+`_handle_get`). A refusal is a JSON-RPC error
+naming the reason (a notification gets `403`, an event stream the `405` that means "no
+stream here", so the engine keeps its session) and an SEL `denied` row. Every session the
+front opens asks the same gate itself, before its socket pair and `ensure_backend`
+(`_VirtualSession.open`), so no path that opens one can start a backend the rule holds
+back: an `initialize`, a session rebuilt after a gatewayd restart, one opened ahead of any
+request (`test_mcp_http_front_rule_opens.py`). The per-chat
 copy asks the same gate before every start (`PerChatCopy._ensure`'s `admit`), so a
 handshake on a grant whose verdict is not known, after a gatewayd restart, starts no
 copy. A grant's answer names `rule_gate` (`http_rule.FRONT_RULE_VERSION`) and the
@@ -270,7 +276,7 @@ Known limits: an `http_rule` frame that is lost leaves the grant `pending`, so i
 third-party servers are refused at the bound until a re-grant carries the verdict. A
 session with no turn is never handed back, and its third-party servers stay refused
 on the front. A pooled server whose shared backend is already up is opened ahead at the
-grant (`_open_ahead`); its requests are still held by the gate. A request to one of
+grant (`_open_ahead`) only once the verdict lets it. A request to one of
 Kiro Crew's own servers that reaches gatewayd before the session's `stopped` verdict is
 served (they never wait, so an engine that names no rule costs them nothing), and every
 later one is refused; the engine then reports that server ready, so such a start does

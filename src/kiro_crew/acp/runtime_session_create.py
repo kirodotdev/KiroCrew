@@ -822,6 +822,10 @@ async def create_session(
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
         params = await hold_session_params(self.acp_backend, active_agent, params)
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
+
+        params = await with_session_scratch(self, params, session_key)
     # The policy the session was actually asked for, which KAS must acknowledge.
     kas_memory_mode = kas_memory.sent_memory_mode(params)
 

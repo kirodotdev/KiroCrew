@@ -14,6 +14,7 @@ and requires the same value, or the same exception type.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import pathlib
 import select
@@ -339,27 +340,47 @@ def test_the_real_facade_path_takes_the_lean_walk_and_basename(tmp_path, monkeyp
         "proctable IS_LINUX",
     ],
 )
-def test_any_replaced_start_id_binding_keeps_the_stock_reader(swap, monkeypatch):
+def test_any_replaced_start_id_binding_keeps_the_stock_reader(swap, tmp_path, monkeypatch):
     lean = MagicMock(side_effect=AssertionError("lean start id"))
     monkeypatch.setattr(lean_mod, "_lean_start_id", lean)
-    stock = MagicMock(return_value="7")
-    if swap == "facade get_process_start_id":
-        monkeypatch.setattr(client_facade.platform_compat, "get_process_start_id", stock)
-    else:
-        replacement = {
-            "identity get_process_start_identity": (identity, "get_process_start_identity"),
-            "identity read_proc_stat": (identity, "read_proc_stat"),
-            "proctable Path": (proctable, "Path"),
-            "identity sys": (identity, "sys"),
-            "proctable IS_LINUX": (proctable, "IS_LINUX"),
-        }[swap]
-        value = {"identity sys": SimpleNamespace(platform="darwin"), "proctable IS_LINUX": False}
-        monkeypatch.setattr(*replacement, value.get(swap, MagicMock()))
-        monkeypatch.setattr(client_facade.platform_compat, "get_process_start_id", stock)
-        monkeypatch.setattr(lean_mod, "_STOCK_START_ID", (stock, *lean_mod._STOCK_START_ID[1:]))
+    owner, name, value = {
+        "facade get_process_start_id": (platform_compat, "get_process_start_id", lambda _pid: "7"),
+        "identity get_process_start_identity": (
+            identity,
+            "get_process_start_identity",
+            lambda _pid: identity.ProcessStartIdentity("8", 1),
+        ),
+        "identity read_proc_stat": (identity, "read_proc_stat", lambda _pid, proc_root=None: None),
+        "proctable Path": (proctable, "Path", lambda _root: tmp_path),
+        "identity sys": (identity, "sys", SimpleNamespace(platform="other")),
+        "proctable IS_LINUX": (proctable, "IS_LINUX", False),
+    }[swap]
+    monkeypatch.setattr(owner, name, value)
     monkeypatch.setattr(rpt, "_read_basename", lambda _pid: b"sh")
-    assert rpt._capture_child_records([PID]) == {PID: ("7", b"sh")}
+    expected = platform_compat.get_process_start_id(PID)
+    assert rpt._capture_child_records([PID]) == {PID: (expected, b"sh")}
     lean.assert_not_called()
+
+
+@pytest.mark.parametrize("first_import_under_a_patch", [True, False], ids=["patched", "clean"])
+def test_the_stock_answer_does_not_depend_on_the_first_import(
+    first_import_under_a_patch, monkeypatch
+):
+    """The module is imported lazily, so a test's patch may be in place when it first loads."""
+    stock = platform_compat.get_process_start_id
+    fake = MagicMock(side_effect=lambda pid: pid * 10)
+    spec = importlib.util.spec_from_file_location("_lean_first_import", lean_mod.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as patched:
+        if first_import_under_a_patch:
+            for owner in (platform_compat, identity):
+                patched.setattr(owner, "get_process_start_id", fake)
+            patched.setattr(identity, "get_process_start_identity", fake)
+            patched.setattr(identity, "read_proc_stat", fake)
+        spec.loader.exec_module(fresh)
+        assert not fresh._stock_linux_start_id(fake)
+    assert fresh._stock_linux_start_id(stock)
+    assert not fresh._stock_linux_start_id(fake)
 
 
 def test_the_stock_start_id_chain_takes_the_lean_reader(monkeypatch):

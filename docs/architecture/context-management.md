@@ -274,8 +274,8 @@ Thread history has its own reference base, `_HISTORY_REFERENCE_BASE`, and takes
 (`_COMPRESSED_HISTORY_CAP`), each then scaled by the model window. One embedding
 deadline covers a whole prompt build: `_PROMPT_BUILD_EMBED_TIMEOUT_SECS`, five
 seconds; a missed embedding is ranked by keyword. A dashboard turn starts the
-embedding of the text the build ranks, the user's own span of the first message
-(`recall_query`), before the build (`embed_startup_query`), beside session startup
+embedding of the user's own span of the first message (`recall_query`, what the build
+ranks unless the turn matches no skill), before the build (`embed_startup_query`), beside session startup
 when the turn has to start the session itself. A build that finds that embedding
 cached reads it at once, and one that finds it still running joins it and waits
 `memory.startup_recall_timeout_secs` (one second) instead. On that same cold start
@@ -860,7 +860,9 @@ second private window into the masked scratch root and names as the child's
 `KIROCREW_SCRATCH` (`scratch_env(own, shared=…)`). So a brief staged under
 `$KIROCREW_SCRATCH` is readable by every child, however it was placed, and a
 `_bg` runtime recycled for age or RSS hands the sessions it takes over the same
-directory (its replacement inherits and adopts it). Reclamation is keyed on
+directory (its replacement inherits and adopts it). With the runtime fabric on, a chat
+on a shared Kiro engine works in a folder of its own inside that directory, and its
+children with it (`session_scratch_fabric`). Reclamation is keyed on
 process liveness rather than on file age — a directory is removed only once every
 process group recorded in its `.owner` marker is dead **and** the whole tree has
 been idle past a grace window, and an ownerless directory is never deleted in place: after a

@@ -310,8 +310,8 @@ is built (`warm_task_brief_checking.py`) from what the welcome is about to read:
 the non-zero counts of pull requests it will read on GitHub, its work items
 (open ones, plus any that closed while the owner was away) and running worker
 chats, then the goal, redacted and cut to 60 characters at a boundary the
-shared grapheme check accepts, and never right after a virama that joins two
-consonants (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
+shared grapheme check accepts, which also keeps the two consonants a virama
+joins together (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
 out) ("Checking 2 PRs on GitHub, 3 tasks for “…”."), or the goal alone when
 every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
@@ -852,7 +852,12 @@ slot's mode changes write the open persistent chats holding a mode to the signed
 chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
 All chats') also writes it before it is answered (`record_acknowledged`, which
 samples again when another change fenced its write out), so a crash right after
-the answer keeps the mode it acknowledged. Each entry holds its session key and whether it is kept: an owner's
+the answer keeps the mode it acknowledged. A card's Trust whose press
+settles the card is written before the press is answered (`mode_scope.record_or_notify`); a
+card's Reads takes effect and is written when the chat's turn takes the card's answer,
+after the press is answered. A refused write raises the not-saved notice and refuses
+nothing (refusing would also refuse the card's pending call), so a crash before that
+write starts the chat with less than the owner chose, never more. Each entry holds its session key and whether it is kept: an owner's
 own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
 crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
 (`_trust_card_scoped`) are not. Nothing is written before this process's boot has
@@ -7641,7 +7646,10 @@ spelling, so the first condition also accepts an `argv[0]` that is exactly that:
 `/proc/1234/exe/x`, `/tmp/proc/1234/exe` and `/proc/1234/cwd` are refused, and the other
 four conditions are unchanged. The orphan-MCP sweep (`_is_orphan_mcp`) reads that
 `argv[0]` as the launcher's interpreter only beside the sandbox artifact prefix, so a
-launcher left behind by its gateway is still reached.
+launcher left behind by its gateway is still reached. Under a dynamic loader start the
+`<interpreter>` is that loader by `/proc/<gateway pid>/exe` with its options and the
+program (`supervised_tree.running_interpreter_prefix`), which the gate reads past
+(`session_pid._without_dynamic_loader`) before the first condition.
 
 The directory comparison is EXACT and lexical in both directions, and the normalization
 that makes that sound happens on the WRITER's side:
@@ -8487,7 +8495,16 @@ agent work like any child: the learned cap and a throttle hold it, it never
 overdraws, and the first borrows its parent's slot. A person never waits on
 a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
 once on slots no running turn gives up, so nothing is interrupted, and an
-overdraft slot that ends frees no room for the line. Background work that has
+overdraft slot that ends frees no room for the line. A message cron run's session is
+not held by a full budget either, as on main: cron runs get their first `CRON_SEATS`
+(8) slots, all runs together and in weight, whatever the line holds
+(`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
+their room and no holder is ended; with a person's overdraft they are at most
+`RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
+a run waits `LOW_HOLD_SECS` like other background work, and a throttle holds it; none
+of that wait counts against its wake deadline
+([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
+Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
 children cannot starve it; it stays behind a person's own sub-agents. Who is a person is the start's own source
 (`StartPriority`): a message the user sent in the dashboard or a channel, or an
@@ -8497,7 +8514,7 @@ the gateway's CPU (`kiro_crew/cpu_lane.py`): the turn-build admission
 (`executors._CountingSemaphore`, `_EMBED_ADMISSION_WIDTH` wide: 6, or fewer on a host whose embed pool is smaller) and the session-start projection lane
 (`cpu_lane.to_thread`, 4 wide) serve a waiter whose work a person waits on first,
 and a person's start projection does not wait in the start lane at all: the lane
-only bounds how many background projections share the interpreter with it. While a person waits on a turn's claim and prompt build (a dashboard turn at FOREGROUND, counted from `_turn_admit` to the `prompt_built` mark in `_run_chat`, or a channel message a person sent, `cpu_lane.person_turn`, until `cpu_lane.end_person_window` right after `build_message` in `messaging/dispatch.py`), no new background build on either of those paths, or on the memory and recall admissions, starts, nor does a new `work_dispatch` batch start (`BACKGROUND_WIDTH_UNDER_PERSON` is 0, `cpu_lane.background_place`). The window ends before the stream, so a person's own sub-agents and workflow steps, which start mid-stream, are not held. A second window, from the same admission of a FOREGROUND dashboard turn to its stream's first event (`cpu_lane.person_frame_open` / `person_frame_close`), holds only the sliced slot-list pass, at most `THREAD_HOLD_MAX_SECS` per list sent ([learn-cron-dashboard](learn-cron-dashboard.md), `state_parts/slots_push.py`). Beside 300 starting workers a person's new-chat claim took 0.59-1.47 s and its prompt build 0.27-0.54 s at width 2, and 0.20-0.47 s and 0.05-0.09 s at width 0 (alone 0.15 s and 0.05 s); a 64-step workflow and 64 sub-agents started beside a person sending a turn every 5 s finished within 1% of width 2, and 300 workers within 2%: every runnable thread takes an equal share of the interpreter lock, the event loop's included, so every background build beside the person's slows it. A background build takes its place BEFORE anything a person's build also takes: `executors._run_admitted` and `acquire_embed_admission` wait at the gate first and take the memory, recall or background admission slot after, and a task holding a reserved slot is not held at either gate until it hands the slot to its build (`cpu_lane.hold_unheld`). Taking the slot first made six worker builds hold all six memory slots while waiting for the person, whose build waited 60 s for a slot and failed `memory_unavailable` (1 conductor and 300 workers). The wait at this gate ends at `THREAD_HOLD_MAX_SECS` (2 s), as a held thread call's does. Builds already running finish; with the runtime fabric off there is no CPU lane. The loop's default executor applies the same width (`cpu_lane.ThreadGate`, `executors.configure_default_executor`): while that window is open for a person's or a conductor's turn (a conductor's opens once its claim raises it to FOREGROUND, `_turn_admit`, so it covers its prompt build), a call submitted from a task marked background (`cpu_lane.set_priority`: a background turn, a session open, a batch start) waits until the window ends or a place frees, in order, holding no pool thread, and never past `THREAD_HOLD_MAX_SECS` (2 s). A task nobody marked (an HTTP request from the person's own browser) is never held, and neither gate holds a call made while its task holds a lock a person's claim also takes (`cpu_lane.ClaimPathLock`, the session registry lock `SessionRegistryState.lock`): a background start registers its session under that lock and awaits thread calls inside it (the scratch-tree record, the start crumb), so a held call there made the person's claim wait on the lock for up to the hold bound (300 workers: claims of 3.9-4.1 s against 0.15 s alone). Beside 300 dispatched workers (no model) the pool threads held 58% of the gateway's lock; with the gate a person's turn on an open chat took 0.38 s against 1.02 s.
+only bounds how many background projections share the interpreter with it. While a person waits on a turn's claim and prompt build (a dashboard turn at FOREGROUND, counted from `_turn_admit` to the `prompt_built` mark in `_run_chat`, or a channel message a person sent, `cpu_lane.person_turn`, until `cpu_lane.end_person_window` right after `build_message` in `messaging/dispatch.py`), no new background build on either of those paths, or on the memory and recall admissions, starts, nor does a new `work_dispatch` batch start (`BACKGROUND_WIDTH_UNDER_PERSON` is 0, `cpu_lane.background_place`). The window ends before the stream, so a person's own sub-agents and workflow steps, which start mid-stream, are not held. A second window, from the same admission of a FOREGROUND dashboard turn to its stream's first event (`cpu_lane.person_frame_open` / `person_frame_close`), holds only the sliced slot-list pass, at most `THREAD_HOLD_MAX_SECS` per list sent ([learn-cron-dashboard](learn-cron-dashboard.md), `state_parts/slots_push.py`). Beside 300 starting workers a person's new-chat claim took 0.59-1.47 s and its prompt build 0.27-0.54 s at width 2, and 0.20-0.47 s and 0.05-0.09 s at width 0 (alone 0.15 s and 0.05 s); a 64-step workflow and 64 sub-agents started beside a person sending a turn every 5 s finished within 1% of width 2, and 300 workers within 2%: every runnable thread takes an equal share of the interpreter lock, the event loop's included, so every background build beside the person's slows it. A background build takes its place BEFORE anything a person's build also takes: `executors._run_admitted` and `acquire_embed_admission` wait at the gate first and take the memory, recall or background admission slot after, and a task holding a reserved slot is not held at either gate until it hands the slot to its build (`cpu_lane.hold_unheld`). Taking the slot first made six worker builds hold all six memory slots while waiting for the person, whose build waited 60 s for a slot and failed `memory_unavailable` (1 conductor and 300 workers). The wait at this gate ends at `THREAD_HOLD_MAX_SECS` (2 s), as a held thread call's does. Builds already running finish; with the runtime fabric off there is no CPU lane. The loop's default executor applies the same width (`cpu_lane.ThreadGate`, `executors.configure_default_executor`): while that window is open for a person's or a conductor's turn (a conductor's opens once its claim raises it to FOREGROUND, `_turn_admit`, so it covers its prompt build), a call submitted from a task marked background (`cpu_lane.set_priority`: a background turn, a session open, a batch start) waits until the window ends or a place frees, in order, holding no pool thread, and never past `THREAD_HOLD_MAX_SECS` (2 s). A task nobody marked (an HTTP request from the person's own browser) is never held. Neither gate holds the start of a chat its owner just opened or cleared (`cpu_lane.PERSON_PLACEMENT`), nor a background start a person's message has joined (`_wait_for_joined_start` calls `cpu_lane.person_waits_on`): the turn that would hold it is the one waiting for it, and a start makes about thirty such calls in a row, so a message sent 2 s into its chat's own pre-warm waited 64 s against 3.4 s on main. Such a start keeps its BACKGROUND place in every queue. An engine's reader carries no class at all ([acp-client](acp-client.md), `cpu_lane.outliving_task`). Neither gate holds a call made while its task holds a lock a person's claim also takes (`cpu_lane.ClaimPathLock`, the session registry lock `SessionRegistryState.lock`): a background start registers its session under that lock and awaits thread calls inside it (the scratch-tree record, the start crumb), so a held call there made the person's claim wait on the lock for up to the hold bound (300 workers: claims of 3.9-4.1 s against 0.15 s alone). Beside 300 dispatched workers (no model) the pool threads held 58% of the gateway's lock; with the gate a person's turn on an open chat took 0.38 s against 1.02 s.
 
 **The start projection.** A KAS session start's projection lives in `acp/harness/kas_projection.project`, a function of a `ProjectionRequest` and the data home. `KasHarness.session_extras` runs it in a worker thread through the start lane (`cpu_lane.to_thread`, above), inside one `build_reuse.in_one_build`.
 Whose work it is travels in `cpu_lane.PRIORITY`, set by the turn from its

@@ -17,14 +17,16 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from kiro_crew import cpu_lane, start_pause
+from kiro_crew import cpu_lane, cron_wake_fabric, start_pause
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_PERSON, OwnEngine, priority_of
 from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.runtime_ownership import table
 from kiro_crew.session_parts.policy import BACKGROUND_AGENT, BACKGROUND_KEY
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
     from kiro_crew.session import LLMProvider, SessionManager
 
 #: A late start's adopter, handed back with the signature it came with.
@@ -162,9 +164,11 @@ async def _budget_claim(
     start's class: FOREGROUND for a conductor's own start, else *start_priority*.
     *cold_start* answers False for a claim on a session whose process still runs, which
     the start pause never holds; it is asked only then. *person_placement* changes only
-    the engine class. *throttle* answers whose rate limit the turn runs under, asked for
-    agent work only. With the runtime fabric off it does nothing at all, as main's
-    claim path has none of it: no probe, no pause, no budget, no class.
+    the engine class, which is a person's too for a person's own chat whatever turn
+    starts it (``FabricRuntimeOwnership.is_person_chat``). *throttle* answers whose rate
+    limit the turn runs under, asked for agent work only. With the runtime fabric off it
+    does nothing at all, as main's claim path has none of it: no probe, no pause, no
+    budget, no class.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -181,7 +185,8 @@ async def _budget_claim(
         return
     # A host paging the gateway takes no new session until it stops (start_pause).
     if cold_start():
-        await start_pause.wait_clear(start_priority)
+        with cron_wake_fabric.waiting():
+            await start_pause.wait_clear(start_priority)
     priority = priority_of(start_priority)
     share = None
     lean = False
@@ -205,14 +210,15 @@ async def _budget_claim(
             lane_priority = StartPriority.FOREGROUND
         if throttle is not None:
             who = await throttle()
-    await AGENT_BUDGET.acquire(
-        budget_key,
-        priority=priority,
-        share=share,
-        lean=lean,
-        own_engine=own_engine,
-        throttle=who,
-    )
+    with cron_wake_fabric.waiting(budget_key, claims=True):
+        await AGENT_BUDGET.acquire(
+            budget_key,
+            priority=priority,
+            share=share,
+            lean=lean,
+            own_engine=own_engine,
+            throttle=who,
+        )
     _took(task, budget_key, 1)
     cpu_lane.set_priority(lane_priority)  # the start's builds wait in line at its priority
     token = None
@@ -222,7 +228,9 @@ async def _budget_claim(
         (marks.add if priority == PRIORITY_PERSON else marks.discard)(budget_key)
         keys = outer[1] if mine and outer is not None else frozenset()
         token = _BUDGET_CLAIM.set((weakref.ref(task), keys | {budget_key}))
-    placed = cpu_lane.PERSON_PLACEMENT.set(person_placement)  # every claim, as PRIORITY
+    own_chat = cast("FabricRuntimeOwnership", table()).is_person_chat(key)
+    # Every claim, as PRIORITY.
+    placed = cpu_lane.PERSON_PLACEMENT.set(person_placement or own_chat)
     try:
         yield lane_priority
     except BaseException:

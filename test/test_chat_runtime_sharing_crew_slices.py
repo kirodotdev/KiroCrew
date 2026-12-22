@@ -23,7 +23,8 @@ from chat_runtime_sharing_helpers import (
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew import fabric_session_verdict, limits_off, turn_class, worker_mcp_selection
-from kiro_crew.acp import launch_fabric
+from kiro_crew.acp import chat_runtime_sharing as main_sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric, launch_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk import chat_runtime_sharing
 from kiro_crew.config import live, sections
@@ -165,17 +166,19 @@ def test_hard_limits_turned_on_during_a_placement_leave_the_shared_engine(config
 def test_a_hard_limits_gateway_keeps_mains_limits_and_prices(config, monkeypatch, hard):
     """Every chat has an engine of its own there, which is what main's limits are for."""
     config.hard_limits = hard
-    monkeypatch.setattr(chat_runtime_sharing, "last_kas_ready", lambda pin="": True)
+    # The names agent_sdk.chat_runtime_sharing reads from their owner are patched on the
+    # owner: undoing a patch on that module would leave the name set there.
+    monkeypatch.setattr(chat_runtime_sharing_fabric, "last_kas_ready", lambda pin="": True)
     monkeypatch.setattr(live, "snapshot", config.adopted)
     monkeypatch.setattr(chat_runtime_sharing, "chat_runtime_sharing_enabled", lambda cfg: True)
     monkeypatch.setattr(
-        chat_runtime_sharing, "chat_runtime_sharing_harness_enabled", lambda cfg, backend: True
+        main_sharing, "chat_runtime_sharing_harness_enabled", lambda cfg, backend: True
     )
     assert limits_off.shares_processes() is not hard
     for name in limits_off.OFF_BY_DEFAULT | limits_off.START_OFF_BY_DEFAULT:
         assert limits_off.lifted(name) is not hard, name
     assert turn_class.own_scope(OWNER_CHAT, ACP_BACKEND_KAS) is hard
-    monkeypatch.setattr(chat_runtime_sharing, "KAS_PER_SESSION_FIELDS", {"work_dir"})
+    monkeypatch.setattr(chat_runtime_sharing_fabric, "KAS_PER_SESSION_FIELDS", {"work_dir"})
     assert worker_mcp_selection.engine_shares_now() is not hard
 
 

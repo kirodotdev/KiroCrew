@@ -14,6 +14,7 @@ import os as _kernel_os
 import pathlib as _pathlib
 from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
+from types import FunctionType, ModuleType
 
 from kiro_crew import platform_compat_identity as _identity
 from kiro_crew import platform_compat_proctable as _proctable
@@ -60,19 +61,31 @@ def _lean_basename(pid: int) -> bytes | None:
     return cmdline.split(b"\x00", 1)[0].rsplit(b"/", 1)[-1] if cmdline else None
 
 
-#: The functions the stock Linux start id goes through, as this module first saw them.
-_STOCK_START_ID = (
-    _identity.get_process_start_id,
-    _identity.get_process_start_identity,
-    _identity.read_proc_stat,
-)
+def _defined_as(home: ModuleType, name: str, value: object) -> bool:
+    """Whether *value* is the function *home*'s own source defines as *name*.
+
+    Read off the function itself, never off a copy kept from this module's import: that
+    import is lazy, so whatever a binding holds at that moment may be a replacement.
+    """
+    return (
+        isinstance(value, FunctionType)
+        and value.__globals__ is vars(home)
+        and value.__qualname__ == name
+    )
 
 
 def _stock_linux_start_id(start_id: object) -> bool:
     """Whether *start_id* is the stock reader, reading the real ``/proc`` on Linux."""
-    chain = (start_id, _identity.get_process_start_identity, _identity.read_proc_stat)
-    linux = _identity.sys.platform == "linux" and _proctable.IS_LINUX
-    return linux and chain == _STOCK_START_ID and _proctable.Path is _pathlib.Path
+    return (
+        _identity.sys.platform == "linux"
+        and _proctable.IS_LINUX
+        and _proctable.Path is _pathlib.Path
+        and _defined_as(_identity, "get_process_start_id", start_id)
+        and _defined_as(
+            _identity, "get_process_start_identity", _identity.get_process_start_identity
+        )
+        and _defined_as(_proctable, "read_proc_stat", _identity.read_proc_stat)
+    )
 
 
 def _lean_start_id(pid: int) -> str | None:

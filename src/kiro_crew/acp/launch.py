@@ -49,6 +49,13 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.launch_readback import (  # noqa: F401 -- this path is their import path
+    _READBACK_FAULT_MAX_SHAPES,
+    _READBACK_FAULT_SHAPES,
+    _READBACK_STDERR_SCAN_CHARS,
+    _readback_detail_with_diagnosis,
+    _readback_stderr_diagnosis,
+)
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
@@ -289,6 +296,85 @@ def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> 
     return str(target) if target.is_file() else None
 
 
+def _npm_windows_shim_argv(
+    shim: str, bin_name: str, package_entry: Path, search_path: str, *, node_name: str
+) -> list[str] | None:
+    """The argv that runs what an npm Windows ``.cmd`` shim launches, without the shim.
+
+    ``None`` off Windows and when *shim* is not a ``.cmd``/``.bat`` npm wrote for
+    *bin_name* (:func:`_npm_windows_shim_target`). Otherwise a ``.exe`` target runs as
+    it is, and a script target runs under the ``node.exe`` beside the shim, as the
+    shim itself would pick, else the *node_name* Crew's own PATH lookup finds
+    (*search_path*), made absolute; ``[]`` when there is none. ``self_served_command``
+    asks for ``node.exe``, never a ``node.cmd``; the Node-adapter ladder asks for
+    ``node``. Every path returned is absolute. Blocking (stats files).
+    """
+    if not platform_compat.IS_WINDOWS or Path(shim).suffix.casefold() not in (".cmd", ".bat"):
+        return None
+    target = _npm_windows_shim_target(shim, bin_name, package_entry)
+    if target is None:
+        return None
+    resolved = str(Path(target).resolve())
+    if Path(resolved).suffix.casefold() == ".exe":
+        return [resolved]
+    beside = Path(shim).parent / "node.exe"
+    node = str(beside) if beside.is_file() else shutil.which(node_name, path=search_path)
+    return [os.path.abspath(node), resolved] if node else []
+
+
+class AcpNodeMissing(AcpError):  # noqa: N818
+    """An npm-installed harness's entry is a Node script and no node.exe was found.
+
+    Non-retryable: a respawn finds the same missing Node, so ``ensure_ready`` refuses
+    once. ``transient`` is fixed False, and the message is Crew's own wording.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=False, user_worded=True)
+
+
+def self_served_command(backend: str, binary: str, extra_env: Mapping[str, str]) -> list[str]:
+    """The argv prefix that runs *backend*'s resolved *binary* without its npm ``.cmd`` shim.
+
+    On Windows ``npm i -g`` installs the harness as a ``.cmd`` shim, and
+    ``CreateProcess`` starts a ``.cmd`` through ``cmd.exe``. ``cmd.exe`` cannot keep a
+    UNC working directory: it runs in ``%SystemRoot%`` instead, so a config read-back
+    started there resolves no project layer for a mapped-drive project. For a row with
+    ``npm_bin_entries``, such a shim becomes the file it launches
+    (:func:`_npm_windows_shim_argv`).
+
+    ``[binary]`` off Windows and for anything that is not such a shim. A script entry
+    with no node.exe found raises :class:`AcpNodeMissing` instead of starting the shim. The
+    node.exe lookup searches the ``PATH`` the session overlay *extra_env* sets, else the
+    gateway's. Blocking (stats files); callers run it off the loop.
+    """
+    # Function-local: this module binds no ``augmented_path`` of its own, so the
+    # ladders' reads of the client's one stay the only ones.
+    from kiro_crew.env import augmented_path
+
+    launch = launch_for(backend)
+    search_path = augmented_path(extra_env.get("PATH", os.environ.get("PATH", "")))
+    for entry in launch.npm_bin_entries:
+        argv = _npm_windows_shim_argv(
+            binary, launch.binary, Path(entry), search_path, node_name="node.exe"
+        )
+        if argv == []:
+            # The chat gets the remedy; the paths, which can name the user, go to the log.
+            logger.warning(
+                "%s at %s runs a Node script, but no node.exe was found (%s)",
+                launch.binary,
+                binary,
+                describe_search_path(search_path),
+            )
+            raise AcpNodeMissing(
+                f"{launch.binary} needs Node.js, but no node.exe was found. Install "
+                "Node.js, then start a new chat."
+            )
+        if argv is not None:
+            return argv
+    return [binary]
+
+
 #: Sentinel for "not yet resolved": every host's cached resolution starts here, and the
 #: install probe compares a cache against this one object by identity.
 _UNRESOLVED: object = object()
@@ -362,10 +448,10 @@ def _resolve_node_adapter_argv(
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
 
     On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
-    adapter (:func:`_npm_windows_shim_target`) is never returned: the argv is the
+    adapter is never returned (:func:`_npm_windows_shim_argv`): the argv is the
     script it launches under the ``node.exe`` beside it, as the shim itself would
-    pick, else under the ``node`` Crew finds on PATH. With no node, the candidate is
-    skipped.
+    pick, else under the ``node`` Crew finds on PATH, made absolute. With no node,
+    the candidate is skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -416,16 +502,12 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
-        shim_target = (
-            _npm_windows_shim_target(script, bin_name, package_entry)
-            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
-            else None
+        shim_argv = _npm_windows_shim_argv(
+            script, bin_name, package_entry, search_path, node_name="node"
         )
-        if shim_target:
-            beside = Path(script).parent / "node.exe"
-            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
-            if shim_node:
-                return [shim_node, str(Path(shim_target).resolve())], search_path
+        if shim_argv is not None:
+            if shim_argv:
+                return shim_argv, search_path
             continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
@@ -620,7 +702,9 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     the gateway's PATH is the one it started with. No ``node_modules`` rung and no
     node resolution, because every harness this serves is a binary that speaks ACP
     itself rather than a Node entry script -- which is exactly what membership in
-    ``ACP_BACKEND_LAUNCH`` asserts.
+    ``ACP_BACKEND_LAUNCH`` asserts. The one exception is after this ladder: on Windows
+    an npm ``.cmd`` shim it finds may be started as the file it launches, a Node
+    script among them (:func:`self_served_command`).
 
     The binary name and the override variable come from that record, so a harness is
     resolved by its row rather than by a function of its own.
@@ -868,169 +952,6 @@ def _unlink_readback_launcher(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
-
-
-#: How much of a refused read-back child's stderr is examined at all.
-#: A harness is free to write a screenful of banner, or a hundred megabytes, and
-#: this only ever needs the tail, where a launcher puts its verdict. Bounding the
-#: scan bounds the matching work; nothing outside the window is read.
-_READBACK_STDERR_SCAN_CHARS = 3200
-
-
-#: How many recognised fault shapes one refusal reports, most specific first.
-#: A shebang fault spells two at once (``bad interpreter: No such file or
-#: directory``) and both halves are worth having; past that a refusal is being
-#: padded rather than explained.
-_READBACK_FAULT_MAX_SHAPES = 2
-
-
-#: The CLOSED vocabulary of exec-failure shapes a refused read-back can report.
-#:
-#: Each entry pairs a pattern matched against the child's stderr with the phrase
-#: THIS MODULE publishes when it matches, so published text is always a literal
-#: written here and never a byte the child wrote. That is the point rather than a
-#: side effect. The child is a foreign harness binary and its stderr can hold
-#: whatever the operator's environment put in front of it, a credential included;
-#: any scheme that ECHOES those bytes has to prove no credential survives, which
-#: means proving a negative about arbitrary bytes against redactor patterns that
-#: need contiguity and label anchors. One inserted byte -- a line wrap, an SGR
-#: colour code -- breaks the anchor while leaving every character of the secret
-#: sitting in the text. With an SGR colour code inside a ``glpat-`` token body, 530
-#: of 700 splices leave the whole token readable that way: rejoining the run
-#: destroys the ``-`` the pattern anchors on, and not rejoining leaves the ``[31m``
-#: residue inside it. Reporting a MATCH removes the question instead of answering
-#: it -- there is no path from a child byte to published text, so there is nothing
-#: left to prove about the bytes.
-#:
-#: Covers what BOTH read-backs hit, which is why it reaches past exec failures: the
-#: pi read-back's launcher refuses an exec, while the opencode read-back parses a
-#: config document and can reject the flags it was handed. A shape neither of them
-#: produces is not worth carrying.
-#:
-#: Ordered most specific first, because the shapes overlap: a shebang fault reads
-#: ``bad interpreter: No such file or directory``, where the interpreter is the
-#: cause and the missing file only its symptom.
-#:
-#: What this deliberately drops is the DETAIL inside a recognised message -- which
-#: line of the config failed to parse, which path the OS refused. A capture would
-#: put child bytes back in the output and reopen the whole question for the sake of
-#: a number the harness repeats the moment the operator runs it themselves.
-#:
-#: Case-insensitive, and matched as substrings rather than whole lines, because the
-#: launcher's wording differs by platform -- ``/bin/sh``, ``dyld``, ``cmd.exe`` and
-#: Node each frame these differently -- while the fault underneath does not.
-_READBACK_FAULT_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"bad interpreter", re.IGNORECASE),
-        "its shebang interpreter could not be run",
-    ),
-    (
-        re.compile(
-            r"bad CPU type|Exec format error|ENOEXEC|cannot execute binary file",
-            re.IGNORECASE,
-        ),
-        "it is built for a different CPU or executable format",
-    ),
-    (
-        re.compile(r"code ?signature|Killed: ?9", re.IGNORECASE),
-        "the OS killed it over its code signature",
-    ),
-    (
-        re.compile(r"Library not loaded|image not found|shared object file", re.IGNORECASE),
-        "a shared library it needs is missing",
-    ),
-    (
-        re.compile(r"unknown (?:flag|option|argument)|unrecognized (?:option|argument)", re.I),
-        "the gateway passed it a flag this harness version does not accept",
-    ),
-    (
-        re.compile(
-            r"cannot parse|parse error|syntax ?error|unexpected token|unexpected end of"
-            r"|invalid JSON|JSONDecodeError|YAMLException",
-            re.IGNORECASE,
-        ),
-        "its configuration could not be parsed",
-    ),
-    (
-        re.compile(r"Operation not permitted|EPERM", re.IGNORECASE),
-        "the OS denied the operation, as a sandbox, quarantine or privacy policy does",
-    ),
-    (
-        re.compile(r"Permission denied|EACCES", re.IGNORECASE),
-        "the OS refused to execute it",
-    ),
-    (
-        re.compile(r"Text file busy", re.IGNORECASE),
-        "the file was still being written",
-    ),
-    (
-        re.compile(r"Is a directory", re.IGNORECASE),
-        "the path is a directory, not a program",
-    ),
-    (
-        re.compile(r"Too many levels of symbolic links", re.IGNORECASE),
-        "its path loops through symlinks",
-    ),
-    (
-        re.compile(r"No such file or directory|ENOENT|not found", re.IGNORECASE),
-        "the path does not exist",
-    ),
-)
-
-
-def _readback_stderr_diagnosis(stderr: object) -> str:
-    """What a refused read-back child's stderr says went wrong, in this module's words.
-
-    A gate read-back that fails reports its child's exit code, and that code alone
-    names a verdict without a cause: on the pi read-back the launcher is ``/bin/sh``
-    exec'ing the resolved harness binary, so ``exit 126`` is the shell refusing the
-    exec, and an exec the OS denied (``Permission denied``), a shebang it cannot
-    resolve (``bad interpreter``) and a binary built for another architecture
-    (``Bad CPU type in executable``) are three different faults with three different
-    fixes. Only the child knows which one happened, so the refusal that reaches the
-    operator carries it.
-
-    What the refusal does NOT carry is the child's own bytes. The stderr is matched
-    against :data:`_READBACK_FAULT_SHAPES` and the phrase written there for the
-    matching shape is what gets published, so the output is drawn from a closed
-    vocabulary defined in this module. Nothing has to be proved about the child's
-    bytes because none of them are published -- see that constant for the measured
-    reason echoing the bytes cannot offer the same guarantee.
-
-    An unrecognised stderr answers ``""``, and the caller then reports the bare exit
-    code with no diagnosis. The caller still separates that from a SILENT child, so
-    "said something we do not recognise" and "said nothing at all" stay different
-    answers to the operator.
-
-    Non-strings and blank stderr answer ``""``.
-    """
-    if not isinstance(stderr, str) or not stderr:
-        return ""
-    window = stderr[-_READBACK_STDERR_SCAN_CHARS:]
-    matched: list[str] = []
-    for pattern, phrase in _READBACK_FAULT_SHAPES:
-        if pattern.search(window) and phrase not in matched:
-            matched.append(phrase)
-            if len(matched) == _READBACK_FAULT_MAX_SHAPES:
-                break
-    return "; ".join(matched)
-
-
-def _readback_detail_with_diagnosis(detail: str, stderr: object) -> str:
-    """*detail* plus what the child said about its own failure, when that is known.
-
-    Three outcomes, and the operator needs them apart. A recognised fault appends
-    the vocabulary phrase. Stderr holding something unrecognised says so without
-    quoting it, because "the harness explained itself and we could not read the
-    explanation" points at this vocabulary needing a shape, while a SILENT child
-    points at the harness. Nothing on stderr leaves *detail* alone.
-    """
-    diagnosis = _readback_stderr_diagnosis(stderr)
-    if diagnosis:
-        return f"{detail}: {diagnosis}"
-    if isinstance(stderr, str) and stderr.strip():
-        return f"{detail}, and its stderr holds no message this gateway recognises"
-    return detail
 
 
 async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str, str]:
@@ -1803,6 +1724,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if runtime_fabric_on():
         from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
 
+        await launch_fabric.session_scratch(host, request.backend, env)
         await launch_fabric.inject_xdist_auto_cap(
             host, request.backend, tools.inject_xdist_auto_cap, env
         )

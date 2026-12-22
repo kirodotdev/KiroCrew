@@ -3048,15 +3048,16 @@ gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone`), since
 virtual session's in-process socket never fails a write, and closes their sessions.
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
-The front is four modules. `http_front.py` is the import path and owns the grants, the
+The front is five modules. `http_front.py` is the import path and owns the grants, the
 state, the virtual session and the request handlers. `http_front_probes.py` holds what a
 grant asks and opens before any request (is a server's backend up, is it kept one copy
-per chat, the sessions opened ahead). `http_front_stop.py` holds what ends things (a
+per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
+connections and sessions share. `http_front_stop.py` holds what ends things (a
 revoke, the sweep, room in a full table, a closed session's socket drain, the front's
-two-step stop). `http_front_stream.py` holds the GET event stream. The last three read
+two-step stop). `http_front_stream.py` holds the GET event stream. The last four read
 every name they share with the front, their own functions included, as
 `http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
-directly), so a patch on `http_front` reaches them; new front code goes to the module
+directly, and the budget its own counts), so a patch on `http_front` reaches them; new front code goes to the module
 whose job it is.
 The gateway sends `http_revoke` with the session's stub token when the session
 unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
@@ -3148,10 +3149,19 @@ refuses for a reason no grant can cure (an `Origin` header, a wrong `Host`, no b
 held the same way and still answered `401`: it costs only the wait.
 The listener holds at most half the descriptor limit of connections (1024 where no limit
 can be read; a small limit gives half of it, never below 1;
-`http_front._connection_cap`). It counts connections, not the socketpair (2 descriptors)
-each virtual session keeps, so gatewayd can run out of descriptors before the cap: a chat
-of N servers holds about 3N + 1.5 descriptors, so at 65,536 that is about 2,299 chats of 9
-servers (8,738 of 2), and at 10,240 / 4,096 / 1,024 about 359 / 143 / 35 of 9. With the
+`http_front._connection_cap`). Those connections and the socketpair (2 descriptors) each
+virtual session keeps share one budget (`http_front_budget.py`): together at most three
+quarters of the limit, and a pair opens only while they stay at five eighths, so an
+engine can still connect to the sessions it has; the last quarter is left to the daemon's
+stub connections, backend pipes and logs. A pair is reserved in the step that opens it,
+opens ahead of a request included, and given back as each end closes, whatever ended the
+session (`test_mcp_http_front_budget.py`). With no room a first grant is refused, so that
+session keeps its stubs (one descriptor here for each server), and an `initialize` past
+that is answered `503`. Backends have their own ceiling (`host_budget`, 60% of the limit),
+which this budget does not read, so a daemon full of both can still run out. A chat
+of N servers holds about 3N + 1.5 descriptors, so at 65,536 five eighths is about 1,437
+chats of 9 servers (5,461 of 2), and at 10,240 / 4,096 / 1,024 about 224 / 89 / 22 of 9.
+Where no limit can be read pairs have no bound. With the
 switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
 at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
 keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
@@ -4661,9 +4671,12 @@ again continues it; every Undo step after the first re-checks what it still remo
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
-the admission record), and a write step's admission sends one `card_update`
-frame once it is saved, before its route runs. So every view of the card (a
-reload, a chat opened again, another tab) shows that step running and offers
+the admission record), and a step's admission sends one `card_update` frame
+before its route runs: a write step's once it is saved, a one-off read step's
+(the MCP launch check) unsaved, since it changes nothing. A step withdrawn
+because it raised before it could change anything, and a read step whose result
+could not be saved, send the card again without the flag. So every view of the
+card (a reload, a chat opened again, another tab) shows that step running and offers
 neither Continue nor Undo until the step reports back; the conversation row and
 the slot list still change only with the step's result. A sign-in poll (a
 `repeat` GET) sends no start frame and saves nothing before its request runs: a

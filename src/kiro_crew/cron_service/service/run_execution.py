@@ -37,6 +37,7 @@ from kiro_crew.cron_service.execution import (
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import CRON_FIRES
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -407,7 +408,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     idle=terminal.idle_run and status == "success",
                 )
                 if not quiet:
-                    await self._history.append(record)
+                    claim.history_written = await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
             except Exception:
@@ -454,6 +455,10 @@ async def _wait_awake(aw: Awaitable[None], timeout: int) -> None:
     time left (the host slept), it is armed again for the rest. An overrun raises
     ``TimeoutError``, as ``wait_for`` does.
     """
+    if runtime_fabric_on():
+        from kiro_crew.cron_wake_fabric import wait_awake
+
+        return await wait_awake(aw, timeout)
     loop = asyncio.get_running_loop()
     end = platform_compat.awake_now() + timeout
     timers: list[asyncio.TimerHandle] = []
@@ -503,6 +508,10 @@ async def _execute_with_timeout(
     if claim is not None:
         # The deadline as armed, which a run waiting for its background jobs reads.
         claim.deadline_awake = platform_compat.awake_now() + deadline
+        if runtime_fabric_on():
+            from kiro_crew.cron_wake_fabric import arm
+
+            arm(claim)
     # One trace per run (tracing/surfaces.py): a ``cron <kind>`` anchor the run's
     # turns join, each retry the callback re-enters is the next attempt of the
     # same turn, and a script or command run is a step span. Opened around the

@@ -13,9 +13,9 @@ from kiro_crew.testing.wait import async_wait_until
 
 
 async def _pair(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[Any, Any, Any, Any]:
-    front = SimpleNamespace(socket=None, asyncio=None)
+    front = SimpleNamespace(open_pair=None, asyncio=None)
     wire.install(monkeypatch, front, **kw)
-    mine, theirs = front.socket.socketpair()
+    mine, theirs = front.open_pair()
     reader_a, writer_a = await front.asyncio.open_connection(sock=mine, limit=100)
     reader_b, writer_b = await front.asyncio.open_connection(sock=theirs, limit=100)
     return reader_a, writer_a, reader_b, writer_b

@@ -1285,7 +1285,14 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
             self._stderr_task = asyncio.ensure_future(self._drain_stderr())
 
         # Start the single reader task — owns stdout exclusively
-        self._reader_task = asyncio.ensure_future(self._reader_loop())
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.cpu_lane import outliving_task  # noqa: PLC0415 -- on only
+
+            self._reader_task = outliving_task(self._reader_loop())
+        else:
+            self._reader_task = asyncio.ensure_future(self._reader_loop())
 
         # Start the process-exit watcher — fails the runtime on the root's
         # own exit even when stdout stays open behind a surviving descendant.
