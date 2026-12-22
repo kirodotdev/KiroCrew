@@ -100,6 +100,14 @@ describe('AppDetailPage — approved flag grants', () => {
     expect(text).toBe('Approved: Pull request reads. The app can use them now.')
   })
 
+  it('names a held-back skills grant by its label', async () => {
+    const text = await approve({ skillsGrant: { approved: false, staged: true } }, () => {
+      expect(screen.getByTestId('skills-staged').textContent).toMatch(/^Adds and changes skills of its own/)
+    })
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ skills: ['own'] }))
+    expect(text).toBe('Approved: Skills of its own. The app can use them now.')
+  })
+
   it('names every held-back flag grant by its label, never by its manifest key', async () => {
     const text = await approve({
       linkPreviewGrant: { stagedFullUrl: true },
@@ -110,8 +118,9 @@ describe('AppDetailPage — approved flag grants', () => {
       slackGrant: { approved: false, staged: true },
       podsGrant: { approved: false, staged: true },
       pullRequestsGrant: { approved: false, staged: true },
+      skillsGrant: { approved: false, staged: true },
     })
-    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads', 'Pull request reads']) {
+    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads', 'Pull request reads', 'Skills of its own']) {
       expect(text).toContain(label)
     }
     const words = text.split(/[\s,.:]+/)

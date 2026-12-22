@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -720,22 +721,95 @@ def test_an_uninstall_backs_the_folder_up_and_out_of_the_catalog(loader: SkillsL
 
 
 @pytest.mark.parametrize(
-    ("declared", "enabled", "expected"),
+    ("declared", "approved", "enabled", "expected"),
     [
-        ("own", True, ""),
-        ("own", False, store_mod.NOT_ENABLED),
-        ("", True, store_mod.NOT_DECLARED),
+        ("own", True, True, ""),
+        ("own", True, False, store_mod.NOT_ENABLED),
+        ("own", False, True, store_mod.NOT_APPROVED),
+        ("", True, True, store_mod.NOT_DECLARED),
     ],
 )
-def test_the_grant_needs_the_declaration_and_the_owners_enable(
-    monkeypatch: pytest.MonkeyPatch, declared: str, enabled: bool, expected: str
+def test_the_grant_needs_the_declaration_the_approval_and_the_owners_enable(
+    monkeypatch: pytest.MonkeyPatch, declared: str, approved: bool, enabled: bool, expected: str
 ) -> None:
     from kiro_crew.apps import host_exec_grants, manager
 
     manifest = SimpleNamespace(permissions=Permissions(skills=declared))
     monkeypatch.setattr(manager, "get_app_manifest", lambda name: manifest)
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: enabled)
+    held = ["own"] if approved else []
+    monkeypatch.setattr(manager, "staged_app_grants", lambda name, family, read: held)
     assert store_mod.grant_refusal(APP) == expected
+
+
+def _app_source(root: Path, version: str, *, declares: bool) -> Path:
+    source = root / f"v{version}"
+    source.mkdir()
+    permissions = {"skills": "own"} if declares else {}
+    manifest = {
+        "name": APP,
+        "version": version,
+        "displayName": "Quartizo",
+        "description": "x",
+        "permissions": permissions,
+    }
+    (source / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return source
+
+
+@pytest.fixture()
+def installs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.apps import execution, host_exec_grants
+
+    monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: True)
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: True)
+
+
+def test_an_install_approves_the_grant(tmp_path: Path, installs: None) -> None:
+    from kiro_crew.apps import manager
+
+    installed = manager.install_app(_app_source(tmp_path, "1.0.0", declares=True))
+    assert installed.ok, installed.error
+    assert manager.enable_app(APP).ok
+    row = manager.get_app(APP)
+    assert row is not None and row["skillsGrant"] == {"approved": True, "staged": False}
+    assert manager.approved_manifest_permissions(row)["skills"] == "own"
+    assert store_mod.grant_refusal(APP) == ""
+
+
+def test_an_enabled_app_that_adds_the_permission_waits_for_the_owner(
+    tmp_path: Path, installs: None
+) -> None:
+    """The enable the owner gave before the app declared it approves nothing new."""
+    from kiro_crew.apps import manager
+
+    installed = manager.install_app(_app_source(tmp_path, "1.0.0", declares=False))
+    assert installed.ok, installed.error
+    assert manager.enable_app(APP).ok
+    assert "skillsGrant" not in (manager.get_app(APP) or {})
+    updated = manager.update_app(_app_source(tmp_path, "2.0.0", declares=True))
+    assert updated.ok, updated.error
+    row = manager.get_app(APP)
+    assert row is not None and row["skillsGrant"] == {"approved": False, "staged": True}
+    assert store_mod.grant_refusal(APP) == store_mod.NOT_APPROVED
+    approved = manager.enable_app(APP, grants_consent={"skills": ["own"]})
+    assert approved.ok, approved.error
+    assert store_mod.grant_refusal(APP) == ""
+
+
+def test_a_self_registering_app_that_adds_the_permission_waits_for_the_owner(
+    installs: None,
+) -> None:
+    from kiro_crew.apps import manager
+
+    base = {"name": APP, "version": "1.0.0", "displayName": "Quartizo", "description": "x"}
+    first = manager.register_external_app(APP, "1.0.0", "Quartizo", manifest_data=base)
+    assert first.ok, first.error
+    assert manager.enable_app(APP).ok
+    declares = {**base, "permissions": {"skills": "own"}}
+    again = manager.register_external_app(APP, "1.0.0", "Quartizo", manifest_data=declares)
+    assert again.ok, again.error
+    assert store_mod.grant_refusal(APP) == store_mod.NOT_APPROVED
 
 
 def test_an_unreadable_grant_is_no_grant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1472,3 +1546,125 @@ async def test_a_delete_over_the_owners_nested_skills_is_409_and_touches_nothing
     assert resp.status == 409 and (await resp.json())["code"] == "app_skill_has_nested"
     assert (nested / "SKILL.md").is_file()
     assert (loader._dir / APP / "user" / "weekly" / "SKILL.md").is_file()
+
+
+# --- what makes a skill the app's, whatever state its body is in ----------------------
+
+
+def _live_skill(loader: SkillsLoader, slug: str = "weekly") -> store_mod.AppSkillStore:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create(slug, _body(slug))
+    _approve(loader, APP, slug)
+    return store
+
+
+def _plant_parked(store: store_mod.AppSkillStore, slug: str) -> Path:
+    folder = store.ns / ".disabled" / slug
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(_body(slug, "Not approved."), encoding="utf-8")
+    return folder
+
+
+def test_a_parked_folder_without_the_mark_is_not_the_apps(
+    loader: SkillsLoader, tmp_path: Path
+) -> None:
+    store = _live_skill(loader, "other")
+    folder = _plant_parked(store, "weekly")
+    assert store.slugs() == ["other"] and store.entry("weekly") is None
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("weekly", True)
+    assert err.value.code == "app_skill_not_live"
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.create("weekly", _body("weekly"))
+    assert err.value.code == "app_skill_slug_taken"
+    assert store.delete("weekly") is False
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+    store.set_enabled("other", False)
+    backups = tmp_path / "backups"
+    dest = store_mod.backup_and_remove(loader._dir, APP, backups)
+    assert dest is not None
+    assert (dest / ".disabled" / "other" / "SKILL.md").is_file()
+    assert (folder / "SKILL.md").is_file() and not (dest / ".disabled" / "weekly").exists()
+    store_mod.restore_backup(loader._dir, APP, dest)
+    assert not dest.exists()
+    assert store.set_enabled("other", True)["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "raw", [b"x" * (store_mod.MAX_CONTENT_BYTES + 1), b"\xff\xfe not text"], ids=["large", "binary"]
+)
+def test_an_approved_skill_the_owner_edited_past_the_limit_can_still_be_turned_off(
+    loader: SkillsLoader, raw: bytes
+) -> None:
+    store = _live_skill(loader)
+    (store.ns / "weekly" / "SKILL.md").write_bytes(raw)
+    entry = store.entry("weekly")
+    assert entry is not None and entry["live"] is True and entry["enabled"] is True
+    assert store.set_enabled("weekly", False)["enabled"] is False
+    assert not (store.ns / "weekly").exists()
+    assert store.set_enabled("weekly", True)["enabled"] is True
+    assert store.delete("weekly") is True
+    assert store.entry("weekly") is None
+
+
+def test_an_update_over_a_body_that_cannot_be_read_is_never_approved(
+    loader: SkillsLoader,
+) -> None:
+    from kiro_crew.skills import PendingApprovalRefused
+
+    store = _live_skill(loader)
+    head = store_mod.content_hash(_body("weekly"))
+    store.update("weekly", _body("weekly", "Changed."), head)
+    live = store.ns / "weekly" / "SKILL.md"
+    live.write_bytes(b"\xff\xfe not text")
+    detail = store.pending_detail("weekly")
+    assert detail is not None and "update_preview" not in detail
+    with pytest.raises(PendingApprovalRefused):
+        store.approve("weekly", detail["content_sha256"])
+    assert live.read_bytes() == b"\xff\xfe not text"
+
+
+@pytest.mark.parametrize("failing", ["weekly.json", "weekly.md"])
+def test_a_create_that_fails_part_way_stages_nothing(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    real = store_mod._write_file
+
+    def full_disk(directory: Path, name: str, text: str) -> None:
+        if name == failing:
+            raise OSError("no space left")
+        real(directory, name, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "_write_file", full_disk)
+        with pytest.raises(OSError):
+            store.create("weekly", _body("weekly"))
+    assert store.entry("weekly") is None and store_mod.list_all_pending(loader) == []
+    assert store.create("weekly", _body("weekly"))["status"] == store_mod.STATUS_PENDING
+
+
+def test_an_approved_update_of_a_parked_skill_keeps_the_files_access_control(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parked body goes through the writer that carries the mode and the ACL."""
+    store = _live_skill(loader)
+    store.set_enabled("weekly", False)
+    parked = store.ns / ".disabled" / "weekly" / "SKILL.md"
+    parked.chmod(0o640)
+    before = stat.S_IMODE(parked.stat().st_mode)
+    written: list[Path] = []
+    real = loader._write_skill_md
+
+    def spy(skill_file: Path, content: str, *, dir_fd: int | None) -> bool:
+        written.append(skill_file)
+        return real(skill_file, content, dir_fd=dir_fd)
+
+    monkeypatch.setattr(loader, "_write_skill_md", spy)
+    store.update("weekly", _body("weekly", "Changed."), store_mod.content_hash(_body("weekly")))
+    _approve(loader, APP, "weekly")
+    assert written == [parked]
+    assert parked.read_text(encoding="utf-8") == _body("weekly", "Changed.")
+    assert stat.S_IMODE(parked.stat().st_mode) == before
+    assert f"{APP}/user/weekly" not in _catalog(loader)

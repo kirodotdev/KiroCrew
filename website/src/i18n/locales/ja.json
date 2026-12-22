@@ -9053,6 +9053,7 @@
       "grant_label_slack": "Slack への投稿",
       "grant_label_pods": "ポッドの読み取り",
       "grant_label_pull_requests": "プルリクエストの読み取り",
+      "grant_label_skills": "独自のスキル",
       "grants_reconsent_browser_sites": "閲覧サイト：アプリ自身のエージェントが、毎回確認せずに、あなたのブラウザーであなたのログインのまま、これらのページを開き、読み、入力し、クリックできます。",
       "grants_reconsent_kiro_operations": "Kiro の操作: アプリはあなたの Kiro サインインで、あなたとしてこれらを呼び出せます。受け取るのは結果だけで、サインイン情報は受け取りません。",
       "grants_reconsent_harness_requirements": "このアプリは、バックグラウンドエージェントをツール一覧の範囲に制限される場所だけで動かすよう求めることがあります。その実行では、既定とは別のエージェントハーネスが使われることがあります。",

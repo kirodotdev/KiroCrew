@@ -9939,6 +9939,7 @@
       "grant_label_members": "Kendi botları",
       "grant_label_pods": "Pod okumaları",
       "grant_label_pull_requests": "Çekme isteği okumaları",
+      "grant_label_skills": "Kendi becerileri",
       "grant_label_slack": "Slack gönderileri",
       "grant_label_unattended": "Gözetimsiz görevler",
       "grant_label_worker_auto_approve": "Arka plan onayları",

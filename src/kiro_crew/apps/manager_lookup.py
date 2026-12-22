@@ -486,6 +486,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.skills_grant import skills_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -563,6 +564,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **slack_grant_row(entry.name, manifest_data),
                     **pods_grant_row(entry.name, manifest_data),
                     **pull_requests_grant_row(entry.name, manifest_data),
+                    **skills_grant_row(entry.name, manifest_data),
                     **agent_tools_grant_row(entry.name, manifest_data),
                     **github_cli_grant_row(entry.name, manifest_data),
                     **crew_api_grant_row(entry.name, manifest_data),
@@ -608,6 +610,7 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
     from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.skills_grant import skills_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -649,6 +652,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **slack_grant_row(name, manifest_data),
         **pods_grant_row(name, manifest_data),
         **pull_requests_grant_row(name, manifest_data),
+        **skills_grant_row(name, manifest_data),
         **agent_tools_grant_row(name, manifest_data),
         **github_cli_grant_row(name, manifest_data),
         **crew_api_grant_row(name, manifest_data),

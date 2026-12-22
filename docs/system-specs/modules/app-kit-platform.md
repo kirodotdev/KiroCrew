@@ -2173,9 +2173,15 @@ for the literal string `"own"`; any other present value grants nothing and sets
 "own" when present`). It is shown at the trust prompt (`TrustAppModal`,
 `trust-skills-own`; `official_catalog` discloses it before install), named in
 `format_permissions_summary`, and `update_consent.widened_permissions` and
-`builtin_adoption_checks` hold an update that turns it on. The grant is read on every
-call (`app_owned_skills.grant_refusal`): the live manifest declares it, then
-`host_exec_grants.host_exec_granted` (the owner's enable), failing closed. The routes read it
+`builtin_adoption_checks` hold an update that turns it on. It is a staged flag grant
+(`apps/skills_grant.py`, family `skills`, entry `own`, row key `skillsGrant`), registered
+explicit-only: an install approves it, and an update or a re-registration that adds it to
+an app the owner already enabled waits for `grantsConsent.skills` on the app's page (the
+held-back line reuses `skills_own_desc`). On a built-in it is the copy's own, and an
+adoption carries it (`ADOPTION_CARRIED_FAMILIES`). The grant is read on every
+call (`app_owned_skills.grant_refusal`, which is `FlagGrant.refusal`): the live manifest
+declares it (`not_declared`), the approved set holds it (`not_approved`), then
+`host_exec_grants.host_exec_granted` (the owner's enable, `not_enabled`), failing closed. The routes read it
 once before the body and again inside `app_record_lock(<app>)`, which every enable,
 disable, update and uninstall takes, and hold that lock through the store call, so a
 write that began before the owner withdrew the grant cannot land after it.
@@ -2242,7 +2248,15 @@ live. The mark is the only thing that makes a live folder the app's, and it live
 dies with that folder: it moves with it on turn-off and turn-on, and a folder the owner
 keeps or later remakes at that path has none, so it is the owner's (the app never lists,
 changes, turns off, deletes or backs it up, and an approval of a candidate of that slug
-is refused `live_exists`).
+is refused `live_exists`). The same holds inside `.disabled/`: a folder there without the
+mark was never approved, so it is never turned on, deleted or moved. The mark and a
+`SKILL.md` make a skill live, never its text: one the owner edited past the app's size
+limit is still listed and can be turned off or deleted, and one that cannot be read at all
+(over 4 MiB, not UTF-8, a link) has a `null` `liveHash` and no diff, so no update of it can
+be approved. A candidate's record is written before its body, which alone makes it a
+candidate, so a create that fails part way stages nothing. An approved update of a
+turned-off skill goes through the loader's `_write_skill_md`, which keeps the owner's mode
+and access-control list, as `update_skill` does for a live one.
 Discovery skips dot directories, so only live, turned-on
 bodies are in the catalog. A create or a changed body is staged; until approval an
 update leaves the approved body live, and an update back to it drops the candidate.
@@ -2284,8 +2298,8 @@ in the catalog: a failed move fails the uninstall, a later failure puts them bac
 candidates' notices retired and one SEL row written. Only a folder the store wrote is
 touched (it holds a state folder, since every app write stages a candidate first), and
 the namespace is screened as the store screens it (an `<app>` that is a link is left
-alone; a linked `user` or state folder is unlinked, never followed). Only the state
-folders and the marked live folders move; a marked folder that holds the owner's nested
+alone; a linked `user` or state folder is unlinked, never followed). Only the candidates,
+the dismissals and the marked folders, live or turned off, move; a marked folder that holds the owner's nested
 skills keeps them at their paths and only its `SKILL.md` and mark move; a person's own
 skill at that path or beside the app's stays. A reinstall does not bring the backup
 back: the owner copies a skill back by hand if they want it.
@@ -2293,7 +2307,7 @@ back: the owner copies a skill back by hand if they want it.
 Not in this level: an owner's per-app "trust" that auto-approves, and a
 `skills.changed` event to the app (the app reads `GET` instead).
 
-Writers: `apps/app_owned_skills.py`, `apps/app_owned_skills_routes.py`,
+Writers: `apps/app_owned_skills.py`, `apps/app_owned_skills_routes.py`, `apps/skills_grant.py`,
 `dashboard/handlers/prompts_skill_pending.py`, `apps/manager_uninstall.py`,
 `apps/bridges_skills.py`, `dashboard/server_runtime/skill_learning.py`. Pinned by
 `test/test_app_owned_skills.py`.

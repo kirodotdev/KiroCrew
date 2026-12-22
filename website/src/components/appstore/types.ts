@@ -182,6 +182,8 @@ export type StagedGrantRows = {
   podsGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.pullRequests`; absent when undeclared. */
   pullRequestsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.skills: "own"`; absent when undeclared. */
+  skillsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */

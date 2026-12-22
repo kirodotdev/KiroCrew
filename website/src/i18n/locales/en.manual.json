@@ -5396,6 +5396,7 @@
       "grant_label_slack": "Slack posts",
       "grant_label_pods": "Pod reads",
       "grant_label_pull_requests": "Pull request reads",
+      "grant_label_skills": "Skills of its own",
       "grants_reconsent_browser_sites": "Browsing sites: the app's own agent can open, read, type and click on these pages in your browser, signed in as you, without asking each time.",
       "grants_reconsent_kiro_operations": "Kiro operations: the app can call these as you, with your Kiro sign-in. It gets the answers, never the sign-in.",
       "grants_reconsent_harness_requirements": "This app may ask that its background agents run only where they are held to their tool list. Such a run may use a harness other than your default.",

@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.flag_grant import NOT_APPROVED, NOT_DECLARED, NOT_ENABLED
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.security import redact
 from kiro_crew.skills_discovery import _skippable_skill_dir
@@ -69,11 +70,6 @@ if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger(__name__)
-
-#: The manifest key under ``permissions`` that declares this capability.
-PERMISSION = "skills"
-#: The one value of ``permissions.skills`` that grants anything.
-OWN = "own"
 
 #: The directory under ``<skills>/<app>/`` that holds the app's own skills.
 USER_DIR = "user"
@@ -101,6 +97,9 @@ MAX_SKILLS_PER_APP = 100
 MAX_DISMISSED_PER_APP = 100
 #: The largest ``SKILL.md`` an app may write, in UTF-8 bytes: the cap of an Agent SOP.
 MAX_CONTENT_BYTES = 100_000
+#: The largest approved body read back. The owner may edit one past what an app may
+#: write, so this is a memory bound only: past it the skill is still live, unread.
+_MAX_LIVE_BYTES = 4 * 1024 * 1024
 #: The frontmatter keys an app's skill may carry.
 ALLOWED_FRONTMATTER_KEYS = frozenset({"name", "description", "triggers"})
 #: The largest record file read back (a ``.json`` beside a candidate).
@@ -110,11 +109,6 @@ _MAX_RECORD_BYTES = 4096
 #: app name, so the two queues cannot name one candidate.
 PENDING_ID_PREFIX = "app~"
 _PENDING_ID_SEP = "~"
-
-#: ``refused`` when the live manifest does not declare ``permissions.skills: "own"``.
-NOT_DECLARED = "not_declared"
-#: ``refused`` when the owner's enable marker is absent, or the grant cannot be read.
-NOT_ENABLED = "not_enabled"
 
 #: The statuses an app sees for one of its skills.
 STATUS_PENDING = "pending"
@@ -144,22 +138,13 @@ def names_user_dir(name: str) -> bool:
 def grant_refusal(app_name: str) -> str:
     """Why *app_name* may not manage skills now, or ``""``. Blocking; fails closed.
 
-    The live manifest first, then the owner's sealed enable marker, the order and
-    source ``mcp_inventory_sdk.grant_refusal`` reads. Install and update approval
-    hold a newly declared ``skills`` back until the owner agrees, like every other
-    permission listed in ``update_consent``.
+    ``FlagGrant.refusal`` of ``skills_grant.SKILLS``: the live manifest declares it, the
+    owner approved it (an update or a re-registration that adds it waits for them), and
+    the owner's sealed enable marker stands.
     """
-    try:
-        from kiro_crew.apps import host_exec_grants
-        from kiro_crew.apps.manager import get_app_manifest
+    from kiro_crew.apps.skills_grant import SKILLS
 
-        manifest = get_app_manifest(app_name)
-        if manifest is None or getattr(manifest.permissions, PERMISSION, "") != OWN:
-            return NOT_DECLARED
-        return "" if host_exec_grants.host_exec_granted(app_name) else NOT_ENABLED
-    except Exception:  # noqa: BLE001 - an unreadable grant is no grant
-        logger.warning("app %s: the app-skills grant could not be read", app_name)
-        return NOT_ENABLED
+    return SKILLS.refusal(app_name)
 
 
 def _redacted(value: object) -> str:
@@ -409,6 +394,7 @@ def _move_dir(src: Path, dst: Path) -> None:
     screen is refused rather than followed.
     """
     from kiro_crew import pinned_fs
+    from kiro_crew.atomic_write import rename_with_retry
 
     unavailable = AppSkillError(
         "namespace_unavailable", 409, "the app's skill folder is not a plain directory"
@@ -434,7 +420,7 @@ def _move_dir(src: Path, dst: Path) -> None:
         finally:
             os.close(src_fd)
         return
-    os.rename(src, dst)
+    rename_with_retry(src, dst)
 
 
 def _list_names(directory: Path) -> list[str]:
@@ -452,7 +438,13 @@ def _list_names(directory: Path) -> list[str]:
 
 @dataclass(frozen=True)
 class _Live:
-    content: str
+    """An approved skill. ``content`` is ``None`` when its body cannot be read.
+
+    The mark and a ``SKILL.md`` make a skill live, never its text, so a body the owner
+    made too large, not UTF-8 or a link can still be turned off and deleted.
+    """
+
+    content: str | None
     enabled: bool
     modified_at: str | None = None
 
@@ -503,29 +495,23 @@ class AppSkillStore:
         _make_dir(self.ns)
         _write_file(self.ns / sub, name, text)
 
-    def _owns(self, slug: str) -> bool:
-        """Whether ``<slug>/`` was made live by an approval of this app's candidate."""
-        return _owned_folder(self.ns / slug, self.app)
-
     def _foreign(self, slug: str) -> bool:
-        """Whether something the app did not make holds ``<slug>`` in the namespace."""
-        return os.path.lexists(self.ns / slug) and not self._owns(slug)
+        """Whether something the app did not make holds *slug*, turned on or off."""
+        return any(
+            os.path.lexists(folder) and not _owned_folder(folder, self.app)
+            for folder in (self.ns / slug, self.ns / _DISABLED_DIR / slug)
+        )
 
     def _mark_owned(self, slug: str) -> None:
         mark = {"app": self.app, "approved_at": _now_iso()}
         _write_file(self.ns / slug, OWNER_MARK, json.dumps(mark))
 
     def _live(self, slug: str) -> _Live | None:
-        skill_dir = self.ns / slug
-        if _is_real_dir(skill_dir) and self._owns(slug):
-            text = _read_file(skill_dir / "SKILL.md", MAX_CONTENT_BYTES)
-            if text is not None:
-                return _Live(text, True, _modified_iso(skill_dir / "SKILL.md"))
-        disabled = self.ns / _DISABLED_DIR / slug
-        if _is_real_dir(disabled):
-            text = _read_file(disabled / "SKILL.md", MAX_CONTENT_BYTES)
-            if text is not None:
-                return _Live(text, False, _modified_iso(disabled / "SKILL.md"))
+        """The approved skill at *slug*, on or off; only a folder with the app's mark is one."""
+        for folder, enabled in ((self.ns / slug, True), (self.ns / _DISABLED_DIR / slug, False)):
+            body = folder / "SKILL.md"
+            if _owned_folder(folder, self.app) and os.path.lexists(body) and not _is_real_dir(body):
+                return _Live(_read_file(body, _MAX_LIVE_BYTES), enabled, _modified_iso(body))
         return None
 
     def _pending(self, slug: str) -> tuple[str, dict[str, Any]] | None:
@@ -544,10 +530,10 @@ class AppSkillStore:
         """Every slug with a live, turned-off, pending or dismissed entry."""
         found: set[str] = set()
         for name in _list_names(self.ns):
-            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / name) and self._owns(name):
+            if SLUG_RE.fullmatch(name) and _owned_folder(self.ns / name, self.app):
                 found.add(name)
         for name in _list_names(self.ns / _DISABLED_DIR):
-            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / _DISABLED_DIR / name):
+            if SLUG_RE.fullmatch(name) and _owned_folder(self.ns / _DISABLED_DIR / name, self.app):
                 found.add(name)
         for sub, suffix in (
             (_PENDING_DIR, ".md"),
@@ -600,7 +586,11 @@ class AppSkillStore:
             "live": live is not None,
             "enabled": bool(live.enabled) if live is not None else True,
             "hash": content_hash(head) if head is not None else None,
-            "liveHash": content_hash(live.content) if live is not None else None,
+            "liveHash": (
+                content_hash(live.content)
+                if live is not None and live.content is not None
+                else None
+            ),
             "updatedAt": updated if isinstance(updated, str) else None,
         }
 
@@ -613,11 +603,14 @@ class AppSkillStore:
 
     def _stage(self, slug: str, content: str, *, kind: str) -> None:
         record = {"app": self.app, "slug": slug, "kind": kind, "created_at": _now_iso()}
-        # The body first: a record without a body is no candidate, and a body without
-        # its record still lists (as ``new``) and is reviewable.
-        self._write(_PENDING_DIR, f"{slug}.md", content)
+        # The body last: it alone makes a candidate, so a write that fails has staged
+        # nothing, and a record left without a body is written over by the next one.
         self._write(_PENDING_DIR, f"{slug}.json", json.dumps(record))
-        _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        self._write(_PENDING_DIR, f"{slug}.md", content)
+        # The candidate stands from here; a dismissal record left beside it is outranked
+        # by it and goes when the candidate is approved.
+        with contextlib.suppress(OSError, AppSkillError):
+            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
         from kiro_crew.skills_auto_model import _emit_pending_staged
 
         name = self.live_name(slug)
@@ -669,6 +662,8 @@ class AppSkillStore:
         live = self._live(slug)
         pending = self._pending(slug)
         head = pending[0] if pending is not None else (live.content if live else None)
+        if head is None and live is not None:
+            raise AppSkillError("namespace_unavailable", 409, "the live skill cannot be read")
         if head is None:
             raise AppSkillError("app_skill_not_found", 404, "no skill of this app has that slug")
         if content_hash(head) != base_hash:
@@ -784,6 +779,31 @@ class AppSkillStore:
         shutil.rmtree(parked)
         return True
 
+    def _replace_parked(self, slug: str, text: str) -> None:
+        """Replace a turned-off skill's body as ``update_skill`` replaces a live one.
+
+        Through the loader's own writer, so the owner's mode and access-control list on
+        the file carry over.
+        """
+        from kiro_crew import pinned_fs
+        from kiro_crew.atomic_write import pinned_parent_replace_supported
+
+        folder = self.ns / _DISABLED_DIR / slug
+        dir_fd: int | None = None
+        if pinned_fs.supports_pinned_walk() and pinned_parent_replace_supported():
+            try:
+                dir_fd = pinned_fs.open_dir_pinned(folder, what="app skill folder")
+            except pinned_fs.PinnedPathRefusal:
+                raise AppSkillError(
+                    "namespace_unavailable", 409, "the app's skill folder is not a plain directory"
+                ) from None
+        try:
+            if not self.loader._write_skill_md(folder / "SKILL.md", text, dir_fd=dir_fd):
+                raise AppSkillError("namespace_unavailable", 409, "the skill could not be replaced")
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
+
     def _emit_consumed(self, slug: str, outcome: str, name: str = "") -> None:
         _emit_consumed(self.app, slug, outcome, name)
 
@@ -798,7 +818,7 @@ class AppSkillStore:
         """
         if live is None:
             return content_hash(candidate)
-        bound = f"{content_hash(candidate)}\n{content_hash(live.content)}"
+        bound = f"{content_hash(candidate)}\n{content_hash(live.content or '')}"
         return content_hash(bound)
 
     def pending_row(self, slug: str) -> dict[str, Any] | None:
@@ -847,7 +867,7 @@ class AppSkillStore:
             "meta": {"kind": row["kind"], "target": row["target"], "app": self.app},
             "content_sha256": self._review_digest(text, live),
         }
-        if live is not None:
+        if live is not None and live.content is not None:
             live_body = _redacted(live.content)
             diff = "".join(
                 difflib.unified_diff(
@@ -880,6 +900,9 @@ class AppSkillStore:
             raise PendingApprovalRefused("not_found")
         text = pending[0]
         live = self._live(slug)
+        if live is not None and live.content is None:
+            # No diff could be drawn, so the owner never saw what this would replace.
+            raise PendingApprovalRefused("promotion_failed")
         if self._review_digest(text, live) != seen_sha256:
             # The candidate, or the live body its diff was read against, changed.
             raise PendingApprovalRefused("content_changed")
@@ -912,7 +935,7 @@ class AppSkillStore:
                 if not self.loader.update_skill(name, text):
                     raise PendingApprovalRefused("promotion_failed")
             else:
-                _write_file(self.ns / _DISABLED_DIR / slug, "SKILL.md", text)
+                self._replace_parked(slug, text)
         except (OSError, AppSkillError):
             raise PendingApprovalRefused("promotion_failed") from None
         self._drop_pending(slug)
@@ -1110,11 +1133,41 @@ def _owned_folder(folder: Path, app_name: str) -> bool:
     return _read_record(folder / OWNER_MARK).get("app") == app_name
 
 
+def _back_up_folder(folder: Path, dest: Path) -> None:
+    """Move the marked skill *folder* to *dest*, leaving nested skills of the owner's."""
+    from kiro_crew.skills import SkillHasNestedSkills
+
+    try:
+        SkillHasNestedSkills.refuse_if_any(folder.name, folder)
+    except SkillHasNestedSkills:
+        # The person keeps skills inside this one: they stay at their paths.
+        os.mkdir(dest, 0o700)
+        for leaf in ("SKILL.md", OWNER_MARK):
+            if os.path.lexists(folder / leaf):
+                shutil.move(str(folder / leaf), str(dest / leaf))
+        return
+    shutil.move(str(folder), str(dest))
+
+
+def _back_up_parked(parked: Path, dest: Path, app_name: str) -> None:
+    """Move the turned-off skills in *parked* that carry the app's mark to *dest*."""
+    owned = [n for n in _list_names(parked) if _owned_folder(parked / n, app_name)]
+    if owned:
+        os.mkdir(dest, 0o700)
+    for name in owned:
+        _back_up_folder(parked / name, dest / name)
+    try:
+        os.rmdir(parked)
+    except OSError:
+        # Something the app did not make is in it: it is the person's, and stays.
+        pass
+
+
 def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> Path | None:
     """Move *app_name*'s own skills out of the catalog into *backups_root*, on uninstall.
 
-    These are the person's own words, so they are kept: the state folders and every
-    live folder carrying the app's approval mark move to
+    These are the person's own words, so they are kept: the candidates, the dismissals
+    and every folder, live or turned off, carrying the app's approval mark move to
     ``<backups_root>/<app>-<UTC stamp>/``. Returns where they went, or ``None`` when
     there was nothing to move. The namespace is screened as the store screens it: an
     ``<app>`` entry that is a link or not a directory is left untouched, and a
@@ -1156,27 +1209,14 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         suffix += 1
         dest = backups_root / f"{app_name}-{stamp}-{suffix}"
     os.mkdir(dest, 0o700)
-    from kiro_crew.skills import SkillHasNestedSkills
-
     try:
         for name in owned:
-            folder = ns / name
-            try:
-                SkillHasNestedSkills.refuse_if_any(name, folder)
-                nested = False
-            except SkillHasNestedSkills:
-                nested = True
-            if nested:
-                # The person keeps skills inside this one: they stay at their paths.
-                os.mkdir(dest / name, 0o700)
-                for leaf in ("SKILL.md", OWNER_MARK):
-                    if os.path.lexists(folder / leaf):
-                        shutil.move(str(folder / leaf), str(dest / name / leaf))
-                continue
-            shutil.move(str(folder), str(dest / name))
+            _back_up_folder(ns / name, dest / name)
         for sub in _STATE_DIRS:
             if platform_compat.is_link_or_junction(ns / sub):
                 platform_compat.unlink_link_or_junction(ns / sub)
+            elif sub == _DISABLED_DIR:
+                _back_up_parked(ns / sub, dest / sub, app_name)
             elif _is_real_dir(ns / sub):
                 shutil.move(str(ns / sub), str(dest / sub))
     except OSError:
@@ -1194,31 +1234,32 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
     return dest
 
 
+def _put_back(src: Path, target: Path) -> None:
+    """Move *src* to *target*; where both are folders, move what *target* lacks."""
+    if not os.path.lexists(target):
+        shutil.move(str(src), str(target))
+        return
+    if not (_is_real_dir(target) and _is_real_dir(src)):
+        return
+    for name in _list_names(src):
+        _put_back(src / name, target / name)
+    try:
+        os.rmdir(src)
+    except OSError:
+        pass
+
+
 def restore_backup(skills_root: Path, app_name: str, dest: Path) -> None:
     """Put a :func:`backup_and_remove` backup back where it came from (a failed uninstall).
 
     Each entry goes back to ``<skills>/<app>/user/`` unless something now holds its
-    name; a folder whose nested skills stayed in place gets its moved files back.
-    The backup folder is removed once empty. Raises ``OSError`` when a move fails.
+    name; a folder that stayed in place, for the person's own skills in it, gets its
+    moved entries back. The backup folder is removed once empty. Raises ``OSError`` when
+    a move fails.
     """
     ns = skills_root / app_name / USER_DIR
     os.makedirs(ns, exist_ok=True)
-    for name in _list_names(dest):
-        src, target = dest / name, ns / name
-        if not os.path.lexists(target):
-            shutil.move(str(src), str(target))
-        elif _is_real_dir(target) and _is_real_dir(src):
-            for leaf in _list_names(src):
-                if not os.path.lexists(target / leaf):
-                    shutil.move(str(src / leaf), str(target / leaf))
-            try:
-                os.rmdir(src)
-            except OSError:
-                pass
-    try:
-        os.rmdir(dest)
-    except OSError:
-        pass
+    _put_back(dest, ns)
     invalidate_catalogs(skills_root)
 
 
@@ -1236,12 +1277,11 @@ __all__ = [
     "MAX_CONTENT_BYTES",
     "MAX_DISMISSED_PER_APP",
     "MAX_SKILLS_PER_APP",
+    "NOT_APPROVED",
     "NOT_DECLARED",
     "NOT_ENABLED",
-    "OWN",
     "OWNER_MARK",
     "PENDING_ID_PREFIX",
-    "PERMISSION",
     "SLUG_RE",
     "STATUS_DISMISSED",
     "STATUS_LIVE",

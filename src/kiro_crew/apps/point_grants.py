@@ -344,6 +344,18 @@ def _pull_requests_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("pullRequests",), _pull_requests_grant_entries, explicit_only=True)
 
 
+def _skills_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.skills_grant import skills_grant_entries  # noqa: PLC0415
+
+    return skills_grant_entries(permissions)
+
+
+#: ``skills_grant.GRANT_FAMILY`` (``permissions.skills``), explicit-only like
+#: ``pullRequests`` above: an install approves it, an update that adds it waits.
+register_permission_grants(("skills",), _skills_grant_entries, explicit_only=True)
+
+
 def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``aws_cli_operations`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.host_data_grants import host_data_grant_entries  # noqa: PLC0415

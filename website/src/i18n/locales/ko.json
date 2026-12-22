@@ -9053,6 +9053,7 @@
       "grant_label_slack": "Slack 게시물",
       "grant_label_pods": "포드 읽기",
       "grant_label_pull_requests": "풀 리퀘스트 읽기",
+      "grant_label_skills": "자체 스킬",
       "grants_reconsent_browser_sites": "탐색 사이트: 앱 자체 에이전트가 매번 묻지 않고 브라우저에서 내 로그인 상태로 이 페이지들을 열고, 읽고, 입력하고, 클릭할 수 있습니다.",
       "grants_reconsent_kiro_operations": "Kiro 작업: 앱이 당신의 Kiro 로그인으로, 당신으로서 이 작업을 호출할 수 있습니다. 앱은 결과만 받고 로그인 정보는 받지 않습니다.",
       "grants_reconsent_harness_requirements": "이 앱은 백그라운드 에이전트가 도구 목록 안으로 제한되는 곳에서만 실행되도록 요청할 수 있습니다. 이런 실행은 기본값이 아닌 다른 하네스를 사용할 수 있습니다.",

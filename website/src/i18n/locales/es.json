@@ -9397,6 +9397,7 @@
       "grant_label_slack": "Publicaciones en Slack",
       "grant_label_pods": "Lecturas de pods",
       "grant_label_pull_requests": "Lecturas de pull requests",
+      "grant_label_skills": "Skills propios",
       "grants_reconsent_browser_sites": "Sitios de navegación: el agente propio de la aplicación puede abrir, leer, escribir y hacer clic en estas páginas en tu navegador, con tu sesión iniciada, sin preguntar cada vez.",
       "grants_reconsent_kiro_operations": "Operaciones de Kiro: la app puede llamarlas en tu nombre, con tu inicio de sesión de Kiro. Recibe las respuestas, nunca el inicio de sesión.",
       "grants_reconsent_harness_requirements": "Esta app puede pedir que sus agentes en segundo plano se ejecuten solo donde se les limite a su lista de herramientas. Esa ejecución puede usar un harness distinto del predeterminado.",

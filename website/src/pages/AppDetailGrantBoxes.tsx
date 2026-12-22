@@ -198,6 +198,11 @@ export function PullRequestsStaged() {
   return <div className="text-[13px]" data-testid="pull-requests-staged">{i18nT('pages.appDetailPage.grants_reconsent_pull_requests')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.skills`, in the words of its own box. */
+export function SkillsStaged() {
+  return <div className="text-[13px]" data-testid="skills-staged">{i18nT('pages.appDetailPage.skills_own_desc')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.
