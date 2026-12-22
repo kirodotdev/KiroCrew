@@ -40,6 +40,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_OAUTH_REQUEST,
     JsonRpcMessage,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 
 if TYPE_CHECKING:
@@ -434,8 +435,14 @@ def mcp_sign_in_holds(self: AcpRuntime, session_id: str, server_name: str) -> bo
     """Whether a sign-in of this session and server is live.
 
     Its slot is held, or the engine's mid-session sign-in whose link this session
-    was shown has not ended yet (``kas_mcp_lazy_sign_in.flow_open``).
+    was shown has not ended yet (``kas_mcp_lazy_sign_in.flow_open``). With the runtime
+    fabric on, one waiting its turn counts too (``kas_mcp_sign_in_line_fabric``).
     """
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        if kas_mcp_sign_in_line_fabric.in_line(self, session_id, server_name):
+            return True
     return self._mcp_sign_in == (session_id, server_name) or _lazy_sign_in.flow_open(
         self, session_id, server_name
     )
@@ -459,9 +466,17 @@ def begin_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bo
     unregisters: that session's link can still arrive, and it is refused
     because the session's queue is gone rather than handed to a newer
     sign-in.
+
+    With the runtime fabric on, chats share the engine, so a sign-in that finds
+    the slot taken waits in line and starts when it is free, and that is True
+    here (``kas_mcp_sign_in_line_fabric.wait_in_line``).
     """
     if not self._harness.opens_external_urls or self._dead:
         return False
+    if runtime_fabric_on() and (self._mcp_sign_in is not None or self._mcp_reattempts):
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        return kas_mcp_sign_in_line_fabric.wait_in_line(self, session_id, server_name)
     if self._mcp_sign_in is not None or session_id not in self._session_queues:
         return False
     if self._mcp_reattempts:
@@ -509,6 +524,10 @@ async def _run_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) 
             hook(server_name)
         except Exception:  # noqa: BLE001 -- a display hook never breaks the runtime
             logger.warning("MCP sign-in ended hook failed", exc_info=True)
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        kas_mcp_sign_in_line_fabric.slot_freed(self, "" if ended_unconnected else server_name)
 
 
 def set_mcp_sign_in_ended_hook(
@@ -584,6 +603,10 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
         )
     finally:
         self._mcp_reattempts.discard(entry)
+    if runtime_fabric_on():
+        from kiro_crew.acp import kas_mcp_sign_in_line_fabric
+
+        kas_mcp_sign_in_line_fabric.slot_freed(self)
 
 
 async def _banner_gate_refuses(server_name: str, url: str) -> bool:

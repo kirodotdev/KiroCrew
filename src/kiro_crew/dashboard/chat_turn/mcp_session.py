@@ -544,6 +544,12 @@ def _notice_mcp_sign_in_needed(
             and not slot._created_by
         ):
             state._mcp_sign_in_notice_servers.update(shown)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
+
+            mcp_sign_in_elsewhere_fabric.worker_needs(state, slot, shown)
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
         logger.debug("Failed to show the MCP sign-in notice", exc_info=True)
 
@@ -1274,6 +1280,15 @@ def _mark_mcp_oauth_completed(
         safe_err = _redact_acp_string(error)
         if safe_err:
             new_meta["error"] = safe_err
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.agent_sdk import mcp_sign_in_fabric
+
+            # The failed sign-in closed this chat's engine to new chats, and another
+            # try here meets the same refused link: the card names a new chat instead.
+            if safe_err == mcp_sign_in_fabric.new_chat_error():
+                new_meta["new_chat"] = True
     label = safe_name or "MCP server"
     new_content = f"🔓 {label} authenticated." if success else f"🚫 {label} authentication failed."
     # Resolve and broadcast by `mid`, the row's server-minted identity, for the
@@ -1350,6 +1365,12 @@ async def _show_mcp_oauth_request(
         server_name,
         fanout_no_owner=runtime_global,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import mcp_sign_in_elsewhere_fabric
+
+        await mcp_sign_in_elsewhere_fabric.card_drawn(state, slot, client, name)
 
 
 def _watch_mcp_consent_between_turns(

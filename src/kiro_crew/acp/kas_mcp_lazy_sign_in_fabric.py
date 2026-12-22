@@ -29,9 +29,14 @@ Which chat is shown the link: one whose turn is running and whose MCP report hol
 the server (``server_claim`` ``held``). The 401 came from a call, and a turn's call
 runs while the engine owes that session the prompt's answer
 (``session_prompt_unanswered``). Of several such holders (a conductor's workers, a
-chat and its own worker), the one a dashboard chat shows comes first (its chat
-installed the session's consent hook, so the card is drawn where the person looks),
+chat and its own worker), one running a person's turn comes first (:func:`note_turn`,
+which each dashboard chat calls at turn admission: a ledger worker is a dashboard chat
+too, so a consent hook alone does not tell where the person looks), then one a
+dashboard chat shows (it installed the session's consent hook, so the card is drawn),
 then the turn the engine was sent first (the lowest unanswered prompt request id).
+When no chat shows any of them (sub-agents), the link goes to an idle dashboard chat
+that holds the server, the one whose person's turn was latest: nobody can act on a card
+no chat draws, and a sign-in finished from any of them serves them all.
 A re-sent link of a flow already shown stays with the session it went to while that
 session lives and holds the server: the engine made a new code verifier, so only the
 newest link can finish the sign-in, and moving it would leave the first card dead.
@@ -90,8 +95,9 @@ Instance fields read: ``_mcp_consent_hooks``, ``_mcp_lazy_sign_in_flows``,
 from __future__ import annotations
 
 import logging
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING
+from weakref import WeakKeyDictionary
 
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 
@@ -99,6 +105,21 @@ if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
+
+#: The ``error`` of the init-failure frame a failed sign-in becomes once it closed its
+#: engine to new chats: a chat that stays there meets the same refused link again.
+SIGN_IN_IN_NEW_CHAT = "sign-in did not finish; open a new chat to sign in"
+
+#: Each engine's dashboard sessions, whether their latest turn is a person's, latest last.
+_TURNS: WeakKeyDictionary[AcpRuntime, dict[str, bool]] = WeakKeyDictionary()
+
+
+def note_turn(self: AcpRuntime, session_id: str, *, person: bool) -> None:
+    """Record at its admission that *session_id*'s turn is, or is not, a person's."""
+    turns = _TURNS.setdefault(self, {})
+    for gone in [sid for sid in turns if sid == session_id or sid not in self._session_queues]:
+        del turns[gone]
+    turns[session_id] = person
 
 
 def turn_holder(
@@ -139,8 +160,10 @@ def turn_holder(
     if not running:
         return "", refusal
     chosen = min(running, key=lambda session_id: _pick_order(self, session_id))
+    if chosen not in self._mcp_consent_hooks:
+        chosen = _latest_idle_chat(self, holds) or chosen
     logger.info(
-        "Mid-session MCP sign-in link for %s goes to session %s, of %d whose turn "
+        "Mid-session MCP sign-in link for %s goes to session %s, with %d whose turn "
         "runs on this one-pool engine and holds it; main's rule refused it: %s",
         clean,
         chosen,
@@ -150,11 +173,24 @@ def turn_holder(
     return chosen, ""
 
 
-def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, int, str]:
-    """Sort key: a dashboard chat's session first, then the turn sent first.
+def _latest_idle_chat(self: AcpRuntime, holds: Callable[[str], bool]) -> str:
+    """The dashboard chat holding the server whose turn was latest, a person's first, or ``""``."""
+    turns = _TURNS.get(self, {})
+    chats = [
+        session_id
+        for session_id in turns
+        if session_id in self._session_queues
+        and session_id in self._mcp_consent_hooks
+        and holds(session_id)
+    ]
+    return next((sid for sid in reversed(chats) if turns[sid]), chats[-1] if chats else "")
 
-    A dashboard chat installs its session's consent hook at turn admission
-    (``_watch_mcp_consent_between_turns``); a worker, a sub-agent or a workflow step
+
+def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, bool, int, str]:
+    """Sort key: a person's turn first, then a dashboard chat's, then the turn sent first.
+
+    A dashboard chat, a ledger worker's included, installs its session's consent hook at
+    turn admission (``_watch_mcp_consent_between_turns``); a sub-agent or a workflow step
     does not. Request ids grow by one per request, so the lowest unanswered prompt
     id is the turn the engine has owed longest. The id breaks a tie.
     """
@@ -166,7 +202,8 @@ def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, int, str]:
         ),
         default=0,
     )
-    return session_id not in self._mcp_consent_hooks, first, session_id
+    person = _TURNS.get(self, {}).get(session_id, False)
+    return not person, session_id not in self._mcp_consent_hooks, first, session_id
 
 
 def _flow_session(self: AcpRuntime, server_name: str, flow_id: str) -> str:
@@ -184,8 +221,10 @@ def _flow_session(self: AcpRuntime, server_name: str, flow_id: str) -> str:
     return str(flow.session_id)
 
 
-def close_after_failed_sign_in(self: AcpRuntime, server_name: str) -> None:
+def close_after_failed_sign_in(self: AcpRuntime, server_name: str) -> bool:
     """Close this engine to new chats: a sign-in for *server_name* did not finish.
+
+    True when the engine takes no new chat now, also when an earlier end closed it.
 
     The caller matched the end to a link one of this runtime's live sessions was shown.
     Every live lease on this runtime keeps it, and the release of the last one ends it
@@ -195,10 +234,11 @@ def close_after_failed_sign_in(self: AcpRuntime, server_name: str) -> None:
     from kiro_crew import runtime_ownership
 
     try:
-        closed = runtime_ownership.table().close_runtimes_to_joins(lambda runtime: runtime is self)
+        table = runtime_ownership.table()
+        closed = table.close_runtimes_to_joins(lambda runtime: runtime is self)
     except Exception:  # noqa: BLE001 - the sign-in's end still reaches its chat
         logger.debug("Closing an engine after a failed MCP sign-in failed", exc_info=True)
-        return
+        return False
     if closed:
         from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 
@@ -209,6 +249,22 @@ def close_after_failed_sign_in(self: AcpRuntime, server_name: str) -> None:
             sanitize_sink_text(server_name, NAME_CAP),
             self.pid,
         )
+    return closed > 0 or table.leases_on_runtime(self) > 0
+
+
+def elsewhere(self: AcpRuntime, session_id: str) -> list[tuple[str, str]]:
+    """``(server, session shown its link)`` of each open sign-in *session_id* shares but was
+    not shown: a call it makes to that server waits until that sign-in ends."""
+    report = self._mcp_reports().get(session_id)
+    flows = getattr(self, "_mcp_lazy_sign_in_flows", None) or {}
+    return [
+        (flow.server_name, flow.session_id)
+        for flow in flows.values()
+        if flow.session_id != session_id
+        and self._session_queues.get(flow.session_id) is flow.queue
+        and report is not None
+        and report.server_claim(sanitize_sink_text(flow.server_name, NAME_CAP)) == "held"
+    ]
 
 
 def one_pool(self: AcpRuntime) -> bool:
@@ -225,4 +281,11 @@ def one_pool(self: AcpRuntime) -> bool:
     return bool(next(iter(scopes))[0])
 
 
-__all__ = ["close_after_failed_sign_in", "one_pool", "turn_holder"]
+__all__ = [
+    "SIGN_IN_IN_NEW_CHAT",
+    "close_after_failed_sign_in",
+    "elsewhere",
+    "note_turn",
+    "one_pool",
+    "turn_holder",
+]

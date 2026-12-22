@@ -308,5 +308,6 @@ async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:
             # no new chat, so a new chat's own engine registers again.
             from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
 
-            kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in(self, flow.server_name)
+            if kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in(self, flow.server_name):
+                frame.params["error"] = kas_mcp_lazy_sign_in_fabric.SIGN_IN_IN_NEW_CHAT
     await queue.put(frame)
