@@ -129,11 +129,14 @@ def http_replace_scope(facts: SessionFacts) -> HttpScope:
     """Which MCP entries the HTTP front may replace: ``"all"``, only Kiro Crew's own
     (``"control_plane"``), or ``"none"``.
 
-    A session whose other servers were handed back to the engine keeps them as main's
-    entries. ``registry_declared`` has no reader yet.
+    Under a declared MCP registry the engine drops every entry that is not a registry
+    pointer, and only a stdio entry can carry the mark, so nothing is replaced. A session
+    whose other servers were handed back to the engine keeps them as main's entries.
     """
     from kiro_crew.mcp_gateway.http_rule import HAND_BACK
 
+    if facts.registry_declared:
+        return "none"
     return "control_plane" if facts.org_rule_start == HAND_BACK else "all"
 
 

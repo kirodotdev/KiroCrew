@@ -258,6 +258,12 @@ Kiro Crew's own servers on the front. A frame that says `not_in_force` ends it.
 
 A session still `pending` at its first turn is handed back.
 
+Under a declared MCP registry (`agent.mcp_registry_mode`, or the security policy's) the
+scope is `none`: the front replaces nothing. The engine drops every entry that is not a
+registry pointer, and only a stdio entry can carry the mark
+(`kas_registry_loopback.mark_control_plane_pointers`), so an agent that lists Crew's
+servers itself would lose the ones the front replaced.
+
 The gateway's reader loop keeps the two frames per KAS session (`http_rule.note_frame`).
 The engine sends both before it answers `session/new` (KAS 0.66.179, measured on a real
 machine: the frames come 0.04 s to 1.1 s after the request, the answer within a few

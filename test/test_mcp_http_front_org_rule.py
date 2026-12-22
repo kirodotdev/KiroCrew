@@ -257,6 +257,7 @@ def assembly(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(setup, "session_confined", lambda runtime: False)
     monkeypatch.setattr(setup, "_per_chat_launch", lambda *a: None)
+    monkeypatch.setattr(setup, "_mcp_registry_mode", lambda: False)
 
     async def call(session_key: str, entries: list) -> list:
         # A new runtime each time, as after a hibernation.
@@ -281,6 +282,26 @@ async def test_a_handed_back_chat_keeps_its_other_servers_as_stubs(assembly: Any
     http_rule._HANDED_BACK.clear()
     await assembly.call("dashboard:chat-a", [])
     assert assembly.seen[-1] is False
+
+
+@pytest.mark.asyncio
+async def test_under_a_declared_registry_the_front_replaces_nothing(
+    assembly: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.kas_registry_loopback import mark_control_plane_pointers
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+
+    monkeypatch.setattr(assembly.setup, "_mcp_registry_mode", lambda: True)
+    names = sorted(KIROCREW_BIN_MCP_SERVERS)
+    entries = [
+        {"name": n, "command": "/usr/bin/python3", "args": ["-m", http_session.STUB_MODULE]}
+        for n in names
+    ]
+    out = await assembly.call("dashboard:chat-a", entries)
+    assert out is entries and assembly.seen == []
+    # So each of Crew's servers still reaches the engine as a registry pointer.
+    kept = mark_control_plane_pointers(out)
+    assert [e["name"] for e in kept if e["_meta"]["kiro"]["type"] == "registry"] == names
 
 
 @pytest.mark.asyncio
