@@ -2755,9 +2755,9 @@ against sweep completeness, and are torn down at `close_all`.
   lets it leave its process after an hour, and defers only the expiry. A session no
   later start can resume keeps `session.timeout_secs` (`session_hibernate.resumable`,
   the `resumable` fact of `fabric_session_verdict`): an incognito or temporary one,
-  and any stateless key (`session_parts/policy.py`: a side chat, a reply or channel
-  thread, a cron, task or workflow run, a sub-agent) unless it is continuable. Its
-  next start skips `session/load`, so ending it early would lose what it was told. A
+  and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
+  cron, task or workflow run, a sub-agent) unless it is continuable. Its next start
+  skips `session/load`, so ending it early would lose what it was told. A
   background session on a shared process waits longer than on its own because there
   it holds a few MB, while leaving costs a `session/close` on the busy node
   thread and coming back a `session/load` through the start queues. The 60 s is not
