@@ -143,3 +143,10 @@ def test_the_scan_catches_every_import_spelling(tmp_path: Path) -> None:
     found = imports_of(probe, package="kiro_crew.event_core")
     assert {"kiro_crew.dashboard", "kiro_crew.slack.gateway", "kiro_crew.autonudge"} <= found
     assert "kiro_crew.event_core.router" in found
+
+
+def test_the_delivery_path_reaches_the_watch_side_only_through_its_query_port() -> None:
+    """``session_deliver`` asks "does a loop drive this thread?" of a ``LoopDrivesQuery``."""
+    watch = ("kiro_crew.autonudge", "kiro_crew.ledger_wake", "kiro_crew.monitoring")
+    bad = {n for n in imports_of(PKG / "dashboard" / "session_deliver.py") if _under(n, watch)}
+    assert not bad, f"session_deliver imports {sorted(bad)}"

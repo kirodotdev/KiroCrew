@@ -709,10 +709,10 @@ async def _flush(state: Any, key: str) -> None:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard.mate_welcome import (
         app_is_stopping,
-        dispatch_hidden_turn,
         hidden_turn_language,
         with_language,
     )
+    from kiro_crew.dashboard.session_deliver import deliver_hidden as dispatch_hidden_turn
 
     while True:
         # Every turn below but the app wake carries the language sentence of

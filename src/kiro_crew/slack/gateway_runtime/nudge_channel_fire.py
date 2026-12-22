@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         build_directive_consumer,
         build_tool_gate,
         channel_inbound_permitted,
+        channel_session_busy,
         compose_nudge_body,
         directive_event_observer,
         disposition_for_stop_reason,
@@ -196,7 +197,7 @@ async def _fire_slack_inner_nudge(
             loop.id,
         )
         return MonitorDispatchResult.UNAVAILABLE
-    if self.sessions.is_busy(key):
+    if channel_session_busy(self.sessions, key):
         logger.info("AutoNudge skip: slack session %s busy (loop %s)", key, loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
     channel = self.sessions.get_channel(key)
@@ -665,7 +666,7 @@ async def _fire_dm_nudge(
             await self.autonudge_svc.remove(loop.id, stop_reason="session_rotated")
         return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     sessions = getattr(dispatcher, "sessions", None)
-    if sessions is not None and sessions.is_busy(key):
+    if channel_session_busy(sessions, key):
         logger.info(
             "AutoNudge skip: %s session %s busy (loop %s)",
             channel,

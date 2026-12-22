@@ -245,6 +245,7 @@ from kiro_crew.dashboard.persistence_watchdog import (
 from kiro_crew.dashboard.persistence_watchdog import (
     shutdown_exit_code as persistence_lost_exit_code,
 )
+from kiro_crew.dashboard.session_deliver import channel_session_busy
 from kiro_crew.dashboard.sign_in_refresher import drain_sign_in_refresher, run_sign_in_refresher
 from kiro_crew.dashboard.stale_asset_watchdog import (
     run_stale_asset_watchdog,

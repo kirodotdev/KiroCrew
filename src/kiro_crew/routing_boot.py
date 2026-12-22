@@ -13,15 +13,21 @@ from kiro_crew.runtime_port import Runtime
 from kiro_crew.watch_queries import AutoNudgeLoopDrives
 
 
+def loop_drives_query() -> AutoNudgeLoopDrives:
+    """The watch side's ``LoopDrivesQuery`` over the running AutoNudge service."""
+    from kiro_crew.autonudge import get_instance
+
+    return AutoNudgeLoopDrives(get_instance)
+
+
 def gateway_runtime(gateway: Any) -> Runtime:
     """The runtime port for handlers running in *gateway*."""
-    from kiro_crew.autonudge import get_instance
 
     def admission_open() -> bool:
         sessions = getattr(gateway, "sessions", None)
         return getattr(sessions, "admission_closed", False) is not True
 
-    return Runtime(loop_drives=AutoNudgeLoopDrives(get_instance), admission_open=admission_open)
+    return Runtime(loop_drives=loop_drives_query(), admission_open=admission_open)
 
 
 def cron_guards() -> tuple[Guard, ...]:

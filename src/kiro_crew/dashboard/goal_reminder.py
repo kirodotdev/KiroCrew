@@ -900,11 +900,8 @@ async def _load_thread(state: Any, slot_key: str) -> str:
 
 async def fire(state: Any, job: Any) -> str:
     """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
+    from kiro_crew.dashboard.mate_welcome import hidden_turn_language, with_language
+    from kiro_crew.dashboard.session_deliver import deliver_hidden as dispatch_hidden_turn
 
     cadence = cadence_of(job)
     if cadence is None:
@@ -1075,6 +1072,14 @@ def _monitor_loop_drives(slot_key: str) -> bool:
     no work the wake would duplicate and does not count. Anything unreadable
     reads as no loop, so the wake runs as it would without one.
     """
+    from kiro_crew import routing_core
+
+    if routing_core.mode("delivery") == "on":
+        # One check, in the delivery path, asked of the watch side's query port.
+        from kiro_crew import routing_boot
+        from kiro_crew.dashboard import session_deliver
+
+        return session_deliver.loop_drives(slot_key, routing_boot.loop_drives_query())
     from kiro_crew import ledger_wake
     from kiro_crew.autonudge import get_instance
 

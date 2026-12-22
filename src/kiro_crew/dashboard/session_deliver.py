@@ -42,6 +42,9 @@ ORIGIN_RESOURCE = "resource"
 #: Another session's ``session_send``: its row is a ``user`` row, written by the
 #: steer or the queue-or-run path like a typed message, and never the human stamp.
 ORIGIN_PEER = "peer"
+#: A gateway-authored prompt (a HEARTBEAT.md task's ``deliver:prompt``, a workflow
+#: follow-up): an ``inject`` row whose ``injectKind`` names the prompt's kind.
+ORIGIN_GATEWAY_PROMPT = "gateway_prompt"
 
 #: What :func:`deliver` did with the text.
 DELIVERED_TURN = "turn"
@@ -169,6 +172,11 @@ def automation(cycle: int, loop_id: str, *, generation: int | None = None) -> Or
     return Origin(ORIGIN_AUTOMATION, nudge=nudge)
 
 
+def gateway_prompt(kind: str) -> Origin:
+    """A gateway prompt of *kind* (``chat_utils_injected_rows.GATEWAY_PROMPT_INJECT_KINDS``)."""
+    return Origin(ORIGIN_GATEWAY_PROMPT, label=kind)
+
+
 def origin_row(origin: Origin) -> tuple[str, str, dict[str, Any]]:
     """The ``(role, cls, meta)`` of the row *origin*'s text is drawn as.
 
@@ -190,6 +198,17 @@ def origin_row(origin: Origin) -> tuple[str, str, dict[str, Any]]:
         return app_inject_row(origin.label)
     if origin.kind == ORIGIN_AUTOMATION:
         return ("nudge", "msg msg-nudge", {"nudge": dict(origin.nudge or {})})
+    if origin.kind == ORIGIN_GATEWAY_PROMPT:
+        # circular import: chat_utils_injected_rows imports through state.
+        from kiro_crew.dashboard.chat_utils_injected_rows import GATEWAY_PROMPT_INJECT_KINDS
+
+        if origin.label not in GATEWAY_PROMPT_INJECT_KINDS:
+            raise ValueError(f"unknown gateway prompt kind: {origin.label!r}")
+        return (
+            "inject",
+            "msg msg-inject",
+            {"injectKind": GATEWAY_PROMPT_INJECT_KINDS[origin.label]},
+        )
     raise ValueError(f"unknown delivery origin: {origin.kind!r}")
 
 
@@ -637,3 +656,70 @@ async def _drain_idle_queue(state: "DashboardState", slot: "_ChatSlot") -> list[
             _STARTED_QUEUE_IDS.reset(collecting)
             state.push_slots_update()
     return started_ids
+
+
+# ── Unattended wakes into a Bot's thread (the ``delivery`` part of routing.core) ──
+#
+# A heartbeat prompt, a Bot's check-in, a stale-field wake, a batch of worker
+# reports and a first greeting all start a turn no person typed. With
+# ``routing.core`` on they come through here, so the two questions every one of
+# them asks are answered in one place: is a loop already driving this thread
+# (:func:`loop_drives`, asked of the watch side through its query port, never by
+# importing it), and start the turn (:func:`deliver_hidden`,
+# :func:`deliver_gateway_prompt`). Each caller keeps its own skip reasons and
+# their wording; the rows each path writes are the ones it wrote before.
+
+
+def loop_drives(slot_key: str, query: Any) -> bool:
+    """Whether a watch will bring *slot_key*'s thread back by itself (``LoopDrivesQuery``).
+
+    Anything unreadable reads as no loop, so the wake runs as it would without one.
+    """
+    try:
+        return bool(query.drives(slot_key))
+    except Exception:
+        logger.debug("loop-drives query failed for %s", slot_key, exc_info=True)
+        return False
+
+
+def deliver_hidden(state: "DashboardState", slot: "_ChatSlot", text: str, **turn: Any) -> Any:
+    """Start a gateway-authored turn with no transcript row for its prompt.
+
+    Synchronous on purpose: a caller's last idle check and this start run in one
+    loop step, so no turn can slip in between. *turn* is
+    ``mate_welcome.dispatch_hidden_turn``'s keywords, which this hands on as they
+    are; that function is read at call time. Returns what it returns.
+    """
+    from kiro_crew.dashboard import mate_welcome
+
+    return mate_welcome.dispatch_hidden_turn(state, slot, text, **turn)
+
+
+async def deliver_gateway_prompt(
+    state: "DashboardState", slot: "_ChatSlot", prompt: str, kind: str, run: Any
+) -> bool:
+    """Run gateway prompt *prompt* of *kind* now, or queue it behind waiting entries.
+
+    The row is :func:`origin_row`'s ``inject`` row on the run and queued paths alike
+    (``enqueue_or_run_prompt``). On an idle slot it queues behind entries already
+    waiting and the queue drains, so it never runs ahead of an older one. Returns
+    whether a turn started.
+    """
+    origin_row(gateway_prompt(kind))  # an unknown kind fails before either arm
+    ids_before = {item["id"] for item in slot._queue}
+    ran = slot.enqueue_or_run_prompt(
+        prompt, run, state, gateway_prompt_kind=kind, behind_waiting=True
+    )
+    if not ran and not slot.running:
+        ran = await drain_behind_waiting(state, slot, ids_before)
+    return bool(ran)
+
+
+def channel_session_busy(sessions: Any, key: str) -> bool:
+    """Whether a channel nudge's session *key* is running a turn (no slot to ask).
+
+    A Slack, Discord or Webex nudge runs on a session key rather than a dashboard
+    slot, so it cannot go through :func:`deliver`; its busy question is still
+    asked here, the same way for each channel.
+    """
+    return bool(sessions is not None and sessions.is_busy(key))

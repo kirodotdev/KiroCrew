@@ -997,12 +997,11 @@ def enqueue_or_run_prompt(
         start_queue_persist(state, self)
         return False
     if gateway_prompt_kind:
-        self.append(
-            "inject",
-            prompt,
-            "msg msg-inject",
-            meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
-        )
+        from kiro_crew.dashboard.session_deliver import gateway_prompt, origin_row
+
+        # The one sender-to-row mapping (``session_deliver.origin_row``).
+        role, cls, row_meta_ = origin_row(gateway_prompt(gateway_prompt_kind))
+        self.append(role, prompt, cls, meta=row_meta_)
     else:
         # The run arm has no queue entry, so the relay facts are applied directly
         # to the user row it appends (``extra_meta`` is queue-only).

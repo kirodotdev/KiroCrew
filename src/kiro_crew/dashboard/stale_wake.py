@@ -296,11 +296,8 @@ async def _wake_one(
     """
     from kiro_crew import crew_pause, dashboard_agentic
     from kiro_crew.dashboard import goal_reminder
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
+    from kiro_crew.dashboard.mate_welcome import hidden_turn_language, with_language
+    from kiro_crew.dashboard.session_deliver import deliver_hidden as dispatch_hidden_turn
 
     stale, line = await asyncio.to_thread(dashboard_agentic.member_stale_state, slug, member)
     now = time.time()

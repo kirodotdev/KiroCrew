@@ -153,7 +153,7 @@ Build = Callable[[dict[str, Any], bool], str | None]
 async def _wait_and_send(state: Any, slug: str, member: str, build: Build) -> str:
     from kiro_crew.dashboard import mate_thread_wakes
     from kiro_crew.dashboard.goal_reminder import _idle_thread
-    from kiro_crew.dashboard.mate_welcome import dispatch_hidden_turn
+    from kiro_crew.dashboard.session_deliver import deliver_hidden as dispatch_hidden_turn
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WAIT_SECS

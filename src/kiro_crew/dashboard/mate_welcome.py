@@ -363,7 +363,9 @@ async def maybe_start_first_greeting(state: Any, slug: str, ui_lang: object = ""
 def _dispatch_greeting(state: Any, slot: Any, kickoff: str) -> None:
     """Run the kickoff as a gateway-authored turn, with no transcript row for it."""
     # The owner opened this thread, so a human is demonstrably watching it.
-    dispatch_hidden_turn(state, slot, kickoff, human_seen=True)
+    from kiro_crew.dashboard.session_deliver import deliver_hidden
+
+    deliver_hidden(state, slot, kickoff, human_seen=True)
 
 
 def app_is_stopping(state: Any) -> bool:
