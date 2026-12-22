@@ -164,23 +164,23 @@ def test_a_hook_in_a_plus_folder_loads_and_runs_in_cmd_and_powershell(
     hook = root / "g++" / "hook.cmd"
     hook.parent.mkdir()
     hook.write_text(f'@echo ran> "{ran}"\r\n')
-    command = kiro_hooks._validate_hook_command(str(hook), "test")
-    assert command == str(hook)
-    shells = [["cmd", "/C"]] + [
-        [shell, "-NoProfile", "-NonInteractive", "-Command"]
+    assert kiro_hooks._validate_hook_command(str(hook), "test") == str(hook)
+    command = kiro_hooks._spec_hook_command(str(hook))
+    runs: list[tuple[str, str | list[str]]] = [("cmd", f'cmd.exe /d /s /c "{command}"')] + [
+        (shell, [shell, "-NoProfile", "-NonInteractive", "-Command", command])
         for shell in ("powershell", "pwsh")
         if shutil.which(shell)
     ]
-    for shell in shells:
+    for name, args in runs:
         ran.unlink(missing_ok=True)
         subprocess.run(
-            [*shell, command],
+            args,
             cwd=root,
             check=True,
             timeout=default_timeout(),
             stdin=subprocess.DEVNULL,
         )
-        assert ran.exists(), shell[0]
+        assert ran.exists(), name
 
 
 def _hook_in(folder: Path) -> str:

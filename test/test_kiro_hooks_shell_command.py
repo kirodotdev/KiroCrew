@@ -74,7 +74,8 @@ def test_a_path_the_class_admits_is_written_unchanged(
     root = tmp_path.resolve()
     hook = root / "hooks" / "guard.sh"
     _script(hook, root / "ran")
-    assert _written(hook) == str(hook)
+    spaced = f'{kiro_hooks._windows_cmd_prefix()}{hook}"'
+    assert _written(hook) == (spaced if " " in str(hook) else str(hook))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shells")
@@ -191,15 +192,15 @@ def test_a_hook_in_a_folder_with_a_space_runs_alone_in_each_windows_hook_shell(
 
 
 def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Git for Windows' bash comes from its fixed install roots only, after System32's
     cmd.exe; without either one the script is written as before, with a warning."""
-    monkeypatch.setattr(kiro_hooks, "_SAFE_PATH_RE", re.compile(r"^[^\x00]+$"))
-    root = tmp_path.resolve()
-    plain, spaced, other = root / "hooks" / "guard.sh", root / "a b" / "guard.sh", root / "x.cmd"
-    for hook in (plain, spaced, other):
-        _script(hook, root / "ran")
+    plain, spaced, other = (
+        PureWindowsPath(p) for p in (r"C:\kc\hooks\guard.sh", r"C:\kc\a b\guard.sh", r"C:\kc\x.cmd")
+    )
+    scripts = {str(plain), str(spaced), str(other)}
+    monkeypatch.setattr(kiro_hooks, "_validate_hook_command", lambda command, event: command)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     cmd = r"C:\Windows\system32\cmd.exe"
     monkeypatch.setattr(platform_compat, "trusted_system_bin_quiet", {"cmd": cmd}.get)
@@ -207,8 +208,15 @@ def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
     roots = (r"C:\kc test\Git\cmd", r"C:\kc test (x86)\Git\cmd")
     monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", roots)
     installed: set[str] = set()
-    isfile, access = kiro_hooks.os.path.isfile, kiro_hooks.os.access
-    monkeypatch.setattr(kiro_hooks.os.path, "isfile", lambda p: p in installed or isfile(p))
+    isfile, access, isabs = (
+        kiro_hooks.os.path.isfile,
+        kiro_hooks.os.access,
+        kiro_hooks.os.path.isabs,
+    )
+    monkeypatch.setattr(kiro_hooks.os.path, "isabs", lambda p: p in scripts or isabs(p))
+    monkeypatch.setattr(
+        kiro_hooks.os.path, "isfile", lambda p: p in installed or p in scripts or isfile(p)
+    )
     monkeypatch.setattr(kiro_hooks.os, "access", lambda p, m: p in installed or access(p, m))
 
     for bash in (r"C:\kc test (x86)\Git\bin\bash.exe", r"C:\kc test\Git\bin\bash.exe"):
@@ -233,7 +241,7 @@ def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
         assert _written(spaced) == f'{cmd} /d /c "{spaced}"'
         assert _written(other) == str(other)
 
-    def warned(hook: Path) -> int:
+    def warned(hook: PureWindowsPath) -> int:
         return sum(
             r.name == kiro_hooks.agent_mod.logger.name
             and "file association" in r.getMessage()
