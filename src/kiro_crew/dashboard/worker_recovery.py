@@ -301,6 +301,13 @@ def _session_key(slot: Any) -> str:
     return effective_session_key(slot)
 
 
+def session_stops(state: Any, slot: Any) -> int:
+    """The session manager's Stop count for *slot*'s session: every surface moves it."""
+    from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
+
+    return _session_stop_generation_for(getattr(state, "sessions", None), _session_key(slot))
+
+
 #: The report on an open item whose conductor's session is gone from this gateway.
 GONE_CONDUCTOR_SUMMARY = (
     "The conductor's session that owns this item is not open in the Kiro Crew gateway, "
@@ -366,6 +373,8 @@ class _Recovery:
         self.chat_waits: dict[str, Any] = {}
         #: slot name -> the turns it had started when a Stop took its waits (``stop_waits``)
         self.stop_turns: dict[str, int] = {}
+        #: slot name -> its session's Stop count when the turn its wait resumes began
+        self.stops_before: dict[str, int] = {}
 
     # -- scheduling -------------------------------------------------------------
 
@@ -380,6 +389,8 @@ class _Recovery:
         if self.due.get(name, (0.0,))[0] < math.inf and name in self.due or name in self.signed_out:
             return  # an earlier pending resume is kept; a picked one is being sent
         self.due[name] = (time.monotonic() + max(0.0, delay), reason, detail[:300])
+        if (slot := self.state._slots.get(name)) is not None:
+            self.stops_before.setdefault(name, session_stops(self.state, slot))
         logger.info("worker recovery: resume of %s in %.0fs (%s)", name, delay, reason)
         self._ensure_running()
 
@@ -545,7 +556,10 @@ class _Recovery:
         del self.due[name]
         if slot is None or self.state._slots.get(name) is not slot:
             return slot is None
-        stopped = self.stop_turns.get(name) == getattr(slot, "_turns_started", 0)
+        # A Stop from a linked channel moves only the session's count.
+        now = session_stops(self.state, slot)
+        stopped = now > self.stops_before.pop(name, now)
+        stopped = stopped or self.stop_turns.get(name) == getattr(slot, "_turns_started", 0)
         if stopped or not auto_resume_on():  # read again: the switch may be off since
             # A Stop on this turn that found no wait to drop, or off: told here, never sent.
             why = ("stopped", _last_error_text(slot)) if stopped else picked[1:]
@@ -689,6 +703,8 @@ class _Recovery:
             state.push_slots_update()
             return
 
+        from kiro_crew.dashboard.transient_resume import channel_opened
+
         async def trace_first() -> None:
             # Traced under the slot lock once every awaiting refusal has passed; once
             # the resume runs, the worker's own report must be the newest one on the
@@ -715,6 +731,7 @@ class _Recovery:
                 state,
                 slot,
                 directive_user_origin=False,
+                directive_channel_origin=channel_opened(slot),
                 via=VIA,
                 require_interrupted=True,
                 allow_restored_queue=True,
@@ -935,6 +952,10 @@ class _Recovery:
     async def on_dead_turn(self, turn: Any, reason: str, detail: str, note: str | None) -> None:
         """Schedule a resume for a bound worker's dead turn, or ring the bell after all."""
         slot = turn.slot
+        stops = getattr(turn, "_session_stop_gen_at_entry", None)
+        self.stops_before[slot.key] = (
+            stops if isinstance(stops, int) else session_stops(self.state, slot)
+        )
         found = await asyncio.to_thread(open_item, turn.session_key)
         if found is None:
             if reason == "start_failed":

@@ -529,12 +529,19 @@ what puts it first. Its continue carries no background stamp, but with
 background-stamped like workers and ordered with them by due time: behind 1,000 due
 workers at 2 starts a second, about 8 minutes. At the fire, `fire` runs `continue_slot_turn` with
 `require_interrupted=True`, `directive_user_origin=False` and `resume_body` saying nobody
-pressed Resume and to check what already ran (never `_MANUAL_RESUME_MSG`). The wait stays
+pressed Resume and to check what already ran (never `_MANUAL_RESUME_MSG`). A turn that ran
+a channel's words resumes as that channel's turn: the pending row keeps the mark
+(`meta.auto_resume_channel`) and the Slack channels admission judges it by
+(`meta.auto_resume_source_channels`), which go on the queued entry, across a restart too. A
+bound worker's resume has no such row: it reads the channel mark of the message that opened
+the turn (`channel_opened`), judged by the slot's linked channel. The wait stays
 registered until the insert, so the idle-slot Stop (`worker_recovery.stop_held`) finds it
 during the continue's awaits, and `_why_not` is read before the continue and again under
 the slot lock in `before_dispatch`: the same wait still registered, the chat open and still
 waiting on that pending row with no turn started since (`_turns_started`), the gateway not
-stopping, the switch on, the try within the cap, no Stop (`_stop_generation`), Pause, relay
+stopping, the switch on, the try within the cap, no Stop (`_stop_generation`, or the
+session's own count, which a linked channel's Stop moves; a bound worker's resume reads
+that count in `_claim`), Pause, relay
 archive or question card, and no queued Shared Crew card (`queued_work_ids`): the drain
 awaits that card's record after the insert, where a Stop would no longer reach the queued
 resume, so the resume is refused before the insert and settled as unattended. With that
