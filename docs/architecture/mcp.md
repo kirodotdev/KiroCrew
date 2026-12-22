@@ -3002,7 +3002,9 @@ answer with no `served` list (an older daemon) converts the control plane only.
 gatewayd always serves the control plane. It serves a person's server only when the
 shared backend that server's register would attach to is already up, asked without
 waiting (`pool.shared_backend_up`; a connection asking for its own backend, or one a
-hazard retreat sends to one, is never up): otherwise the session keeps that stub, so
+hazard retreat sends to one, is never up). A server kept one copy per chat is served
+that copy where the grant carries its engine's launch, and one whose hazard retreat
+cannot be told counts as kept per chat. Otherwise the session keeps that stub, so
 its start waits for nothing new and a first open that fails gets the stub's own
 answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
 That stub starts the backend, so the next session finds it up. gatewayd opens no

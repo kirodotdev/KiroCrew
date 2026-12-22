@@ -454,14 +454,17 @@ def apply_grant(
         if register is None:
             return {"type": "http-refused", "reason": f"unusable launch: {name}"}
         eligible = launch is not None and name not in control_plane and name not in secret
+        keys = None
         if name in rejoin_per_chat or (not rejoin and eligible and _kept_per_chat(register)):
-            if not eligible:
+            keys = _per_chat_keys(name, register, launch) if eligible else None
+            if keys is None and rejoin:
                 # A re-grant runs the first grant's checks: a server that is not
                 # to be served per chat now answers 404 rather than reach a shared
                 # or daemon-environment backend.
                 continue
+        if keys is not None:
             registers[name] = register
-            per_chat[name] = _per_chat_keys(name, register, launch)
+            per_chat[name] = keys
         elif rejoin or name in control_plane or _backend_up(register):
             registers[name] = register
         else:

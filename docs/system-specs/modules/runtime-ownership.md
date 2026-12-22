@@ -96,7 +96,7 @@ where the watchdog then resets one idle co-tenant per tick); it is past its
 and without I/O); a co-tenant's `session/close` went unconfirmed
 (`session_provider_shared.close_after_unconfirmed_close`), because that session may
 still be resident and its returned lease frees no real room; or a mid-session MCP
-sign-in the engine opened ended without success
+sign-in whose link a live session was shown ended without success
 (`kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in`, see acp-client.md), because
 that engine keeps the client the authorization server may have forgotten and only a
 new engine registers again. Each case counts once in `kirocrew.chat_runtime_share.reclaimed`
