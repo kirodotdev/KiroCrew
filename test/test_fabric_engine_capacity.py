@@ -190,6 +190,25 @@ async def test_a_claim_the_line_held_for_its_bound_meets_the_ordinary_limit(monk
     await asyncio.gather(*waiting, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_the_fairest_pick_is_not_granted_on_the_limit_of_an_older_head(monkeypatch) -> None:
+    """A head that waited its bound does not lend its limit to a claim the line still holds."""
+    host = _Host(monkeypatch, 6 * GB)
+    budget = host.budget
+    await finished(budget.acquire("x1", share="x"), "work above the line")
+    host.read(1 * GB)
+    old = asyncio.ensure_future(budget.acquire("x2", priority=PRIORITY_CHILD, share="x"))
+    await _settle()
+    assert not old.done()
+    host.now += LOW_HOLD_SECS
+    fresh = asyncio.ensure_future(budget.acquire("y1", priority=PRIORITY_CHILD, share="y"))
+    await finished(old, "the claim that waited its bound")
+    await _settle()
+    assert not fresh.done()
+    fresh.cancel()
+    await asyncio.gather(fresh, return_exceptions=True)
+
+
 def test_the_lines_bound_is_the_lease_tables_own() -> None:
     readings = rof.FabricRuntimeOwnership.FLOOR_HOLD_READINGS
     assert LOW_HOLD_SECS == readings * agent_budget.LIMIT_TTL_SECS
@@ -374,6 +393,75 @@ async def test_an_accounts_own_hold_is_its_own_and_the_services_is_everyones() -
     assert not await _waits(budget, "x1", ThrottleKey("", ACP_BACKEND_CODEX))
     clock[0] += 41
     assert not await _waits(budget, "b1", B)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [True, False], ids=["learned-cap", "timed-hold"])
+@pytest.mark.parametrize(
+    "held", [A, ThrottleKey(B.account, ACP_BACKEND_CODEX)], ids=["account", "harness"]
+)
+async def test_the_fair_share_never_starts_a_throttled_claim_in_anothers_place(cap, held) -> None:
+    """The share holding the fewest slots goes first only among claims that may start."""
+    slots = 7
+    budget = AgentBudget(
+        read_free=lambda: slots,
+        read_machine=lambda: slots,
+        floor=0,
+        clock=lambda: 1000.0,
+        cap_enabled=lambda: True,
+        memory_lifted=lambda: True,
+    )
+    for i in range(4):
+        await finished(budget.acquire(f"a{i}", share="lead-a", throttle=held), "a holder")
+    for key, share in (("b0", "lead-b"), ("b1", "lead-b"), ("c0", "lead-c")):
+        await finished(budget.acquire(key, share=share, throttle=B), "a holder")
+    budget.note_throttle(key="a0", per_account=cap, account=held.account)
+    waiting = {
+        key: asyncio.ensure_future(budget.acquire(key, share=share, throttle=who))
+        for key, share, who in (
+            ("b2", "lead-b", B),
+            ("a4", "lead-d", held),  # its share holds nothing: the fairest by count
+            ("c1", "lead-c", B),
+        )
+    }
+    await _settle()
+    assert not any(task.done() for task in waiting.values())
+    budget.release("b0")
+    budget.release("b1")
+    await finished(waiting["b2"], "B's head")
+    await finished(waiting["c1"], "B's next claim")
+    await _settle()
+    assert not waiting["a4"].done()
+    waiting["a4"].cancel()
+    await asyncio.gather(waiting["a4"], return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_the_fair_share_passes_over_a_throttled_claim_to_the_next_fairest() -> None:
+    budget = AgentBudget(
+        read_free=lambda: 4,
+        read_machine=lambda: 4,
+        floor=0,
+        clock=lambda: 1000.0,
+        cap_enabled=lambda: True,
+        memory_lifted=lambda: True,
+    )
+    await finished(budget.acquire("a0", share="lead-a", throttle=A), "a holder")
+    for i in range(3):
+        await finished(budget.acquire(f"b{i}", share="lead-b", throttle=B), "a holder")
+    budget.note_throttle(key="a0", account=A.account)
+    waiting = [
+        asyncio.ensure_future(budget.acquire(key, share=share, throttle=who))
+        for key, share, who in (("b3", "lead-b", B), ("a1", "lead-d", A), ("c0", "lead-c", B))
+    ]
+    await _settle()
+    budget.release("b0")
+    await finished(waiting[2], "the fairest claim that may start")
+    await _settle()
+    assert not waiting[0].done() and not waiting[1].done()
+    for task in waiting[:2]:
+        task.cancel()
+    await asyncio.gather(*waiting, return_exceptions=True)
 
 
 @pytest.mark.asyncio

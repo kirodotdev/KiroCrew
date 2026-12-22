@@ -585,7 +585,8 @@ class AgentBudget(ThrottleLine):
 
     def _fairest(self, index: int) -> int:
         """The waiter to admit instead of ``self._waiters[index]``: of the waiters of
-        its class from there on, the one whose share holds the fewest slots."""
+        its class from there on, the one whose share holds the fewest slots. One that
+        may not start now (its own account's throttle, its own limit) is passed over."""
         head = self._waiters[index]
         if head.share is None:
             return index
@@ -594,6 +595,7 @@ class AgentBudget(ThrottleLine):
             if key in self._held:
                 held[share] = held.get(share, 0) + 1
         best, best_count = index, held.get(head.share, 0)
+        throttled: dict[ThrottleKey, bool] = {}
         for at in range(index + 1, len(self._waiters)):
             waiter = self._waiters[at]
             if waiter.priority != head.priority:
@@ -601,7 +603,13 @@ class AgentBudget(ThrottleLine):
             if waiter.future.done() or waiter.share is None or waiter.key in self._held:
                 continue
             count = held.get(waiter.share, 0)
-            if count < best_count:
+            if count >= best_count:
+                continue
+            who = waiter.throttle
+            if who not in throttled:
+                throttled[who] = self._held_back(waiter.priority, waiter.key, who)
+            limit = self._limit_for(waiter.priority, waiter.queued_at)
+            if not throttled[who] and self._fits(self._weight(waiter.lean), limit):
                 best, best_count = at, count
         return best
 
@@ -1059,9 +1067,13 @@ class AgentBudget(ThrottleLine):
             if chosen != index:
                 # The fairest share's claim weighs more than the room left; the one
                 # that fits is served, so a lean head is never held by a heavier pick.
-                other = self._weight(self._waiters[chosen].lean, self._waiters[chosen].own_engine)
-                ok = self._fits(other, limit) and not (ahead and other > 1.0)
-                chosen, weight = (chosen, other) if ok else (index, weight)
+                pick = self._waiters[chosen]
+                other = self._weight(pick.lean, pick.own_engine)
+                own_limit = self._limit_for(pick.priority, pick.queued_at)
+                if self._fits(other, own_limit) and not (ahead and other > 1.0):
+                    weight, limit = other, own_limit
+                else:
+                    chosen = index
             waiter = self._waiters.pop(chosen)
             room = max(1, int((limit - self.in_use) / weight))
             held = _Held(min(waiter.slots, room), weight=weight, agent=_is_agent(waiter.priority))
