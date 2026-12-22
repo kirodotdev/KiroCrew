@@ -12055,6 +12055,7 @@
         "applied_one": "Done. Applied to {{count}} open chat.",
         "applied_other": "Done. Applied to {{count}} open chats.",
         "applied_none": "Not applied to any open chat.",
+        "applied_afm_note": "Chats that cannot use Approve for me are on Normal.",
         "apply_failed": "Could not change the open chats. Try again.",
         "use_in_open_chats_tip": "Sets your open chats to {{mode}} where they can use it, including chats with their own pick. New chats already use the default.",
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default. Press “Use in open chats too” again.",

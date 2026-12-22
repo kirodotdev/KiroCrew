@@ -172,6 +172,25 @@ describe('DefaultApprovalModeSetting', () => {
     expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
   })
 
+  it('shows the YOLO line and its link when the route refuses for gateway YOLO before the status says so', async () => {
+    server.mode = 'trust'
+    mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'yolo', JSON.stringify({ code: 'gateway_yolo_on', error: 'YOLO is on' })))
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    expect(await screen.findByText(/YOLO is on for the whole gateway, so open chats stay on it\./)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
+  })
+
+  it('says chats that cannot use Approve for me are on Normal, beside the count', async () => {
+    server.mode = 'approve_for_me'
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'approve_for_me', applied: 2 })
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('approve_for_me'))
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    expect(await screen.findByTestId('default-approval-mode-afm-note')).toHaveTextContent('Chats that cannot use Approve for me are on Normal.')
+  })
+
   it('counts the chats the gateway applied the mode to, and says when it reached none', async () => {
     server.mode = 'trust'
     mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1 })

@@ -76,6 +76,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // whether the default was saved. A chat already on the mode counts; one a newer pick won does not.
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
+  // The route refused the press because YOLO holds the whole gateway, which the
+  // status frame may not say yet: the YOLO line and its link show either way.
+  const [yoloRefused, setYoloRefused] = useState(false)
   const pressPending = useAllChatsPressInFlight()
   // What the button reaches, on hover and keyboard focus: every open chat.
   // End-aligned: the button ends the row, so the bubble opens back over it.
@@ -117,7 +120,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       if (OVERLAY_CODES.has(code) && error) setApplyFailed(error)
       else if (code === 'all_chats_changed') setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
-      else if (code === 'gateway_yolo_on') setApplyFailed(i18nT('settings.chat.defaultApprovalMode.gateway_yolo'))
+      else if (code === 'gateway_yolo_on') setYoloRefused(true)
       else setApplyFailed(saveFailureText(e, i18nT('settings.chat.defaultApprovalMode.apply_failed')))
     },
     onSettled: () => {
@@ -129,6 +132,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const applyToOpenChats = () => {
     if (!loaded || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
+    setYoloRefused(false)
     // Only this press may write a receipt: an older one must not stand beside its failure.
     setApplied(null)
     apply.mutate(current)
@@ -213,7 +217,13 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
               <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { count: applied.count })} />
             </div>
           )}
-          {gatewayYolo && !applyFailed && (
+          {/* Approve for me reaches only chats that can hold it; the count includes the rest, on Normal. */}
+          {done && applied.count > 0 && current === 'approve_for_me' && (
+            <span className="basis-full text-[12.5px] text-muted" data-testid="default-approval-mode-afm-note">
+              {i18nT('settings.chat.defaultApprovalMode.applied_afm_note')}
+            </span>
+          )}
+          {(gatewayYolo || yoloRefused) && (
             <span className="basis-full text-[12px] text-muted">
               {i18nT('settings.chat.defaultApprovalMode.gateway_yolo')}{' '}
               <Link to={settingsPath({ tab: 'security', sub: 'approval' })} className="text-accent underline underline-offset-2">

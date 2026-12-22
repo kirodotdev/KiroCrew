@@ -22265,6 +22265,7 @@
         "applied_many": "Listo. Se aplicó a {{count}} chats abiertos.",
         "applied_other": "Listo. Se aplicó a {{count}} chats abiertos.",
         "applied_none": "No se aplicó a ningún chat abierto.",
+        "applied_afm_note": "Los chats que no pueden usar Aprobar por mí están en Normal.",
         "apply_failed": "No se pudieron cambiar los chats abiertos. Inténtalo de nuevo.",
         "applied_not_saved_one": "Se aplicó a {{count}} chat abierto, pero {{productName}} no pudo guardar el valor predeterminado. Pulsa otra vez «Usar también en los chats abiertos».",
         "applied_not_saved_many": "Se aplicó a {{count}} chats abiertos, pero {{productName}} no pudo guardar el valor predeterminado. Pulsa otra vez «Usar también en los chats abiertos».",

@@ -19382,14 +19382,14 @@
           "mode_normal": "De lui-même, {{productName}} lit des fichiers, cherche sur le web et lance des commandes en lecture seule. Il te demande avant la plupart des modifications.",
           "mode_reads": "De lui-même, {{productName}} cherche aussi dans la mémoire, les anciennes conversations, les skills et la bibliothèque de connaissances. Il te demande avant la plupart des modifications. Les sessions que cette conversation lance utilisent aussi ce mode.",
           "mode_approve_for_me": "Kiro Agent approuve pour toi les commandes et les modifications de fichiers courantes dans cette conversation. Il te demande quand une action a besoin de ton avis.",
-          "mode_approve_for_me_checks": "{{productName}} vérifie d’abord chaque approbation : commandes risquées, fichiers sensibles, tes règles d’approbation et hooks.",
+          "mode_approve_for_me_checks": "{{productName}} vérifie d’abord chaque approbation : commandes risquées, fichiers sensibles, tes règles d’approbation et hooks.",
           "mode_approve_for_me_fails": "Si une vérification échoue, {{productName}} bloque l’action ou te demande.",
           "mode_approve_for_me_blocks": "Kiro Agent peut aussi bloquer une action. Sa ligne indique alors « Blocked by Kiro Agent ».",
           "mode_approve_for_me_allows": "Tes règles « toujours autoriser » et les autorisations prédéfinies s’exécutent toujours sans demander.",
           "mode_approve_for_me_off": "Il reste désactivé pour les messages venant d’un canal, d’une planification ou de quelqu’un d’autre que toi, et tant qu’un profil administrateur s’applique.",
           "mode_approve_for_me_logged": "Le journal de sécurité enregistre chaque action que Kiro Agent approuve ou bloque.",
           "mode_trust": "{{productName}} lance des commandes et modifie des fichiers sans demander. Il te demande quand même pour les actions risquées, comme les suppressions dans le cloud, et pour les règles de blocage réglées pour demander en Confiance. Les sessions que cette conversation lance utilisent aussi ce mode.",
-          "mode_yolo": "{{productName}} approuve tout dans cette conversation, y compris les règles de blocage que tu as activées. Deux choses l’arrêtent encore : les règles que tu as placées sur l’arrêt YOLO, et les limites fixes comme la suppression de ton dossier personnel."
+          "mode_yolo": "{{productName}} approuve tout dans cette conversation, y compris les règles de blocage que tu as activées. Deux choses l’arrêtent encore : les règles que tu as placées sur l’arrêt YOLO, et les limites fixes comme la suppression de ton dossier personnel."
         },
         "softConfirm": {
           "section_title": "Commandes cloud irréversibles",
@@ -22265,6 +22265,7 @@
         "applied_many": "C’est fait. Appliqué à {{count}} conversations ouvertes.",
         "applied_other": "C’est fait. Appliqué à {{count}} conversations ouvertes.",
         "applied_none": "Appliqué à aucune conversation ouverte.",
+        "applied_afm_note": "Les conversations qui ne peuvent pas utiliser Approuver pour moi sont en Normal.",
         "apply_failed": "Impossible de changer les conversations ouvertes. Réessaie.",
         "applied_not_saved_one": "Appliqué à {{count}} conversation ouverte, mais {{productName}} n’a pas pu enregistrer le mode par défaut. Appuie de nouveau sur « Utiliser aussi dans les conversations ouvertes ».",
         "applied_not_saved_many": "Appliqué à {{count}} conversations ouvertes, mais {{productName}} n’a pas pu enregistrer le mode par défaut. Appuie de nouveau sur « Utiliser aussi dans les conversations ouvertes ».",
@@ -22272,7 +22273,7 @@
         "apply_changed": "Une autre fenêtre a changé le mode par défaut. Cette page l’affiche maintenant.",
         "policy_fallback": "La politique de ton organisation bloque {{mode}}, donc les nouvelles conversations démarrent en Normal.",
         "gateway_yolo": "YOLO est activé pour toute la passerelle, donc les conversations ouvertes y restent.",
-        "changed_afm": "Les nouvelles conversations qui peuvent utiliser Approuver pour moi démarrent dessus ; les autres en Normal. Tes conversations ouvertes gardent leur mode.",
+        "changed_afm": "Les nouvelles conversations qui peuvent utiliser Approuver pour moi démarrent dessus ; les autres en Normal. Tes conversations ouvertes gardent leur mode.",
         "reach_note": "« Utiliser aussi dans les conversations ouvertes » change tes conversations ouvertes, y compris celles réglées à la main. La conversation d’un crewmate garde son propre mode.",
         "reset_to_normal": "Démarrer les nouvelles conversations en Normal"
       }

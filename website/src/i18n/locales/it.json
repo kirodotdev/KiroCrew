@@ -22265,6 +22265,7 @@
         "applied_many": "Fatto. Applicato a {{count}} chat aperte.",
         "applied_other": "Fatto. Applicato a {{count}} chat aperte.",
         "applied_none": "Non applicato a nessuna chat aperta.",
+        "applied_afm_note": "Le chat che non possono usare Approva per me sono su Normale.",
         "apply_failed": "Impossibile cambiare le chat aperte. Riprova.",
         "applied_not_saved_one": "Applicato a {{count}} chat aperta, ma {{productName}} non è riuscito a salvare la modalità predefinita. Premi di nuovo «Usa anche nelle chat aperte».",
         "applied_not_saved_many": "Applicato a {{count}} chat aperte, ma {{productName}} non è riuscito a salvare la modalità predefinita. Premi di nuovo «Usa anche nelle chat aperte».",

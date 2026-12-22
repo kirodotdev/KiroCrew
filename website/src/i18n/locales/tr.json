@@ -22748,6 +22748,7 @@
         "applied_one": "Tamam. {{count}} açık sohbete uygulandı.",
         "applied_other": "Tamam. {{count}} açık sohbete uygulandı.",
         "applied_none": "Hiçbir açık sohbete uygulanmadı.",
+        "applied_afm_note": "Benim için onayla kullanamayan sohbetler Normal modda.",
         "apply_failed": "Açık sohbetler değiştirilemedi. Yeniden dene.",
         "applied_not_saved_one": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi. “Açık sohbetlerde de kullan” düğmesine yeniden bas.",
         "applied_not_saved_other": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi. “Açık sohbetlerde de kullan” düğmesine yeniden bas.",

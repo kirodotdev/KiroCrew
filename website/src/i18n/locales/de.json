@@ -21748,6 +21748,7 @@
         "applied_one": "Fertig. Auf {{count}} offenen Chat angewendet.",
         "applied_other": "Fertig. Auf {{count}} offene Chats angewendet.",
         "applied_none": "Auf keinen offenen Chat angewendet.",
+        "applied_afm_note": "Chats, die „Für mich genehmigen“ nicht nutzen können, sind auf Normal.",
         "apply_failed": "Die offenen Chats konnten nicht geändert werden. Versuch es noch einmal.",
         "applied_not_saved_one": "Auf {{count}} offenen Chat angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern. Drück noch einmal „Auch in offenen Chats nutzen“.",
         "applied_not_saved_other": "Auf {{count}} offene Chats angewendet, aber {{productName}} konnte die Voreinstellung nicht speichern. Drück noch einmal „Auch in offenen Chats nutzen“.",
