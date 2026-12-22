@@ -1041,16 +1041,22 @@ def jobs_held(provider: Any) -> bool:
     return held or agent_turn_pending(provider)
 
 
-def end_outside_mark(state: Any, slot: Any) -> None:
+def end_outside_mark(state: Any, slot: Any, message: str) -> None:
     """Drop *slot*'s ``_wake_card_wrote`` once no job of its session is left. Never raises.
 
     Called as an ordinary turn opens: the mark is about the jobs an outside turn may have
     started, so with none running or about to wake the chat, the jobs from here on are
-    this turn's and take the chat's mode (:func:`wake_withholds_grants`).
+    this turn's and take the chat's mode (:func:`wake_withholds_grants`). Not a turn whose
+    *message* reads a workflow run's end: that run may be the outside's.
     """
+    if getattr(slot, "_wake_card_wrote", False) is not True:
+        return
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+        from kiro_crew.kas_workflows.router import is_observe_turn
 
+        if is_observe_turn(message):
+            return
         if not jobs_held(state.sessions.get_provider(effective_session_key(slot))):
             slot._wake_card_wrote = False
     except Exception:  # noqa: BLE001 -- unknown: the mark stays

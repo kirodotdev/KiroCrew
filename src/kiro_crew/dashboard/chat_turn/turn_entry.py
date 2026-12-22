@@ -405,8 +405,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
             slot._wake_card_wrote = True
-        elif slot._wake_card_wrote and not _kas_wake_turn:
-            end_outside_mark(state, slot)
+        elif not (_kas_wake_turn or _synthetic_recovery_turn):
+            # A recovery goes on with the work of the turn before it, an outside one's too.
+            end_outside_mark(state, slot, turn.message)
         note_turn_opener(
             slot,
             _crew_log_actor,

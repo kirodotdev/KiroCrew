@@ -263,7 +263,7 @@ def _gateway_rungs(monkeypatch):
 
     # The owner's own Trust, set from their dashboard.
     trusted_slot = SimpleNamespace(_trust=True, _trust_owner_set=True)
-    monkeypatch.setattr(gw, "_slot_is_trusted", lambda slot: slot is trusted_slot)
+    monkeypatch.setattr(gw, "_slot_is_trusted", lambda slot, **_k: slot is trusted_slot)
     monkeypatch.setattr(gw, "_auto_approve_reason", lambda slot, _ro: "session_trust")
     return {
         "auto-approve-source": (lambda: _gateway(auto_sources=["cron"]), ""),

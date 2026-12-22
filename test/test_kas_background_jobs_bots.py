@@ -592,7 +592,7 @@ def test_a_bots_wake_lends_its_grant_to_its_sub_agents_calls(monkeypatch):
     tracker = {"s1": {"done": False}}
     wake = SimpleNamespace(_kas_wake=True, _kas_wake_mark=None)
     slot = _bot_slot(_trust=True)
-    monkeypatch.setattr(chat_runner, "_slot_is_trusted", lambda _slot: True)
+    monkeypatch.setattr(chat_runner, "_slot_is_trusted", lambda _slot, **_k: True)
 
     def state(hook: bool):
         hooks = SimpleNamespace(auto_approve_subagent_tools=hook)
