@@ -551,6 +551,26 @@ async def test_a_retry_with_the_same_key_creates_one_schedule(client) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_keyed_create_replays_after_its_conversation_is_deleted(client) -> None:
+    # The conversation is looked up only for a create about to run. Another key or no
+    # key finds it gone.
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    asked = {**ASK, "conversation": conversation["id"]}
+    keyed = {**_as_grant(), "Idempotency-Key": "conv-1"}
+    first, one = await _create(client, asked, headers=keyed)
+    assert first.status == 201, one
+    response, deleted = await _call(client, "DELETE", f"/v1/conversations/{conversation['id']}")
+    assert response.status == 200, deleted
+    again, two = await _create(client, asked, headers=keyed)
+    assert again.status == 201, two
+    assert two == one
+    for headers in ({**_as_grant(), "Idempotency-Key": "conv-2"}, _as_grant()):
+        response, body = await _create(client, asked, headers=headers)
+        _error(response, body, 400, "invalid_request", "conversation")
+    assert len(client.state.crons.list_jobs(include_disabled=True)) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_keyed_retry_of_a_random_day_replays_the_first_create(client) -> None:
     # R(28-31) in February draws a day that may not exist. The retry of a create that
     # was saved draws the same day, so it replays the 201 rather than answering 400.
