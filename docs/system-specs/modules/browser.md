@@ -1993,10 +1993,10 @@ The owner routes `/api/browser/live/views/tabs` and `/open`
 the `app_browser_sdk` preview and the app's approved `view` verb; `tabs` lists the slot's own tabs from
 the running browser (`live_hub_views.tab_infos`: tabs the chat owns, the relay lists and the chat's browser
 context holds), kept to the pages the slot may show (the navigate gate, the slot's approved sites, the host
-check), and `open` shows only a tab that list shows. Neither route runs a browser op, so neither starts a
+check), and `open` shows only a tab that list shows. A popup a tab opened since the last op is claimed first, the tab policy reads the operator's config off the event loop, and the host check gets the names the running browser maps to loopback (a browser that restarted since refuses). Neither route runs a browser op, so neither starts a
 browser, binds a tab or moves the slot's own card: with no browser running, `tabs` is empty and `open`
 answers `tab_gone`. Each positive heartbeat of a view asks the browser where its tab is and ends the view
-(403 `site_withdrawn`) when the slot may not show that page: a withdrawn site, or a redirect the navigate gate refuses.
+(403 `site_withdrawn`) when the slot may not show that page: a withdrawn site, or a redirect the navigate gate refuses. Before each frame of a view leaves the gateway, the view's `frame_gate` reads the tab's current address from the browser and drops the frame unless the page may be shown (an address that cannot be read shows nothing; a verdict on one address is reused for 5 seconds), so a tab that redirected between heartbeats shows nothing until it is allowed.
 
 `browser_harness.ops.run_op(op, args, ctx)` runs in the gateway. It reaches the
 browser only through `ctx.helper(name, **kwargs)` -- one allowlisted Harness

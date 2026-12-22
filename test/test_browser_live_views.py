@@ -39,6 +39,7 @@ from kiro_crew.apps import manager as apps_manager
 from kiro_crew.browser_harness import live_hub as lh
 from kiro_crew.browser_harness import live_hub_views as views
 from kiro_crew.dashboard.handlers import browser_live as live_mod
+from kiro_crew.dashboard.handlers import browser_live_views as live_views
 from kiro_crew.dashboard.handlers import browser_ops
 from kiro_crew.dashboard.routes import browser_live as route_slice
 
@@ -56,18 +57,29 @@ class LedgerRelay(FakeRelay):
         self.closed = False
         # tab -> (address, title) for ``Target.getTargetInfo``; any other tab is a public page.
         self.pages: dict[str, tuple[str, str]] = {}
+        # popup tab -> the tab that opened it (``CdpRelay.opener_of``).
+        self.openers: dict[str, str] = {}
 
     def agent_targets(self) -> list[str]:
         return list(self.tabs)
 
+    def opener_of(self, target_id: str) -> str:
+        return self.openers.get(target_id, "")
+
     async def send(
         self, method: str, params: dict[str, Any] | None = None, session_id: str | None = None
     ) -> dict[str, Any]:
+        if method in self.fail:
+            raise RuntimeError(f"{method}: boom")
         if method == "Target.getTargetInfo" and method not in self.answers:
             tab = str((params or {}).get("targetId"))
             url, title = self.pages.get(tab, (f"https://{tab}.example.com/", tab.upper()))
             return {"targetInfo": {"targetId": tab, "url": url, "title": title}}
         return await super().send(method, params, session_id)
+
+
+_REAL_CHECK_LISTED_HOST = browser_ops.check_listed_host
+_REAL_MAPPED_NAMES = live_views._mapped_names
 
 
 @pytest.fixture(autouse=True)
@@ -111,6 +123,7 @@ def _page_checks(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
         return ()
 
     _floor_monkeypatch.setattr(browser_ops, "check_listed_host", no_inward)
+    _floor_monkeypatch.setattr(live_views, "_mapped_names", lambda hub, key: frozenset())
     _floor_monkeypatch.setattr(browser_ops, "slot_sites", no_sites)
 
 
@@ -875,6 +888,130 @@ async def test_a_heartbeat_for_a_view_closed_during_its_checks_creates_no_record
         )
     assert status == 404 and body["code"] == "unknown_session"
     assert hub.get(view_key) is None
+
+
+async def test_the_tab_policy_runs_off_the_event_loop(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``committed_url_allowed`` reads the operator's config from disk, so never on the loop.
+
+    Call it directly in ``_page_allowed`` and this fails.
+    """
+    import threading
+
+    await _browsing()
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+    real = browser_ops.committed_url_allowed
+
+    def recording(url: str, own: Any = ()) -> bool:
+        seen.append(threading.get_ident())
+        return real(url, own)
+
+    monkeypatch.setattr(browser_ops, "committed_url_allowed", recording)
+    async with TestClient(TestServer(_app())) as client:
+        status, _ = await _post(client, "/api/browser/live/views/tabs", {"session_key": SLOT})
+    assert status == 200 and seen
+    assert loop_thread not in seen
+
+
+async def test_tabs_lists_a_popup_a_tab_opened_since_the_last_op(grant) -> None:
+    """A popup of the slot's own tab is the slot's own: the list claims it first.
+
+    Remove the ``claim_popups`` call in ``_slot_tabs`` and the popup is missing.
+    """
+    relay = await _browsing()
+    relay.tabs.append("pop")
+    relay.openers["pop"] = "a"
+    async with TestClient(TestServer(_app())) as client:
+        status, body = await _post(client, "/api/browser/live/views/tabs", {"session_key": SLOT})
+        opened, _ = await _open(client, "pop")
+    assert status == 200 and {t["tab_id"] for t in body["tabs"]} == {"a", "b", "pop"}
+    assert opened == 200
+
+
+async def test_a_name_the_browser_maps_to_loopback_is_not_shown(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host the running browser resolves to this computer is inward whatever DNS says.
+
+    The mapped names reach the host check; leave them out and the page is listed.
+    """
+    relay = await _browsing()
+    relay.pages["b"] = ("https://mapped.example.com/", "M")
+
+    async def listed(url: str, mapped: Any = frozenset()) -> Any:
+        if "mapped.example.com" in url:
+            return await _REAL_CHECK_LISTED_HOST(url, mapped)
+        return None
+
+    monkeypatch.setattr(browser_ops, "check_listed_host", listed)
+    monkeypatch.setattr(
+        live_views, "_mapped_names", lambda hub, key: frozenset({"mapped.example.com"})
+    )
+    async with TestClient(TestServer(_app())) as client:
+        _, body = await _post(client, "/api/browser/live/views/tabs", {"session_key": SLOT})
+        refused, _ = await _open(client, "b")
+    assert [t["tab_id"] for t in body["tabs"]] == ["a"]
+    assert refused == 404
+
+
+async def test_mapped_names_are_those_of_the_browser_that_holds_the_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The names count only for the relay that holds the slot's tabs; a restart gives ``None``."""
+    from kiro_crew.browser_harness import supervisor as supervisor_mod
+
+    await _browsing()
+    hub = lh.get_live_hub()
+    held = hub.get(SLOT).relay
+    names = frozenset({"app.example.com"})
+    binding: list[Any] = [(held, names)]
+    monkeypatch.setattr(
+        supervisor_mod,
+        "get_supervisor",
+        lambda home: SimpleNamespace(loopback_binding=lambda: binding[0]),
+    )
+    assert _REAL_MAPPED_NAMES(hub, SLOT) == names
+    binding[0] = (object(), names)
+    assert _REAL_MAPPED_NAMES(hub, SLOT) is None
+    binding[0] = (None, frozenset())
+    assert _REAL_MAPPED_NAMES(hub, SLOT) is None
+
+
+async def test_a_views_frames_stop_while_its_tab_shows_a_page_that_is_not_allowed(
+    grant,
+) -> None:
+    """No frame leaves a second view unless its tab's page is allowed right now.
+
+    A tab that redirected to a refused page, one whose address cannot be read, and a view
+    with no gate all send nothing; the page coming back sends again. Drop the gate from
+    ``_StreamSink.frame`` and the refused frame goes out.
+    """
+    relay = await _browsing()
+    hub = lh.get_live_hub()
+    sent: list[bytes] = []
+
+    async def send_frame(blob: bytes) -> None:
+        sent.append(blob)
+
+    async with TestClient(TestServer(_app())) as client:
+        view_key = (await _open(client, "a"))[1]["view_key"]
+    hub.bind(None, send_frame)
+    sess = hub.get(view_key)
+    sink = lh._StreamSink(hub, sess)
+    relay.pages["a"] = ("https://a.example.com/", "A")
+    await sink.frame({}, b"allowed")
+    relay.pages["a"] = ("http://127.0.0.1:8080/", "local")
+    await sink.frame({}, b"refused")
+    relay.fail.add("Target.getTargetInfo")
+    relay.pages["a"] = ("https://a.example.com/other", "A")
+    await sink.frame({}, b"unreadable")
+    relay.fail.discard("Target.getTargetInfo")
+    await sink.frame({}, b"back")
+    sess.frame_gate = None
+    await sink.frame({}, b"no-gate")
+    assert sent == [b"allowed", b"back"]
 
 
 async def test_tabs_route_redacts_credentials_in_url_and_title(

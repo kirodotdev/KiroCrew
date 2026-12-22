@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiohttp import web
@@ -64,22 +65,42 @@ async def _view_refusal(request: web.Request, key: str, operation: str) -> web.R
     return None
 
 
-async def _page_allowed(request: web.Request, sites: tuple[str, ...], url: str) -> bool:
+def _mapped_names(hub: LiveHub, key: str) -> frozenset[str] | None:
+    """The host names the running browser maps to loopback, or ``None`` when it is not *key*'s.
+
+    A name the browser resolves to this computer by itself is inward whatever the system
+    resolver says. The names are only true of the relay that holds the tab, so a browser
+    that restarted since gives ``None`` and the caller refuses.
+    """
+    from kiro_crew.browser_harness import supervisor as supervisor_mod  # noqa: PLC0415
+    from kiro_crew.config.paths import config_dir  # noqa: PLC0415
+
+    parent = hub.get(key)
+    relay = parent.relay if parent is not None else None
+    bound, names = supervisor_mod.get_supervisor(config_dir()).loopback_binding()
+    return names if relay is not None and bound is relay else None
+
+
+async def _page_allowed(
+    own_origins: tuple[str, ...], sites: tuple[str, ...], url: str, mapped: frozenset[str]
+) -> bool:
     """Whether the slot may show *url*: the ``tabs list`` op's own predicate.
 
     The committed-URL gate, the slot's approved sites when it has any, and the host
-    check that refuses a name resolving to this computer or a private network.
+    check that refuses a name resolving to this computer or a private network, or
+    mapped to loopback by the browser (*mapped*).
     """
     from kiro_crew.apps.browser_sites import url_matches  # noqa: PLC0415
     from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
 
     if url == "about:blank":
         return True
-    if not browser_ops.committed_url_allowed(url, browser_ops._own_origins(request)):
+    # The gate reads the operator's config from disk: off the event loop.
+    if not await asyncio.to_thread(browser_ops.committed_url_allowed, url, own_origins):
         return False
     if sites and not url_matches(sites, url):
         return False
-    check = await browser_ops.check_listed_host(url)
+    check = await browser_ops.check_listed_host(url, mapped)
     return check is None or not check.inward
 
 
@@ -94,36 +115,96 @@ async def _slot_tabs(request: web.Request, hub: LiveHub, key: str) -> list[dict[
 
     if not hub.targets_of(key):
         return []
+    parent = hub.get(key)
+    if parent is not None and parent.relay is not None:
+        # A popup a tab opened since the last op is the slot's own too.
+        browser_ops.claim_popups(hub, key, parent.relay)
     infos = await live_hub_views.tab_infos(hub, key)
-    if infos is None:
+    mapped = _mapped_names(hub, key)
+    if infos is None or mapped is None:
         return None
     sites = await browser_ops.slot_sites(request.app["state"], key)
+    own = browser_ops._own_origins(request)
     allowed = await asyncio.gather(
-        *(_page_allowed(request, sites, str(t.get("url") or "")) for t in infos)
+        *(_page_allowed(own, sites, str(t.get("url") or ""), mapped) for t in infos)
     )
     return [t for t, ok in zip(infos, allowed) if ok]
+
+
+async def _shown_page_allowed(
+    state: Any, own: tuple[str, ...], hub: LiveHub, view_key: str, *, unreadable: bool
+) -> bool:
+    """Whether the page view *view_key*'s tab shows now may be shown.
+
+    The address is asked of the browser, so a tab that navigated is judged on where it
+    is. *unreadable* is the answer when the address cannot be read.
+    """
+    from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
+
+    parent = live_hub_views.parent_of(hub, view_key)
+    sess = hub.get(view_key)
+    parent_sess = hub.get(parent) if parent else None
+    relay = parent_sess.relay if parent_sess is not None else None
+    if sess is None or relay is None or not sess.shown_target:
+        return unreadable
+    url = await live_hub_views.target_url(relay, sess.shown_target)
+    if url is None:
+        return unreadable
+    mapped = _mapped_names(hub, parent)
+    if mapped is None:
+        return False
+    sites = await browser_ops.slot_sites(state, parent)
+    return await _page_allowed(own, sites, url, mapped)
 
 
 async def view_page_refusal(request: web.Request, hub: LiveHub, key: str) -> bool:
     """Whether view *key* shows a page the slot may not show now.
 
-    The address is asked of the browser, so a tab that navigated is judged on where it
-    is; the sites are read fresh, so a withdrawn site ends the view. An address that
-    cannot be read is no proof of a refused page.
+    The sites are read fresh, so a withdrawn site ends the view. An address that cannot
+    be read is no proof of a refused page.
     """
     from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
 
-    parent = live_hub_views.parent_of(hub, key)
-    sess = hub.get(key)
-    parent_sess = hub.get(parent) if parent else None
-    relay = parent_sess.relay if parent_sess is not None else None
-    if sess is None or relay is None or not sess.shown_target:
-        return False
-    url = await live_hub_views.target_url(relay, sess.shown_target)
-    if url is None:
-        return False
-    sites = await browser_ops.slot_sites(request.app["state"], parent)
-    return not await _page_allowed(request, sites, url)
+    own = browser_ops._own_origins(request)
+    return not await _shown_page_allowed(request.app["state"], own, hub, key, unreadable=True)
+
+
+#: How long a verdict on one address is reused by a view's frame gate.
+_GATE_TTL_S = 5.0
+
+
+def _frame_gate(request: web.Request, hub: LiveHub, view_key: str) -> Callable[[], Awaitable[bool]]:
+    """The gate a view's frames pass: its tab's current page must be allowed, else none go out.
+
+    Asked per frame, answered from the browser's own address for the tab. The verdict on
+    an address is reused for :data:`_GATE_TTL_S`, so a navigation is judged at once and
+    an unchanged page costs one address read per frame. An address that cannot be read
+    shows nothing.
+    """
+    from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
+
+    state = request.app["state"]
+    own = browser_ops._own_origins(request)
+    last: list[tuple[str, bool, float]] = []
+
+    async def gate() -> bool:
+        parent = live_hub_views.parent_of(hub, view_key)
+        sess = hub.get(view_key)
+        parent_sess = hub.get(parent) if parent else None
+        relay = parent_sess.relay if parent_sess is not None else None
+        if sess is None or relay is None or not sess.shown_target:
+            return False
+        url = await live_hub_views.target_url(relay, sess.shown_target)
+        if url is None:
+            return False
+        now = hub._clock()
+        if last and last[0][0] == url and now - last[0][2] < _GATE_TTL_S:
+            return last[0][1]
+        ok = await _shown_page_allowed(state, own, hub, view_key, unreadable=False)
+        last[:] = [(url, ok, now)]
+        return ok
+
+    return gate
 
 
 async def api_browser_live_views_tabs(request: web.Request) -> web.Response:
@@ -180,7 +261,12 @@ async def api_browser_live_views_open(request: web.Request) -> web.Response:
         browser_live.refresh_live_config(hub)
         try:
             stream = await live_hub_views.start_view(
-                hub, key, view_key, tab_id, app=_slot_app(request, key)
+                hub,
+                key,
+                view_key,
+                tab_id,
+                app=_slot_app(request, key),
+                frame_gate=_frame_gate(request, hub, view_key),
             )
         except LookupError as exc:
             return _error(str(exc) or "not_agent_tab", "that tab cannot be shown in a view", 404)

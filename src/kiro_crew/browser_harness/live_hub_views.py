@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 from uuid import uuid4 as uuid4
 
@@ -130,6 +130,7 @@ async def start_view(
     target_id: str,
     *,
     app: str = "",
+    frame_gate: Callable[[], Awaitable[bool]] | None = None,
     stream_factory: Callable[..., LiveStream] | None = None,
 ) -> LiveStream | None:
     """Show one of *parent_key*'s own tabs in a second live picture, keyed *view_key*.
@@ -156,6 +157,7 @@ async def start_view(
     # second open that runs while this stream attaches is given another one.
     sess.view_of = parent_key
     sess.view_app = app
+    sess.frame_gate = frame_gate
     sess.turn_id = uuid4().hex
     sess.started_ms = int(time.time() * 1000)
     sess.ended = False

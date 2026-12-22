@@ -279,6 +279,10 @@ class LiveSession:
     #: ``live_hub_views.start_view``; used by ``set_visible`` to revoke the view
     #: when the grant is later withdrawn.
     view_app: str = ""
+    #: On a second view: asked before each frame is forwarded, and the frame is dropped
+    #: unless it answers true (the tab's current page may be shown). ``None`` drops every
+    #: frame. Set by ``live_hub_views.start_view``.
+    frame_gate: Callable[[], Awaitable[bool]] | None = None
 
     @property
     def relay(self) -> Relay | None:
@@ -498,7 +502,14 @@ class _StreamSink:
         self._sess = sess
 
     async def frame(self, header: Mapping[str, Any], blob: bytes) -> None:
-        await self._hub._send_frame_blob(self._sess, blob)
+        sess = self._sess
+        if sess.view_of:
+            # A second view shows a tab the agent may have sent elsewhere since it was
+            # opened: no frame leaves unless that tab's page is allowed now.
+            gate = sess.frame_gate
+            if gate is None or not await gate():
+                return
+        await self._hub._send_frame_blob(sess, blob)
 
     @property
     def records(self) -> bool:
