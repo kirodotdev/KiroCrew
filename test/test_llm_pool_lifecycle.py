@@ -448,6 +448,39 @@ class TestWorkerConversationRecycle:
         assert worker.calls_since_reset == 0
 
     @pytest.mark.asyncio
+    async def test_acp_worker_shutdown_during_start_spawns_nothing(self):
+        """A shutdown that lands while start() is still before its spawn must not
+        leave a client running once both return."""
+        import threading
+
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
+        entered, release = threading.Event(), threading.Event()
+
+        def _blocking_repair(*_args, **_kwargs) -> bool:
+            entered.set()
+            # Held on the repair's own thread: the test releases it, nothing polls it.
+            assert release.wait(30)
+            return True
+
+        client = _zero_tool_client()
+        client._pid = 4243
+        with (
+            patch("kiro_crew.knowledge.llm_pool._repair_agent_spec", _blocking_repair),
+            patch("kiro_crew.knowledge.llm_pool.AcpClient", return_value=client),
+            patch("kiro_crew.knowledge.llm_pool.register_protected_pid"),
+            patch("kiro_crew.knowledge.llm_pool.unregister_protected_pid"),
+        ):
+            start = asyncio.create_task(worker.start())
+            await async_wait_until(entered.is_set)
+            await worker.shutdown()
+            release.set()
+            with pytest.raises(RuntimeError, match="shut down while starting"):
+                await start
+
+        client.ensure_ready.assert_not_awaited()
+        assert worker._client is None
+
+    @pytest.mark.asyncio
     async def test_acp_worker_context_pct_reads_client_stats(self):
         worker = AcpWorker()
         assert worker.context_pct() == 0.0
