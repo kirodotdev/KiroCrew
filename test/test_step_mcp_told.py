@@ -180,3 +180,14 @@ def test_the_tools_print_the_receipt(monkeypatch, tool):
         text = workflows.workflow_run("workflow_run", {"source": "async def main(ctx): pass"})
 
     assert "MCP servers its steps are not given: slack" in str(text)
+
+
+def test_the_receipt_reads_the_folder_the_run_starts_in(tmp_path):
+    """The run strips the workspace it was given before it uses it."""
+    from types import SimpleNamespace
+
+    from kiro_crew.automated_mcp_scope import run_dir
+
+    runner = SimpleNamespace(_workspace_dir="", _work_dir=tmp_path / "runs")
+    assert run_dir(runner, f"{tmp_path} ", "s.md") == str(tmp_path)
+    assert run_dir(runner, " ", "s.md") == str(tmp_path / "runs" / "s")
