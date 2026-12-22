@@ -85,6 +85,22 @@ describe('toolRowIndex — lookup semantics', () => {
     expect(denySiblingContent(withDeny, undefined, own)).toBe('')
   })
 
+  it('pairs each pill with the refusal before the next Tool row for a reused id', () => {
+    const older = toolMsg('a', '🔧 Running: first', 0)
+    const olderDeny = toolMsg('a', '🚫 Running: first — Blocked by security policy: one', 1)
+    const newer = toolMsg('a', '🔧 Running: second', 2)
+    const newerDeny = toolMsg('a', '🚫 Running: second — Blocked by security policy: two', 3)
+    const index = selectToolRowIndex([older, olderDeny, newer, newerDeny], [])
+
+    expect(denySiblingContent(index, 'a', older)).toContain('policy: one')
+    expect(denySiblingContent(index, 'a', newer)).toContain('policy: two')
+
+    const onlyNewerDenied = selectToolRowIndex([older, newer, newerDeny], [])
+    expect(denySiblingContent(onlyNewerDenied, 'a', older)).toBe('')
+    expect(denySiblingContent(onlyNewerDenied, 'a', newer)).toContain('policy: two')
+    expect(denySiblingContent(index, undefined, older)).toBe('')
+  })
+
   it('lastToolMsg is the transcript-newest tool message', () => {
     const a = toolMsg('a', '🔧 one', 0)
     const b = toolMsg('b', '🔧 two', 1)

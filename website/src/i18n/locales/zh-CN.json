@@ -195,8 +195,9 @@
       "file_pending_review_outside_app_exit": "保存失败。此设置文件在 {{productName}} 之外被修改。点击“{{control}}”，在“设置 → 安全”中查看这项更改，然后再试一次。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "在终端中运行 kirocrew token，然后将登录 URL 粘贴到下方并按 Enter。",
+      "browser_not_signed_in": "此浏览器尚未登录。",
       "session_expired": "会话已过期。",
-      "session_expired_sign_in_again": "你的登录已不再有效。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
+      "session_expired_sign_in_again": "要登录，请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中。",
       "stale_owner_session": "此会话早于已配置的所有者。请重新登录。",
       "stale_owner_session_sign_in_again": "此会话早于已配置的所有者（登录发生在设置 KIROCREW_OWNER_ID 之前）。请在终端运行 kirocrew token，然后将登录 URL 粘贴到本页顶部的横幅中重新登录。",
       "stream_ended_without_completion": "流在完成前结束",
@@ -256,6 +257,7 @@
     "host_offline_title": "无法连接到网关。",
     "host_offline_reconnects": "如果网关在这台电脑上，在终端运行 {{command}} 启动它。如果你通过端口转发访问它，检查转发是否仍在运行。网关恢复后，此页面会自动重新连接。",
     "host_offline_sessions_kept": "你的会话会被保留。",
+    "not_signed_in_see_banner_above": "未登录 — 见上方横幅",
     "gateway_offline_session_expired_see_banner_above": "网关离线 — 会话已过期，见上方横幅",
     "i_d_like_to_request_a_feature": "我想提一个功能建议！",
     "iam_identity_center": "IAM Identity Center",
@@ -3433,32 +3435,14 @@
       "hide_resolved_count_other": "隐藏 {{count}} 条已解决"
     },
     "computerUseLiveView": {
-      "close": "关闭",
-      "close_live_desktop_view": "关闭桌面实时视图",
-      "desktop": "桌面",
-      "desktop_app": "桌面 — {{name}}",
-      "desktop_live": "桌面 — 实时",
-      "drag_to_resize": "拖动以调整大小",
-      "enlarge": "放大",
-      "enlarge_live_desktop_view": "放大实时桌面视图",
+      "agents_window": "智能体的窗口",
+      "ended": "已结束",
       "live_desktop_view": "桌面实时视图",
-      "minimize_live_desktop_view_to_corner": "把桌面实时视图缩到角落",
-      "minimize_to_corner": "缩到角落",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "还没有桌面画面。当代理读取某个应用窗口时会出现画面——含密码字段的窗口永远不会被截取。",
+      "no_picture_yet": "还没有画面。",
+      "password_windows_never_shown": "含密码框的窗口绝不会显示。",
       "read_only": "只读",
-      "read_only_relayed_from_the_agent_s_own_screensho": "只读 — 由代理自己的截图转发而来",
-      "resize_live_desktop_view_bottom": "调整实时桌面视图大小（底部）",
-      "resize_live_desktop_view_bottom_left": "调整实时桌面视图大小（左下）",
-      "resize_live_desktop_view_bottom_right": "调整实时桌面视图大小（右下）",
-      "resize_live_desktop_view_left": "调整实时桌面视图大小（左侧）",
-      "resize_live_desktop_view_right": "调整实时桌面视图大小（右侧）",
-      "resize_live_desktop_view_top": "调整实时桌面视图大小（顶部）",
-      "resize_live_desktop_view_top_left": "调整实时桌面视图大小（左上）",
-      "resize_live_desktop_view_top_right": "调整实时桌面视图大小（右上）",
-      "show_live_desktop_view": "显示桌面实时视图",
-      "shrink": "缩小",
-      "shrink_live_desktop_view": "缩小实时桌面视图",
-      "updated": "更新于"
+      "updated": "更新于",
+      "view_full_screen": "全屏查看"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "输入时，预览会实时更新。",
@@ -4361,6 +4345,7 @@
       "set_up_kiro": "设置 Kiro",
       "setup": "安装设置",
       "setup_check_unavailable": "无法检查安装状态",
+      "sign_in_to_continue": "登录以继续。",
       "sign_in_again_to_continue": "请重新登录以继续。",
       "sign_in_bundled_hint": "这段长路径是桌面应用自带的 Kiro CLI（{{binary}}）。照原样运行其中一条命令即可。",
       "sign_in_bundled_hint_windows": "前面那段长内容会启动 PowerShell，并在关闭自动更新的情况下运行桌面应用自带的 Kiro CLI（{{binary}}）。在 PowerShell 或命令提示符中照原样运行其中一条命令即可。",
@@ -8547,7 +8532,9 @@
     },
     "computerUseLive": {
       "live": "实时 · 只读",
-      "last_screenshot": "最后一张截图",
+      "live_view_off": "实时视图已关闭",
+      "not_updating": "未在更新",
+      "turn_on_in_settings": "在设置中启用",
       "reason_secure_field": "已暂停：密码框",
       "reason_walk_incomplete": "已暂停：窗口太大",
       "reason_window_unavailable": "已暂停：窗口不可用",
@@ -8561,10 +8548,11 @@
       "reason_not_driving": "已停止：智能体空闲",
       "reason_consent_pending": "等待第一张截图",
       "reason_stalled": "已停止：截取太慢",
-      "reason_busy": "已停止：另一个对话在实时显示",
+      "reason_busy": "另一个对话的实时视图结束后开始。",
       "reason_disabled": "已停止：Computer Use 已关闭",
       "reason_live_off": "已停止：实时视图已关闭",
       "reason_unsupported": "此处不可用",
+      "reason_another_window": "已暂停：正在等待另一个对话的窗口",
       "reason_other": "已暂停"
     },
     "yoloMigrationNotice": {
@@ -11656,6 +11644,10 @@
         "move_all_waiting": "等待你批准的任务暂时不能移到后台。",
         "move_all_failed": "无法将运行中的任务移到后台。",
         "panel_keys_tip": "X 停止带轮廓的任务。Shift+X 停止此对话中全部运行中后台任务（含尚未列出者），以及代理为后台任务开启的轮次。"
+      },
+      "cronForkHint": {
+        "fork": "在新聊天中继续",
+        "hint": "此定时任务的聊天权限受限。新聊天会使用你的常规权限。"
       }
     },
     "chatPage": {
@@ -12367,6 +12359,7 @@
       "muted": "已静音：无提示音、通知或徽标",
       "process_released": "休眠中：收到下一条消息时恢复",
       "chat_with_folder": "和 {{folder}} 聊天",
+      "open_bot_of_folder": "打开 {{name}}",
       "conductor_tag": "调度者",
       "models": "按模型筛选",
       "model_default_label": "未选择模型（智能体默认）",
@@ -13994,6 +13987,16 @@
         "extraction_effort_label": "提取投入",
         "effort_hint": "选择级别之前，默认使用 High effort。",
         "effort_model_unknown_hint": "模型在运行时才确定，因此只有当解析出的模型支持 effort 时才会应用。默认使用 High effort。"
+      },
+      "audience": {
+        "all_sources": "所有来源",
+        "global": "全局（所有 Bot）",
+        "global_only": "仅全局",
+        "show_documents_for": "Bot",
+        "bots_failed": "无法加载 Bot 列表。",
+        "for_bot": "仅限 Bot {{name}}",
+        "removed_bot": "已删除的 Bot",
+        "add_for": "给谁"
       }
     },
     "localStorageDebug": {
@@ -19458,6 +19461,8 @@
       },
       "remoteControlCard": {
         "title": "远程控制",
+        "endpoint_id": "端点 ID",
+        "copy_endpoint_id": "复制端点 ID",
         "on": "远程控制已开启。你的 Kiro 账户可以从其他设备访问 {{productName}}。",
         "not_connected": "远程控制已开启但未连接。如果你在 {{productName}} 上次启动后设置了它，请重启 {{productName}}。如果概览中的隧道卡片显示错误，该错误会说明原因。如果远程控制使用此 Crew 的 Kiro 登录，它需要有效的公司 SSO 登录。请在 设置 → Kiro 账户 中用公司 SSO 登录。",
         "connecting": "远程控制已开启，正在连接。无需重启。",
@@ -21956,6 +21961,8 @@
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
     "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "knowledge_docs_failed": "无法读取这个 Bot 的知识来源。",
+    "knowledge_docs": "这个 Bot 的知识：{{formatted}}",
     "undecodable_files_title": "未纳入记忆：不是有效的 UTF-8",
     "undecodable_files_fix": "将记忆文件夹中的每个文件保存为 UTF-8 文本：{{files}}",
     "undecodable_files_more": "还有 {{more}} 个"
