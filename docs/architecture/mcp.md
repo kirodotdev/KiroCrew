@@ -1181,7 +1181,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   Kiro Agent session reads the secret whatever ordinary chats run on. The
   row's masked field posts `{name, target, secret}` to the owner-only
   `POST /api/mcp/client-secret` (and `{name, target}` to
-  `/api/mcp/client-secret/clear`); the gateway looks the server up by name and
+  `/api/mcp/client-secret/clear`); the gateway looks the server up by the row's
+  name or, as the probe route does, a raw key some scope file holds (refusing a
+  raw key whose row folds several keys and holds none under its own name, or
+  whose entry as the rebuild merges it (the highest-priority global, the Kiro
+  Crew store's fields on top) names another OAuth client than its row, with 409
+  `mcp_server_name_ambiguous`; an alias key under which no scope file installs a
+  server, such as one holding only the `disabledTools` a tool toggle writes, does
+  not count), and
   takes its url, client id and `oauth.issuer` from config, so a request cannot
   name another client, and `target` (the row's `clientSecretTarget`, a digest of
   the three) must still match them, so a row drawn before the config changed is

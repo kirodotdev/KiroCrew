@@ -352,20 +352,9 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
     )
 
 
-def _alias_renders_raw(
-    alias: str, raw: str, by_source: dict[str, dict[str, Any]], agent_cfg: dict
-) -> bool:
-    """Whether the rebuild mounts the *raw* key's ``disabledTools`` on *alias*.
-
-    Applies the rebuild's own predicate, ``rendered_alias_projects_raw_tools``, to
-    the spec the rebuild merges for *raw* and the alias entry it rendered into
-    the agent config. The merge mirrors the rebuild: the highest-priority global
-    holding *raw*, then the Kiro Crew store's fields on top. The predicate lives
-    with the rebuild because the rendered entry carries the command the rebuild
-    resolved, and the source's command is resolved the way the rebuild emits it
-    before the two are compared.
-    """
-    from kiro_crew.agent import mcp_aliases
+def _rebuild_merged_spec(raw: str, by_source: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The spec the rebuild merges for the key *raw*: the highest-priority global
+    holding it, then the Kiro Crew store's fields on top."""
     from kiro_crew.mcp_provenance import without_marker
 
     merged: dict[str, Any] = {}
@@ -377,6 +366,24 @@ def _alias_renders_raw(
     store_spec = by_source.get(SCOPE_KIROCREW, {}).get(raw)
     if isinstance(store_spec, dict):
         merged.update(store_spec)
+    return merged
+
+
+def _alias_renders_raw(
+    alias: str, raw: str, by_source: dict[str, dict[str, Any]], agent_cfg: dict
+) -> bool:
+    """Whether the rebuild mounts the *raw* key's ``disabledTools`` on *alias*.
+
+    Applies the rebuild's own predicate, ``rendered_alias_projects_raw_tools``, to
+    the spec the rebuild merges for *raw* (:func:`_rebuild_merged_spec`) and the
+    alias entry it rendered into the agent config. The predicate lives with the
+    rebuild because the rendered entry carries the command the rebuild resolved,
+    and the source's command is resolved the way the rebuild emits it before the
+    two are compared.
+    """
+    from kiro_crew.agent import mcp_aliases
+
+    merged = _rebuild_merged_spec(raw, by_source)
     rendered = agent_cfg.get("mcpServers", {}).get(alias)
     return mcp_aliases.rendered_alias_projects_raw_tools(
         alias, merged, rendered, by_source.values()
