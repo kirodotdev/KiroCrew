@@ -195,3 +195,62 @@ def test_a_code_channels_settle_is_refused_and_evaluates_nothing(monkeypatch):
     assert isinstance(answer, str) and answer.startswith("Error: settle is not available")
     assert "work_ledger_record" in answer
     assert not [path for path in reads if "accept-eval" in path]
+
+
+# -- repeated calls --
+
+
+def test_repeated_calls_reach_an_item_behind_checks_that_stay_pending(tmp_path):
+    """Four pending PRs fill a call; the last one turned green. The judged items take the
+    order *shuffle* gives them, so a later call examines it."""
+    board = _settle_board(tmp_path, n=5)
+    for row in board["items"]:
+        row["verdict"] = "pending"
+    green = board["items"][-1]["item_id"]
+    now = [0.0]
+    turn = [0]
+
+    def _evaluate(entry):
+        now[0] += mcp_work_eval.CALL_BUDGET_SECS / 2
+        verdict = "pass" if entry["id"] == green else "pending"
+        return {"id": entry["id"], "verdict": verdict, "evidence": ""}
+
+    def _rotate(entries: list[Any]) -> None:
+        by = turn[0] * 2 % len(entries)
+        entries[:] = entries[by:] + entries[:by]
+
+    settled: list[dict[str, int]] = []
+    for turn[0] in range(3):
+        call = mcp_work_eval.LedgerEval(
+            board,
+            None,
+            screen=lambda entry: (entry, None),
+            evaluate_one=_evaluate,
+            finish=lambda doc, whole: json.dumps(doc),
+            settle=True,
+            record=lambda body: {"ok": True},
+            render=lambda doc: json.dumps(doc),
+            clock=lambda: now[0],
+            shuffle=_rotate,
+        )
+        answer = json.loads(drive_deferred(call))
+        settled.append(answer["settled"])
+        if answer["left"]:
+            assert "item_id=<id>" in answer["not_evaluated_why"]
+    assert settled[-1].get("accepted") == 1, settled
+
+
+def test_the_items_with_no_verdict_yet_keep_ledger_order_ahead_of_the_judged(tmp_path):
+    board = _settle_board(tmp_path, n=4)
+    board["items"][0]["verdict"] = board["items"][2]["verdict"] = "pending"
+    seen: list[str] = []
+    call = mcp_work_eval.LedgerEval(
+        board,
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=lambda e: seen.append(e["id"]) or {"id": e["id"], "verdict": "pending"},
+        finish=lambda doc, whole: json.dumps(doc),
+        shuffle=lambda entries: entries.reverse(),
+    )
+    drive_deferred(call)
+    assert seen == ["it_00000001", "it_00000003", "it_00000002", "it_00000000"]

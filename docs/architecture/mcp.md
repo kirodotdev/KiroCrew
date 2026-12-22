@@ -2200,6 +2200,8 @@ gateway start). With it off each is main's:
   Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.
+  The items already judged are taken in a new order each call, after the ones with no
+  verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
   take the repository from the shared backend's own folder.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,

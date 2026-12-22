@@ -18,6 +18,7 @@ close, so its size follows what needs the conductor, not the board.
 from __future__ import annotations
 
 import json
+import random
 import time
 from typing import Any, Callable
 
@@ -67,6 +68,7 @@ class LedgerEval(DeferredTool):
         render: Callable[[dict[str, Any]], str] | None = None,
         reported_since_fail: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        shuffle: Callable[[list[Any]], None] = random.shuffle,
     ) -> None:
         self._board = board
         self._clock = clock
@@ -81,13 +83,18 @@ class LedgerEval(DeferredTool):
         # refusal waiting will not change, or an error such as a check that timed out)
         # go last: first every call, their checks would hold the budget each time and
         # starve the items behind them. A recorded pass the close did not follow stays
-        # in ledger order, as does an item with no verdict yet.
-        entries = sorted(
-            entries,
-            key=lambda e: isinstance(e, dict)
-            and self._rows.get(str(e.get("id", "")), {}).get("verdict")
-            in ("pending", "fail", "refused", "error"),
-        )
+        # in ledger order, as does an item with no verdict yet. The judged ones go in a
+        # new order each call: one that stays pending leaves its row as it was, so in
+        # ledger order a repeated call would spend its budget on the same few each time
+        # and never reach a later one that has turned green.
+        fresh: list[Any] = []
+        judged: list[Any] = []
+        for e in entries:
+            row = self._rows.get(str(e.get("id", "")), {}) if isinstance(e, dict) else {}
+            again = row.get("verdict") in ("pending", "fail", "refused", "error")
+            (judged if again else fresh).append(e)
+        shuffle(judged)
+        entries = [*fresh, *judged]
         # Each entry beside its screened form: the evaluator judges the screened one, and
         # settle names the bar as stored, which the screen may have rewritten.
         self._queue: list[tuple[Any, dict[str, str] | None, Any]] = [
@@ -269,7 +276,7 @@ class LedgerEval(DeferredTool):
             document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
             document["not_evaluated_why"] = (
                 f"the call reached its time budget with {len(left)} left; call accept_eval "
-                "settle=true again"
+                "settle=true again, or with item_id=<id> for one of these now"
             )
         assert self._render is not None
         return self._render(document)
