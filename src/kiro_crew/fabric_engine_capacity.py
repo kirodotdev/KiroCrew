@@ -32,6 +32,7 @@ import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 
+from kiro_crew import cron_wake_fabric
 from kiro_crew.messaging.link import canonical_key
 
 if TYPE_CHECKING:
@@ -611,7 +612,8 @@ class ThrottleLine:
         self.capacity.throttle(held.throttle).resumers.append((key, future))
         self._arm_recheck(loop)
         try:
-            await future
+            with cron_wake_fabric.waiting(key):
+                await future
         except BaseException:
             self._drop_resumer(key, future)
             self._count_again(key)
@@ -680,7 +682,7 @@ class ThrottleLine:
                     (s.line_moved_at for s in self._waiting_on(future)), default=self._clock()
                 )
                 left = moved_at + RETURN_HOLD_MAX_SECS - self._clock()
-                with contextlib.suppress(asyncio.TimeoutError):
+                with contextlib.suppress(asyncio.TimeoutError), cron_wake_fabric.waiting(key):
                     await asyncio.wait_for(asyncio.shield(future), max(left, 0.0))
                 self._wake()
         finally:
