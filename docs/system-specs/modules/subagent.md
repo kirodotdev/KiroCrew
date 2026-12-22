@@ -6773,7 +6773,10 @@ Decision + lifecycle:
   also refuses a process the parent holds a chat-sharing lease on; this line does not
   (`providers/acp.py`, `is_session_sharing_eligible`): chats share a process by
   default here, keyed to one trust scope (`ChatRuntimeKey`), and the refusal would
-  give every sub-agent of a pooled chat a process of its own. Each term reads fields
+  give every sub-agent of a pooled chat a process of its own. One kind of child is still
+  refused there, by `_should_use_session_sharing_impl`: one for which the engine would
+  start MCP servers itself (`fabric_session_verdict.child_may_ride`,
+  [runtime-ownership](runtime-ownership.md)). Each term reads fields
   set at spawn, so the answer is safe on the event loop; anything unreadable is
   dedicated. `_run_inner` then caps a KAS parent at
   `KAS_SHARED_CHILDREN_PER_PARENT` (8) children (`_kas_shared_slot_taken`): the

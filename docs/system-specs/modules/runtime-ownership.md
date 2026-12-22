@@ -324,8 +324,10 @@ holds one placement's facts in `SessionFacts` and answers three questions from t
 `join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
 MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
 the callers already make and replaces none of them. The share placement
-(`providers.chat_share_fabric`) asks `join_refusal` and the idle sweep
-(`session_hibernate`) asks `may_hibernate_early`; `http_replace_scope` has no caller yet.
+(`providers.chat_share_fabric`) asks `join_refusal`, and a sub-agent or a workflow step
+asks the same question through `child_may_ride` (below). The idle sweep
+(`session_hibernate`) asks `may_hibernate_early` and the HTTP front's session setup
+(`fabric_runtime_session_setup`) asks `http_replace_scope`.
 The share placement reads the facts off the event loop, since an edition's masks may read the
 filesystem, keeps them on the provider for that one placement, and reads them again after
 the acquisition with the other keyed inputs. Each fact has one owner. The share
@@ -341,10 +343,43 @@ config counting as on: `shared_crew_hard_limits`, because hard mode promises eac
 its person's slice and a shared engine runs in the instance slice), and `masks`: masks that cannot be
 read refuse (`session_masks_unreadable`: the session starts its own process, where the
 spawn's own resolution refuses it as on main), and masks that were read key the tree
-(`mask_tree`, above). A remote workspace also holds a session to the ordinary idle timeout, and the HTTP scope is
-`all`. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
+(`mask_tree`, above). It fills `engine_native` too: whether the engine starts MCP servers
+itself for the session, which refuses (`session_engine_native`). A remote workspace also holds a session to the ordinary idle timeout. The HTTP scope is
+`none` under a declared MCP registry, `control_plane` for a chat whose other servers were
+handed back to the engine, and `all` otherwise. No fact names a person. `JOIN_REFUSALS` lists every join refusal code with main's
 code for the same refusal; `test_fabric_session_verdict.py` reads the codes from the
 source, so a code missing from the table fails.
+
+**An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
+(`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
+its mandatory list, carries no scope, and KAS runs one process for every session of an
+engine that asks for the same server in the same folder, so two chats on one engine
+would drive one browser. `acp.kas_engine_native.engine_native` answers YES when
+`ASBX_KIRO_MANDATORY_MCPS` names a server; when the session's agent opts in to
+`mcp.json` or its file keeps the earlier behaviour (the `optedIn` and `legacy` fields of
+its settings stamp); or when an agent its native sub-agent tool can start does. A target
+Crew registers is judged by its own stamp fields. With no `availableAgents` list the
+engine's own roster answers: an agent it loads from disk carries no stamp, and the engine
+starts the `mcp.json` servers for it whatever its file states, so one such agent on disk
+is enough. A listed target Crew would refuse to register counts too. An input that cannot
+be read counts as YES; an agent no file defines counts as NO, since its start is refused.
+Only KAS is asked: every other harness answers NO and keeps main's seam for its own
+servers. A registry-class `mcp.json` entry is no condition of its own, because the engine
+does not start it while the opt-in is off. None of the agents Crew ships answers YES.
+The spec is read at the admission and again after the acquisition; the agent budget
+charges such a session one slot, not an engine's weight, because the claim is granted
+before the agent file is read.
+
+A sub-agent and a workflow step take their parent chat's engine without a placement of
+their own. When other chats may be on that engine, `child_may_ride` refuses it when
+`engine_native` is YES for the parent or for the child, and the child starts on an engine
+of its own, as main's does for every child of a chat on a shared process. On an engine
+that serves the parent's chat alone every child rides, as on main. The run reads the
+child's agent file off the event loop before it plans its start
+(`turn_session.start_kwargs`, `shared_nodes`); a spawn that is only being priced has not
+read it and is priced as sharing, and the start then takes a dedicated start's weight
+(`_ensure_dedicated_start_priced`). `spawn_continue` needs no question: a continued run is
+a kept run, which never shares. Pinned by `test_kas_engine_native.py`.
 
 `limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
 on the `session/new` gates, the cold-start permits or the spawn admission),

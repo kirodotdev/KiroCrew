@@ -553,6 +553,7 @@
             "none",
             "origin_not_dashboard",
             "other",
+            "session_engine_native",
             "session_environment",
             "session_masks_unreadable",
             "session_workspace",

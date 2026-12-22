@@ -23,6 +23,8 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.acp.child_spawn_record": "L3",
     "kiro_crew.acp.joined_session_folder": "L6b",
     "kiro_crew.acp.kas_app_loader": "L5b-1",
+    "kiro_crew.acp.kas_engine_native": "L5b-1",
+    "kiro_crew.agent_sdk.kas_engine_native": "L5b-1",
     "kiro_crew.acp.kas_mcp_lazy_launch": "L5b-1",
     "kiro_crew.acp.kas_mcp_list_ask": "L5b-1",
     "kiro_crew.acp.kas_mcp_session_scope": "L5b-1",
@@ -365,6 +367,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_manager.turn_session", "park_for_dependency"),
         ("kiro_crew.subagent_manager.turn_session", "refuse_unheld_mcp_selection"),
         ("kiro_crew.subagent_manager.turn_session", "sleep_before_retry"),
+        ("kiro_crew.subagent_manager.turn_session", "start_kwargs"),
         ("kiro_crew.subagent_manager.turn_session", "teach_throttle"),
         ("kiro_crew.subagent_parts.admission_surface", "prepare_spawn"),
         ("kiro_crew.subagent_parts.admission_surface", "spawn"),
@@ -393,6 +396,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.workflows.runner", "_RunContext.agent"),
         ("kiro_crew.workflows.runner", "_refuse_oversized_fanout"),
         ("kiro_crew.workflows.runner", "run_width"),
+        ("kiro_crew.workflows.shared_nodes", "_acquire_step_session"),
         ("kiro_crew.workflows.service", "WorkflowService._runner"),
         ("kiro_crew.workflows.service", "WorkflowService.author"),
         # L5a, from its hand-over and its tip's switch reads (Guard 4 rows beside).
@@ -1094,6 +1098,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/joined_session_folder.py": "L6b",
     "src/kiro_crew/acp/kas_agents_mcp_servers.py": "L5b-1",
     "src/kiro_crew/acp/kas_app_loader.py": "L5b-1",
+    "src/kiro_crew/acp/kas_engine_native.py": "L5b-1",
     "src/kiro_crew/acp/kas_engine_subagents.py": "L1b",
     "src/kiro_crew/acp/kas_hook_coverage.py": "L6b",
     "src/kiro_crew/acp/kas_legacy_negotiation.py": "L5b-1",
@@ -1158,6 +1163,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/agent_parts/spec_lookup.py": "L7b",
     "src/kiro_crew/agent_scratch_trees.py": "L7b",
     "src/kiro_crew/agent_scratch_trees_fabric.py": "L7b",
+    "src/kiro_crew/agent_sdk/kas_engine_native.py": "L5b-1",
     "src/kiro_crew/agent_sdk/kas_mcp_sessions.py": "L5b-1",
     "src/kiro_crew/agent_sdk/kas_project_hooks.py": "L6b",
     "src/kiro_crew/agent_sdk/mcp_problems.py": "L5b-1",
@@ -1482,6 +1488,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/workflows/runner.py": "L4",
     "src/kiro_crew/workflows/runner_errors.py": "L4",
     "src/kiro_crew/workflows/service.py": "L4",
+    "src/kiro_crew/workflows/shared_nodes.py": "L4",
 }
 
 #: Guard 3: main's failing ids with the switch off at the head.
