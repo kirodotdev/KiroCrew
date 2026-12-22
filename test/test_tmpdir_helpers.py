@@ -156,6 +156,22 @@ class TestWhitespaceFreeDir:
             assert root == spaced
         assert list(spaced_root.iterdir()) == []
 
+    def test_a_root_spelled_long_on_both_sides_takes_its_short_alias(self, monkeypatch, tmp_path):
+        spaced_root = tmp_path / "long root"
+        spaced_root.mkdir()
+        alias = tmp_path / "LONGRO~1"
+        alias.mkdir()
+        monkeypatch.setenv(SHORT_TMP_ROOT_ENV, str(spaced_root))
+        monkeypatch.setattr(
+            platform_compat,
+            "short_path_name",
+            lambda path: str(alias) if path == str(spaced_root) else "",
+        )
+        with whitespace_free_dir(tmp_path / "s pace") as root:
+            assert root.parent == alias
+            assert root.name.startswith(SHORT_TMP_PREFIX + "shebang-")
+        assert list(alias.iterdir()) == []
+
 
 # --- the predicates the ratchets share -------------------------------------------------
 
