@@ -3729,6 +3729,9 @@ chose is hidden.
 A launcher that ends in the middle of a stop (the engine's SIGTERM after it closed stdin,
 stdin closing during an idle stop) first ends that server's group, with SIGTERM and after
 `_END_GRACE_SECS` SIGKILL (`LazyServer.end_running`).
+A server that ends on its own has what it left in its group or job ended first, and its
+status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
+A `subscriptions/listen` no server takes is answered with an error and not kept.
 Its own request that the server is never sent, or a list it asked again that stays
 unanswered for one recheck window, does not keep the server running. It keeps at most
 `MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file

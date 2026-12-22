@@ -503,6 +503,19 @@ def _windows_close_job(job: int) -> None:
         pass
 
 
+def _exit_status(code: int) -> int:
+    """The status this process ends with for a server that ended with *code*.
+
+    ``os._exit`` takes a C ``int`` and raises past it. Windows reports a crash as an
+    unsigned DWORD (``0xC0000005``), so that is reinterpreted as signed, which the OS
+    reads back as the same DWORD (``kas_env_shim._child_exit_status``). POSIX reports a
+    signal as a negative code.
+    """
+    if os.name == "nt":
+        return code - 0x100000000 if code > 0x7FFFFFFF else code
+    return code if code >= 0 else 128 - code
+
+
 class _Backend:
     """One run of the server process and what is still owed on it."""
 
@@ -879,10 +892,13 @@ class LazyServer:
         if not backend.write(line, unsent):
             unsent()
 
+    def _holds(self, list_key: str, result: Any) -> bool:
+        return list_key in self.lists and _same_json(self.lists[list_key], result)
+
     def _keep_list(self, list_key: str, result: Any) -> None:
         """Keep a list answer, here and in the file, or drop the old one when the new one
         is past the bounds: the next request for it goes to the server. Holds the lock."""
-        if self.lists.get(list_key) != result:
+        if not self._holds(list_key, result):
             if within_bounds(self.lists, list_key, result):
                 self.lists[list_key] = result
             else:
@@ -910,7 +926,22 @@ class LazyServer:
     def _replay_listen(self, backend: _Backend) -> None:
         if self.listen is not None:
             backend.replayed_listen = True
-            backend.write(self.listen[0])
+            self._write_listen(backend, *self.listen)
+
+    def _write_listen(self, backend: _Backend, line: bytes, key: str) -> None:
+        """Send the client's open listen, or end it with an error when it is not sent:
+        no acknowledgement and no notification would come. Holds the lock."""
+
+        def unsent() -> None:
+            with self.lock:
+                # A server being stopped takes nothing, and the next one is sent it again.
+                if backend.stopping or self.listen is None or self.listen[1] != key:
+                    return
+                self.listen = None
+            self._error(json.loads(key), "the MCP server is not accepting requests")
+
+        if not backend.write(line, unsent):
+            unsent()
 
     def _shim_id(self) -> str:
         self._shim_seq += 1
@@ -937,13 +968,15 @@ class LazyServer:
         if not chosen:
             # The server ended on its own: KAS must see that, as it would have
             # without this launcher, so this process ends with the server's status.
-            self.finish(code if code >= 0 else 128 - code)
+            # What it left in its group or job goes first: nothing else knows of it.
+            self._stop_backend(backend)
+            self.finish(_exit_status(code))
             os._exit(self.exit_code or 0)
 
     def _from_server(self, backend: _Backend, line: bytes) -> None:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             self.send_raw(line)
             return
         if not isinstance(msg, dict):
@@ -996,7 +1029,7 @@ class LazyServer:
             return
         result = msg["result"]
         self.lists_checked_at = time.monotonic()
-        same = self.lists.get(list_key) == result
+        same = self._holds(list_key, result)
         self._keep_list(list_key, result)
         if same:
             return
@@ -1045,7 +1078,7 @@ class LazyServer:
     def from_client(self, line: bytes) -> None:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             msg = None
         with self.lock:
             self.last_activity = time.monotonic()
@@ -1120,9 +1153,11 @@ class LazyServer:
         if method == _LISTEN:
             # Open until the stream ends; held here, not owed, so it pins nothing.
             running = self._ensure()
+            if running is None:
+                self._error(req_id, "the MCP server did not start again")
+                return
             self.listen = (line, _key(req_id))
-            if running is not None:
-                running.write(line)
+            self._write_listen(running, *self.listen)
             return
         list_key = _list_key(method, params) if method in LIST_METHODS else ""
         if list_key and (self.backend is None or starting) and list_key in self.lists:
