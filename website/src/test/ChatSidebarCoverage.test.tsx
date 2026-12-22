@@ -75,6 +75,7 @@ const mocks = vi.hoisted(() => ({
   clearSessions: vi.fn(),
   deleteSession: vi.fn(),
   resumeChatSlot: vi.fn(),
+  sessionPreview: vi.fn(),
   sessions: vi.fn(),
   sessionsSearch: vi.fn(),
   createTagColumn: vi.fn(),
@@ -257,6 +258,10 @@ beforeEach(() => {
   mocks.clearSessions.mockResolvedValue({ ok: true })
   mocks.deleteSession.mockResolvedValue({ ok: true })
   mocks.resumeChatSlot.mockResolvedValue({ ok: true, key: 'h1', messages: [], mode: '', memory_mode: 'persistent' })
+  mocks.sessionPreview.mockResolvedValue({
+    key: 'h1', title: 'Fresh history', has_more: false,
+    messages: [{ role: 'user', content: 'older question' }, { role: 'assistant', content: 'older reply' }],
+  })
   mocks.sessions.mockResolvedValue({ sessions: [], has_more: false })
   mocks.sessionsSearch.mockResolvedValue({ sessions: [] })
   mocks.createTagColumn.mockResolvedValue({ id: 'col-new' })
@@ -1110,14 +1115,55 @@ describe('ChatSidebar — Older Sessions pane', () => {
     expect(screen.queryByPlaceholderText('Search older sessions…')).toBeNull()
   })
 
-  it('resumes a session by pointer and by keyboard', async () => {
+  const previewDialog = (name = 'Fresh history') => screen.getByRole('dialog', { name: `Preview of ${name}` })
+
+  it('previews a session by pointer and by keyboard without reopening it', async () => {
+    // Activating an Older Sessions row must not call resume, which clears the
+    // transcript's `closed` flag and publishes a live tab. Activation only reads.
     renderSidebar({ history: HISTORY })
     openHistory()
     pressMouse(screen.getByTitle('Fresh history'))
-    await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h1', 'Fresh history'))
-    mocks.resumeChatSlot.mockClear()
+    await waitFor(() => expect(mocks.sessionPreview).toHaveBeenCalledWith('h1', expect.any(AbortSignal)))
+    expect(await screen.findByText('older reply')).toBeTruthy()
+    expect(within(previewDialog()).getByText('older question')).toBeTruthy()
+    fireEvent.click(within(previewDialog()).getAllByRole('button', { name: 'Close' }).at(-1)!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.keyDown(screen.getByTitle('Week history'), { key: 'Enter' })
-    await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h3', 'Week history'))
+    await waitFor(() => expect(mocks.sessionPreview).toHaveBeenCalledWith('h3', expect.any(AbortSignal)))
+    fireEvent.keyDown(screen.getByTitle('Week history'), { key: ' ' })
+    expect(mocks.resumeChatSlot).not.toHaveBeenCalled()
+    // Still listed: a preview does not move the row out of Older Sessions.
+    expect(screen.getByTitle('Fresh history')).toBeTruthy()
+  })
+
+  it('resumes only from the explicit Resume session button in the preview', async () => {
+    renderSidebar({ history: HISTORY })
+    openHistory()
+    pressMouse(screen.getByTitle('Fresh history'))
+    expect(await screen.findByText('older reply')).toBeTruthy()
+    expect(mocks.resumeChatSlot).not.toHaveBeenCalled()
+    fireEvent.click(within(previewDialog()).getByRole('button', { name: 'Resume session' }))
+    await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h1', 'Fresh history'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('resumes from the row Resume control without opening a preview', async () => {
+    renderSidebar({ history: HISTORY })
+    openHistory()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Resume session' })[0])
+    await waitFor(() => expect(mocks.resumeChatSlot).toHaveBeenCalledWith('h1', 'Fresh history'))
+    expect(mocks.sessionPreview).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('says so when the preview cannot load, and still offers Resume', async () => {
+    mocks.sessionPreview.mockRejectedValue(new Error('boom'))
+    renderSidebar({ history: HISTORY })
+    openHistory()
+    pressMouse(screen.getByTitle('Fresh history'))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load this transcript.")
+    expect(within(previewDialog('Transcript')).getByRole('button', { name: 'Resume session' })).toBeTruthy()
+    expect(mocks.resumeChatSlot).not.toHaveBeenCalled()
   })
 
   it('deletes one history session behind a confirmation', async () => {

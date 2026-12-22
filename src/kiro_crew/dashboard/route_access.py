@@ -563,6 +563,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/sessions/history-access"): RouteAccess(
         "sessions.history_access.check", UNSTABLE
     ),
+    # The owner's dashboard only (handlers/sessions_parts/history_reads.py); an app
+    # token gets the uniform 404. Answers the newest page of a stored session for the
+    # Older Sessions preview. For a transcript over 256 KiB it saves the row-index
+    # sidecar and can save the rotated-count record of an archive segment. It changes
+    # no session state.
+    ("GET", "/api/sessions/{key}/preview"): RouteAccess("sessions.preview.refresh", UNSTABLE),
     # Owner gate (crew_api_owner.owner_route); Crew API phase 1a, no preview marking.
     # Contract test: test_crew_api_models.py.
     ("GET", "/v1/models"): RouteAccess("crew_api.models.list", STABLE),

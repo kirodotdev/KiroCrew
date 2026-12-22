@@ -419,10 +419,10 @@ will not read sends nothing: the send answers the retryable `503
 transfer_snapshot_unstable` and the export its `500 export_failed`, both audited.
 A transcript whose metadata line carries a `display_floor` (a row `ts`;
 `dashboard/display_floor.py`) is served without the rows stamped at or before it:
-every slot-detail route's composed page, the no-limit one included, and the resume
-route's first page are cut after its last such row (`clip_to_floor`), `next_before` moves to the first row kept and `has_more`
+every slot-detail route's composed page, the no-limit one included, the resume
+route's first page and the Older Sessions preview's page are cut after its last such row (`clip_to_floor`), `next_before` moves to the first row kept and `has_more`
 turns false once a page meets the floor: it holds a hidden row, or, on the resume routes
-(`clip_page_off_loop`), every row before it is hidden. A page the window or the byte budget
+(`clip_page_off_loop`) and the preview, every row before it is hidden. A page the window or the byte budget
 starts after the floor still offers the rows between. `total` keeps counting the whole
 corpus. The rows stay on disk, so a cold-start replay and the agent's own session
 reads are unchanged. A cron tab hydrated without them (`read_cron_tab_rows`) counts
@@ -843,13 +843,69 @@ rows, dimmed and without live state or header counts, until a reload. With no cr
 group the list draws no group headers. The Older Sessions
 pane shows the `fetchHistory` pages owned by `store/chat/lifecycle.ts`. Once its
 search box holds `SEARCH_MIN_CHARS` characters it shows `search_sessions` results in
-the server's order, federated across connected crews while one is connected. A row the search found by meaning (`match: "meaning"`, `chat-sidebar/search.ts` `isMeaningRow`) carries a "Related" chip (`RelatedLabel`) and shows its matched passage without a highlight, since the passage need not hold the query: as the snippet line of a live row in the search lane, and as a chip beside the title in the command palette's Sessions tab (`Result.badge`, the passage being the row's subtitle), and at the start of the passage line in the command bar's Search Sessions view (`CommandBarOverlaySlot`). An Older Sessions row keeps its two lines, so there the chip sits on the agent line after the agent name and the passage is in its tooltip. A local hit that a live tab here reads, by the slot's `history_key` or `linked_session_key` under any stem that transcript can occupy (`transcript_stems`) and never by the slot's name alone, shows "Open" where a row shows its date, so an open chat the Sessions list hides does not read as an older one, and activating it switches to that tab as a Sessions row does (`openHitSlot` in `ChatSidebar.tsx`). The cue reads the dashboard's live slots, so it follows a tab that opens or closes after the search answered. A hit with no such tab, one open only in a slot this dashboard does not hold or in one the chat page cannot show, shows its date and resumes like any other row, and a crew's row never carries the cue. While the meaning index is incomplete, both the search lane's header and the Older Sessions pane say "Meaning search is still indexing some sessions." when the reply's `semantic` is `{complete: false}` (`sessionSemanticCoverage`). Both lists order, group
+the server's order, federated across connected crews while one is connected. A row the search found by meaning (`match: "meaning"`, `chat-sidebar/search.ts` `isMeaningRow`) carries a "Related" chip (`RelatedLabel`) and shows its matched passage without a highlight, since the passage need not hold the query: as the snippet line of a live row in the search lane, and as a chip beside the title in the command palette's Sessions tab (`Result.badge`, the passage being the row's subtitle), and at the start of the passage line in the command bar's Search Sessions view (`CommandBarOverlaySlot`). An Older Sessions row keeps its two lines, so there the chip sits on the agent line after the agent name and the passage is in its tooltip. A local hit that a live tab here reads, by the slot's `history_key` or `linked_session_key` under any stem that transcript can occupy (`transcript_stems`) and never by the slot's name alone, shows "Open" where a row shows its date, so an open chat the Sessions list hides does not read as an older one, and activating it or its row's Resume control switches to that tab as a Sessions row does (`openHitSlot` in `ChatSidebar.tsx`). The cue reads the dashboard's live slots, so it follows a tab that opens or closes after the search answered. A hit with no such tab, one open only in a slot this dashboard does not hold or in one the chat page cannot show, shows its date and previews like any other row, and a crew's row never carries the cue. While the meaning index is incomplete, both the search lane's header and the Older Sessions pane say "Meaning search is still indexing some sessions." when the reply's `semantic` is `{complete: false}` (`sessionSemanticCoverage`). Both lists order, group
 and narrow rows only by what the person chose (sort, lane, filters, folders).
 Neither list's ordering, grouping or filtering reads memory mode, so an incognito or
 temporary session is listed, searched and filtered like any other (see
 [A restricted transcript is kept](#a-restricted-transcript-is-kept-what-is-derived-from-it-is-not)).
 The row reads memory mode only to draw its incognito or temporary glyph, and a
 restricted session cannot be dropped into the composer as a reference.
+
+A click on an Older Sessions row, or Enter or Space on a focused row, opens a
+read-only preview (`chat-sidebar/HistoryPreviewModal.tsx`) and does not reopen the
+session: the session stays closed and stays listed. The preview reads
+`GET /api/sessions/{key}/preview` (`api_session_preview` in
+`handlers/sessions_parts/history_reads.py`), which answers
+`{key, title, messages, has_more}`. `messages` is the newest
+`SESSION_PREVIEW_LIMIT` (200) rows of the chained transcript, rendered through
+the same `_prepare_messages` a resumed tab gets, and the title goes through
+`_redact_for_display`. The metadata and the rows come from one revision of the
+chain: the route takes the reader's `limit=0` probe revision, reads the metadata, and
+reads the page with `expected_revision` set to that probe. A write between the reads
+answers the retryable 503 `transcript_changed`, and the dialog's Try again is the
+retry. The page is the newest rows of the live chain, one indexed
+`read_messages_chained_page` pinned to that probe: no `rotate` segment is opened and no
+whole transcript is read, so a long rotated session costs what a short one does.
+Rows size rotation archived are older than the live rows, so `has_more` is true when the
+page has older live rows or `archived_prefix.count` is not 0 (`None`, a later chain
+member that rotated or a record that cannot vouch, counts as older rows); `count`
+raises `OSError` for an archive it cannot list, which answers the 503 below. The
+paging corpus is each member's archived rows, then its live rows, so a live page that
+reached back past the first live row of a rotated chain member after the first would
+skip that member's archived rows. `ConversationLog.chain_rotated_cut` returns that
+row's index at the probe revision (row index and archive directory stat only), and the
+page is cut there with `has_more` true. The page honours the display floor the way the
+resume route does, through `clip_to_floor`, the rule `chat_history_search` applies. The
+floor comes from the metadata read at the probe, so a floor written after the page read
+cannot clip that page. The rows a cron tab's fresh reopen hides are left out, and
+`has_more` is false once the page meets it. A page with no hidden row meets the
+floor when the one row before it is hidden, one pinned `limit=1` page read; that is
+exact, because the floor hides every row up to the last one stamped at or before it and
+the page holds none. The test is not made at row 0 or at the gap cut, whose older rows
+are archived and unread, so `has_more` stays true there even when the floor hides all of
+them. With
+no conversation log the answer is 400 `no_conversation_log`, and a missing key is
+404 `session_not_found`. An unreadable corpus or archive answers the 503
+`history_corpus_unreadable`, and so does a row the indexed reader refuses, one past
+the record cap or with a `splitlines()` boundary (`UnreadableRecord`). The preview
+has no full-reader fallback, and Resume still opens such a session through slot
+detail's. A transcript deleted
+during the read answers one of the two retryable 503s, and Try again gets the 404.
+A transcript deleted before the read starts reads as an empty chain, so the route
+checks `has_log` again after the read and answers the 404.
+The route writes no transcript row or metadata and creates no slot. It is
+an owner surface behind `guard_owner_surface_routes`, and an app token gets the
+uniform 404. It is in the instance-pane allow list beside `GET /api/sessions/{key}`,
+so the Older Sessions pane of a peer's relayed pane, which is that owner's own view,
+previews as the local one does. `GET /api/sessions/{key}` does not change: the hub's crew transcript
+read and an owning app keep its bare message array. The dialog draws user and agent
+turns and stored error rows, says it is read-only, shows a muted "most recent part" line when
+`has_more` is true and an empty state when no chat row is left, and reads again on
+each open (`gcTime: 0`). A failed read shows the shared error notice with Try again.
+Reopening is a separate action: the dialog's **Resume session** button, or the
+labelled **Resume** in the row's hover toolbar, set off from Delete by a divider.
+Both dispatch `resumeFromHistory` and are disabled while the dashboard is
+disconnected. A remote crew's row still switches to that crew.
 
 Messages that name one session name an untitled one "Untitled session", never its
 key: the could-not-delete sentence (`utils/historyDeleteRefusal.ts`) and the
@@ -960,7 +1016,7 @@ order, and pins that no owner imports the facade:
 | `folderBlocks.tsx` | the tree's folder blocks: the folder header row and its hover cluster, the shared dropdown/context action renderer used by tree and board headers, the body with the pinned conductor card and the sorted and dormant rows, the hidden-folder reveal, and the folder-scoped create-failure notice |
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
 | `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle is the shared `IconButton`, which shows the button's name, what the next press does, as its hint after a short intent delay on hover, at once on keyboard focus, and never on a touch tap; it carries no native `title`, and its icon crossfades between lanes and takes no pointer events, so the hover target is the button itself) and its shelf (the active filter chips and the list-level notices) |
-| `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
+| `HistoryPane.tsx`, `HistoryPreviewModal.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane, and the read-only preview a row click opens; the one folder create / settings modal |
 | `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
@@ -980,7 +1036,7 @@ order, and pins that no owner imports the facade:
 | `sessionSort.ts` | the session sort key: read from the gateway config (`dashboard.session_sort`, through `hooks/useSessionSortKey.ts`), written by the sort menu as an optimistic config save, and the one-time carry-over of the retired browser key `mc-session-sort` |
 | `reveal.ts` | reveal-in-sidebar for a session or a folder |
 | `FolderCleanupPanel.tsx` | the header menu's "Clean up empty folders" panel: a dry-run preview of every folder with no live session and no settings, then one Delete that sends the previewed ids back, which the server deletes only while still empty (re-checked inside the folder-store lock). Opened with a `root` from a folder's ⋮ menu (**Close sessions and delete…**) it covers that folder's tree: the preview also lists the sessions filed there, each with the live work its ✕ prompt would name (`closeBusyReasons`) and the scheduled jobs that report to it (`reportingJobNames`, a note that blocks nothing) and, on a conductor, how many open workers close with it (the server's `close-preview` count, `closeWorkerCount`, read again on confirm: when it changed, the panel shows the new count and closes nothing until confirmed again), and the confirm closes each through `deleteSlot` (the row ✕'s close), the open chat last, before sending the root-scoped delete; when the dry run's `root_kept` says the root stays, the panel says why under its title and its button reads **Close sessions**, and for a channel's folder that line also names **Delete folder** in the folder's menu as the way to remove it; Cancel is disabled while that runs. With `closeOnly` (the folder ⋮ menu's **Close all sessions** row, directly above **Delete folder**) it is the same session list and per-session close with no dry run and no folder delete, so every folder stays; the panel always opens, even when every session is idle, and says so when no session is open; the button reads **Close all sessions**, and when a session stays open the panel stays open and says some sessions stayed open (it does not name them); the list is the sessions the sidebar already shows, with no server read, so a session filed after the last sidebar load is not closed |
-| `rename.ts`, `history.ts`, `resize.ts`, `tags.ts`, `models.ts`, `shortcuts.ts`, `create.ts` | row and folder rename, the Older Sessions pane state, the sidebar width (including the width saved while the board is open), the tag vocabulary, the model vocabulary (the models the sessions use, grouped by canonical key, with the include-or-exclude predicate), the chat-jump order, and session creation |
+| `rename.ts`, `history.ts`, `resize.ts`, `tags.ts`, `models.ts`, `shortcuts.ts`, `create.ts` | row and folder rename, the Older Sessions pane state (with the row being previewed and the one explicit reopen, `resumeHistoryRow`), the sidebar width (including the width saved while the board is open), the tag vocabulary, the model vocabulary (the models the sessions use, grouped by canonical key, with the include-or-exclude predicate), the chat-jump order, and session creation |
 | `creators.ts`, `creatorFilterMenu.tsx`, `CreatorFilter.tsx` | the Shared Crew **Started by** filter: the vocabulary (You, People, Unattributed, with counts) and its predicate over each row's `attribution`; the filter menu section and the chip with its matching and hidden line; the remembered per-Crew selection, whether the section shows at all (`showsTeamAttribution`), and the capabilities, mode and People read notices at the top of the list (see shared-crew.md, Session list query) |
 | `scrollPeek.ts`, `ScrollPeekLayer.tsx` | the scroll peek: which clipped titles in view to show in full while the lane is scrolled, its on / follow-the-rows / off lifecycle, the floating click-through layer that draws them over the rows (rows keep `sidebarWidth`) and its 120ms fade in and out (instant under reduced motion), and the `fullTitlesOnScroll` setting read |
 | `dnd/` | collision geometry (`collision.ts`), drop targets and drag previews (`targets.tsx`), and the drag lifecycle with its folder writes and undo offers (`useSidebarDrag.ts`) |

@@ -189,15 +189,29 @@ describe('ChatSidebar – offline guards', () => {
     expect(histRow).not.toBeNull()
     pressMouse(histRow!)
     expect(resumeFromHistoryMock).not.toHaveBeenCalled()
+    // A press no longer resumes in any state, so the dialog is what the
+    // offline guard keeps closed.
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('mousedown on a history row when connected DOES dispatch resumeFromHistory', () => {
+  it('mousedown on a history row when connected opens the preview, not a resume', () => {
     renderSidebar(true, { withHistory: true })
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     const histRow = screen.getByText('History 1').closest('div') as HTMLElement | null
     expect(histRow).not.toBeNull()
     pressMouse(histRow!)
-    expect(resumeFromHistoryMock).toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(resumeFromHistoryMock).not.toHaveBeenCalled()
+  })
+
+  it('the history row Resume control is disabled offline and resumes nothing', () => {
+    renderSidebar(false, { withHistory: true })
+    fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
+    const resume = screen.getByRole('button', { name: 'Resume session' }) as HTMLButtonElement
+    expect(resume.disabled).toBe(true)
+    fireEvent.click(resume)
+    expect(resumeFromHistoryMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('offline session rows expose aria-disabled=true for screen readers', () => {

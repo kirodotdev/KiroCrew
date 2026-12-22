@@ -149,14 +149,15 @@ describe('ChatSidebar — the Older Sessions header explains the list', () => {
     // The rule the pane actually applies (GET /api/sessions?exclude_open=1
     // &user_only=1): every saved session, where "saved" means "not open as a
     // tab" with no age bound (a session closed a second ago qualifies);
-    // channel conversations (Slack, Discord, ...) stay in; and opening a row
-    // restores it as a tab. Each clause is asserted so a rewrite that drops
-    // one fails here, not in a user's hover.
+    // channel conversations (Slack, Discord, ...) stay in; a click on a row
+    // previews it; and resuming it restores it as a tab. Each clause is
+    // asserted so a rewrite that drops one fails here, not in a user's hover.
     expect(TIP).toMatch(/every saved session/i)
     expect(TIP).toMatch(/not open as a tab/i)
     expect(TIP).toMatch(/just closed/i)
     expect(TIP).toMatch(/Slack or Discord/i)
-    expect(TIP).toMatch(/bring it back as a tab/i)
+    expect(TIP).toMatch(/preview/i)
+    expect(TIP).toMatch(/resume it to bring it back as a tab/i)
   })
 
   it('a click on the glyph pins the tip and leaves the pane as it was', () => {

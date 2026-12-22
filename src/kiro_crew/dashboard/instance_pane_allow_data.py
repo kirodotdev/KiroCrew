@@ -373,6 +373,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/sessions/{id}/crew-log/projections"),
         ("GET", "/api/sessions/{key}"),
         ("GET", "/api/sessions/{key}/meta"),
+        ("GET", "/api/sessions/{key}/preview"),
         ("GET", "/api/shared-crew/access"),
         ("GET", "/api/shared-crew/capabilities"),
         ("GET", "/api/shared-crew/capacity"),

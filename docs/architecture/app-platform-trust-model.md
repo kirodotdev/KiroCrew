@@ -239,7 +239,9 @@ internal-secret caller whose calling session belongs to an app) by ownership:
   transcripts whose metadata records the calling app as owner. A delete is also
   refused when the live slot it would close is not the app's, because the slot
   is the server-side record. The whole-history routes, `DELETE /api/sessions`
-  and `GET /api/sessions/clearable/count`, are refused to an app outright.
+  and `GET /api/sessions/clearable/count`, are refused to an app outright, and
+  so is `GET /api/sessions/{key}/preview`, the owner's Older Sessions preview,
+  even for a transcript the app owns.
 - The metadata owner is recorded by the app's own slot, so an app cannot open a
   new slot over a transcript it does not own: a named `POST /api/chat/slots`,
   a `POST /api/chat` that would create its slot, and a resume answer the same

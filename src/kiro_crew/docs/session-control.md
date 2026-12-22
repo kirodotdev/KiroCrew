@@ -1016,7 +1016,7 @@ that turn does not take the note as background context; its transcript line stay
 | `folder` | no | Sidebar folder id or `/`-separated path to file it into once it is live (best-effort; the result's `filed` says whether it happened). Missing path segments are created (`mkdir -p`) |
 
 The mirror of `session_close`: it pulls a history session back up into a live
-tab with its full transcript — the same thing as clicking it under Older Sessions at the
+tab with its full transcript — the same thing as Resume on its Older Sessions row at the
 bottom of the Sessions list.
 Nothing runs until someone sends it a message, so the revived session is idle
 and addressable by the key the reply returns: `session_send`,

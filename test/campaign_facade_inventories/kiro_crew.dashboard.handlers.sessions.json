@@ -32,6 +32,7 @@
   "api_session_directive",
   "api_session_keepalive",
   "api_session_meta",
+  "api_session_preview",
   "api_session_tool_policy",
   "api_sessions",
   "api_sessions_clear",

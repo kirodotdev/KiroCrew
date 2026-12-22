@@ -126,6 +126,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "append_thread_reply": ("function", "6591823e2c38", "history_threads"),
     "atomic_appends": ("function", "e1e3936a7475", "history_locks"),
     "chain_mid_rotation": ("function", "1eda252b53bd", "history"),
+    "chain_rotated_cut": ("function", "8d80a5c93cd8", "history"),
     "chained_keys": ("function", "349ed17a0181", "history"),
     "clear_closed": ("function", "fe163b1b1d09", "history"),
     "clear_consolidation_environment_backoff": ("function", "1eda252b53bd", "history_marker"),

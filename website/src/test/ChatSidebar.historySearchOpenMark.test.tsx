@@ -7,8 +7,9 @@
  * transcript a live slot here reads, and that the chat page can show, says "Open" where
  * a row shows its date, and activating it switches to that tab as a Sessions row does
  * (`openHitSlot`). The cue reads the dashboard's live slots, so it follows a tab that
- * opens or closes after the search answered. A hit with no such tab here shows its date
- * and resumes as it does without the cue, whatever the server's `open` mark says, and a
+ * opens or closes after the search answered. A hit with no such tab here shows its date,
+ * previews on a click and resumes from its row's Resume control as it does without the
+ * cue, whatever the server's `open` mark says, and a
  * crew's hit is never marked open. A hit finds its tab by the transcript the slot
  * reads, under any stem that transcript can occupy, never by the slot's name alone.
  *
@@ -23,9 +24,10 @@ import { createConnectedTestStore } from './helpers'
 import { pressMouse } from './mousePress'
 import { ThemeProvider } from '../hooks/useTheme'
 
-const { sessionsSearchMock, resumeChatSlotMock } = vi.hoisted(() => ({
+const { sessionsSearchMock, resumeChatSlotMock, sessionPreviewMock } = vi.hoisted(() => ({
   sessionsSearchMock: vi.fn(),
   resumeChatSlotMock: vi.fn(),
+  sessionPreviewMock: vi.fn(),
 }))
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -44,6 +46,7 @@ vi.mock('../api/client', async (importOriginal) => {
       sessions: vi.fn().mockResolvedValue({ sessions: [], has_more: false }),
       sessionsSearch: sessionsSearchMock,
       resumeChatSlot: resumeChatSlotMock,
+      sessionPreview: sessionPreviewMock,
     },
   }
 })
@@ -178,6 +181,12 @@ function historyRow(title: string): HTMLElement {
   return row
 }
 
+/** Clicks the Resume control of the Older Sessions row titled *title*. A click on the
+ *  row itself previews a hit with no tab here, so a resume goes through this control. */
+function resumeRow(title: string) {
+  fireEvent.click(within(historyRow(title)).getByRole('button', { name: 'Resume session' }))
+}
+
 /** Waits for the Older Sessions row titled *title*, whatever other list shows that title too. */
 async function paneRow(title: string): Promise<HTMLElement> {
   await waitFor(() => historyRow(title))
@@ -190,6 +199,10 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
     sessionsSearchMock.mockResolvedValue({ sessions: [OPEN_HIT, PINNED_HIT, CLOSED_HIT, CREW_HIT] })
     resumeChatSlotMock.mockReset()
     resumeChatSlotMock.mockResolvedValue({ ok: false })
+    sessionPreviewMock.mockReset()
+    sessionPreviewMock.mockImplementation((key: string) => Promise.resolve({
+      key, title: CLOSED_HIT.title, has_more: false, messages: [{ role: 'user', content: 'older question' }],
+    }))
     localStorage.clear()
   })
   afterEach(() => { vi.useRealTimers() })
@@ -229,6 +242,19 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
     expect(resumeChatSlotMock).not.toHaveBeenCalled()
   })
 
+  it('sends an open hit\'s Resume control to its tab as a row click does, with no resume', async () => {
+    const onSelectSlot = vi.fn()
+    const { store } = renderSidebar([...BASE_SLOTS, HIDDEN_SLOT], [], { onSelectSlot })
+    openPaneAndSearch(QUERY)
+    await paneRow(OPEN_HIT.title)
+
+    resumeRow(OPEN_HIT.title)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(HIDDEN_SLOT.key))
+    expect(onSelectSlot).toHaveBeenLastCalledWith(HIDDEN_SLOT.key)
+    expect(resumeChatSlotMock).not.toHaveBeenCalled()
+    expect(sessionPreviewMock).not.toHaveBeenCalled()
+  })
+
   it('finds an open hit\'s tab by the transcript its slot reads, not by the slot\'s name', async () => {
     sessionsSearchMock.mockResolvedValue({ sessions: [OPEN_HIT, STACKED_HIT, UNICODE_HIT, LINKED_HIT, LEGACY_HIT] })
     const onSelectSlot = vi.fn()
@@ -252,7 +278,12 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
     // not open here: it shows no label and resumes, and which tab the resume answers
     // with is the server's rule, which this mock leaves out.
     expect(within(historyRow(OPEN_HIT.title)).queryByTestId('history-search-open')).toBeNull()
+    // A click previews it, so it does not switch to the chat that only shares its name.
     pressMouse(historyRow(OPEN_HIT.title))
+    await waitFor(() => expect(sessionPreviewMock).toHaveBeenCalledWith(OPEN_HIT.key, expect.any(AbortSignal)))
+    expect(onSelectSlot).not.toHaveBeenCalledWith(NAMESAKE_SLOT.key)
+    expect(store.getState().chat.activeSlot).toBe(LEGACY_SLOT.key)
+    resumeRow(OPEN_HIT.title)
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith(OPEN_HIT.key, OPEN_HIT.title))
     expect(onSelectSlot).not.toHaveBeenCalledWith(NAMESAKE_SLOT.key)
     expect(store.getState().chat.activeSlot).toBe(LEGACY_SLOT.key)
@@ -271,16 +302,30 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
       expect(within(historyRow(hit.title)).queryByTestId('history-search-open')).toBeNull()
       expect(historyRow(hit.title).textContent).toContain(fmtRelativeTime(hit.modified))
     }
-    pressMouse(historyRow(CLOSED_HIT.title))
+    resumeRow(CLOSED_HIT.title)
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith(CLOSED_HIT.key, CLOSED_HIT.title))
-    pressMouse(historyRow(WORKFLOW_HIT.title))
+    resumeRow(WORKFLOW_HIT.title)
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith(WORKFLOW_HIT.key, WORKFLOW_HIT.title))
     // The server answers the Slack hit's resume with the open session.
     resumeChatSlotMock.mockResolvedValueOnce({ ok: true, key: OPEN_HIT.key, mode: '', surface: '', messages: [], next_before: 0, has_more: false, total: 0 })
-    pressMouse(historyRow(OPEN_HIT.title))
+    resumeRow(OPEN_HIT.title)
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith(OPEN_HIT.key, OPEN_HIT.title))
     expect(resumeChatSlotMock).toHaveBeenCalledTimes(3)
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OPEN_HIT.key))
+  })
+
+  it('previews a hit with no tab here on a click, with no resume and no tab switch', async () => {
+    const onSelectSlot = vi.fn()
+    const { store } = renderSidebar([...BASE_SLOTS, HIDDEN_SLOT], [], { onSelectSlot })
+    openPaneAndSearch(QUERY)
+    await paneRow(CLOSED_HIT.title)
+
+    pressMouse(historyRow(CLOSED_HIT.title))
+    await waitFor(() => expect(sessionPreviewMock).toHaveBeenCalledWith(CLOSED_HIT.key, expect.any(AbortSignal)))
+    expect(await screen.findByRole('dialog', { name: `Preview of ${CLOSED_HIT.title}` })).toBeTruthy()
+    expect(resumeChatSlotMock).not.toHaveBeenCalled()
+    expect(onSelectSlot).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBe('s1')
   })
 
   it('never marks a crew\'s hit open, even where a tab here reads a transcript of that name', async () => {
@@ -303,8 +348,8 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
 
     change(sseSlotPatch({ removed: [HIDDEN_SLOT.key] }), BASE_SLOTS)
     await waitFor(() => expect(within(historyRow(OPEN_HIT.title)).queryByTestId('history-search-open')).toBeNull())
-    // With no tab here, a click resumes it.
-    pressMouse(historyRow(OPEN_HIT.title))
+    // With no tab here, its Resume control resumes it.
+    resumeRow(OPEN_HIT.title)
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith(OPEN_HIT.key, OPEN_HIT.title))
   })
 
@@ -329,7 +374,7 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
     await paneRow('Placeholder older session')
     expect(within(historyPane()).queryByText(OPEN_HIT.title)).toBeNull()
     expect(screen.queryByTestId('history-search-open')).toBeNull()
-    pressMouse(historyRow('Placeholder older session'))
+    resumeRow('Placeholder older session')
     await waitFor(() => expect(resumeChatSlotMock).toHaveBeenCalledWith('dashboard_chat-gone', 'Placeholder older session'))
   })
 })

@@ -889,6 +889,10 @@ class ConversationLog:
         """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
+    def chain_rotated_cut(self, key: str, *, expected_revision: ChainRevision) -> int:
+        """See ``TranscriptReadProjection.chain_rotated_cut``."""
+        return self._read_projection.chain_rotated_cut(key, expected_revision=expected_revision)
+
     def read_messages_chained_page(
         self,
         key: str,

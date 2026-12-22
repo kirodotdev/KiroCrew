@@ -782,6 +782,40 @@ class TranscriptReadProjection:
                 ) from exc
         return False
 
+    def chain_rotated_cut(self, key: str, *, expected_revision: ChainRevision) -> int:
+        """The live-chain row index below which a live page would skip archived rows.
+
+        The paging corpus is each chain member's archived rows, then its live
+        rows. A page read from the live chain alone is gap-free only from the
+        first live row of the newest member after the first that has archive
+        segments: the rows before it sit ahead of that member's archived rows.
+        That row's index is the sum of the earlier members' live row counts; 0
+        when no member after the first has segments.
+
+        Reads the sparse row index of each member and stats the archive
+        directory. It opens no ``rotate`` segment. The counts are taken at
+        *expected_revision*, the revision a page read is pinned to, so a write
+        in between raises ``TranscriptRevisionChanged``. ``OSError`` when the
+        archive directory cannot be listed, as :meth:`chain_mid_rotation` does.
+        """
+        keys = self._chain_keys(key)
+        indexed = [(chained_key, self._row_index(chained_key)) for chained_key in keys]
+        if keys != [key] and not any(index.row_count for _k, index in indexed):
+            indexed = [(key, self._row_index(key))]
+        revision: ChainRevision = tuple(
+            (chained_key, index.stamp, index.generation) for chained_key, index in indexed
+        )
+        if revision != expected_revision:
+            raise TranscriptRevisionChanged("chained transcript changed during the gap probe")
+        facade = _history_facade()
+        adir = facade._archive_dir(self._log._dir)
+        cut = base = 0
+        for position, (chained_key, index) in enumerate(indexed):
+            if position and facade.archive_segments_listed(adir, self._log._path(chained_key).stem):
+                cut = base
+            base += index.row_count
+        return cut
+
     @staticmethod
     def _message_record(raw: bytes) -> dict | None:
         """Decode one record using the full-reader's skip semantics.

@@ -3,7 +3,8 @@
 ``GET /api/sessions`` (paginated, with opt-in filters that drop open-slot and machine-run
 rows and a lookup by short slot name), ``GET /api/sessions/search``,
 ``GET /api/sessions/{key}`` and its ``/meta`` probe, each judged per resource for an app
-caller through :mod:`.app_scope`, and the consolidated archive (``GET /api/session/archive``
+caller through :mod:`.app_scope`, the owner-only ``/preview`` page the Older Sessions
+pane reads, and the consolidated archive (``GET /api/session/archive``
 and ``/api/session/archive/{name}``), redacted before it is served. New read-only history
 routes go here.
 """
@@ -901,6 +902,171 @@ async def api_session_meta(request: web.Request) -> web.Response:
     if request_app:
         _audit_app_allow(request_app, "session_meta", f"session={key}")
     return web.json_response({"key": row.get("key", key), "title": row.get("title", key)})
+
+
+#: Rows the Older Sessions preview shows: the newest page of the transcript.
+SESSION_PREVIEW_LIMIT = 200
+
+
+def _preview_read(log: ConversationLog, key: str) -> tuple[dict, list[dict], bool]:
+    """*key*'s metadata, its newest ``SESSION_PREVIEW_LIMIT`` rows and whether older rows exist.
+
+    Blocking file IO. The metadata and the rows come from one revision of the
+    chain. The read takes the indexed reader's ``limit=0`` probe revision, reads
+    the metadata, then reads the page with ``expected_revision`` set to that
+    probe, so a write between the two reads raises ``TranscriptRevisionChanged``.
+
+    The page is the newest ``SESSION_PREVIEW_LIMIT`` rows of the LIVE chain, one
+    indexed page read. No rotate segment is opened and no whole transcript is
+    read, so a long rotated session costs what a short one does. The rows that size
+    rotation archived are older than the live rows, so ``has_more`` is true when
+    the page has older live rows or ``archived_prefix.count`` is not 0; ``None``
+    (a later chain member rotated, or the record cannot vouch) counts as older
+    rows. ``count`` raises ``OSError`` for an archive it cannot list, which the
+    route answers as a retryable 503.
+
+    The corpus order is each member's archived rows, then its live rows. When a
+    chain member after the first rotated, a live page reaching back past that
+    member's first live row would skip its archived rows with no sign of the
+    gap. ``ConversationLog.chain_rotated_cut`` gives that row's index, counted at
+    the probe revision, and the page is cut there with ``has_more`` true.
+
+    The page then honours the transcript's display floor as Resume does. The
+    floor comes from the metadata read at the probe, so a floor written after
+    the page read cannot clip that page. ``clip_to_floor`` is the rule
+    ``chat_history_search`` applies. A cron tab's fresh reopen hides the rows
+    stamped at or before it, and ``has_more`` is false once the page meets it.
+    A page holding no hidden row meets the floor when the one row before it is
+    hidden, which is exact: the floor hides every row up to the last one stamped
+    at or before it, and the page holds none. That row is one pinned
+    ``limit=1`` page read. It is not read when the page starts at row 0 or at
+    the gap cut, whose older rows are archived and unread, so ``has_more`` stays
+    true there even if the floor hides all of them. The floor is read with *key*
+    as given. The Older Sessions row carries the file stem (``cron_<job>``),
+    which names the same file as ``cron:<job>``, so no key prefix is tested.
+
+    The indexed reader refuses a row past the record cap or one holding a
+    boundary only ``str.splitlines()`` honours (an ``UnreadableRecord``), and that
+    refusal is deterministic for the bytes on disk. The route answers it as an
+    unreadable corpus. Resume still opens such a session, because slot detail
+    answers the same refusal with its full reader.
+    """
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor
+
+    probe = log.read_messages_chained_page(key, limit=0).revision
+    meta = log.get_metadata(key)
+    page = log.read_messages_chained_page(key, limit=SESSION_PREVIEW_LIMIT, expected_revision=probe)
+    rows, start = page.messages, page.next_before
+    has_more = page.has_more
+    archived = archived_prefix.count(log, key)
+    if archived != 0:
+        has_more = True
+    cut = 0
+    if archived is None:
+        cut = log.chain_rotated_cut(key, expected_revision=probe)
+        if start < cut:
+            rows, start, has_more = rows[cut - start :], cut, True
+    floor = meta.get(DISPLAY_FLOOR_KEY)
+    if isinstance(floor, str) and floor:
+        rows, start, reached = clip_to_floor(rows, start, floor)
+        if not reached and start > 0 and start != cut:
+            before = log.read_messages_chained_page(
+                key, limit=1, before=start, expected_revision=probe
+            ).messages
+            reached = bool(before) and clip_to_floor(before, start - 1, floor)[2]
+        if reached:
+            has_more = False
+    return meta, rows, has_more
+
+
+def _session_preview_payload(log: ConversationLog, key: str) -> dict | None:
+    """The preview answer for *key*, or None when no transcript exists.
+
+    Blocking file IO; call it off the event loop. ``_prepare_messages`` is the
+    render a resumed tab gets: display redaction, the blocked-link records and the
+    wire shape. ``live_child`` is empty because a closed session has no ACP child,
+    which also withdraws an OAuth banner recorded for a child that is gone.
+    Nothing here writes the transcript or its metadata, and no slot or process is
+    made.
+    """
+    from kiro_crew.dashboard.chat_utils import _prepare_messages, _redact_for_display
+
+    if not log.has_log(key):
+        return None
+    meta, rows, has_more = _preview_read(log, key)
+    # A delete after the check above and before the probe reads as a stable,
+    # empty revision, so the answer would be an empty preview of a gone session.
+    if not log.has_log(key):
+        return None
+    workspace = meta.get("workspace")
+    title = meta.get("title")
+    return {
+        "key": key,
+        # A stored title can be model-written text, so it gets the display
+        # redaction the rows beside it get.
+        "title": _redact_for_display(title) if isinstance(title, str) else "",
+        "messages": _prepare_messages(
+            rows,
+            False,
+            live_child="",
+            workspace=workspace if isinstance(workspace, str) and workspace else None,
+        ),
+        "has_more": has_more,
+    }
+
+
+async def api_session_preview(request: web.Request) -> web.Response:
+    """GET /api/sessions/{key}/preview: the newest page of a stored session, read-only.
+
+    The Older Sessions preview reads this instead of resuming, because a resume
+    clears the transcript's ``closed`` flag and publishes a live tab. Answers
+    ``{key, title, messages, has_more}``. ``GET /api/sessions/{key}`` keeps its bare
+    message array for every caller, so this is a separate route.
+
+    An owner surface: the module guard refuses a private member and a non-owner
+    dashboard session, and an app token gets the uniform 404 here, because the
+    preview is the owner's own dashboard read and no app owns it. With no
+    conversation log the answer is 400 ``no_conversation_log``: an empty array is
+    not a page the dialog can draw. A transcript that changes during the read
+    answers the retryable 503 ``transcript_changed``, and the dialog's Try again
+    is the retry.
+    """
+    state: DashboardState = request.app["state"]
+    key = request.match_info["key"]
+    request_app = str(request.get("app") or "")
+    if request_app:
+        return _app_not_found(request_app, "session_preview", f"session={key}", "owner-only route")
+    log = state.conversation_log
+    if log is None:
+        return web.json_response(
+            {"error": "no conversation log", "code": "no_conversation_log"}, status=400
+        )
+    from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
+    from kiro_crew.history_projection import TranscriptRevisionChanged
+    from kiro_crew.jsonl_util import UnreadableRecord
+
+    try:
+        payload = await asyncio.to_thread(_session_preview_payload, log, key)
+    except TranscriptRevisionChanged:
+        return web.json_response(
+            {"error": "transcript changed while reading", "code": "transcript_changed"},
+            status=503,
+        )
+    except (UnicodeDecodeError, RecursionError, ValueError, OSError, UnreadableRecord):
+        # Undecodable bytes, a row nested past the parser's depth, a row
+        # ``json.loads`` refuses, a row the indexed reader cannot frame, an
+        # archive that cannot be listed, a lock that timed out, or a transcript
+        # deleted during the read: a shorter page would hide rows, so answer the
+        # corpus 503 the slot detail answers. Resume stays open in the dialog.
+        # After a delete, Try again finds no transcript and gets the 404.
+        logger.warning("session preview could not read %s", key, exc_info=True)
+        return history_corpus_unreadable()
+    if payload is None:
+        return web.json_response(
+            {"error": "session not found", "code": "session_not_found"}, status=404
+        )
+    return web.json_response(payload)
 
 
 async def api_session_archive_list(request: web.Request) -> web.Response:

@@ -57,6 +57,15 @@ export interface MessageSearchResponse {
   scan?: { searched: number; total: number }
 }
 
+/** `GET /api/sessions/{key}/preview`: the newest rows of a stored session, display-rendered. */
+export interface SessionPreview {
+  key: string
+  title: string
+  /** At most the newest page of the transcript; `has_more` says whether older rows exist. */
+  messages: { role: string; content: string; meta?: Record<string, unknown> }[]
+  has_more: boolean
+}
+
 export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, sendResponseAuthRecovery, jCrewBoard }: ClientTransport) {
   const runtimes = {
     restartSessions: () =>
@@ -211,6 +220,11 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     // the transcript stem, which is what a resume takes.
     sessionMeta: (key: string) => fetch('/api/sessions/' + encodeURIComponent(key) + '/meta')
       .then(r => (r.status === 404 ? null : j(r))) as Promise<{ key: string; title?: string } | null>,
+    // The newest page of a stored session, read WITHOUT reopening it: no `closed`
+    // flag cleared, no slot created. The Older Sessions preview reads this;
+    // reopening stays `resumeChatSlot`.
+    sessionPreview: (key: string, signal?: AbortSignal) => fetch('/api/sessions/' + encodeURIComponent(key) + '/preview', signal ? { signal } : undefined)
+      .then(j) as Promise<SessionPreview>,
     deleteSession: (key: string) => del('/api/sessions/' + encodeURIComponent(key)).then(j),
     // Deleting every session cannot be undone; the caller's own dialog confirmed it.
     clearSessions: (userOnly = false) =>

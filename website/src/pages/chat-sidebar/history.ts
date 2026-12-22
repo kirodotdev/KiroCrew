@@ -1,13 +1,15 @@
 /** The Older Sessions pane: open state (including the `?history=1` arrival intent),
  *  its persisted height and its resize drag. */
 import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
-import { fetchHistory } from '../../store/chatSlice'
+import { fetchHistory, resumeFromHistory } from '../../store/chatSlice'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import type { AppDispatch } from '../../store'
 import { HISTORY_HEIGHT_LS_KEY } from './persistence'
+import type { HistoryPreviewTarget } from './HistoryPreviewModal'
 
-/** Older Sessions open state, persisted height and resize drag. */
+/** Older Sessions open state, persisted height and resize drag, and the row
+ *  being previewed with the one explicit reopen. */
 export function useHistoryPane({ setHistoryFilter, slotFilter, dispatch }: {
   setHistoryFilter: Dispatch<SetStateAction<string>>
   slotFilter: string
@@ -89,5 +91,17 @@ export function useHistoryPane({ setHistoryFilter, slotFilter, dispatch }: {
       document.body.style.userSelect = ''
     }
   }, [])
-  return { historyOpen, setHistoryOpen, openHistoryPane, historyHeight, historyDragging, historyResize }
+  // The Older Sessions row open in the read-only preview (null: none). A row
+  // click previews; it never resumes, because a resume clears the transcript's
+  // `closed` flag and publishes a live tab.
+  const [historyPreview, setHistoryPreview] = useState<HistoryPreviewTarget | null>(null)
+  // The one explicit reopen for an Older Sessions row, shared by the row's
+  // Resume control and the preview's Resume session button. No post-resolve
+  // check here: `resumeFromHistory` itself records an undisplayable-surface
+  // answer on the slice, which ChatPage's shared notice renders.
+  const resumeHistoryRow = useCallback((row: HistoryPreviewTarget) => {
+    setHistoryPreview(null)
+    dispatch(resumeFromHistory({ key: row.key, title: row.title }))
+  }, [dispatch])
+  return { historyOpen, setHistoryOpen, openHistoryPane, historyHeight, historyDragging, historyResize, historyPreview, setHistoryPreview, resumeHistoryRow }
 }
