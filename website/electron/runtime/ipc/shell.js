@@ -1102,6 +1102,8 @@ function registerShell(deps) {
     // decides from its own state whether the sender's window may restart: the
     // main window, connected to a gateway this app spawned. `can-...` answers a
     // bare boolean so About shows the control only where the restart works.
+    // `gateway:restart` reads one optional argument, the claim the gateway granted the
+    // page: the gateway judges it, and anything but a token restarts nothing.
     deps.ipcMain.handle("gateway:can-restart", async (event) => {
       try {
         await (0, deps.assertLocalDashboard)(event, "gateway:can-restart");
@@ -1110,9 +1112,12 @@ function registerShell(deps) {
       }
       return deps.gateway.canRestartGateway(deps.windows.windowForWebContents(event.sender)) === true;
     });
-    deps.ipcMain.handle("gateway:restart", async (event) => {
+    deps.ipcMain.handle("gateway:restart", async (event, claim) => {
       await (0, deps.assertLocalDashboard)(event, "gateway:restart");
-      return deps.gateway.restartGateway(deps.windows.windowForWebContents(event.sender));
+      const window = deps.windows.windowForWebContents(event.sender);
+      if (claim === undefined) return deps.gateway.restartGateway(window);
+      if (typeof claim !== "string" || !/^[\w-]{1,128}$/.test(claim)) return "unavailable";
+      return deps.gateway.restartGateway(window, { claim });
     });
 
     // Open the user's own terminal app in a project directory. Gated like

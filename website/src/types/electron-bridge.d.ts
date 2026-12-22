@@ -191,11 +191,13 @@ declare global {
 
   /** Settings → About's Restart gateway for the gateway this desktop app runs.
    *  `available` is true only where `restart` can work; "restarting" means the
-   *  app is replacing this page with its splash and will reconnect. Absent in
+   *  app is replacing this page with its splash and will reconnect. `claim` is the
+   *  claim the gateway granted for this restart: once it has expired the gateway
+   *  refuses the stop, and the app reconnects to it. Absent in
    *  plain browsers and in windows on another machine's gateway. */
   interface GatewayRestartAPI {
     available: () => Promise<boolean>
-    restart: () => Promise<'restarting' | 'unavailable'>
+    restart: (claim?: string) => Promise<'restarting' | 'unavailable'>
   }
 
   /** Signs the page back in before the session banner shows

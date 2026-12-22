@@ -2,7 +2,15 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
+const { RESTART_CLAIM_REFUSED, stopGatewayGracefully } = require("../gateway-stop");
+const { listenerSecretPath } = require("../local-token");
+
+const { createShutdown } = require("../runtime/gateway/shutdown");
 const { RESTARTING_STATUS, createUserRestart } = require("../runtime/gateway/user-restart");
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -53,9 +61,10 @@ function harness({
     setLivenessMonitor: (value) => { state.monitor = value; },
     setRestartingGateway: (value) => { state.restarting = value; events.push(`restarting:${value}`); },
     setGatewayStartFailure: (value) => { state.startFailure = value; },
-    stopGatewayGracefully: async () => {
+    stopGatewayGracefully: async (options) => {
       // The child's exit must be read as intended while the stop runs.
       events.push(`stop:restarting=${state.restarting}`);
+      state.stopOptions = options;
       state.child = null;
       if (failures.stop) throw failures.stop;
     },
@@ -117,6 +126,96 @@ test("stops the child with liveness disarmed, then respawns and reconnects to th
   ]);
   assert.equal(h.state.monitor, null);
   assert.equal(h.state.startFailure, null, "the stopped child's exit is not this launch's failure");
+  // A planned restart, so the gateway records the chats it cuts for the new process to resume.
+  assert.deepEqual(h.state.stopOptions, { restart: true });
+});
+
+// The gateway's child, its published secret and its /api/shutdown answer, for the real stop.
+function claimedStop(t, status, { onAccepted = () => {} } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "user-restart-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const entry = listenerSecretPath(home, "5476", "127.0.0.1", path);
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(entry, "secret");
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signals: [] });
+  child.kill = (signal) => child.signals.push(signal);
+  const bodies = [];
+  const httpMod = {
+    request: (_options, onResponse) => Object.assign(new EventEmitter(), {
+      destroy: () => {},
+      end: (body) => {
+        bodies.push(JSON.parse(body));
+        const answer = typeof status === "function" ? status(bodies.at(-1)) : status;
+        onResponse({ statusCode: answer, resume: () => {} });
+        if (answer === 200) onAccepted(child);
+      },
+    }),
+  };
+  const stop = (options) => stopGatewayGracefully(child, {
+    ...options, backendUrl: "http://127.0.0.1:5476", kirocrewHome: home, httpMod, platform: "linux", timeoutMs: 20,
+  });
+  return { home, httpMod, child, bodies, stop };
+}
+
+test("a stop the gateway refuses because its claim ended signals nothing and rejects", async (t) => {
+  const { child, bodies, stop } = claimedStop(t, 409);
+  await assert.rejects(stop({ restart: "claim-1" }), { code: RESTART_CLAIM_REFUSED });
+  assert.deepEqual(bodies, [{ restart: true, restart_claim: "claim-1" }]);
+  assert.deepEqual(child.signals, []);
+  assert.equal(child.listenerCount("exit"), 1, "only the settled stop's timer cleanup is left");
+});
+
+test("a stop with a standing claim waits for the exit, and an unclaimed one still falls back to a signal", async (t) => {
+  const exit = (child) => setImmediate(() => { child.exitCode = 0; child.emit("exit"); });
+  const accepted = claimedStop(t, 200, { onAccepted: exit });
+  await accepted.stop({ restart: "claim-1" });
+  assert.deepEqual(accepted.child.signals, []);
+
+  const plain = claimedStop(t, 409);
+  plain.child.kill = (signal) => { plain.child.signals.push(signal); exit(plain.child); };
+  await plain.stop({ restart: true });
+  assert.deepEqual(plain.bodies, [{ restart: true }]);
+  assert.deepEqual(plain.child.signals, ["SIGTERM"]);
+});
+
+test("a Quit that joins a claimed restart's stop still stops the gateway when the claim is refused", async (t) => {
+  const { home, httpMod, child, bodies } = claimedStop(t, (body) => (body.restart_claim ? 409 : 200), {
+    onAccepted: (gateway) => setImmediate(() => { gateway.exitCode = 0; gateway.emit("exit"); }),
+  });
+  const previous = process.env.KIROCREW_HOME;
+  process.env.KIROCREW_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.KIROCREW_HOME;
+    else process.env.KIROCREW_HOME = previous;
+  });
+  let running = child;
+  const shutdown = createShutdown({
+    fs, path, http: httpMod, processObj: process, port: 5476, backendUrl: "http://127.0.0.1:5476",
+    isWindows: false, log: () => {}, setTimeoutFn: setTimeout,
+    getGatewayProcess: () => running,
+    setGatewayProcess: (value) => { running = value; },
+    setSpawnedExecutablePaths: () => {},
+    getRunLocalGateway: () => true,
+    getGatewayOwnership: () => "spawned",
+    posixDescendantPids: async () => [],
+  });
+
+  const restart = shutdown.stopGatewayGracefully({ restart: "claim-1" });
+  const quit = shutdown.stopGatewayGracefully({ userStop: true });
+  await Promise.all([assert.rejects(restart, { code: RESTART_CLAIM_REFUSED }), quit]);
+
+  assert.deepEqual(bodies, [{ restart: true, restart_claim: "claim-1" }, { user_stop: true }]);
+  assert.equal(running, null, "the gateway is gone once the Quit resolves");
+});
+
+test("a refused claim withdraws the restart: no respawn, back to the running gateway", async () => {
+  const refused = Object.assign(new Error("refused"), { code: RESTART_CLAIM_REFUSED });
+  const h = harness({ failures: { stop: refused } });
+  h.owner.restartGateway(h.window, { claim: "claim-1" });
+  await flush();
+  assert.deepEqual(h.state.stopOptions, { restart: "claim-1" });
+  assert.ok(!h.events.includes("respawn"));
+  assert.deepEqual(h.events.slice(-2), ["restarting:false", `connect:${BACKEND}:/settings/about?x=1#top`]);
 });
 
 test("a page on another origin is not carried into the reconnect", async () => {

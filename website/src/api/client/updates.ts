@@ -6,6 +6,9 @@
 
 import type { UpdateCheckResult } from '../../types'
 import { askAppConfirm } from '../../lib/appConfirm'
+import {
+  desktopGatewayRestartAvailable, restartGatewayThroughDesktopApp, type DesktopRestartClaim,
+} from '../../lib/desktopGatewayRestart'
 import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestart'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
@@ -29,6 +32,29 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
     if (!ok) throw new WorkConfirmDeclined(i18nT('components.updateFoundModal.restart_cancelled'))
   }
 
+  /** `POST /api/restart` with `force: false`, then `force: true` once the person says yes. */
+  const postRestart = async (extra: { desktop_stop?: true }, onConfirmed?: () => void): Promise<Response> => {
+    const res = await post('/api/restart', { force: false, ...extra })
+    if (res.status !== 409) return res
+    const work = asWorkInFlight(await res.clone().json().catch(() => null))
+    if (!work) return res
+    await confirmRestartUnderWork(work)
+    onConfirmed?.()
+    return post('/api/restart', { force: true, ...extra })
+  }
+
+  /**
+   * Claim the restart on the gateway for the desktop app's stop. The claim is the
+   * last thing before that stop, after the running-work question, so a worktree
+   * removal or a cutover that began while the dialog was open still refuses the
+   * restart, and no such work, new turn or app update can begin while it is held.
+   * The gateway drops an abandoned claim by itself, and refuses the app's stop then.
+   */
+  const claimDesktopRestart = async (): Promise<DesktopRestartClaim> => {
+    const { claim } = await j(await postRestart({ desktop_stop: true })) as { claim: string }
+    return { claim, giveBack: async () => { await post('/api/restart', { release: claim }).catch(() => null) } }
+  }
+
   /**
    * Restart the gateway without updating. Asked with `force: false` first: while
    * work is running the gateway answers 409 `work_in_flight` and restarts nothing.
@@ -36,21 +62,23 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * a network failure after a 200 as the expected path rather than an error.
    * `keepTab`: the caller waits through the restart in this tab, so its
    * `restarting` step arms no reload latch (a changed bundle still reloads).
+   *
+   * In the desktop app, on a gateway the app runs, the app restarts it instead
+   * (`restartGatewayThroughDesktopApp`): a new process, so a new pid and none of the old
+   * process's memory or threads. `POST /api/restart` replaces the process image
+   * in place with `execv`, which keeps the pid and its start time, and the app's
+   * supervisor cannot follow it (`DesktopGatewayRestartRow`). A `keepTab` caller
+   * keeps the in-place restart: the app's restart replaces this page.
    */
   const restartGateway = async ({ keepTab = false }: { keepTab?: boolean } = {}) => {
+    if (!keepTab && (await desktopGatewayRestartAvailable())) {
+      return restartGatewayThroughDesktopApp(claimDesktopRestart)
+    }
     // Noted before asking: the socket can drop before this call answers.
     noteGatewayRestart(Date.now(), { keepTab })
     try {
-      let res = await post('/api/restart', { force: false })
-      if (res.status === 409) {
-        const work = asWorkInFlight(await res.clone().json().catch(() => null))
-        if (work) {
-          await confirmRestartUnderWork(work)
-          // Renewed: a reconnect or the TTL can drop the note while the dialog is open.
-          noteGatewayRestart(Date.now(), { keepTab })
-          res = await post('/api/restart', { force: true })
-        }
-      }
+      // Renewed: a reconnect or the TTL can drop the note while the dialog is open.
+      const res = await postRestart({}, () => noteGatewayRestart(Date.now(), { keepTab }))
       if (!res.ok) clearGatewayRestart()
       return await j(res)
     } catch (err) {

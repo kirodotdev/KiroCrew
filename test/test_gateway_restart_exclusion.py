@@ -18,7 +18,10 @@ one loop:
   ``held_off``, which ``kirocrew stop`` and the CLI's stop and spawn read before they end
   the gateway;
 * ``POST /api/shutdown`` itself is not held off, for a person's Quit and the plain body
-  alike;
+  alike; only a restart that names its claim is refused, once that claim has ended;
+* ``POST /api/restart`` with ``desktop_stop`` makes the same check for the desktop app's
+  own stop and respawn, takes the in-place restart's admission and app-update hold, and
+  keeps all of it until the claim ends or that stop redeems it at ``/api/shutdown``;
 * a hold taken on a loop that has closed holds nothing.
 
 Owning specs: docs/system-specs/modules/learn-cron-dashboard.md (the restart's
@@ -42,8 +45,14 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew
 import kiro_crew.sel as sel_module
-from kiro_crew import kept_grants, quiescence, restart_pending
-from kiro_crew.apps import core_route_grants
+from kiro_crew import (
+    gateway_shutdown_budget,
+    kept_grants,
+    quiescence,
+    restart_admission,
+    restart_pending,
+)
+from kiro_crew.apps import auto_update, core_route_grants
 from kiro_crew.dashboard.handlers import core
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import restart_gate, updates_apply
@@ -143,6 +152,7 @@ async def _gateway(state: SimpleNamespace) -> AsyncIterator[TestClient]:
     app["state"] = state
     routes.register(app)
     app.router.add_post("/api/restart", updates_apply.api_gateway_restart)
+    app.router.add_get("/api/restart", updates_apply.api_gateway_restart_census)
     async with TestClient(TestServer(app)) as client:
         try:
             yield client
@@ -252,6 +262,224 @@ async def test_a_restart_during_a_cutover_is_refused_with_a_denied_row(
     assert state._gateway_restart_task is None
     restart_calls.run.assert_not_awaited()
     assert _denied(audit) == ["cutover_in_progress"]
+
+
+# ── the desktop app's stop and respawn claims the restart first ───────────────
+
+
+async def _post(client: TestClient, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    resp = await client.post("/api/restart", json=body)
+    return resp.status, await resp.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", ["removal", "lock", "committed"])
+async def test_a_desktop_stop_is_refused_like_a_restart(
+    hold: str, audit, restart_calls, monkeypatch
+) -> None:
+    """Forced, as after "Restart anyway": work that began while the dialog was open refuses."""
+    refused = REMOVAL if hold == "removal" else CUTOVER
+    async with contextlib.AsyncExitStack() as stack:
+        if hold == "removal":
+            assert cutover.acquire_removal_lease("/wt/rm-me") is not None
+        elif hold == "lock":
+            await stack.enter_async_context(cutover._MAKE_LIVE_LOCK)
+        else:
+            monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
+        client = await stack.enter_async_context(_gateway(_state()))
+        assert await _post(client, {"force": True, "desktop_stop": True}) == (409, refused)
+    assert _denied(audit) == [refused["code"]]
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_stop_claim_holds_removals_and_cutovers_off_until_released(
+    audit, restart_calls
+) -> None:
+    state = _state()
+    async with _gateway(state) as client:
+        status, first = await _post(client, {"force": False, "desktop_stop": True})
+        assert (status, first["status"]) == (200, "claimed")
+        _status, second = await _post(client, {"desktop_stop": True})
+        assert (await _take_lease(client))["granted"] is False
+        assert (restart_pending.cutover_refusal() or {})["code"] == "restart_pending"
+        # One page's release leaves another page's claim, and an unknown one ends nothing.
+        for claim in (second["claim"], "not-a-claim"):
+            assert await _post(client, {"release": claim}) == (
+                200,
+                {"ok": True, "status": "released"},
+            )
+            assert restart_pending.held()
+        await _post(client, {"release": first["claim"]})
+        assert (await _take_lease(client))["granted"] is True
+    restart_calls.run.assert_not_awaited()
+    assert state._gateway_restart_task is None
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_stop_asks_about_running_work_and_meets_the_other_refusals(
+    audit, restart_calls
+) -> None:
+    state = _state()
+    state._quiescence_probe = lambda **_k: quiescence.Quiescence(turns=1)
+    async with _gateway(state) as client:
+        status, body = await _post(client, {"force": False, "desktop_stop": True})
+        assert (status, body["code"]) == (409, "work_in_flight")
+        early = SimpleNamespace(admitted=False, reason="shutting_down", detail=lambda: "stopping")
+        state._restart_preflight = lambda: early
+        status, body = await _post(client, {"force": True, "desktop_stop": True})
+        assert (status, body["code"]) == (409, "shutting_down")
+        state._gateway_restart_in_progress = True
+        status, body = await _post(client, {"force": True, "desktop_stop": True})
+        assert (status, body["code"]) == (409, "restart_pending")
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"desktop_stop": "yes"},
+        {"release": ""},
+        {"release": 1},
+        {"release": "x", "force": True},
+    ],
+)
+async def test_a_malformed_desktop_stop_is_refused(body, audit, restart_calls) -> None:
+    async with _gateway(_state()) as client:
+        assert (await _post(client, body))[0] == 400
+    restart_calls.run.assert_not_awaited()
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopping", [False, True])
+async def test_an_abandoned_claim_ends_unless_the_gateway_is_stopping(
+    stopping: bool, monkeypatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    timers: list[tuple[float, Any]] = []
+    on_end = AsyncMock()
+    with monkeypatch.context() as patched:
+        patched.setattr(loop, "call_later", lambda secs, fire: timers.append((secs, fire)))
+        token = restart_pending.hold_for(5.0, keep=lambda: stopping, on_end=on_end)
+    [(secs, fire)] = timers
+    assert secs == 5.0
+    [claim] = restart_pending._HOLDERS
+    fire()
+    if not stopping:
+        await await_until(claim.expiry, what="the expired claim's undo")
+    assert restart_pending.held() is stopping
+    assert on_end.await_count == (0 if stopping else 1)
+    assert restart_pending.redeem(token) is stopping
+
+
+# ── a claim keeps what the in-place restart takes before it commits ───────────
+
+
+def _admission(state: SimpleNamespace, result: restart_admission.RestartAdmission) -> AsyncMock:
+    """Wire *result* as the state's admission; the mock returned is its release."""
+    state._restart_admission = AsyncMock(return_value=result)
+    state._restart_release = AsyncMock()
+    return state._restart_release
+
+
+@pytest.mark.asyncio
+async def test_a_claim_judges_running_work_once_admission_is_paused(audit, restart_calls) -> None:
+    """The census before it found nothing: a turn that started since still asks."""
+    state = _state()
+    late = quiescence.Quiescence(turns=1)
+    _admission(state, restart_admission.RestartAdmission(False, "work_in_flight", late))
+    async with _gateway(state) as client:
+        status, body = await _post(client, {"force": False, "desktop_stop": True})
+        assert (status, body["code"], body["turns"]) == (409, "work_in_flight", 1)
+        state._restart_admission.assert_awaited_once_with(force=False)
+        _admission(state, restart_admission.RestartAdmission(False, "callbacks_not_drained"))
+        status, body = await _post(client, {"force": True, "desktop_stop": True})
+        assert (status, body["code"]) == (409, "callbacks_not_drained")
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+async def test_a_claim_keeps_admission_and_app_updates_held_until_given_back(
+    audit, restart_calls
+) -> None:
+    state = _state()
+    reopened = _admission(state, restart_admission.RestartAdmission(True))
+    async with _gateway(state) as client:
+        _status, body = await _post(client, {"force": True, "desktop_stop": True})
+        reopened.assert_not_awaited()
+        assert auto_update.restart_hold_reason()
+        for _ in range(2):
+            await _post(client, {"release": body["claim"]})
+        reopened.assert_awaited_once_with()
+        assert not auto_update.restart_hold_reason()
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+async def test_a_claim_is_refused_while_an_app_update_does_not_settle(
+    audit, restart_calls, monkeypatch
+) -> None:
+    monkeypatch.setattr(auto_update, "_APPLYING", {APP})
+    monkeypatch.setattr(gateway_shutdown_budget, "UPDATE_INSTALLER_STOP_SECS", 0.0)
+    state = _state()
+    reopened = _admission(state, restart_admission.RestartAdmission(True))
+    async with _gateway(state) as client:
+        status, body = await _post(client, {"force": True, "desktop_stop": True})
+    assert (status, body["code"]) == (409, "app_update_in_progress")
+    assert body["error"] == auto_update.RESTART_REFUSED_DETAIL
+    reopened.assert_awaited_once_with()
+    assert not auto_update.restart_hold_reason()
+    assert not restart_pending.held()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [False, True])
+async def test_the_shutdown_route_redeems_a_standing_claim_and_refuses_an_ended_one(
+    ended: bool, monkeypatch
+) -> None:
+    stopped = asyncio.Event()
+    monkeypatch.setattr(kiro_crew, "shutdown_event", stopped)
+    monkeypatch.setattr(core, "_sel", _RecordingSel)
+    on_end = AsyncMock()
+    claim = restart_pending.hold_for(60.0, keep=stopped.is_set, on_end=on_end)
+    if ended:
+        await restart_pending.give_back(claim)
+        assert cutover.acquire_removal_lease("/wt/rm-me") is not None
+    app = web.Application()
+    app.router.add_post("/api/shutdown", core.api_shutdown)
+    app["local_secret"] = "local-secret"
+    app["state"] = state = _state()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/shutdown",
+            headers={"X-Local-Secret": "local-secret"},
+            json={"restart": True, "restart_claim": claim},
+        )
+        if ended:
+            assert (resp.status, (await resp.json())["code"]) == (409, "restart_claim_expired")
+            assert not hasattr(state, "_shutdown_is_restart")
+            assert not stopped.is_set()
+            return
+        assert resp.status == 200
+        assert state._shutdown_is_restart is True
+        # The claim is spent: a late release reopens nothing while the gateway stops.
+        await restart_pending.give_back(claim)
+        on_end.assert_not_awaited()
+        assert restart_pending.held()
+        assert not restart_pending.redeem(claim)
+        assert await await_until(stopped, what="the shutdown event")
+
+
+@pytest.mark.asyncio
+async def test_the_restart_census_goes_on_during_a_removal(audit, restart_calls) -> None:
+    """Settings → About's restart reads it, and goes on during a removal as Quit does."""
+    assert cutover.acquire_removal_lease("/wt/rm-me") is not None
+    async with _gateway(_state()) as client:
+        resp = await client.get("/api/restart")
+        assert (resp.status, await resp.json()) == (200, {"ok": True, "busy": 0})
+    assert _denied(audit) == []
 
 
 # ── a stop from outside the gateway reads the same refusal ────────────────────

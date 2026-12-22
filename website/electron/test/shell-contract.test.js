@@ -220,17 +220,17 @@ test("the first-run remote-crew preload invokes take no renderer arguments", () 
   }
 });
 
-test("the gateway restart preload invokes take no renderer arguments and are withheld from remote windows", () => {
+test("the gateway restart preload invokes pass only the restart's claim and are withheld from remote windows", () => {
   assert.match(
     PRELOAD_SOURCE,
-    /if \(!REMOTE_GATEWAY\) contextBridge\.exposeInMainWorld\("gatewayRestartAPI", \{\s*available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("gateway:can-restart"\),\s*restart:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("gateway:restart"\),\s*\}\);/,
-    "window.gatewayRestartAPI must invoke both channels with no arguments, only in local-gateway windows",
+    /if \(!REMOTE_GATEWAY\) contextBridge\.exposeInMainWorld\("gatewayRestartAPI", \{\s*available:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("gateway:can-restart"\),\s*restart:\s*\(claim\)\s*=>\s*ipcRenderer\.invoke\("gateway:restart", claim\),\s*\}\);/,
+    "window.gatewayRestartAPI must pass nothing but the claim, only in local-gateway windows",
   );
-  for (const channel of ["gateway:can-restart", "gateway:restart"]) {
+  for (const [channel, args] of [["gateway:can-restart", "event"], ["gateway:restart", "event, claim"]]) {
     assert.match(
       IPC_REGISTRAR_SOURCE,
-      new RegExp(`ipcMain\\.handle\\("${channel}",\\s*async\\s*\\(event\\)\\s*=>`),
-      `the ${channel} handler must read nothing but the event`,
+      new RegExp(`ipcMain\\.handle\\("${channel}",\\s*async\\s*\\(${args}\\)\\s*=>`),
+      `the ${channel} handler must read nothing but (${args})`,
     );
   }
 });

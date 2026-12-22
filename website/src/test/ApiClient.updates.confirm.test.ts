@@ -175,6 +175,134 @@ describe('restartGateway', () => {
   })
 })
 
+describe('restartGateway in the desktop app', () => {
+  // The app's own stop and respawn gives the gateway a new process. The POST
+  // execs it in place, which keeps the pid and which the app cannot follow.
+  type Bridge = { available: () => Promise<unknown>; restart: () => Promise<unknown> }
+  type Win = { gatewayRestartAPI?: Bridge }
+  const win = window as unknown as Win
+  const withBridge = (available: unknown, restart: unknown = 'restarting') => {
+    const bridge = { available: vi.fn(async () => available), restart: vi.fn(async () => restart) }
+    win.gatewayRestartAPI = bridge
+    return bridge
+  }
+  const CLAIMED = { ok: true, status: 'claimed', claim: 'claim-1' }
+  afterEach(() => { delete win.gatewayRestartAPI })
+
+  it('claims the restart, then restarts through the app, and posts no in-place restart', async () => {
+    const ask = stubAppConfirm(true)
+    const bridge = withBridge(true)
+    fetchMock.mockResolvedValue(res(200, CLAIMED))
+
+    await expect(api.restartGateway()).resolves.toEqual({ ok: true, status: 'restarting' })
+
+    // The app sends the claim with its stop, so an expired one stops nothing.
+    expect(bridge.restart.mock.calls).toEqual([['claim-1']])
+    expect(posted()).toEqual([{ url: '/api/restart', body: { force: false, desktop_stop: true } }])
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('asks about running work first, and a no stops the app restart too', async () => {
+    const ask = stubAppConfirm(false)
+    const bridge = withBridge(true)
+    fetchMock.mockResolvedValue(res(409, WORK))
+
+    const err = await api.restartGateway().catch((e: unknown) => e)
+
+    expect(err).toBeInstanceOf(WorkConfirmDeclined)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(bridge.restart).not.toHaveBeenCalled()
+    expect(posted()).toHaveLength(1)
+  })
+
+  it('claims again after Restart anyway, so a removal that began while the dialog was open refuses', async () => {
+    const ask = stubAppConfirm(true)
+    const bridge = withBridge(true)
+    fetchMock
+      .mockResolvedValueOnce(res(409, WORK))
+      .mockResolvedValueOnce(res(409, { ok: false, error: 'a removal is in progress', code: 'removal_in_progress' }))
+
+    const err = await api.restartGateway().catch((e: unknown) => e)
+
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect((err as ApiError).body).toContain('removal_in_progress')
+    expect(bridge.restart).not.toHaveBeenCalled()
+    expect(posted().map(p => p.body)).toEqual([
+      { force: false, desktop_stop: true },
+      { force: true, desktop_stop: true },
+    ])
+  })
+
+  it('answers an app that cannot restart now as a refusal, and gives the claim back', async () => {
+    stubAppConfirm(true)
+    const bridge = withBridge(true, 'unavailable')
+    fetchMock.mockResolvedValueOnce(res(200, CLAIMED)).mockRejectedValueOnce(new Error('offline'))
+
+    const err = await api.restartGateway().catch((e: unknown) => e)
+
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).message).toBe(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
+    expect((err as ApiError).body).toContain('desktop_restart_unavailable')
+    expect(bridge.restart).toHaveBeenCalledTimes(1)
+    expect(posted().map(p => p.body)).toEqual([{ force: false, desktop_stop: true }, { release: 'claim-1' }])
+  })
+
+  it.each(['removal_in_progress', 'cutover_in_progress'])(
+    'passes on the gateway refusal while %s runs, and the app never stops the gateway',
+    async (code) => {
+      const ask = stubAppConfirm(true)
+      const bridge = withBridge(true)
+      const error = 'Cannot restart: that work is in progress.'
+      fetchMock.mockResolvedValue(res(409, { ok: false, error, code }))
+
+      const err = await api.restartGateway().catch((e: unknown) => e)
+
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err).not.toBeInstanceOf(WorkConfirmDeclined)
+      expect((err as ApiError).status).toBe(409)
+      expect((err as ApiError).body).toContain(code)
+      expect(bridge.restart).not.toHaveBeenCalled()
+      expect(ask).not.toHaveBeenCalled()
+      expect(posted()).toHaveLength(1)
+    },
+  )
+
+  it('stops nothing when the claim fails: without it a removal could be cut', async () => {
+    stubAppConfirm(true)
+    const bridge = withBridge(true)
+    fetchMock.mockResolvedValue(res(500, { error: 'boom' }))
+
+    await expect(api.restartGateway()).rejects.toBeInstanceOf(ApiError)
+
+    expect(bridge.restart).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['answers false', () => withBridge(false)],
+    ['fails to answer', () => { win.gatewayRestartAPI = { available: async () => { throw new Error('ipc') }, restart: vi.fn() } }],
+  ])('keeps the gateway restart where the app %s', async (_name, setup) => {
+    stubAppConfirm(true)
+    setup()
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+
+    await expect(api.restartGateway()).resolves.toEqual({ ok: true })
+
+    expect(posted()).toEqual([{ url: '/api/restart', body: { force: false } }])
+  })
+
+  it('keeps the gateway restart for a caller that waits in this tab', async () => {
+    stubAppConfirm(true)
+    const bridge = withBridge(true)
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+
+    await api.restartGateway({ keepTab: true })
+
+    expect(bridge.available).not.toHaveBeenCalled()
+    expect(bridge.restart).not.toHaveBeenCalled()
+    expect(posted()).toEqual([{ url: '/api/restart', body: { force: false } }])
+  })
+})
+
 describe('applyUpdate', () => {
   it('arms the update for the next start and never confirms, whatever is running', async () => {
     const ask = stubAppConfirm(true)

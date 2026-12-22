@@ -325,12 +325,13 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("remoteCrewSetupAPI", {
 // Settings → About's Restart gateway, for the gateway this app runs.
 // `available` resolves true only where `restart` can work; `restart` resolves
 // "restarting" (the app then replaces this page with its splash and reconnects)
-// or "unavailable". Neither takes an argument: the main process decides from
-// the sender. Absent in plain browsers and in windows on another machine's
-// gateway, which this app does not run.
+// or "unavailable". The main process decides from the sender. `restart` passes on
+// the claim the gateway granted the page for this stop, if it took one; the gateway
+// refuses the stop once that claim has expired. Absent in plain browsers and in
+// windows on another machine's gateway, which this app does not run.
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   available: () => ipcRenderer.invoke("gateway:can-restart"),
-  restart: () => ipcRenderer.invoke("gateway:restart"),
+  restart: (claim) => ipcRenderer.invoke("gateway:restart", claim),
 });
 
 // Signs the dashboard back in before the session banner shows, for the gateway

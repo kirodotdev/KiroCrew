@@ -1358,9 +1358,29 @@ so the app loses its child and no longer stops the gateway on quit. Before it
 stops anything the page reads `GET /api/restart`, which restarts nothing: while
 work is running it shows the same "Work is still running" dialog, with the work
 named, as every other restart control, and the app restarts only on "Restart
-anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
-through the app ends turns that are mid-reply the way quitting does; they keep
-their Resume button.
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). The stop
+is a planned restart (`{restart: true}` to `/api/shutdown`), so the turns it
+cuts mid-reply resume by themselves in the new process, on the same build too,
+as after `POST /api/restart`.
+
+In the desktop app every dashboard restart control that calls
+`api.restartGateway` takes the app's restart too
+(`website/src/lib/desktopGatewayRestart.ts`), except a caller that waits through
+the restart in its own tab (`keepTab`), which keeps the in-place
+`POST /api/restart`. Unlike About's row, which goes on as Quit does, these
+controls keep that route's refusals: right before the app's stop the page claims
+the restart with `POST /api/restart` `{desktop_stop: true}`, asking about running
+work with the same `force`. A worktree removal or a cutover answers
+`409 removal_in_progress` or `409 cutover_in_progress`, the page shows the
+gateway's sentence and the app stops nothing. The gateway grants the claim only once
+it has paused new turns, drained what was arriving, looked for running work again and
+let an app update settle; until the gateway is gone no removal, cutover, new turn or
+app update starts. The page passes the claim to the app, and the app sends it with its
+stop (`{restart: true, restart_claim: "<claim>"}`). The page gives it back when the app
+answers that it cannot restart, and an abandoned one ends after 120 seconds. A stop
+whose claim has ended stops nothing: the gateway refuses it, the app sends no signal
+either, and the window reconnects to the gateway that is still running. A Quit or an
+update that joined that stop then runs its own.
 
 The row shows only in the main window, connected (liveness armed) to a gateway
 this app spawned. An adopted gateway, a remote crew and a connection window get

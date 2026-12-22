@@ -16993,13 +16993,28 @@ name the manual stop command. A gateway that does not answer is stopped as befor
 The gateway's own foreground restart spawns `kirocrew restart --port N` under
 `_MAKE_LIVE_LOCK` and releases the lock as soon as the spawn returns, long before that
 command reaches its stop, so the stop finds nothing named. Not
-held: the `/api/shutdown` route itself, for every caller. A person's Quit in the desktop
+held: the `/api/shutdown` route itself, for every caller without a restart claim (below). A person's Quit in the desktop
 app, the same quit when it is for an update, a relaunch or the operating system ending
 the session, the desktop app's Restart and its switch to a remote crew all go on: each
 ends the gateway with a signal when the route does not accept, on Windows a forced tree
 kill that skips the shutdown's flush, so a refusal there would save nothing. A caller
 that must not cut the work asks `held_off` first, as the commands above and the desktop
-app's own restart from its fallback page do. Not held either: the desktop app's pinned
+app's own restart from its fallback page do. In the desktop app the dashboard controls
+that call `api.restartGateway`, but for one that keeps its tab, end in the app's stop
+instead of `POST /api/restart`, and keep that route's refusals: after the running-work
+question and right before the stop, the page posts `{"desktop_stop": true}` to it
+(`updates_apply._claim_desktop_stop`). That reads `restart_pending.refusal()` and takes
+a hold with no await between, so it answers the same 409 and denied row. It then takes
+the turn admission and the app-update hold (`auto_update.settle_for_restart`) that
+`_restart_gateway` takes, refusing for the same reasons, and answers with a claim
+(`restart_pending.hold_for`) that keeps all three. The page gives the claim back
+(`{"release": "<claim>"}`) when the app does not take the restart, and an abandoned one
+ends after `DESKTOP_STOP_CLAIM_SECS`; both reopen admission and app updates. The app's
+stop carries the claim to `/api/shutdown` (`restart_claim`), which redeems it
+(`restart_pending.redeem`) with no await before it accepts, so the holds then stand until
+the process exits. Only that stop is judged by the route: one whose claim has ended gets
+`409 restart_claim_expired`, and the app stops nothing and sends no signal. Settings → About's Restart gateway row claims nothing and goes on.
+Not held either: the desktop app's pinned
 stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's stop or
 restart.
 

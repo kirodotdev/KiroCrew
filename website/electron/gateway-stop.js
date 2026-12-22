@@ -334,6 +334,9 @@ function kirocrewCommandShape(
 // answer a PID-1 holder is still read as a service.
 const INIT_PPID = 1;
 
+// The error code of a claimed restart's stop that the gateway did not accept.
+const RESTART_CLAIM_REFUSED = "RESTART_CLAIM_REFUSED";
+
 /**
  * POST /api/shutdown with a secret this gateway published (mirrors the
  * dashboard's X-Local-Secret auth). Resolves true on HTTP 200, false on any
@@ -364,7 +367,8 @@ async function postShutdown({
   userStop = false,
   // True when the app relaunches right after this stop. The gateway then records
   // the chats it cuts as a planned restart's, so the next start resumes them even
-  // on the same build.
+  // on the same build. A string is the claim the gateway granted for this restart: it
+  // goes along as `restart_claim`, and an expired one is refused, stopping nothing.
   restart = false,
 }) {
   const target = dialTarget(backendUrl);
@@ -385,7 +389,8 @@ async function postShutdown({
 
   const body = userStop
     ? JSON.stringify({ user_stop: true })
-    : restart ? JSON.stringify({ restart: true }) : "";
+    : typeof restart === "string" ? JSON.stringify({ restart: true, restart_claim: restart })
+      : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {
@@ -673,7 +678,9 @@ function syncDir(dir, fsMod) {
  *      - POSIX:   SIGTERM, then SIGKILL if it still hasn't exited by timeoutMs
  *      - Windows: a TREE kill (see below) — there is no step 3 to escalate to
  * Resolves once the process is fully gone — callers (quit / auto-update) rely
- * on the exit having completed before proceeding.
+ * on the exit having completed before proceeding. A restart that carries a claim
+ * takes no step 2 when the endpoint did not accept it: it rejects with
+ * RESTART_CLAIM_REFUSED and the gateway runs on.
  *
  * WHY WINDOWS TAKES A DIFFERENT STEP 2. The POSIX escalation assumes signals:
  * SIGTERM reaches the gateway's own handler, which flushes sessions, memory and
@@ -754,10 +761,12 @@ async function stopGatewayGracefully(
     termGraceMs = survivorGraceMs,
     // A stop the user chose (Quit): passed to postShutdown, see there.
     userStop = false,
-    // A stop before the app's own relaunch: passed to postShutdown, see there.
+    // A stop before the app's own relaunch: passed to postShutdown, see there. With a
+    // claim (a string) nothing is signalled unless the gateway accepts the stop.
     restart = false,
   } = {}
 ) {
+  const claimed = typeof restart === "string";
   // A Quit marks its stop first, before anything is sent, and also when the child
   // is already gone (a crash the app has not relaunched yet): the gateway's next
   // boot must still end the kept grants. The signal fallback below is not read as
@@ -782,7 +791,7 @@ async function stopGatewayGracefully(
   // mid-sweep and let it swap the app's files with children still live on the data
   // home's locks. Tracked outside the executor so the await below can see it.
   let treeKillInFlight = null;
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     let settled = false;
     const done = () => { if (!settled) { settled = true; resolve(); } };
     proc.once("exit", done);
@@ -853,11 +862,22 @@ async function stopGatewayGracefully(
       }, delay);
       hardTimer = setTimeout(done, delay + 3000);
     }
-    armEscalation(deadline);
+    // A claimed restart may still be refused, so its deadline starts once it is accepted.
+    if (!claimed) armEscalation(deadline);
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
     postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
+      if (claimed && ok) armEscalation(Date.now() + timeoutMs);
       if (ok || proc.exitCode !== null) return;
+      if (claimed) {
+        // The claim may have expired, and work it held off may run now: no signal.
+        settled = true;
+        proc.removeListener("exit", done);
+        reject(Object.assign(new Error("the gateway did not accept the restart claim"), {
+          code: RESTART_CLAIM_REFUSED,
+        }));
+        return;
+      }
       killWith("SIGTERM");
     });
   });
@@ -1327,6 +1347,7 @@ module.exports = {
   askGatewayIdle,
   confirmedFree,
   markUserStop,
+  RESTART_CLAIM_REFUSED,
   postShutdown,
   stopGatewayGracefully,
   forceStopPort,

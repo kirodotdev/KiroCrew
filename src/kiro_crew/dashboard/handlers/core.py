@@ -26,7 +26,7 @@ from aiohttp import web
 import kiro_crew
 import kiro_crew._facade_mirror as _facade_mirror
 import kiro_crew.config.resolution as _resolution
-from kiro_crew import aws_consent, beacon, edition, platform_compat, stt
+from kiro_crew import aws_consent, beacon, edition, platform_compat, restart_pending, stt
 from kiro_crew.acp_backends import selectable_backend_values, selectable_stored_backend_values
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
@@ -1231,7 +1231,10 @@ async def api_shutdown(request: web.Request) -> web.Response:
     writes the user-stop mark first and the next boot ends the kept YOLO and chat
     trust (``kept_grants``). ``{"restart": true}`` is the desktop app's stop before
     its own relaunch: the chats the stop cuts resume at the next start, as after
-    ``POST /api/restart``. Requires loopback (or a
+    ``POST /api/restart``. With ``"restart_claim"`` as well, the claim
+    ``POST /api/restart`` granted for that stop, the stop goes on only while the claim
+    stands: an expired one answers ``409 restart_claim_expired`` and stops nothing,
+    because a removal or a cutover may have begun since. Requires loopback (or a
     kernel-attested same-user AF_UNIX peer, ``_unix_peer_is_self``, which is how
     ``kirocrew stop``'s owner-verified socket send arrives, with an empty
     ``request.remote``) plus the local secret (same auth as
@@ -1279,6 +1282,26 @@ async def api_shutdown(request: web.Request) -> web.Response:
             body = None
         user_stop = isinstance(body, dict) and body.get("user_stop") is True
         restart = not user_stop and isinstance(body, dict) and body.get("restart") is True
+        if restart and "restart_claim" in body:
+            # Redeemed with no await before the stop below: a redeemed claim keeps
+            # its holds until this process exits.
+            claim = body["restart_claim"]
+            if not (isinstance(claim, str) and restart_pending.redeem(claim)):
+                _sel().log_api_access(
+                    caller=request.remote or "unknown",
+                    operation="shutdown",
+                    outcome="denied",
+                    source="local-app",
+                    resources="restart-claim-expired",
+                )
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "The restart claim has expired. Nothing was stopped.",
+                        "code": "restart_claim_expired",
+                    },
+                    status=409,
+                )
     state = request.app.get("state")
     if restart and state is not None:
         state._shutdown_is_restart = True

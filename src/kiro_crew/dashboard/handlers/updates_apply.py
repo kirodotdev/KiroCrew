@@ -40,7 +40,7 @@ from kiro_crew.platform_compat import (
     reexec_python_module,
 )
 from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
-from kiro_crew.restart_admission import REASON_PAUSE_HELD
+from kiro_crew.restart_admission import REASON_BUSY, REASON_PAUSE_HELD
 from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
 from kiro_crew.security import (  # noqa: F401 - pinned by test_updates_handlers_facade.py
@@ -416,27 +416,39 @@ async def _release_admission(state: DashboardState) -> None:
 _DEFERRED_RETRY_SECS = 30
 
 
-async def _read_force_flag(request: web.Request, *, default: bool) -> bool | web.Response:
-    """The request's ``{"force": <bool>}`` confirmation, or a 400 for any other body.
+#: How long a claim for the desktop app's stop stands when the app neither stops this
+#: gateway nor gives the claim back (the app quit, say). Far longer than its splash
+#: takes, short enough that a lost claim cannot hold new turns, app updates, removals
+#: and cutovers off for long.
+DESKTOP_STOP_CLAIM_SECS = 120.0
 
-    Absent body and ``{}`` mean *default*. Only a JSON boolean counts: a string or
-    a number is a malformed confirmation, not consent to interrupt running work.
+
+async def _read_restart_request(request: web.Request) -> tuple[bool, bool, str] | web.Response:
+    """The request's ``(force, desktop_stop, release)``, or a 400 for any other body.
+
+    Absent body and ``{}`` mean ``(True, False, "")``. Only a JSON boolean counts as a
+    flag: a string or a number is a malformed confirmation, not consent to interrupt
+    running work. ``release`` is the claim to give back, and comes alone.
     """
     if getattr(request, "can_read_body", False) is not True:
-        return default
+        return True, False, ""
     try:
         body = await request.json()
     except ValueError:
         body = None
-    if (
-        not isinstance(body, dict)
-        or set(body) - {"force"}
-        or not isinstance(body.get("force", default), bool)
-    ):
-        return web.json_response(
-            {"error": "invalid request body", "code": "invalid_body"}, status=400
-        )
-    return body.get("force", default) is True
+    if isinstance(body, dict):
+        release = body.get("release")
+        if set(body) == {"release"} and isinstance(release, str) and release:
+            return True, False, release
+        force = body.get("force", True)
+        desktop_stop = body.get("desktop_stop", False)
+        if (
+            not set(body) - {"force", "desktop_stop"}
+            and isinstance(force, bool)
+            and isinstance(desktop_stop, bool)
+        ):
+            return force, desktop_stop, ""
+    return web.json_response({"error": "invalid request body", "code": "invalid_body"}, status=400)
 
 
 def _quiescence_of(state: DashboardState, *, quiet_window_secs: float) -> Any:
@@ -781,6 +793,12 @@ async def api_gateway_restart(request: web.Request) -> web.Response:
     and reinstalls before restarting, and it refuses every layout that is not a
     git checkout. Restart has no such precondition — it is valid on every
     layout, including a desktop bundle's embedded gateway.
+
+    ``{"desktop_stop": true}`` restarts nothing: it claims the restart for the desktop
+    app, which stops this gateway and starts a new process (:func:`_claim_desktop_stop`).
+    It takes the same ``force``, so a page asks about running work here and a removal or
+    a cutover that starts while its question is open is still refused.
+    ``{"release": "<claim>"}`` gives a claim back when the app did not take the restart.
     """
     owner_denied = await require_owner_dashboard_request(request, "update.restart")
     if owner_denied is not None:
@@ -791,9 +809,13 @@ async def api_gateway_restart(request: web.Request) -> web.Response:
     # work, after the pause, drain and fence. `{"force": false}` asks instead for
     # a refusal while work is in flight, before the 200: after it, a refusal
     # reaches the user only as a progress step.
-    force = await _read_force_flag(request, default=True)
-    if isinstance(force, web.Response):
-        return force
+    asked = await _read_restart_request(request)
+    if isinstance(asked, web.Response):
+        return asked
+    force, desktop_stop, release = asked
+    if release:
+        await restart_pending.give_back(release)
+        return web.json_response({"ok": True, "status": "released"})
     if not force:
         census = _busy_census(state)
         if census is not None:
@@ -801,7 +823,97 @@ async def api_gateway_restart(request: web.Request) -> web.Response:
             return _work_in_flight_response(census, status=409)
 
     caller = str(request.get("user") or "unknown")
+    if desktop_stop:
+        return await _claim_desktop_stop(state, caller, force=force)
     return await _start_gateway_restart(state, force=force, refusal_caller=caller)
+
+
+async def _claim_desktop_stop(state: DashboardState, caller: str, *, force: bool) -> web.Response:
+    """Refuse the desktop app's stop and respawn, or hold it: ``{"claim": "<token>"}``.
+
+    The app stops this gateway through ``POST /api/shutdown``, which judges only the
+    claim, so the refusals of :func:`_restart_gateway` are made here, before it: a removal
+    or a cutover, running work (unless *force*) once turn admission is paused and drained,
+    and an app update that does not settle. With no await between the first check and the
+    hold, a removal lease or a cutover either is seen here or sees the hold.
+
+    A granted claim keeps all of it: no removal, cutover, new turn or app update starts.
+    That ends when the page gives the claim back, after ``DESKTOP_STOP_CLAIM_SECS``, or
+    with this process once ``POST /api/shutdown`` has redeemed the claim.
+    """
+    overlap = restart_pending.refusal()
+    if overlap is not None:
+        code, sentence = overlap
+        _audit_restart_denied(caller, code)
+        return web.json_response({"ok": False, "error": sentence, "code": code}, status=409)
+    if _restart_running(state):
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "The gateway is already restarting.",
+                "code": "restart_pending",
+            },
+            status=409,
+        )
+    preflight = getattr(state, "_restart_preflight", None)
+    if callable(preflight):
+        early = preflight()
+        if getattr(early, "admitted", None) is False:
+            return web.json_response(
+                {"ok": False, "error": early.detail(), "code": early.reason}, status=409
+            )
+    claiming = object()
+    restart_pending.hold(claiming)
+    admitted = False
+    held_app_updates: Any = None
+    claim = ""
+
+    async def undo() -> None:
+        if held_app_updates is not None:
+            held_app_updates.release_restart_hold()
+        if admitted:
+            await _release_admission(state)
+
+    try:
+        admit = getattr(state, "_restart_admission", None)
+        if callable(admit):
+            admission = await admit(force=force)
+            if not admission.admitted:
+                logger.info("Desktop restart refused: %s", admission.reason)
+                if admission.reason == REASON_BUSY and admission.census is not None:
+                    return _work_in_flight_response(admission.census, status=409)
+                return web.json_response(
+                    {"ok": False, "error": admission.detail(), "code": admission.reason},
+                    status=409,
+                )
+            admitted = True
+        # The app kills a gateway that outlasts its stop deadline, so an app update must
+        # not be between its steps when the stop arrives. Only a loaded loop can be.
+        app_updates = sys.modules.get("kiro_crew.apps.auto_update")
+        if app_updates is not None:
+            from kiro_crew.gateway_shutdown_budget import UPDATE_INSTALLER_STOP_SECS
+
+            held_app_updates = app_updates
+            if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
+                logger.info("Desktop restart refused: an app update is still applying")
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": app_updates.RESTART_REFUSED_DETAIL,
+                        "code": "app_update_in_progress",
+                    },
+                    status=409,
+                )
+        claim = restart_pending.hold_for(
+            DESKTOP_STOP_CLAIM_SECS, keep=shutdown_event.is_set, on_end=undo
+        )
+        return web.json_response({"ok": True, "status": "claimed", "claim": claim})
+    finally:
+        try:
+            if not claim:
+                await undo()
+        finally:
+            restart_pending.release(claiming)
 
 
 async def _start_gateway_restart(

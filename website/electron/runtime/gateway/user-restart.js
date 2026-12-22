@@ -1,5 +1,7 @@
 "use strict";
 
+const { RESTART_CLAIM_REFUSED } = require("../../gateway-stop");
+
 const RESTARTING_STATUS = "Restarting gateway…";
 
 /**
@@ -70,12 +72,15 @@ function createUserRestart({
    *        reconnects the window to the gateway that is still running.
    * @param {boolean} [options.quiet]  an unattended restart: the splash and the
    *        reconnect never raise or focus the window.
+   * @param {string} [options.claim]  the claim the gateway granted for this restart.
+   *        The gateway accepts the stop only while it stands; otherwise the restart
+   *        is withdrawn, with no signal, as `beforeStop`'s false withdraws it.
    * @returns {"restarting"|"unavailable"}
    */
-  function restartGateway(window, { source = "Settings", beforeStop = null, quiet = false } = {}) {
+  function restartGateway(window, { source = "Settings", beforeStop = null, quiet = false, claim = "" } = {}) {
     if (!canRestartGateway(window)) return "unavailable";
     inFlight = true;
-    void performRestart(window, source, beforeStop, quiet)
+    void performRestart(window, { source, beforeStop, quiet, claim })
       .catch((error) => log(`gateway restart: failed: ${error && error.message}`))
       .finally(() => { inFlight = false; });
     return "restarting";
@@ -91,9 +96,16 @@ function createUserRestart({
     }
   }
 
-  async function performRestart(window, source, beforeStop, quiet) {
+  async function performRestart(window, { source, beforeStop, quiet, claim }) {
     log(`gateway restart: requested from ${source} — stopping the gateway this app runs`);
     const initialPath = currentPath(window);
+    // Nothing was stopped: back to the gateway that is still running.
+    const withdraw = async (why) => {
+      log(`gateway restart: ${why}; reconnecting`);
+      setRestartingGateway(false);
+      if (window.isDestroyed() || quitting()) return;
+      await showLoadingThenConnect(window, backendUrl, { initialPath, reconnect: quiet });
+    };
     // The stop below is deliberate; the monitor would read it as a wedge.
     const monitor = getLivenessMonitor();
     if (monitor) {
@@ -107,15 +119,18 @@ function createUserRestart({
     // An unattended restart asks once more right before the stop, so the time
     // the splash took cannot stand between its last answer and the stop.
     if (beforeStop && !(getGatewayProcess() === child && await beforeStop().catch(() => false))) {
-      log(`gateway restart: ${source} withdrew the restart before the stop; reconnecting`);
-      setRestartingGateway(false);
-      if (window.isDestroyed() || quitting()) return;
-      await showLoadingThenConnect(window, backendUrl, { initialPath, reconnect: quiet });
+      await withdraw(`${source} withdrew the restart before the stop`);
       return;
     }
     try {
-      await stopGatewayGracefully();
+      // A planned restart: the gateway records the chats this stop cuts so the
+      // new process resumes them, on the same build too, as `POST /api/restart` does.
+      await stopGatewayGracefully({ restart: claim || true });
     } catch (error) {
+      if (error && error.code === RESTART_CLAIM_REFUSED) {
+        await withdraw(error.message);
+        return;
+      }
       // The connect below still runs: a gateway left holding the port is then
       // met by the launch's own holder checks and dialogs, never a blank splash.
       log(`gateway restart: stopping the gateway failed: ${error && error.message}`);

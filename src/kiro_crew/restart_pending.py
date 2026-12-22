@@ -15,7 +15,10 @@ Both directions meet here:
 * :func:`hold` / :func:`release` record a restart as claimed or pending, from the
   moment it is accepted until it execs or gives up: ``POST /api/restart``'s restart
   task, the restart's own claim (``dashboard/handlers/updates_apply._restart_gateway``)
-  and Slack's ``/kirocrew restart``. :func:`held` is what the removal-lease grant
+  and Slack's ``/kirocrew restart``. :func:`hold_for` is the same hold for a restart
+  another process performs, the desktop app's stop and respawn, with a deadline because
+  that process may never act: :func:`redeem` commits it when the stop arrives, and
+  :func:`give_back` ends it. :func:`held` is what the removal-lease grant
   reads, and :func:`cutover_refusal` the cutover's answer while one is held.
 
 The holders and the readers all run on the gateway's event loop, and each reads the
@@ -28,7 +31,10 @@ in-process) never blocks the next one. Stdlib only, so every reader can import i
 from __future__ import annotations
 
 import asyncio
+import secrets
 import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 #: holder -> the event loop it was taken on.
 _HOLDERS: dict[object, asyncio.AbstractEventLoop] = {}
@@ -42,6 +48,70 @@ def hold(holder: object) -> None:
 def release(holder: object) -> None:
     """End *holder*'s hold; idempotent."""
     _HOLDERS.pop(holder, None)
+
+
+@dataclass(eq=False)
+class _Claim:
+    """The holder :func:`hold_for` records. ``settled`` once redeemed or being ended."""
+
+    token: str
+    on_end: Callable[[], Awaitable[None]]
+    settled: bool = False
+    expiry: asyncio.Task[None] | None = None
+
+
+def hold_for(
+    secs: float, *, keep: Callable[[], bool], on_end: Callable[[], Awaitable[None]]
+) -> str:
+    """Hold a restart that another process performs, and return the claim for it.
+
+    :func:`redeem` with the claim commits it: it then stands until this process exits.
+    :func:`give_back` ends it, and so does the end of *secs*, unless *keep* answers
+    ``True`` then: a stop is under way without the claim. *on_end* undoes what the caller
+    took for the restart; it runs once, before the hold itself ends.
+    """
+    claim = _Claim(secrets.token_urlsafe(16), on_end)
+    hold(claim)
+
+    def _expire() -> None:
+        if not keep():
+            claim.expiry = asyncio.ensure_future(give_back(claim.token))
+
+    asyncio.get_running_loop().call_later(secs, _expire)
+    return claim.token
+
+
+def _open_claim(token: str) -> _Claim | None:
+    """The claim *token* names while it can still be redeemed or given back."""
+    for holder in _HOLDERS:
+        if isinstance(holder, _Claim) and holder.token == token and not holder.settled:
+            return holder
+    return None
+
+
+def redeem(token: str) -> bool:
+    """Commit the restart *token* claims, or ``False`` when no such claim stands.
+
+    Not a coroutine: the caller starts its stop with no await after this, so the claim
+    cannot expire between the check and the stop.
+    """
+    claim = _open_claim(token)
+    if claim is None:
+        return False
+    claim.settled = True
+    return True
+
+
+async def give_back(token: str) -> None:
+    """End the claim *token* names; nothing for an unknown, redeemed or ended one."""
+    claim = _open_claim(token)
+    if claim is None:
+        return
+    claim.settled = True
+    try:
+        await claim.on_end()
+    finally:
+        release(claim)
 
 
 def held() -> bool:
@@ -103,4 +173,13 @@ def refusal(*, committed: bool = True) -> tuple[str, str] | None:
     return None
 
 
-__all__ = ("cutover_refusal", "held", "hold", "refusal", "release")
+__all__ = (
+    "cutover_refusal",
+    "give_back",
+    "held",
+    "hold",
+    "hold_for",
+    "redeem",
+    "refusal",
+    "release",
+)

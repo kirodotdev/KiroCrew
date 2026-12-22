@@ -5,6 +5,7 @@ const {
   postShutdown,
   gatewayStillRunningError,
   markUserStop,
+  RESTART_CLAIM_REFUSED,
 } = require("../../gateway-stop");
 const { windowsProcessCommand, windowsTaskkill, windowsTaskkillTree } = require("../../windows-port");
 const { waitForServiceRebind, waitForProcessExit } = require("../../gateway-recovery");
@@ -111,7 +112,12 @@ function createShutdown({
         });
         return Promise.all([stopInFlight, told.catch(() => false)]).then(() => {});
       }
-      return stopInFlight;
+      return stopInFlight.catch((error) => {
+        // The running stop was a claimed restart's, and the gateway refused it, so
+        // nothing stopped. This caller's own stop still has to.
+        if (!error || error.code !== RESTART_CLAIM_REFUSED) throw error;
+        return stopGatewayGracefully(options);
+      });
     }
     restartSent = Boolean(options.restart);
     stopInFlight = stopGatewayOnce(options).finally(() => { stopInFlight = null; });

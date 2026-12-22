@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { desktopGatewayRestartAvailable, restartGatewayThroughDesktopApp } from '../../lib/desktopGatewayRestart'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 
@@ -21,6 +22,11 @@ import { RestartGatewayButton } from './AboutPanelUpdateFlow'
  * Before the app stops the gateway, the gateway is asked what that would cut
  * (`api.confirmRestartIfWorkRunning`), so running work gets the same "Work is
  * still running" question and "Restart anyway" as every other restart control.
+ * The restart is the one `api.restartGateway` takes in the app
+ * (`lib/desktopGatewayRestart`), but this row claims nothing on the gateway first:
+ * it goes on during a worktree removal or a cutover, as quitting the app does
+ * (docs/decisions/2026-12-06-the-shutdown-route-goes-on-during-a-removal-or-a-cutover.md).
+ * It never falls back to the POST.
  */
 export function useDesktopGatewayRestart() {
   const [available, setAvailable] = useState(false)
@@ -29,30 +35,19 @@ export function useDesktopGatewayRestart() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    const bridge = window.gatewayRestartAPI
-    if (!bridge) return
     let live = true
-    bridge.available().then(
-      ok => { if (live) setAvailable(ok === true) },
-      () => { if (live) setAvailable(false) },
-    )
+    void desktopGatewayRestartAvailable().then(ok => { if (live) setAvailable(ok) })
     return () => { live = false }
   }, [])
 
   const restart = useCallback(async () => {
-    const bridge = window.gatewayRestartAPI
-    if (!bridge) return
     setPending(true)
     setError('')
     try {
-      await api.confirmRestartIfWorkRunning()
+      await restartGatewayThroughDesktopApp(() => api.confirmRestartIfWorkRunning())
       // "restarting" replaces this page with the app's splash, so the button
       // stays busy until the page goes.
-      if ((await bridge.restart()) === 'restarting') {
-        setRestarting(true)
-        return
-      }
-      setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
+      setRestarting(true)
     } catch (err) {
       // Declining the "work is running" question is a quiet cancel.
       if (err instanceof WorkConfirmDeclined) return
