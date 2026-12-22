@@ -929,6 +929,35 @@ class TestProgress:
         assert run.retitled == 1
 
     @pytest.mark.asyncio
+    async def test_a_racing_flush_leaves_the_new_title_owed_to_the_next_flush(self, monkeypatch):
+        flush: dict[str, object] = {}
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def saved(state, slot, *, still_current=None):
+            flush["title"] = slot.title
+            flush["generation"] = slot._dirty_gen
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", saved)
+        slot = _slot("s")
+        slot.title = "Old title"
+        slot._dirty = True
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+        if slot._dirty_gen == flush["generation"]:
+            slot._dirty = False
+
+        assert flush["title"] == "Old title"
+        assert slot.title == "New title"
+        assert slot._dirty is True
+        assert run.retitled == 1
+
+    @pytest.mark.asyncio
     async def test_a_rename_during_a_successful_save_is_not_counted_or_shown(self, monkeypatch):
         pushed: list[str] = []
 

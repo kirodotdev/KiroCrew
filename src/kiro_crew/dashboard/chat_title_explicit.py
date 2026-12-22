@@ -186,6 +186,7 @@ async def save_regenerated_title(
             slot._titled = True
             slot._title_origin = _TITLE_ORIGIN_AUTO
             slot._title_low_signal = False
+            slot._dirty = True
             assigned = True
     finally:
         if slot._title_staged is staged:
