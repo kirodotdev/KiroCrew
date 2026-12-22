@@ -1,6 +1,7 @@
-"""kiro-cli's telemetry opt-out, ``chat.defaultModel`` and ``chat.enableCodeIntelligence``.
+"""kiro-cli's telemetry opt-out, ``chat.defaultModel``, ``chat.enableCodeIntelligence``
+and ``chat.enableKnowledge``.
 
-All three are read for a KAS session.
+All four are read for a KAS session.
 
 kiro-cli honours its own ``cli.json`` ``telemetry.enabled`` opt-out and the
 ``KIRO_DISABLE_TELEMETRY`` / ``Q_DISABLE_TELEMETRY`` environment switches. KAS reads no
@@ -13,7 +14,8 @@ workspace's ``.kiro/settings/cli.json``. kiro-cli lets the workspace file overri
 global one; for the opt-out this module takes the stricter answer instead (see
 :func:`kiro_cli_telemetry_enabled`). ``chat.enableCodeIntelligence`` decides the
 ``codeIntelligence`` setting the KAS ``initialize`` carries, as kiro-cli's own KAS
-client does (see :func:`kiro_cli_code_intelligence_enabled`).
+client does (see :func:`kiro_cli_code_intelligence_enabled`). ``chat.enableKnowledge``
+decides the ``knowledge`` setting the same way (see :func:`kiro_cli_knowledge_enabled`).
 """
 
 from __future__ import annotations
@@ -175,8 +177,8 @@ def kiro_cli_default_model(work_dir: Path | str | None = None) -> str:
     return "" if model.lower() == "auto" else model
 
 
-def kiro_cli_code_intelligence_enabled(work_dir: Path | str | None = None) -> bool:
-    """kiro-cli's ``chat.enableCodeIntelligence`` for *work_dir*: off only when ``false``.
+def _chat_flag_enabled(key: str, work_dir: Path | str | None) -> bool:
+    """kiro-cli's boolean ``chat.*`` setting *key* for *work_dir*: off only when ``false``.
 
     The workspace file wins over the global one when it holds the key, as in
     kiro-cli. On unless the deciding value is ``false``: a value that is not a
@@ -193,10 +195,20 @@ def kiro_cli_code_intelligence_enabled(work_dir: Path | str | None = None) -> bo
             data = _read(path)
         except _UNREADABLE_SETTINGS_ERRORS:
             continue
-        value = data.get("chat.enableCodeIntelligence")
+        value = data.get(key)
         if isinstance(value, bool):
             enabled = value
     return enabled
+
+
+def kiro_cli_code_intelligence_enabled(work_dir: Path | str | None = None) -> bool:
+    """kiro-cli's ``chat.enableCodeIntelligence`` for *work_dir*: off only when ``false``."""
+    return _chat_flag_enabled("chat.enableCodeIntelligence", work_dir)
+
+
+def kiro_cli_knowledge_enabled(work_dir: Path | str | None = None) -> bool:
+    """kiro-cli's ``chat.enableKnowledge`` for *work_dir*: off only when ``false``."""
+    return _chat_flag_enabled("chat.enableKnowledge", work_dir)
 
 
 def default_model_notice(model: str) -> str:

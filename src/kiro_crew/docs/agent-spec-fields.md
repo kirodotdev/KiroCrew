@@ -1062,6 +1062,9 @@ On KAS, `to_client_custom_agent` sends a valid object with only the keys KAS's
 a sensitive location and a relative one may not use `..`; each other key must
 have its schema type. Any other object is dropped and the session-start notice
 names it as `resources[<index>]`, because one KAS refuses drops the whole agent.
+A KAS session offers the `knowledge` tool, which searches these bases, when the agent's `tools` list covers it
+and kiro-cli's `chat.enableKnowledge` is not `false` (unset means on); the handshake carries that setting once per
+process, so a change applies to the next one.
 In capability management (`agent_capabilities._rows`) each object is a
 `resources` row of its own, keyed `<type>:<name>` (`<type>:<source>` when it has
 no name; `agent_capabilities_resources.py`). The key comes from the object's
@@ -1196,7 +1199,7 @@ every other mirrored harness.
 | `includePowers` | not read | wire field when the spec states a bool | not read |
 | `resources` `skill://` | Crew injects the mapped set; the native launch view carries no `skill://` | forwarded on the wire, and Crew injects the mapped set | Crew injects the mapped set |
 | `resources` `file://` | loaded natively | loaded natively | Crew injects, from `kirocrew.json` only |
-| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice | not read |
+| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice; the `knowledge` tool needs `chat.enableKnowledge` not `false` | not read |
 | `hooks` | honoured | dropped from the wire projection; fired by Crew's turn loop | Crew's gate, renamed events |
 | `toolsSettings` | honoured | no wire slot; session-start notice | not read |
 | `toolAliases` | honoured | no wire slot; session-start notice unless Crew's Connections pass wrote every pair | not read |

@@ -505,6 +505,13 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``tools`` list, which the engine applies, and Crew's own gate still answers
 # each call.
 #
+# ``settings.knowledge`` is declared on for the same reason: the engine creates a
+# session's ``knowledge`` tool only when ``initialize`` enables it, once per process.
+# The spawn sends kiro-cli's own ``chat.enableKnowledge`` in its place (on unless it
+# is false) and judges it on no agent's spec, so a sub-agent that lists the tool
+# still gets it on a process its parent shares. It is not the ``_meta.kiro.knowledge``
+# callback below, which only adds the list of knowledge bases to the system prompt.
+#
 # ``hooks`` stays undeclared although ``acp/kas_wire.py`` serves all three of its
 # methods. Kiro Crew's own turn loop already fires every hook event this surface
 # can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit 2;
@@ -541,7 +548,10 @@ KAS_CLIENT_CAPABILITIES: dict = {
     **ACP_CLIENT_CAPABILITIES,
     "_meta": {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {
+                "codeIntelligence": {"enabled": True},
+                "knowledge": {"enabled": True},
+            },
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,

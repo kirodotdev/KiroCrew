@@ -1472,7 +1472,8 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     An unreadable spec grants nothing (fail closed: ``enabled: false``).
     ``secretStorage`` is added first, when :func:`_with_mcp_sign_in_storage` says so,
     then ``mcpApps``, when :func:`_with_mcp_apps` says so,
-    and ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence``.
+    ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence`` and
+    ``knowledge`` its ``chat.enableKnowledge``.
     """
     base = self._harness.client_capabilities
     base = kas_approve_for_me.with_checks_auto_approvals(
@@ -1513,6 +1514,11 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
+        # Read once per process, as ``codeIntelligence`` is, so it is judged on no spec.
+        knowledge_on = await asyncio.to_thread(
+            kas_cli_settings.kiro_cli_knowledge_enabled, self._work_dir
+        )
+        base = with_client_meta_settings(base, {"knowledge": {"enabled": knowledge_on}})
         # Background jobs on. Each session's own start states it again for itself
         # (``kas_background_jobs.session_gets_jobs``).
         base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
