@@ -93,13 +93,11 @@ async def test_a_done_withdrawn_between_the_verdict_and_the_close_stays_open(tmp
 
 @pytest.mark.asyncio
 async def test_a_newer_done_is_not_settled_by_the_check_of_the_older_one(tmp_path, monkeypatch):
-    from kiro_crew import work_ledger_writes
-
     (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
 
     def _again() -> None:
         with monkeypatch.context() as m:
-            m.setattr(work_ledger_writes, "_now_iso", lambda: "2031-01-01T00:00:00+00:00")
+            m.setattr(wl, "_now_iso", lambda: "2031-01-01T00:00:00+00:00")
             wl.apply_worker_report(CONDUCTOR_A, item_id, status="done", summary="redone")
 
     _during_the_check(monkeypatch, _again)

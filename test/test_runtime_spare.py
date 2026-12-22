@@ -145,7 +145,7 @@ async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatc
 
     with monkeypatch.context() as m:
         m.setattr(mgr._session_map, "aclose", aclose)
-        m.setattr(fleet, "record_sessions_ended", ended)
+        m.setattr(session_lifecycle, "record_sessions_ended", ended)
         m.setattr(runtime_spare, "kill_spares", spares)
         with pytest.raises(asyncio.CancelledError):
             await mgr.close_all()

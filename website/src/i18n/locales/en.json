@@ -1771,7 +1771,8 @@
       "summary": "Summary",
       "timeout": "Timeout",
       "timestamp": "Timestamp",
-      "trigger": "Trigger"
+      "trigger": "Trigger",
+      "held": "Usage limit"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",
@@ -4987,7 +4988,9 @@
         "batch_restart_reason_held": "a Bot rule in this chat holds starting work for a person",
         "batch_restart_reason_gate_error": "a tool check could not answer",
         "batch_restart_reason_close_only": "this chat cannot start work",
-        "batch_restart_reason_other": "a start check refused"
+        "batch_restart_reason_other": "a start check refused",
+        "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
+        "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key."
       },
       "userMessage": {
         "cancel": "Cancel",

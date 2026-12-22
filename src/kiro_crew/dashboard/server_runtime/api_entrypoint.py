@@ -107,6 +107,7 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
 
@@ -138,6 +139,8 @@ async def start_api_server(
         conversation_log=conversation_log,
         context_builder=context_builder,
     )
+    # Before the runner serves a request: a workflow start the model asks for reads it.
+    state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
     from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects

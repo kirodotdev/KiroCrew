@@ -195,20 +195,26 @@ async def test_on_an_incumbent_still_shutting_down_is_neither_adopted_nor_replac
 @pytest.fixture
 def daemon_process(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The process under pid 4242: what it is, when it started, what a signal does to it."""
-    proc = SimpleNamespace(is_daemon=True, start="t1", alive=True, dies=True, signals=[])
+    proc = SimpleNamespace(is_daemon=True, start="t1", answers="t1", alive=True, dies=True, signals=[])
 
     def kill(pid: int, start: str, sig: int) -> bool:
         proc.signals.append((pid, start))
         proc.alive = not proc.dies
         return True
 
-    compat = mgr._regrant.platform_compat
+    def describe(path: Path) -> SimpleNamespace:
+        named = {"fingerprint": "", "targets": (), "owner_pid": 0, "start_time": proc.answers}
+        info = daemon_control.DaemonInfo(socket_path=path, pid=4242, **named)
+        return SimpleNamespace(info=info, outcome="")
+
+    compat = daemon_control.platform_compat
+    monkeypatch.setattr(daemon_control, "describe_daemon_detailed", describe)
+    monkeypatch.setattr(daemon_control.transport, "singleton_lock_free", lambda p: not proc.alive)
     monkeypatch.setattr(compat, "IS_WINDOWS", False)
     monkeypatch.setattr(compat, "process_start_time", lambda pid: proc.start)
     monkeypatch.setattr(compat, "pid_exists", lambda pid: proc.alive)
     monkeypatch.setattr(compat, "kill_pid_pinned", kill)
     monkeypatch.setattr(daemon_control, "_is_daemon_process", lambda pid: proc.is_daemon)
-    monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
     return proc
 
 
@@ -221,11 +227,12 @@ def test_the_stop_signals_the_process_the_pong_named(tmp_path, daemon_process) -
 @pytest.mark.parametrize(
     "process,pong,outcome",
     [
-        ({"start": "later"}, {"start_time": "t1"}, "absent"),
+        ({"answers": "later"}, {"start_time": "t1"}, "absent"),
+        ({"start": "later"}, {"start_time": "t1"}, "stopped"),
         ({"is_daemon": False}, {"start_time": "t1"}, "unverified"),
-        ({}, {}, "unverified"),
+        ({"answers": ""}, {}, "unverified"),
     ],
-    ids=["another-process-now", "not-a-daemon", "names-no-start"],
+    ids=["another-daemon-answers", "its-process-gone", "not-a-daemon", "names-no-start"],
 )
 def test_the_stop_signals_no_process_but_that_one(
     tmp_path, daemon_process, process, pong, outcome
@@ -235,7 +242,10 @@ def test_the_stop_signals_no_process_but_that_one(
     assert daemon_process.signals == []
 
 
-def test_a_daemon_that_outlives_its_stop_is_draining(tmp_path, daemon_process) -> None:
+def test_a_daemon_that_outlives_its_stop_is_draining(
+    tmp_path, monkeypatch, daemon_process
+) -> None:
     daemon_process.dies = False
+    monkeypatch.setattr(daemon_control, "TOTAL_SHUTDOWN_BUDGET_SECS", 0.0)
     pong = _old_pong(start_time="t1")
     assert mgr._regrant._stop_checked(tmp_path / "gw.sock", pong) == "draining"

@@ -282,6 +282,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
+    _session_stop_generation_for,
     _should_suppress_requeue,
 )
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401

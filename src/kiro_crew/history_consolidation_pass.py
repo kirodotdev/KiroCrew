@@ -1922,7 +1922,7 @@ async def _call_llm(
                 getattr(exc, "usage_limit", None) is True or getattr(exc, "throttle", None) is True
             )
             if refused_for_quota and not reply:
-                _ulp.record_hold(exc)
+                await _ulp.record_hold(exc)
                 self._logger.warning(
                     "LLM consolidation turn refused by the provider's quota or rate "
                     "limit after %.1fs",

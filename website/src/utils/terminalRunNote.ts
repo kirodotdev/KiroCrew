@@ -1,8 +1,10 @@
 /**
- * Tell the gateway what became of a Run in terminal click, so the crewmate whose
- * chat the command came from hears it (`POST /api/chat/slots/{slot}/terminal-run`,
- * `dashboard/handlers/mate_terminal_run.py`). The gateway decides whether `slot` is
- * a crewmate's own thread; any other chat is told nothing.
+ * Tell the gateway what became of a Run in terminal click, so the chat the command
+ * came from hears it (`POST /api/chat/slots/{slot}/terminal-run`,
+ * `dashboard/handlers/mate_terminal_run.py`). A run that names its terminal tab
+ * (`sessionId`) is watched by the gateway until it ends, and its exit code and
+ * output tail reach that chat's next turn; otherwise only a crewmate's own thread
+ * is told, and any other chat nothing.
  *
  * Fire and forget: it never navigates, never shows anything, and a failed request
  * is dropped. The run itself has already happened (or not) by the time this is sent.
@@ -12,7 +14,8 @@ import { apiTransport } from '../api/apiTransport'
 
 export type TerminalRunOutcome = 'ran' | 'copied' | 'failed'
 export type TerminalRunReason = 'not_ready' | 'remote_chat' | 'no_tab' | 'not_sent' | 'copy_failed'
-export type TerminalRunSource = 'run_yourself' | 'code_block'
+/** `composer`: a `!` command typed in the message box; sent only for a run. */
+export type TerminalRunSource = 'run_yourself' | 'code_block' | 'composer'
 
 /** Path of the note route, with the slot key encoded the way the request sends it. */
 export const terminalRunNotePath = (slot: string): string =>
@@ -20,14 +23,17 @@ export const terminalRunNotePath = (slot: string): string =>
 
 export function noteTerminalRun(
   slot: string,
-  note: { command: string; outcome: TerminalRunOutcome; reason?: TerminalRunReason; source: TerminalRunSource },
+  note: { command: string; outcome: TerminalRunOutcome; reason?: TerminalRunReason; source: TerminalRunSource; sessionId?: string },
 ): void {
   if (!slot || !note.command) return
   try {
     void apiTransport.request(terminalRunNotePath(slot), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: note.command, outcome: note.outcome, reason: note.reason ?? '', source: note.source }),
+      body: JSON.stringify({
+        command: note.command, outcome: note.outcome, reason: note.reason ?? '', source: note.source,
+        ...(note.sessionId ? { session_id: note.sessionId } : {}),
+      }),
     }).catch(() => undefined)
   } catch {
     // No fetch in this environment: nothing to tell.

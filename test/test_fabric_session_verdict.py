@@ -30,7 +30,7 @@ _KEY = "chat-1-1"
 
 
 @pytest.fixture(autouse=True)
-def engine_reads(monkeypatch):
+def engine_reads(_floor_monkeypatch):
     """What each placement asked about the engine's own servers; the engine starts none."""
     asked = []
 
@@ -38,7 +38,7 @@ def engine_reads(monkeypatch):
         asked.append((backend, agent, work_dir, session_key))
         return Tri.NO
 
-    monkeypatch.setattr(kas_engine_native, "engine_native", engine_native)
+    _floor_monkeypatch.setattr(kas_engine_native, "engine_native", engine_native)
     return asked
 
 
