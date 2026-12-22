@@ -20,9 +20,8 @@ _KEY = "chat-1-1"
 
 #: The slots no rule reads yet, each at a value its owner's rule will act on.
 _UNREAD = {
-    "masks": Tri.UNKNOWN,
     "registry_declared": True,
-    "org_rule_start": "hand_back",
+    "masks": Tri.UNKNOWN,
     "resumable": False,
     "engine_native": Tri.YES,
 }
@@ -81,6 +80,16 @@ def test_a_slot_without_a_rule_changes_no_answer(slot):
     assert verdict.join_refusal(facts) == ""
     assert verdict.http_replace_scope(facts) == "all"
     assert verdict.may_hibernate_early(facts) is True
+
+
+@pytest.mark.parametrize(
+    ("start", "scope"),
+    [("pending", "all"), (None, "all"), ("hand_back", "control_plane")],
+)
+def test_the_front_replaces_what_the_kept_rule_leaves_it(start, scope):
+    facts = SessionFacts(org_rule_start=start)
+    assert verdict.http_replace_scope(facts) == scope
+    assert verdict.may_join_shared_engine(facts) and verdict.may_hibernate_early(facts)
 
 
 # ── JOIN_REFUSALS, read from the source ──────────────────────────────────────────

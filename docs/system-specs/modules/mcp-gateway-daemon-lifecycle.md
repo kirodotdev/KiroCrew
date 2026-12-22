@@ -219,13 +219,14 @@ A KAS session's grant frame carries its engine's launch (`runtime_session_setup.
 With the Runtime Fabric on, every server the front serves reaches the engine as an
 `http` element, so the engine starts none of them itself. Under an organization's
 sandbox rule main's engine refuses each stdio server it would start while Kiro's
-sandbox is not running, and starts it inside that sandbox while it runs. The front
-gives each session the same answer for every server that is not Kiro Crew's own
-(`mcp_gateway/http_rule.py`). Kiro Crew's own servers are every name in
+sandbox is not running, and starts it inside that sandbox while it runs. Where the
+organization requires nothing and a session only asked for the sandbox, the engine
+starts the server either way. The front gives each session the same answer for every
+server that is not Kiro Crew's own (`mcp_gateway/http_rule.py`). Those are every name in
 `mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`, the set main's rule path names
 (`kas_registry_loopback._is_control_plane`). They never wait for the verdict and are
-served under every verdict but `stopped`: under `refuse` main serves their stubs over
-its loopback web entries, and under `hand_back` the engine starts their stubs itself.
+served under every verdict but `stopped`: where the engine refuses their stubs main
+serves them over its loopback web entries, and elsewhere the engine starts them itself.
 Under `stopped` main does not route around the engine's refusal, so the start fails at
 Kiro Crew's first server (`KAS managed MCP initialization failed`); the front refuses
 them too, so the start fails the same way.
@@ -233,16 +234,29 @@ them too, so the start fails the same way.
 The verdict reads the latest `_kiro/governance/state` and `_kiro/sandbox/status` frame
 the engine sent for the session (`http_rule.verdict`). `isEnterprise: false` with no
 `policyState` is `not_in_force`. `policyState: unavailable` is `stopped`. Under
-`policyState: in-force` the sandbox frame decides: `disabled` is `not_in_force`,
-`unavailable` is `refuse`, `running` is `hand_back`. Anything else, or no frame yet,
-is `pending`. For a server that is not Kiro Crew's, `not_in_force` serves it, and
-`refuse` and `stopped` refuse it.
-`hand_back` refuses it on the front, and the session's entries are sent to the engine
-again as main's before its turn (close plus `session/load`,
-`http_rule.hand_back_at_turn`), so the engine starts the server inside its sandbox;
-every later assembly for that chat on that engine process keeps them so
-(`http_rule.handed_back`, read by `fabric_runtime_session_setup.served_over_http` as a
-confined session). A session still `pending` at its first turn is handed back.
+`policyState: in-force` the sandbox frame decides: `disabled` is `not_in_force`, and
+`active` (the sandbox runs) and `unavailable` (it was asked for and does not) are both
+`hand_back`. KAS names no other status (0.66.179). Anything else, or no frame yet, is
+`pending`. For a server that is not Kiro Crew's, `not_in_force` serves it and `stopped`
+refuses it. `hand_back` refuses it on the front, and the session's entries are sent to
+the engine again as main's before its turn (close plus `session/load`,
+`http_rule.hand_back_at_turn`), so the engine decides as on main: it starts the server,
+inside its sandbox or not, or refuses it. The gateway cannot decide for it. The frames
+carry no "required": measured with an organization that requires no sandbox, a session
+that asks for one where `bwrap` is missing gets `in-force` and `unavailable`, the pair a
+requiring organization gives, and main serves its servers.
+
+The hand-back is kept per chat (`http_rule.start_rule`), in the gateway's memory and not
+on the provider or the runtime, because an idle hibernation ends both. Every later
+assembly reads it: a server granted mid-placement, a panel MCP write's reinjection, a
+recovery, the load of the hand-back itself, and the start after a hibernation, which so
+sends one `session/load` and has no handshake refused.
+`fabric_runtime_session_setup.served_over_http` asks
+`fabric_session_verdict.http_replace_scope`, whose answer `control_plane` leaves only
+Kiro Crew's own servers on the front. A frame that says `not_in_force` ends it.
+`not_in_force` is never kept, and a gateway restart keeps nothing: both start `pending`.
+
+A session still `pending` at its first turn is handed back.
 
 The gateway's reader loop keeps the two frames per KAS session (`http_rule.note_frame`).
 The engine sends both before it answers `session/new` (KAS 0.66.179, measured on a real
@@ -266,8 +280,14 @@ copy. A grant's answer names `rule_gate` (`http_rule.FRONT_RULE_VERSION`) and th
 daemon's pong names `front_rule`; the gateway serves only its control plane over the
 front from a daemon whose grant answer does not name it (`http_session._grant`).
 
-Known limits: an `http_rule` frame that is lost leaves the grant `pending`, so its
-third-party servers are refused at the bound until a re-grant carries the verdict. A
+Known limits: the engine's sandbox is one per process, so when one session on a shared
+engine turns it on, every session there gets the new `_kiro/sandbox/status` and each one
+with a third-party server is handed back at its next turn (one reload; the servers then
+run from main's entries); a third-party call it makes before that turn is refused. On
+main only the session that asked is touched. The frame is not ignored, because a change
+of the organization's own sandbox setting arrives as the same lone frame. Kiro Crew
+itself never sends that option. An `http_rule` frame that is lost leaves the grant
+`pending`, so its third-party servers are refused at the bound until a re-grant carries the verdict. A
 session with no turn is never handed back, and its third-party servers stay refused
 on the front. A pooled server whose shared backend is already up is opened ahead at the
 grant (`_open_ahead`); its requests are still held by the gate. A request to one of

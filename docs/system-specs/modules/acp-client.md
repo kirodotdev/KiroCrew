@@ -4888,7 +4888,8 @@ running). The reader loop keeps their latest value per session (`note_sandbox_fr
 With the runtime fabric on it also hands both to the HTTP front's rule
 (`mcp_gateway.http_rule.note_frame`), and the turn boundary
 (`apply_pending_mcp_reinjection`) first asks `http_rule.hand_back_at_turn` whether the
-session's third-party servers go back to the engine as main's entries
+session's third-party servers go back to the engine as main's entries, which they do
+whenever the sandbox is asked for, running or not
 ([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front)).
 
 When the readiness barrier fails, `_wait_managed_mcp` asks `sandbox_rule_refused`: the

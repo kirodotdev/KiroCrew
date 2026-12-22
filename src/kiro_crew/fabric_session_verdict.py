@@ -1,8 +1,9 @@
 """The facts the runtime fabric reads about one session's placement, and three answers.
 
-Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. No caller asks
-it yet. An answer decides only from the facts here; the checks a caller already makes
-stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
+Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The HTTP front's
+session setup asks :func:`http_replace_scope`; the others have no caller yet. An answer
+decides only from the facts here; the checks a caller already makes stay with it
+(``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
 The answers:
@@ -51,8 +52,8 @@ class SessionFacts:
     * ``registry_declared``: whether the host declares an MCP registry. Owner: the
       HTTP front's session setup; decides the HTTP scope.
     * ``org_rule_start``: the organization's sandbox rule the placement starts from, one
-      of ``mcp_gateway.http_rule.VERDICTS``. Kept on the Crew session record. Owner:
-      the same setup; decides the HTTP scope.
+      of ``mcp_gateway.http_rule.VERDICTS`` (``http_rule.start_rule``, kept per chat
+      across a hibernation). Owner: the same setup; decides the HTTP scope.
     * ``resumable``: whether a later ``session/load`` can bring the session back
       (``session_parts.policy``). Owner: the idle sweep; decides early hibernation.
     * ``engine_native``: whether the engine starts MCP servers of its own for the
@@ -128,9 +129,12 @@ def http_replace_scope(facts: SessionFacts) -> HttpScope:
     """Which MCP entries the HTTP front may replace: ``"all"``, only Kiro Crew's own
     (``"control_plane"``), or ``"none"``.
 
-    ``"all"`` until ``registry_declared`` and ``org_rule_start`` have readers.
+    A session whose other servers were handed back to the engine keeps them as main's
+    entries. ``registry_declared`` has no reader yet.
     """
-    return "all"
+    from kiro_crew.mcp_gateway.http_rule import HAND_BACK
+
+    return "control_plane" if facts.org_rule_start == HAND_BACK else "all"
 
 
 def may_hibernate_early(facts: SessionFacts) -> bool:
