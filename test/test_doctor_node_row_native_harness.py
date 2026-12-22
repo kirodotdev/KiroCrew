@@ -91,11 +91,23 @@ def test_an_unreadable_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -
     assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(binary))
 
 
-def test_a_failed_stat_of_the_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -> None:
-    binary = tmp_path / "opencode"
-    binary.write_bytes(b"\x7fELF")
-    monkeypatch.setattr(Path, "is_file", lambda self: (_ for _ in ()).throw(OSError))
-    assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(binary))
+def test_an_override_on_a_network_share_needs_node_without_resolving(monkeypatch) -> None:
+    from kiro_crew.acp_backends import ACP_BACKEND_LAUNCH
+
+    resolved: list[str] = []
+    monkeypatch.setenv(ACP_BACKEND_LAUNCH[ACP_BACKEND_OPENCODE].bin_env_var, r"\\host\share\oc.exe")
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr("kiro_crew.hook_runtime.windows_paths.unc_probe_allowed", lambda raw: False)
+    monkeypatch.setattr(
+        "kiro_crew.crewmate_harness.configured_harness_choices",
+        lambda cfg, **_kw: [ACP_BACKEND_OPENCODE],
+    )
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.drivers.acp.self_served_binary",
+        lambda b: resolved.append(b) or None,
+    )
+    assert cli_doctor._selected_roles_need_path_node(object(), bundle_route=False)
+    assert resolved == []
 
 
 def test_a_windows_pe_binary_needs_no_node(monkeypatch, tmp_path: Path) -> None:

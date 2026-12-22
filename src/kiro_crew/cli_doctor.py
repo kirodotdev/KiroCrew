@@ -552,17 +552,13 @@ def _is_native_executable(binary: str) -> bool:
     """Whether *binary* resolves to an ELF, Mach-O or PE file, which runs without Node.
 
     Any other file, a script or a ``.cmd``/``.ps1`` wrapper whose runtime may be the
-    ``node`` on PATH, or a file that cannot be read, is not taken as native. Only a
-    regular file is read, through the sensitive-path gate (``safe_read_prefix``), so
-    a named pipe cannot block the read and a protected path is refused, not opened.
+    ``node`` on PATH, or a file that cannot be read, is not taken as native. The
+    header is read only through the sensitive-path gate (``safe_read_prefix``): it
+    screens a Windows network share before touching it, refuses a protected path,
+    and opens without blocking, so a named pipe reads as empty rather than hanging.
     """
     from kiro_crew.hooks import safe_read_prefix
 
-    try:
-        if not Path(os.path.realpath(binary)).is_file():
-            return False
-    except OSError:
-        return False
     magic = safe_read_prefix(binary, 4)
     if magic is None:
         return False
@@ -591,6 +587,7 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
     from kiro_crew.acp_backends import ACP_BACKEND_LAUNCH
     from kiro_crew.agent_sdk.drivers.acp import self_served_binary
     from kiro_crew.crewmate_harness import configured_harness_choices
+    from kiro_crew.hook_runtime.windows_paths import is_unc_shape, unc_probe_allowed
 
     choices = configured_harness_choices(cfg)
     if not choices:
@@ -607,6 +604,12 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
         if isinstance(backend, str):
             launch = ACP_BACKEND_LAUNCH.get(backend)
             if launch is not None and launch.ships_native:
+                # The resolver stats an executable override before any read gate,
+                # so an override on a network share the gate would refuse keeps the
+                # advice instead of being contacted.
+                override = os.environ.get(launch.bin_env_var) or ""
+                if os.name == "nt" and is_unc_shape(override) and not unc_probe_allowed(override):
+                    return True
                 binary = self_served_binary(backend)
                 if binary and _is_native_executable(binary):
                     continue
