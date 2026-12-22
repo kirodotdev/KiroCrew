@@ -150,16 +150,16 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
     // Another file: its buffer is not the one in conflict, so no recovery controls act on it.
     await open(u, /README\.md/)
     await u.type(await openedEditor(), 'y')
-    expect(screen.queryByText(/changed in the workspace, so it was not saved/)).toBeNull()
+    expect(screen.queryByText(/changed in the workspace\. Copy your edits/)).toBeNull()
     expect(screen.queryByRole('button', { name: /Copy my edits/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /drops my edits/ })).toBeNull()
     // Back on the conflicted file, its recovery is still offered and copies its own edits.
     await open(u, /main\.py/)
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
     const copy = vi.mocked(copyToClipboard).mockResolvedValue(true)
     await u.click(screen.getByRole('button', { name: 'Copy my edits' }))
     expect(copy).toHaveBeenCalledWith('print("hi")\nx')
@@ -239,8 +239,8 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
-    expect(screen.getByText(/Your edits are still here/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
+    expect(screen.getByText(/Copy your edits if you want to keep them, then load the new version/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
     expect(save()).toBeEnabled()
     // A refused clipboard says so, with no hand-off: the editor holds the only copy.
@@ -265,7 +265,7 @@ describe('RemoteFilesPanel', () => {
     await open(u, /src/, /main\.py/)
     await u.type(await openedEditor(), 'x')
     await u.click(save())
-    await screen.findByText(/changed in the workspace, so it was not saved/)
+    await screen.findByText(/changed in the workspace\. Copy your edits/)
     read.mockResolvedValue({ ...ROOT, path: 'src/main.py', content: 'print("newer")\n', binary: false })
     const calls = read.mock.calls.length
     await u.click(screen.getByRole('button', { name: 'Load workspace version (drops my edits)' }))
@@ -273,7 +273,7 @@ describe('RemoteFilesPanel', () => {
     await u.click(within(dialog).getByRole('button', { name: 'Discard my edits' }))
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(calls))
     await waitFor(() => expect(editor()).toHaveValue('print("newer")\n'))
-    expect(screen.queryByText(/changed in the workspace, so it was not saved/)).toBeNull()
+    expect(screen.queryByText(/changed in the workspace\. Copy your edits/)).toBeNull()
   })
 
   it('never offers to save a truncated file', async () => {
@@ -284,7 +284,7 @@ describe('RemoteFilesPanel', () => {
     await open(u, /big\.log/)
     // Said on its own line, not appended to the path (which truncates).
     const notice = await screen.findByRole('status')
-    expect(notice).toHaveTextContent("This file is larger than 256 KB, so only the first 256 KB is shown and it can't be edited here.")
+    expect(notice).toHaveTextContent("This file is larger than 256 KB. Only the first 256 KB is shown, and it can't be edited here.")
     for (const el of screen.getAllByText(/big\.log/)) expect(el).not.toHaveTextContent(/256 KB/)
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })
@@ -342,7 +342,7 @@ describe('RemoteFilesPanel', () => {
     expect(editor()).toHaveValue('print("hi")\n# draft')
     await u.click(save())
     expect(write).toHaveBeenCalledWith('chat-1', 'README.md', 'print("hi")\n# draft', 'print("hi")\n', '/workspace/w')
-    expect(await screen.findByText(/changed in the workspace, so it was not saved/)).toBeInTheDocument()
+    expect(await screen.findByText(/changed in the workspace\. Copy your edits/)).toBeInTheDocument()
   })
 
   it('applies an in-flight save to its original session after a chat switch', async () => {
@@ -644,7 +644,7 @@ describe('RemoteGitPanel', () => {
     wrap(<RemoteGitPanel slot="chat-1" name="Remote" />)
     const pill = await screen.findByText('No upstream')
     expect(screen.getByTitle('Current branch (read-only)').textContent).toBe(branch)
-    expect(pill).toHaveAttribute('title', 'This branch has no upstream branch, so there is nothing to compare it with.')
+    expect(pill).toHaveAttribute('title', 'This branch has no upstream branch to compare it with.')
     expect(pill.closest('button')).toBeNull()
     expect(pill.className).not.toMatch(/\b(border|rounded|bg-)/)
     expect(screen.queryByText(/↑|↓/)).not.toBeInTheDocument()

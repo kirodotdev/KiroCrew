@@ -2943,7 +2943,7 @@
       "tab": "session-environments",
       "route": "/settings/session-environments?highlight=session-environments.machine-size",
       "description": "Larger sizes bill more while the machine runs.",
-      "hint": "A snapshot keeps the size it was saved with, so this applies only to profiles without one. Larger sizes bill more while the machine runs.",
+      "hint": "This applies only to profiles without a snapshot. A snapshot keeps the size it was saved with, and larger sizes bill more while the machine runs.",
       "guidable": true
     },
     {
@@ -2968,7 +2968,7 @@
       "label": "Stop workspaces when Kiro Crew shuts down",
       "tab": "session-environments",
       "route": "/settings/session-environments?highlight=key%3Asession_environments.stop_on_shutdown",
-      "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, so chats reconnect faster after a restart. Coder's own auto-stop still applies.",
+      "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, and chats reconnect faster after a restart. Coder's own auto-stop still applies.",
       "configKey": "session_environments.stop_on_shutdown",
       "guidable": true
     },

@@ -1,0 +1,14 @@
+[
+  {
+    "message": "sessionEnvironments.computeSurvivesStopHint",
+    "label": "sessionEnvironments.stopOnShutdown"
+  },
+  {
+    "message": "sharedCrew.people_daemon_not_found",
+    "label": "sharedCrew.unattributed"
+  },
+  {
+    "message": "sharedCrew.people_unnamed_platform_body",
+    "label": "sharedCrew.unattributed"
+  }
+]

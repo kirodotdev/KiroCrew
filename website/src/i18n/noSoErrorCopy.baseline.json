@@ -165,14 +165,5 @@
   "pages.settings.sttSettings.unavailable_provider_off",
   "pages.settings.sttSettings.unavailable_unsupported_cpu",
   "pages.settings.whatsAppPanel.blocked_number_cannot_pair",
-  "pages.settings.whatsAppPanel.whatsapp_refused_the_unlink_still_linked",
-  "pages.webhooksPage.rejected_capacity_blurb",
-  "sessionEnvironments.apiTokenError",
-  "sessionEnvironments.picker.switchFailed",
-  "sessionEnvironments.templatesUnavailable",
-  "sharedCrew.mode_invalid_body",
-  "sharedCrew.people_daemon_not_found",
-  "sharedCrew.people_unavailable_body",
-  "store.chatSlice.previous_project_unavailable",
-  "store.chatSlice.session_folder_unavailable"
+  "pages.settings.whatsAppPanel.whatsapp_refused_the_unlink_still_linked"
 ]

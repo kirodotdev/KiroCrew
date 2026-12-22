@@ -4317,7 +4317,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Machine size",
     "labelKey": "sessionEnvironments.boxdSize",
     "description": "Larger sizes bill more while the machine runs.",
-    "hint": "A snapshot keeps the size it was saved with, so this applies only to profiles without one. Larger sizes bill more while the machine runs.",
+    "hint": "This applies only to profiles without a snapshot. A snapshot keeps the size it was saved with, and larger sizes bill more while the machine runs.",
     "tab": "session-environments",
     "type": "select",
     "occurrence": 1
@@ -4345,7 +4345,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "session-environments.stop-workspaces-when-kiro-crew-shuts-down",
     "label": "Stop workspaces when Kiro Crew shuts down",
     "labelKey": "sessionEnvironments.stopOnShutdown",
-    "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, so chats reconnect faster after a restart. Coder's own auto-stop still applies.",
+    "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, and chats reconnect faster after a restart. Coder's own auto-stop still applies.",
     "tab": "session-environments",
     "type": "toggle",
     "occurrence": 1,

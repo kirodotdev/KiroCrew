@@ -163,12 +163,9 @@
     "pages.telemetryPanel.surface_col_tip",
     "pages.webhooksPage.credential_not_recoverable_bearer",
     "pages.webhooksPage.credentials_not_recoverable_signed",
-    "pages.webhooksPage.shown_once_signing_pair_warning",
     "sessionEnvironments.checkGitUnchecked",
-    "sessionEnvironments.computeSurvivesStopHint",
     "sessionEnvironments.spritesSetup2",
     "settings.chat.defaultMemoryMode.description",
-    "sharedCrew.people_unnamed_platform_body",
     "sharedCrew.people_unnamed_same_user_body",
     "sharedCrew.refused_containment"
   ]
