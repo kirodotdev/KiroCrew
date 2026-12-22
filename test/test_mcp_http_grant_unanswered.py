@@ -383,6 +383,7 @@ async def test_a_regrant_a_front_not_serving_yet_refuses_keeps_the_record(
         {"type": "http-refused", "reason": "no listener"},
         {"type": "http-granted", "port": 4242, "daemon_pid": 77},
         {"type": "http-regrant-done"},
+        {"type": "http-handshakes", "handshakes": []},
     ]
 
     async def _ask(socket_path: str, frame: dict[str, Any]) -> dict[str, Any]:
