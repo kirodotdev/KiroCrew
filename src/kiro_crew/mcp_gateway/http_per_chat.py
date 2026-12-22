@@ -430,7 +430,7 @@ class PerChatCopy:
 
         An answer that differs from the one this chat was given is announced to this
         copy's own sessions only: another chat's copy answers for itself. The chat's
-        call waits for this no longer than *ask_by*; the lists not answered by then are
+        call waits for this until *ask_by* at most; the lists not answered by then are
         asked again behind it (:meth:`_recheck_late`).
         """
         virtual, asked = self.virtual, sorted(self.given_lists)
