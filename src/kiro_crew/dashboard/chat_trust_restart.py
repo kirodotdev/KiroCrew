@@ -232,8 +232,8 @@ def _held_now(state: Any) -> frozenset[HeldMode]:
             continue
         mode = _recorded_mode(state, slot)
         clean = _wake_clean(slot)
-        # One entry per clean open chat: at most ``MAX_LIVE_SLOTS`` (500) entries of
-        # about 165 bytes each, well inside the record's 256 KiB read bound.
+        # One entry per clean open chat; :func:`_chats_body` keeps the ones with no
+        # mode inside the record's read bound.
         if mode or clean:
             held.add(
                 HeldMode(
@@ -459,24 +459,43 @@ def record(state: Any) -> bool:
         return False
 
 
+#: Room the envelope (version, kind, MAC) and JSON spacing take beside the entries.
+_ENVELOPE_ROOM = 1024
+
+
 def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
-    """The record body for *held*; ``None`` (no record) when no chat holds a mode."""
+    """The record body for *held*; ``None`` (no record) when no chat is recorded.
+
+    An entry with no mode (a clean mark alone) goes in only while the record stays
+    inside the reader's bound (``kept_grants._MAX_RECORD_BYTES``), so it never makes
+    the boot reject the record and the modes in it. A chat left out comes back marked.
+    """
     if not held:
         return None
-    return {
-        "chats": [
-            {
-                "key": h.key,
-                "mode": h.mode,
-                "session": h.session,
-                "keep": h.keep,
-                "owner_set": h.owner_set,
-                "own_pick": h.own_pick,
-                "wake_clean": h.wake_clean,
-            }
-            for h in sorted(held)
-        ]
-    }
+    rows = [
+        {
+            "key": h.key,
+            "mode": h.mode,
+            "session": h.session,
+            "keep": h.keep,
+            "owner_set": h.owner_set,
+            "own_pick": h.own_pick,
+            "wake_clean": h.wake_clean,
+        }
+        for h in sorted(held)
+    ]
+    # The record's own serialization (``kept_grants``), plus a separator per row.
+    room = kept_grants._MAX_RECORD_BYTES - _ENVELOPE_ROOM
+    room -= sum(len(json.dumps(row, sort_keys=True)) + 2 for row in rows if row["mode"])
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if not row["mode"]:
+            size = len(json.dumps(row, sort_keys=True)) + 2
+            if size > room:
+                continue
+            room -= size
+        kept.append(row)
+    return {"chats": kept}
 
 
 def expect_record(state: Any) -> None:

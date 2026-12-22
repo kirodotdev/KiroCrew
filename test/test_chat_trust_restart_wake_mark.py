@@ -203,6 +203,21 @@ def test_a_signed_entry_with_no_mode_carries_only_its_clean_mark() -> None:
     assert parse({"key": KEY, "mode": "", "session": "s", "wake_clean": True}, signed=False) == ()
 
 
+def test_the_record_stays_inside_its_read_bound_and_keeps_every_mode() -> None:
+    long = "x" * 230
+    marks = frozenset(
+        chat_trust_restart.HeldMode(f"chat-{i}-{long}", "", f"s-{i}-{long}", wake_clean=True)
+        for i in range(500)
+    )
+    trusted = chat_trust_restart.HeldMode(KEY, "trust", "s", True, wake_clean=True)
+    body = chat_trust_restart._chats_body(marks | {trusted})
+    text = kept_grants._envelope_text(b"k" * 32, "chats", body)
+    # Past the bound the boot would reject the record and every mode in it.
+    assert len(text.encode("utf-8")) <= kept_grants._MAX_RECORD_BYTES
+    assert [c["mode"] for c in body["chats"] if c["key"] == KEY] == ["trust"]
+    assert 0 < len(body["chats"]) < 501
+
+
 @pytest.mark.asyncio
 async def test_a_user_stop_ends_a_clean_mark_and_reports_no_mode_turned_off(
     home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
