@@ -21,6 +21,7 @@ from hook_root_helpers import (  # noqa: F401
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import _apply_user_kiro_hooks, _autoimport_kiro_hooks
+from kiro_crew.agent_materialization.kiro_hooks import _spec_hook_command
 from kiro_crew.agent_sdk import spec_hooks
 
 MCP_MATCHERS = (
@@ -77,7 +78,7 @@ def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
 def test_object_form_keeps_an_mcp_matcher(tmp_path: Path, matcher: str, sel_calls) -> None:
     command = _hook_script(tmp_path)
     hooks = _apply({"postToolUse": [{"matcher": matcher, "command": command}]})
-    assert hooks == {"postToolUse": [{"command": command, "matcher": matcher}]}
+    assert hooks == {"postToolUse": [{"command": _spec_hook_command(command), "matcher": matcher}]}
     assert sel_calls == []
 
 
@@ -90,7 +91,9 @@ def test_array_form_keeps_an_mcp_matcher(tmp_path: Path, matcher: str) -> None:
         "matcher": matcher,
         "action": {"type": "command", "command": command},
     }
-    assert _apply([document]) == {"postToolUse": [{"command": command, "matcher": matcher}]}
+    assert _apply([document]) == {
+        "postToolUse": [{"command": _spec_hook_command(command), "matcher": matcher}]
+    }
 
 
 @pytest.mark.parametrize("matcher", MCP_MATCHERS)

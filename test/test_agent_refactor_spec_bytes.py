@@ -39,6 +39,7 @@ from hook_root_helpers import (  # noqa: F401
 
 import kiro_crew.config.paths as paths_mod
 from kiro_crew import agent, agent_state, crewmate_prompts
+from kiro_crew.agent_materialization.kiro_hooks import _windows_cmd_prefix
 from kiro_crew.agent_spec_format import parse_markdown_spec
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 
@@ -243,7 +244,8 @@ class _Rig:
         Roots appear as-is or JSON-escaped once or twice; separators under a root fold
         to ``/``. ``<PKG>`` is the installed package (the prompt names its docs index).
         A root under ``$HOME`` is also spelled ``~/...`` (``skill://`` resources, and the
-        Windows scratch home), and both forms fold to one label.
+        Windows scratch home), and both forms fold to one label. A Windows hook under a root
+        that holds a space is written as ``cmd.exe /d /c "<path>"`` and folds to its path.
         """
         package = Path(agent.__file__).resolve().parent
         bases = {
@@ -271,6 +273,9 @@ class _Rig:
                 spellings[spelled] = label
         for spelling in sorted(spellings, key=len, reverse=True):
             text = text.replace(spelling, spellings[spelling])
+        if " " in str(self.tmp.resolve()):
+            written = re.escape(json.dumps(_windows_cmd_prefix())[1:-1])
+            text = re.sub(written + r'(<TMP>(?:[^"\\]|\\\\)*)\\"', r"\1", text)
         return _UNDER_ROOT.sub(lambda m: m.group(1) + _SEPARATORS.sub("/", m.group(2)), text)
 
     def snapshot(self) -> _Materialized:

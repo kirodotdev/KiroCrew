@@ -94,18 +94,25 @@ def whitespace_free_dir(tmp_path: Path) -> Iterator[Path]:
     Yields *tmp_path* itself when its path holds no whitespace. Otherwise yields a
     directory under :func:`short_tmp_base`, which the rootdir conftest creates under
     ``/tmp`` on POSIX rather than under ``TMPDIR``, resolved the way pytest resolves
-    ``tmp_path`` (``/tmp`` is a symlink on macOS), and removes it on exit. When that root
-    holds whitespace too, or does not exist, it yields *tmp_path* after all: a test that
+    ``tmp_path`` (``/tmp`` is a symlink on macOS), and removes it on exit. When only the
+    root's own spelling is free of whitespace (a Windows 8.3 short name for a profile whose
+    name holds a space), the directory keeps that spelling. When neither spelling is free
+    of whitespace, or the root does not exist, it yields *tmp_path* after all: a test that
     needs the move then fails on its own assertion, by name, instead of being skipped.
     """
     if not _holds_whitespace(str(tmp_path)):
         yield tmp_path
         return
     base = short_tmp_base() or tempfile.gettempdir()
-    if not os.path.isdir(base) or _holds_whitespace(os.path.realpath(base)):
+    if not os.path.isdir(base):
+        yield tmp_path
+        return
+    resolved = os.path.realpath(base)
+    parent = base if _holds_whitespace(resolved) else resolved
+    if _holds_whitespace(parent):
         yield tmp_path
         return
     with tempfile.TemporaryDirectory(
-        prefix=SHORT_TMP_PREFIX + "shebang-", dir=base, ignore_cleanup_errors=True
+        prefix=SHORT_TMP_PREFIX + "shebang-", dir=parent, ignore_cleanup_errors=True
     ) as path:
-        yield Path(path).resolve()
+        yield Path(path)

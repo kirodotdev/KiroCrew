@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import socket
 import sys
 from pathlib import Path
@@ -30,14 +31,16 @@ from kiro_crew.slack.step_labels import (  # noqa: E402
 
 HOME = str(Path.home())
 WORKTREE = f"{HOME}/src/project"
+SPACED_WORKTREE = r"C:\kc project\src" if sys.platform == "win32" else "/srv/kc project/src"
+VENV = shlex.quote(f"{SPACED_WORKTREE}/.venv")
 
 
 class TestSlackStepLabel:
     def test_the_reported_venv_command_loses_its_assignment_and_paths(self):
-        raw = f"VENV={WORKTREE}/.venv; $VENV/bin/python -m pytest -q test/test_x.py"
-        label = slack_step_label(raw, WORKTREE)
+        raw = f"VENV={VENV}; $VENV/bin/python -m pytest -q test/test_x.py"
+        label = slack_step_label(raw, SPACED_WORKTREE)
         assert label == "$VENV/bin/python -m pytest -q test/test_x.py"
-        assert HOME not in label and "VENV=" not in label
+        assert SPACED_WORKTREE not in label and "VENV=" not in label
 
     def test_a_path_under_the_worktree_is_relative_to_it(self):
         label = slack_step_label(f"cat {WORKTREE}/src/kiro_crew/app.py", WORKTREE)
@@ -319,17 +322,17 @@ class TestSlackStepLabel:
         assert slack_step_label("Git status", WORKTREE) == "Git status"
 
     def test_a_label_that_was_only_an_assignment_reads_as_an_action(self):
-        assert slack_step_label(f"VENV={WORKTREE}/.venv", WORKTREE) == FALLBACK_LABEL
+        assert slack_step_label(f"VENV={VENV}", SPACED_WORKTREE) == FALLBACK_LABEL
 
 
 class TestSlackRendererStepLabels:
     """Through the real driver and renderer: what the thread shows of a step."""
 
-    def test_no_step_row_status_or_detail_shows_the_home_path(self):
+    def test_no_step_row_status_or_detail_shows_the_worktree_path(self):
         rec = _RecSlack()
         renderer = SlackRenderer(rec, "C1", "t1", reactions_enabled=False)
-        renderer.authorize_upload_root(WORKTREE)
-        command = f"VENV={WORKTREE}/.venv; $VENV/bin/python -m pytest -q"
+        renderer.authorize_upload_root(SPACED_WORKTREE)
+        command = f"VENV={VENV}; $VENV/bin/python -m pytest -q"
         events = [
             AcpEvent(
                 kind=EVENT_TOOL_CALL,
@@ -350,6 +353,8 @@ class TestSlackRendererStepLabels:
             for k in ("title", "details", "status")
         ]
         assert shown, rec.calls
-        assert not [s for s in shown if HOME in s or "VENV=" in s], shown
+        assert not [
+            s for s in shown if any(m in s for m in (SPACED_WORKTREE, ".venv", "VENV="))
+        ], shown
         titles = [kw["title"] for m, kw in rec.calls if m == "append_task"]
         assert titles[0].startswith("$VENV/bin/python -m pytest"), titles

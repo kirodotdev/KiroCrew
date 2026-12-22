@@ -20,6 +20,7 @@ from hook_root_helpers import (  # noqa: F401
 from webhooks_api_helpers import _payload, _req
 
 from kiro_crew import agent
+from kiro_crew.agent_materialization.kiro_hooks import _spec_hook_command
 from kiro_crew.dashboard.handlers import hooks as H
 
 pytestmark = pytest.mark.asyncio
@@ -42,7 +43,7 @@ def _add_script() -> str:
     script = agent._DEFAULT_KIRO_HOOKS_DIR / "guard.sh"
     script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     script.chmod(0o755)
-    return str(script.resolve())
+    return _spec_hook_command(str(script.resolve()))
 
 
 def _spec_commands(agents: Path) -> list[str]:
