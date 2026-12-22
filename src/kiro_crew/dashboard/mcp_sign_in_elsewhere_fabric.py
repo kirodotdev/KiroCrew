@@ -11,7 +11,8 @@ the chat to go to:
   turn while the sign-in is open (:func:`card_drawn`, :func:`turn_admitted`);
 - a chat whose own sign-in is in line behind another (:func:`turn_admitted`'s hook);
 - the conductor of a worker whose chat drew the card (:func:`card_drawn`) or that started
-  with a server nobody signed in to (:func:`worker_needs`).
+  with a server nobody signed in to (:func:`worker_needs`), one row per worker: each one
+  has no tools of that server until its own chat signs in.
 
 An idle chat's card is closed here too when its sign-in ends (:func:`_ended`).
 
@@ -200,27 +201,73 @@ async def card_drawn(state: DashboardState, slot: _ChatSlot, client: Any, server
         logger.warning("Failed to tell other chats of a sign-in card", exc_info=True)
 
 
-def worker_needs(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
-    """*slot* started with *servers* waiting for a sign-in: tell its conductor, if it has
-    one, once per server."""
+def worker_needs(
+    state: DashboardState, slot: _ChatSlot, payload: dict[str, Any] | None, provider: Any
+) -> None:
+    """*slot* published its session's MCP report *payload*: tell its conductor, if it has one,
+    of each server that waits for a sign-in, once per worker and server.
 
-    async def tell() -> None:
-        try:
-            for server in servers:
-                await _tell_conductor(state, slot, server, "")
-        except Exception:  # noqa: BLE001 - the worker's own row is drawn
-            logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
+    Whatever main's own row (``_notice_mcp_sign_in_needed``) did: that one is held back once
+    any person's chat named the server, and a worker's conductor may never have seen it. A
+    server whose card a call opened is :func:`card_drawn`'s.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_OPEN_EXTERNAL_URL
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
 
-    task = asyncio.get_running_loop().create_task(tell())
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
+    try:
+        waiting = [
+            name
+            for name in (payload or {}).get("awaiting_auth") or ()
+            if isinstance(name, str) and name and not engine.is_mid_session(provider, name)
+        ]
+        if not waiting or capabilities_of(provider).backend not in ACP_BACKENDS_OPEN_EXTERNAL_URL:
+            return
+        task = asyncio.get_running_loop().create_task(_tell_worker_needs(state, slot, waiting))
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+    except Exception:  # noqa: BLE001 - an informational row must never fail a publish
+        logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
+
+
+async def _tell_worker_needs(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
+    try:
+        told = [server for server in servers if await _tell_conductor(state, slot, server, "")]
+        if told:
+            _say_how(state, slot, told)
+    except Exception:  # noqa: BLE001 - an informational row
+        logger.warning("Failed to tell a conductor of a sign-in", exc_info=True)
+
+
+def _say_how(state: DashboardState, slot: _ChatSlot, servers: list[str]) -> None:
+    """Main's "needs you to sign in" row in the worker chat its conductor now points to, when
+    main held it back because another chat named the server."""
+    from kiro_crew.dashboard.chat_turn import mcp_session
+    from kiro_crew.dashboard.state import append_and_surface
+    from kiro_crew.security import redact
+
+    kind = mcp_session.MCP_SIGN_IN_NEEDED_KIND
+    if slot._mcp_sign_in_notice_shown or any(
+        (row.get("meta") or {}).get("kind") == kind for row in slot.messages
+    ):
+        return
+    slot._mcp_sign_in_notice_shown = True
+    shown = [redact(server) for server in servers[: mcp_session._MCP_SIGN_IN_NOTICE_NAMES]]
+    more = len(servers) - len(shown)
+    append_and_surface(
+        state,
+        slot,
+        "notice",
+        mcp_session._mcp_sign_in_needed_notice(shown, more),
+        "msg msg-warn",
+        meta={"kind": kind, "servers": shown, "more": more},
+    )
 
 
 async def _tell_conductor(
     state: DashboardState, slot: _ChatSlot, server: str, card: str
 ) -> _ChatSlot | None:
-    """Name *slot* and *server* in its conductor's chat, once per sign-in *card*; that chat
-    or None."""
+    """Name *slot* and *server* in its conductor's chat, once per sign-in *card* (``""``: the
+    worker started unsigned, which a card already told covers); that chat or None."""
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.dashboard.handlers.work_ledger import _worker_slot
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
@@ -230,7 +277,14 @@ async def _tell_conductor(
     conductor = _worker_slot(state, key) if key else None
     if conductor is None or conductor is slot:
         return None
-    if _session_notice_is_new(conductor, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, server, card):
+    # Kept on the worker: a conductor of many workers would drop its oldest marks.
+    marks = {
+        mark: _session_notice_is_new(
+            slot, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, conductor.key, server, mark
+        )
+        for mark in {card, ""}
+    }
+    if marks[card]:
         _tell(state, conductor, GATEWAY_NOTICE_MCP_SIGN_IN_WORKER, server, slot, "")
     return conductor
 
