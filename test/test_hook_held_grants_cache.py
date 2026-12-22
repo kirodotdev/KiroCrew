@@ -147,3 +147,43 @@ def test_on_a_lost_eviction_race_the_table_stays_within_its_cap(fabric, _floor_m
         after = {"rules": [*before["rules"], held]}
         assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == [f"@git/{tool}"]
         assert len(full) <= memo._HELD_GRANTS_MAX
+
+
+def _allow_server_then_hold(resource: str) -> tuple[dict, dict]:
+    server = resource.partition("/")[0]
+    before = {"rules": [{"capability": "mcp", "effect": "allow", "match": [f"{server}/*"]}]}
+    held = {"capability": "mcp", "effect": "ask", "match": [resource]}
+    return before, {"rules": [*before["rules"], held]}
+
+
+def test_a_large_catalog_costs_a_kept_row_no_more_than_a_small_one(fabric):
+    before, after = _allow_server_then_hold("big/t0")
+    names = [f"t{i}" for i in range(5_000)]
+    first = memo.held_grants(before["rules"], after["rules"], {f"big/{n}" for n in names})
+    assert first == ["@big/t0"] and len(memo._HELD_GRANTS) == 1
+    assert len(repr(memo._HELD_GRANTS)) < 1_000
+
+
+def test_an_answer_past_the_bound_is_given_whole_and_not_kept(fabric):
+    before, after = _allow_server_then_hold("big/*")
+    candidates = {f"big/{i:05d}{'t' * 100}" for i in range(2_000)}
+    got = memo.held_grants(before["rules"], after["rules"], candidates)
+    assert got == sorted(f"@{c}" for c in candidates)
+    assert memo._HELD_GRANTS == {}
+
+
+class _EvictedAfterTheLook(dict):
+    """The row a look finds is evicted by another start before it is read."""
+
+    def __contains__(self, key):
+        found = super().__contains__(key)
+        self.clear()
+        return found
+
+
+def test_a_row_evicted_between_the_look_and_the_read_is_matched_afresh(fabric, _floor_monkeypatch):
+    before, after = _allow_server_then_hold("git/push")
+    cov.hook_held_grants(before, after, mcp_tool_names=_names)
+    _floor_monkeypatch.setattr(memo, "_HELD_GRANTS", _EvictedAfterTheLook(memo._HELD_GRANTS))
+    candidates = {f"{s}/{t}" for s, ts in TOOLS.items() for t in ts}
+    assert memo.held_grants(before["rules"], after["rules"], candidates) == ["@git/push"]

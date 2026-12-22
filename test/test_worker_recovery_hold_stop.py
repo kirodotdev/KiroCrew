@@ -131,9 +131,35 @@ def test_the_stop_button_while_held_drops_the_retry_and_keeps_a_persons_message(
         await rec._release_hold(slot.key)
         return reply
 
+    audited = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: audited)
     reply = asyncio.run(main())
-    assert reply["info"] == "held retry dropped"
+    assert reply == {"ok": True, "info": wr.RETRY_DROPPED}
     assert _kinds(slot) == [""] and started == [slot.key]
+    [row] = [c.kwargs for c in audited.log_tool_invocation.call_args_list]
+    assert row["outcome"] == "held_retry_dropped"
+
+
+def test_a_bot_that_drops_a_held_retry_is_not_told_nothing_was_stopped():
+    from mcp_dashboard_folders_helpers import _call
+
+    from kiro_crew import mcp_dashboard_session_runs as runs
+    from kiro_crew.mcp_tools.table import Caller
+
+    assert runs._RETRY_DROPPED == wr.RETRY_DROPPED
+    out, _ = _call(
+        "session_stop",
+        {"target": "peer"},
+        {
+            "POST /api/session-control/stop": {
+                "ok": True,
+                "target": "peer",
+                "info": wr.RETRY_DROPPED,
+            }
+        },
+        Caller.strict("dashboard:chat-verified"),
+    )
+    assert "nothing to stop" not in out and "held automatic retry was dropped" in out
 
 
 def test_the_session_stop_while_held_drops_the_retry(tmp_path, monkeypatch):
@@ -191,9 +217,13 @@ def test_a_stop_while_held_drops_the_retry_behind_a_persons_card(tmp_path, monke
         await rec._release_hold(slot.key)
         return reply
 
+    audited = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: audited)
     reply = asyncio.run(main())
-    assert reply["info"] == "held retry dropped"
+    assert reply == {"ok": True, "info": wr.RETRY_DROPPED}
     assert _kinds(slot) == [""] and started == [slot.key]
+    [row] = [c.kwargs for c in audited.log_tool_invocation.call_args_list]
+    assert row["outcome"] == "held_retry_dropped"
 
 
 def test_a_stop_while_a_retry_is_held_again_drops_it(tmp_path, monkeypatch):

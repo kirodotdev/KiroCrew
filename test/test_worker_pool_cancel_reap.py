@@ -124,3 +124,44 @@ def test_cancel_while_reaping_on_cold_start_branch_leaves_phantom_slot(monkeypat
     assert (
         st["workers"] == 0 and st["busy"] == 0
     ), f"phantom worker slot after cancel: no worker exists, stats={st}"
+
+
+def test_a_cancel_while_waiting_for_a_prepared_worker_still_retires_the_dead_one(
+    monkeypatch, runtime_fabric_on
+):
+    """The dead worker is out of the idle list by then; the pool must still retire it."""
+    shielded: set[int] = set()
+    _patch_shield(monkeypatch, shielded)
+
+    async def scenario():
+        prepared = asyncio.Event()
+
+        class _Prepares(_W):
+            async def prepare_reuse(self) -> bool:
+                await prepared.wait()
+                return True
+
+        busy, dead = _Prepares(), _W()
+        made = iter([busy, dead])
+        pool = wp.WorkerPool(lambda: next(made), max_workers=2, prepare_ahead=True)
+        first, _ = await pool.acquire()
+        second, _ = await pool.acquire()
+        pool._preparing.add(hold := asyncio.create_task(pool._prepare_then_idle(first)))
+        async with pool._lock:
+            pool._idle.append(second)
+        dead.alive = False
+        waiting = asyncio.create_task(pool._get_or_create())
+        while not pool._ready._waiters:
+            await asyncio.sleep(0)
+        assert pool._idle == [] and dead.shutdowns == 0
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        assert waiting.cancelled()
+        prepared.set()
+        await hold
+        await pool.shutdown()
+        return pool, busy, dead
+
+    pool, busy, dead = asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert (busy.shutdowns, dead.shutdowns) == (1, 1)
+    assert pool.stats()["workers"] == 0 and shielded == set()
