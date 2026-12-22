@@ -127,9 +127,11 @@ export function useBrowserView(slot: string): BrowserViewInfo {
     try {
       return readTabs(await api.browserLiveViewTabs(slot))
     } catch (e) {
-      // A refusal of access (403/404) is an empty list; a 409 means the browser could
-      // not answer now (a person holds the page), which the app must be able to tell.
-      if ((e as { status?: number } | null)?.status === 409) throw e
+      // A refusal of access (401/403/404) is an empty list; any other failure (the
+      // browser cannot answer now, a transport error, a server error) rejects, so the
+      // app can tell it from a slot with no tabs.
+      const status = (e as { status?: number } | null)?.status
+      if (status !== 401 && status !== 403 && status !== 404) throw e
       return []
     }
   }, [ok, slot])

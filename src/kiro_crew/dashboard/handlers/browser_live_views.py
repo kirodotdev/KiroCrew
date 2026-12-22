@@ -71,17 +71,21 @@ async def _view_refusal(request: web.Request, key: str, operation: str) -> web.R
 
 async def _slot_tabs(
     request: web.Request, hub: LiveHub, key: str
-) -> tuple[list[dict[str, Any]], web.Response | None]:
-    """The slot's own tabs the ``tabs list`` op shows (its site policy applied), or a refusal."""
-    if not hub.targets_of(key):
-        return [], None
+) -> tuple[list[dict[str, Any]] | None, web.Response | None]:
+    """The slot's own tabs the ``tabs list`` op shows (its site policy applied), or a refusal.
+
+    ``None`` for the tabs when no browser is running: the op would start one, and a
+    page that only looks must never bring up a browser the person disconnected.
+    """
+    if not hub.targets_of(key) or browser_live._current_relay() is None:
+        return None, None
     from kiro_crew.apps.browser_page_port import _flat, _redacted  # noqa: PLC0415
     from kiro_crew.dashboard.handlers.browser_ops import (  # noqa: PLC0415
         GatewayCaller,
         run_browser_op,
     )
 
-    answer, _status = await run_browser_op(
+    answer, status = await run_browser_op(
         f"dashboard:{key}",
         "tabs",
         {"action": "list"},
@@ -91,12 +95,38 @@ async def _slot_tabs(
     out = _flat(answer)
     if out.get("ok") is False:
         # Redact the error text so a browser op failure cannot expose credentials.
-        return [], _error(
+        # A refusal of access keeps its status (the SDK reads it as no tabs); any
+        # other failure is a 409 the app can tell apart.
+        return None, _error(
             str(out.get("code") or "browser_error"),
             str(_redacted(str(out.get("error") or ""))),
-            409,
+            status if status in (401, 403, 404) else 409,
         )
     return [t for t in out.get("tabs") or [] if isinstance(t, dict)], None
+
+
+async def view_site_refusal(request: web.Request, hub: LiveHub, key: str) -> bool:
+    """Whether view *key* shows a page the slot's approved sites no longer name.
+
+    The sites are read fresh, as for every op of the slot (``browser_ops.slot_sites``);
+    a slot with no site gate is never refused here. The shown address is asked of the
+    browser, so a tab that navigated away is judged on where it is now. An address
+    that cannot be read is no proof of a withdrawn site.
+    """
+    from kiro_crew.apps.browser_sites import url_matches  # noqa: PLC0415
+    from kiro_crew.dashboard.handlers import browser_ops  # noqa: PLC0415
+
+    parent = live_hub_views.parent_of(hub, key)
+    sess = hub.get(key)
+    parent_sess = hub.get(parent) if parent else None
+    relay = parent_sess.relay if parent_sess is not None else None
+    if sess is None or relay is None or not sess.shown_target:
+        return False
+    sites = await browser_ops.slot_sites(request.app["state"], parent)
+    if not sites:
+        return False
+    url = await live_hub_views.target_url(relay, sess.shown_target)
+    return url is not None and url != "about:blank" and not url_matches(sites, url)
 
 
 async def api_browser_live_views_tabs(request: web.Request) -> web.Response:
@@ -123,7 +153,7 @@ async def api_browser_live_views_tabs(request: web.Request) -> web.Response:
                 "title": str(_redacted(str(t.get("title") or ""))),
                 "current": t.get("target_id") == current,
             }
-            for t in listed
+            for t in listed or []
             if isinstance(t.get("target_id"), str)
         ]
         return {"tabs": tabs}
@@ -145,6 +175,8 @@ async def api_browser_live_views_open(request: web.Request) -> web.Response:
         listed, failure = await _slot_tabs(request, hub, key)
         if failure is not None:
             return failure
+        if listed is None:
+            return _error("tab_gone", "that tab cannot be shown in a view", 409)
         if tab_id not in {t.get("target_id") for t in listed}:
             return _error("not_agent_tab", "that tab cannot be shown in a view", 404)
         view_key = live_hub_views.free_view_key(hub, key)
@@ -197,4 +229,5 @@ __all__ = [
     "api_browser_live_views_close",
     "api_browser_live_views_open",
     "api_browser_live_views_tabs",
+    "view_site_refusal",
 ]

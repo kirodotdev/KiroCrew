@@ -1992,7 +1992,9 @@ The owner routes `/api/browser/live/views/tabs` and `/open`
 (`handlers/browser_live_views.py`) run the card routes' gates, then need an app slot,
 the `app_browser_sdk` preview and the app's approved `view` verb; `tabs` lists through
 `run_browser_op`'s `tabs` op, and `open` shows only a tab that same list shows, so the slot's
-site policy decides both.
+site policy decides both. Neither route starts a browser: with none running, `tabs` is empty and
+`open` answers `tab_gone`. Each positive heartbeat of a view also asks the browser where its tab is
+and ends the view (403 `site_withdrawn`) when the slot's approved sites no longer name that page.
 
 `browser_harness.ops.run_op(op, args, ctx)` runs in the gateway. It reaches the
 browser only through `ctx.helper(name, **kwargs)` -- one allowlisted Harness

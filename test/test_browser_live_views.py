@@ -92,7 +92,7 @@ def _home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _tabs_op(monkeypatch: pytest.MonkeyPatch) -> None:
+def _tabs_op(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """``tabs list`` answers with every tab the slot owns; a test narrows it by patching again."""
 
     async def run_browser_op(key: str, op: str, args: dict[str, Any], **_: Any) -> Any:
@@ -100,7 +100,9 @@ def _tabs_op(monkeypatch: pytest.MonkeyPatch) -> None:
         tabs = [{"target_id": t, "url": f"https://{t}/", "title": t} for t in owned]
         return {"ok": True, "result": {"ok": True, "tabs": tabs}}, 200
 
-    monkeypatch.setattr(browser_ops, "run_browser_op", run_browser_op)
+    _floor_monkeypatch.setattr(browser_ops, "run_browser_op", run_browser_op)
+    # A browser is running: the routes do not start one (see the no-browser test).
+    _floor_monkeypatch.setattr(live_mod, "_current_relay", lambda: object())
 
 
 @pytest.fixture
@@ -768,16 +770,99 @@ async def test_a_view_nobody_looks_at_is_ended_by_its_own_timer(
 
     Remove ``_expire_when_idle`` from ``start_view`` and the view survives.
     """
-    monkeypatch.setattr(views, "VIEW_IDLE_S", 0.05)
+    # An idle window of zero: the view is idle from the moment it opens.
+    monkeypatch.setattr(views, "VIEW_IDLE_S", 0)
     await _browsing()
     hub = lh.get_live_hub()
     view_key = views.free_view_key(hub, SLOT)
     await views.start_view(hub, SLOT, view_key, "a", stream_factory=FakeStream)
-    assert hub.get(view_key) is not None
-    for _ in range(100):
-        if hub.get(view_key) is None:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.gather(*list(hub._tasks), return_exceptions=True)
+    assert hub.get(view_key) is None
+
+
+async def test_the_view_routes_never_start_a_browser_that_is_not_running(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no running browser, ``tabs`` is empty and ``open`` says the tab is gone.
+
+    ``run_browser_op`` starts a browser, so it must not be called. Drop the
+    ``_current_relay`` guard in ``_slot_tabs`` and this test fails.
+    """
+    await _browsing()
+    asked: list[str] = []
+
+    async def run_browser_op(key: str, op: str, args: dict[str, Any], **_: Any) -> Any:
+        asked.append(op)
+        return {"ok": True, "result": {"ok": True, "tabs": []}}, 200
+
+    monkeypatch.setattr(browser_ops, "run_browser_op", run_browser_op)
+    monkeypatch.setattr(live_mod, "_current_relay", lambda: None)
+    async with TestClient(TestServer(_app())) as client:
+        tabs_status, tabs_body = await _post(
+            client, "/api/browser/live/views/tabs", {"session_key": SLOT}
+        )
+        open_status, open_body = await _open(client, "a")
+    assert asked == []
+    assert tabs_status == 200 and tabs_body["tabs"] == []
+    assert open_status == 409 and open_body["code"] == "tab_gone"
+
+
+async def test_tabs_keeps_the_status_of_an_access_refusal(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browse denial stays 403 (the SDK reads it as no tabs); other failures are 409.
+
+    Map every refusal to 409 in ``_slot_tabs`` and the 403 case fails.
+    """
+    await _browsing()
+    answers = iter(
+        [
+            ({"ok": False, "result": {"ok": False, "code": "policy_denied", "error": "no"}}, 403),
+            ({"ok": False, "result": {"ok": False, "code": "user_holds", "error": "held"}}, 200),
+        ]
+    )
+
+    async def run_browser_op(key: str, op: str, args: dict[str, Any], **_: Any) -> Any:
+        return next(answers)
+
+    monkeypatch.setattr(browser_ops, "run_browser_op", run_browser_op)
+    async with TestClient(TestServer(_app())) as client:
+        denied, _ = await _post(client, "/api/browser/live/views/tabs", {"session_key": SLOT})
+        held, _ = await _post(client, "/api/browser/live/views/tabs", {"session_key": SLOT})
+    assert denied == 403
+    assert held == 409
+
+
+async def test_a_view_ends_at_its_next_heartbeat_when_its_site_is_withdrawn(
+    grant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner withdraws the site a view shows: the next heartbeat ends it (403).
+
+    A view on a page the approved sites still name keeps going. Remove the
+    ``view_site_refusal`` call from ``api_browser_live_visibility`` and this fails.
+    """
+    await _browsing()
+    hub = lh.get_live_hub()
+    sites: list[tuple[str, ...]] = [("https://a.example/*",)]
+    shown = ["https://a.example/page"]
+
+    async def slot_sites(state: Any, key: str, *aliases: str) -> tuple[str, ...]:
+        return sites[0]
+
+    async def target_url(relay: Any, target_id: str) -> str:
+        return shown[0]
+
+    monkeypatch.setattr(browser_ops, "slot_sites", slot_sites)
+    monkeypatch.setattr(views, "target_url", target_url)
+    async with TestClient(TestServer(_app())) as client:
+        view_key = await _open_view_and_send_keepalive(client, "a", grant)
+        beat = {"session_key": view_key, "visible": True}
+        assert (await _post(client, "/api/browser/live/visibility", beat))[0] == 200
+        assert hub.get(view_key) is not None
+        # The owner keeps one site and drops the one the view shows.
+        sites[0] = ("https://b.example/*",)
+        status, body = await _post(client, "/api/browser/live/visibility", beat)
+    assert status == 403 and body["code"] == "site_withdrawn"
     assert hub.get(view_key) is None
 
 

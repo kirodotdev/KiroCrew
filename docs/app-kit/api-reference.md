@@ -1849,7 +1849,7 @@ import * as sdk from '@kirocrew/app-sdk'
 | `state` | `idle` before the slot has browsed, else `live`, `in_control`, `waiting_allow`, `login_needed`, `done` or `error` |
 | `url`, `title` | the page's address and title |
 | `claim()`, `release(note?)` | take over, hand back; `false` when refused or not allowed |
-| `tabs()` | the slot's own tabs, `[{ tabId, url, title, current }]` (`current`: the tab the Bot is on); empty when not allowed; rejects when the browser cannot answer now (for example while a person holds the page) |
+| `tabs()` | the slot's own tabs, `[{ tabId, url, title, current }]` (`current`: the tab the Bot is on); empty when access is refused (401, 403 or 404); rejects on any other failure, such as the browser not answering now (for example while a person holds the page) |
 
 Below the picture the view lists what the Bot did this turn (the chat card's step
 strip): the latest five actions, newest last, behind a toggle that counts them all

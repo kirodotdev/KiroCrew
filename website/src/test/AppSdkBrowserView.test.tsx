@@ -999,7 +999,7 @@ describe('BrowserView second view (tabId)', () => {
     expect(got).toEqual([{ tabId: 'TA', url: 'https://a/', title: 'A', current: true }])
   })
 
-  it('tabs() rejects when the browser cannot answer now, and stays empty when access is refused', async () => {
+  it('tabs() is empty when access is refused and rejects on any other failure', async () => {
     const spy = vi.spyOn(api, 'browserLiveViewTabs')
     let got: unknown = 'unset'
     let failed: unknown = null
@@ -1008,13 +1008,22 @@ describe('BrowserView second view (tabId)', () => {
       return <button onClick={() => { void v.tabs().then((t) => { got = t }, (e: unknown) => { failed = e }) }}>list</button>
     }
     mount(OWN, <Probe />)
-    spy.mockRejectedValueOnce(Object.assign(new Error('user_holds'), { status: 409 }))
-    await act(async () => { fireEvent.click(screen.getByText('list')) })
-    expect((failed as { status?: number }).status).toBe(409)
-    expect(got).toBe('unset')
-    spy.mockRejectedValueOnce(Object.assign(new Error('policy_denied'), { status: 403 }))
-    await act(async () => { fireEvent.click(screen.getByText('list')) })
-    expect(got).toEqual([])
+    for (const status of [409, 500, undefined]) {
+      got = 'unset'
+      failed = null
+      spy.mockRejectedValueOnce(Object.assign(new Error('failed'), { status }))
+      await act(async () => { fireEvent.click(screen.getByText('list')) })
+      expect(failed).not.toBeNull()
+      expect(got).toBe('unset')
+    }
+    for (const status of [401, 403, 404]) {
+      got = 'unset'
+      failed = null
+      spy.mockRejectedValueOnce(Object.assign(new Error('denied'), { status }))
+      await act(async () => { fireEvent.click(screen.getByText('list')) })
+      expect(failed).toBeNull()
+      expect(got).toEqual([])
+    }
   })
 
   it('drops the store session and frame rings on unmount', async () => {

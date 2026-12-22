@@ -272,6 +272,17 @@ async def api_browser_live_visibility(request: web.Request) -> web.Response:
         tab = body.get("client", "")
         if not isinstance(tab, str) or len(tab) > 64:
             return _error("invalid_client", "client must be a short string", 400)
+        if visible and live_hub_views.parent_of(hub, key):
+            from kiro_crew.dashboard.handlers.browser_live_views import (  # noqa: PLC0415
+                view_site_refusal,
+            )
+
+            # The owner withdrew the site this view shows: end it, as a revoked grant does.
+            if await view_site_refusal(request, hub, key):
+                await live_hub_views.stop_view(hub, key)
+                return _error(
+                    "site_withdrawn", "the page this view shows is no longer approved", 403
+                )
         await hub.set_visible(key, visible, tab)
         return {"visible": visible}
 

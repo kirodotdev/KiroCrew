@@ -106,7 +106,9 @@ def free_view_key(hub: LiveHub, parent_key: str) -> str:
     return f"{prefix}#view{uuid4().hex[:12]}"
 
 
-async def _expire_when_idle(hub: LiveHub, parent_key: str, view_key: str, sess: LiveSession) -> None:
+async def _expire_when_idle(
+    hub: LiveHub, parent_key: str, view_key: str, sess: LiveSession
+) -> None:
     """End *view_key* once nobody has looked at it for :data:`VIEW_IDLE_S`.
 
     A page that reloads or closes runs no cleanup and sends no more heartbeats, so a
@@ -217,6 +219,17 @@ async def _seed_page(hub: LiveHub, sess: LiveSession, relay: Relay, target_id: s
     if isinstance(info, dict) and sess.state != STATE_DONE:
         hub._update_page(sess, url=str(info.get("url") or ""), title=str(info.get("title") or ""))
         hub._emit(sess)
+
+
+async def target_url(relay: Relay, target_id: str) -> str | None:
+    """The address *target_id* shows now, from the browser itself, or ``None`` when unknown."""
+    try:
+        reply = await relay.send("Target.getTargetInfo", {"targetId": target_id})
+    except Exception:  # noqa: BLE001 - an unreadable address is not proof of a withdrawn site
+        return None
+    info = reply.get("targetInfo") if isinstance(reply, dict) else None
+    url = info.get("url") if isinstance(info, dict) else None
+    return url if isinstance(url, str) else None
 
 
 async def stop_view(hub: LiveHub, view_key: str) -> bool:
