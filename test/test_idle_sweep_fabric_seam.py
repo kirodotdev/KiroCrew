@@ -94,6 +94,7 @@ def _provider(shared: bool) -> AsyncMock:
     m.has_active_turn = lambda: False
     m.session_activity_at = None
     m._shared_runtime = shared
+    m._client._runtime = "engine-1" if shared else None
     return m
 
 

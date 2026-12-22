@@ -2780,8 +2780,10 @@ against sweep completeness, and are torn down at `close_all`.
   profile (`session_runs_remotely`); it keeps the ordinary timeout, as every chat
   does with the fabric off. The choice is read only for a session whose bound
   marker remains (`SessionEnvironmentChoices.may_be_bound`, one stat; every row
-  is written after its marker), so the sweep, synchronous on the loop, reads no
-  choices store for a chat never bound. A session whose marker remains counts as
+  is written after its marker), so the sweep reads no choices store for a chat never
+  bound. The two facts that can read a file, `resumable` and `workspace_hold`, are asked
+  off the event loop after the scan let the registry lock go
+  (`session_hibernate.held_on_disk`), only of the candidates hibernation alone would end. A session whose marker remains counts as
   bound when the store cannot be read; a never-bound session is local either way.
   The scan asks these holds only of a session idle past its hibernation limit
   (`limit_for` with the scan's `now`): one that is not is not idle past the
@@ -2794,11 +2796,12 @@ against sweep completeness, and are torn down at `close_all`.
   still names the session id, so the next message resumes it with `session/load`
   and nothing is shown. One sweep ends every expired tenant of a shared process:
   ending one makes the engine send frames to its co-tenants, so once the sweep
-  has ended a tenant of a shared chat process, a co-tenant is re-read with the
-  frame stamp its scan saw (`session_hibernate.recheck_activity`); a turn, read
-  live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
-  records it due at the ordinary limit, and `expire_hibernated` fires
-  `on_session_expire` at a later sweep once that limit has passed, unless the
+  has ended a tenant of a shared chat process, a co-tenant on that same runtime
+  is re-read with the frame stamp its scan saw (`session_hibernate.recheck_activity`);
+  a turn, read live, still keeps it. The EXPIRY is not run early: `session_hibernate.defer_expiry`
+  records its last activity, and `expire_hibernated` fires
+  `on_session_expire` at a later sweep once the ordinary limit in force at that sweep
+  has passed, unless the
   session came back first. Incognito and temporary sessions, and every other
   harness, keep the ordinary limit. There is no setting: with the runtime fabric off
   (`edition_locks.runtime_fabric_on`) `session_hibernate` is not loaded, `_expire_idle`

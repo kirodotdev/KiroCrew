@@ -54,6 +54,7 @@ from kiro_crew.watchdog import SessionWatchdog
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
+    from kiro_crew.session_hibernate import Hibernated
 
 
 #: Caller name on this module's kill-decision audit rows.
@@ -200,8 +201,8 @@ class CleanupState:
     # Session key -> its last RSS recycle, kept for ``RSS_REBOUND_WINDOW_SECS``
     # and judged by ``session_rss_rebound`` at every later crossing by that key.
     rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
-    #: Hibernated session key -> monotonic time its expiry is due (``session_hibernate``).
-    hibernated: dict[str, float] = field(default_factory=dict)
+    #: Hibernated session key -> what its expiry is judged by (``session_hibernate``).
+    hibernated: dict[str, Hibernated] = field(default_factory=dict)
     # Runtime pid -> the tree the watchdog found it at (``session_rss_rebound``).
     rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
     # Busy session key -> leftover pids last reported this turn (session_cleanup_leftovers).
