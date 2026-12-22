@@ -325,6 +325,9 @@ from kiro_crew.dashboard.handlers.memory_admin import (  # noqa: E402, F401
     api_memory_retired_restore,
     api_memory_stores,
 )
+from kiro_crew.dashboard.handlers.memory_cloud_erase import (  # noqa: E402, F401
+    api_memory_cloud_sync_erase,
+)
 from kiro_crew.dashboard.handlers.memory_copy_jobs import (  # noqa: E402, F401
     api_memory_copy_job_start,
     api_memory_copy_job_undo,

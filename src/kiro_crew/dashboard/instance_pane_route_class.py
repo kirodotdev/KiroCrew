@@ -330,6 +330,11 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # instance's memory with the remote's own Kiro sign-in. That is the machine
         # owner's act; a capability holder must not start it or read the list.
         ("GET", "/api/memory/cloud-restore/instances"),
+        # Deletes the remote's memory from its owner's Kiro account, with the
+        # remote's own sign-in, and asks a crew the remote reaches to do the same.
+        # The machine owner's act, never a capability holder's.
+        ("POST", "/api/memory/cloud-sync/erase"),
+        ("POST", "/api/instances/{id}/memory-erase"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.

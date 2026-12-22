@@ -4143,6 +4143,12 @@ tool name (`memory_cloud_sync_round`, `memory_cloud_restore_launch`, `memory_res
 or the name of the setting write path). A permit
 is not written: a round runs every five minutes.
 
+**One entry point asks the policy and not the setting.** Deleting an instance's memory from
+the account at its owner's request (`memory_cloud_sync/erase.py`) calls
+`control.policy_forbids` before it reads a sign-in and before each request, and writes a
+refusal under `memory_cloud_erase`. It sends record IDs and no memory, and the owner's
+setting says only whether this Crew sends its memory up.
+
 ### Hosted feature-video media — `capabilities.feature_videos_download`
 
 Feature-intro clips are hosted, not bundled: the gateway fetches a signed manifest

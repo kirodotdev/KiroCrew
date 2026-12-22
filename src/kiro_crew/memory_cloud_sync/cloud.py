@@ -16,6 +16,7 @@ profile choice, another provider or another endpoint is a different one.
 **This Crew's own controls.** :func:`still_allowed` asks them (:mod:`.control`) before
 each request is sent, not only when a round or a load begins: once the owner turns
 sync off, or a policy forbids it, the next request is not sent (:class:`SyncRefused`).
+An erase the owner asked for (:mod:`.erase`) asks the policy alone, the same way.
 
 Every failure is a :class:`CloudError` whose ``kind`` is what the pass acts on.
 An upload session holds no credential. No error carries credentials or memory text.
@@ -217,8 +218,15 @@ async def _sign(operation: str) -> tuple[SignedCall, str]:
 class UploadSession:
     """Pin one sign-in identity and its destination for every upload operation."""
 
+    #: The operations a session of this kind sends.
+    operations = frozenset(("GetMemory", "PutMemory", "DeleteMemory", "ListMemoryChanges"))
+
     def __init__(self, signed: SignedCall, sign_in: str) -> None:
         self.credential_pin = identity_pin(signed, sign_in)
+
+    async def allowed(self, operation: str) -> None:
+        """Ask this Crew's own controls before *operation* is sent; raise when they refuse."""
+        await still_allowed(operation, audit_tool=AUDIT_ROUND)
 
     @classmethod
     async def from_login(cls) -> UploadSession:
@@ -232,9 +240,9 @@ class UploadSession:
     async def call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         from kiro_crew.apps import kiro_calls
 
-        if operation not in ("GetMemory", "PutMemory", "DeleteMemory", "ListMemoryChanges"):
+        if operation not in self.operations:
             raise ValueError("unknown upload operation")
-        await still_allowed(operation, audit_tool=AUDIT_ROUND)
+        await self.allowed(operation)
         # Sign again for every request: a long pass outlives an access token, and a
         # renewed token of the pinned identity is the one the service accepts. The
         # request is sent with exactly the call that was compared, so a sign-in that
