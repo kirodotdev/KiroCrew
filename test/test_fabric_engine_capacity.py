@@ -612,7 +612,8 @@ def _child_hold(sessions: _Sessions, key: str, parent: str, *, shares: bool = Fa
     info = SimpleNamespace(
         person_child=False,
         start_backend=lambda _backend: ACP_BACKEND_KAS,
-        _start_priced_shared=shares,
+        _admitted_shared=shares,
+        _start_priced_shared=False,  # as with the spawn memory floor turned off
     )
     return start_backend.run_held(manager, info, key, parent)
 
@@ -648,6 +649,19 @@ async def test_a_child_of_an_ended_turn_waits_for_its_own_account_only(
             return throttled._held["subagent:b"].throttle
 
     assert await finished(_run(), "B's child") == B
+
+
+@pytest.mark.asyncio
+async def test_a_child_on_its_parents_process_is_not_held_by_a_new_sign_in(throttled) -> None:
+    """The parent still runs on A after a switch to a throttled B, and so does its child."""
+    await _running(throttled, B, "b1")
+    throttled.note_throttle(key="b1", account=B.account)
+
+    async def _run() -> ThrottleKey:
+        async with _child_hold(_Sessions(chat=_chat(A.account)), "subagent:a", "chat", shares=True):
+            return throttled._held["subagent:a"].throttle
+
+    assert await finished(_run(), "A's child") == A
 
 
 @pytest.mark.asyncio
