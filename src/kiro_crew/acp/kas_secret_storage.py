@@ -59,6 +59,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +155,11 @@ def _is_sign_in_key(key: str) -> bool:
     """Whether *key* is a server's sign-in (``tokens`` or ``kiro-path-tokens``)."""
     match = _KEY_RE.match(key)
     return match is not None and match.group(1) in _TOKENS_KINDS
+
+
+def _server_of(key: str) -> str:
+    """The ``kiro.mcp.<hash>.`` prefix every entry of *key*'s server shares."""
+    return key[: key.rindex(".") + 1]
 
 
 def _token_pair_digest(value: str) -> str | None:
@@ -265,6 +271,40 @@ class McpGrantStore:
         await asyncio.to_thread(self._assert_unlinked)
         return await self._vault.set_with_revision(key, value)
 
+    async def store_if_revision(self, key: str, value: str, revision: str | None) -> str | None:
+        """Store *value* only while *key* still has *revision* (``None``: only if absent).
+
+        Returns the written entry's revision, or ``None`` when nothing was written.
+        """
+        await asyncio.to_thread(self._assert_unlinked)
+        return await asyncio.to_thread(self._vault.set_if_revision_sync, key, value, revision)
+
+    async def store_together(self, values: dict[str, str]) -> dict[str, str]:
+        """Store every entry of *values* in one vault write; return each one's revision.
+
+        All land or none does, as ``SecretVault.set_many_sync`` writes them, so a
+        client registration and the tokens it issued are never half-replaced.
+        """
+        await asyncio.to_thread(self._assert_unlinked)
+        return await asyncio.to_thread(self._store_together_sync, values)
+
+    def _store_together_sync(self, values: dict[str, str]) -> dict[str, str]:
+        from kiro_crew.secrets.vault import entry_revision
+
+        vault = self._vault
+        revisions: dict[str, str] = {}
+
+        def _mutate(entries: dict[str, Any]) -> dict[str, Any]:
+            written = {
+                name: vault._encrypt_entry(name, value.encode("utf-8"))  # noqa: SLF001
+                for name, value in values.items()
+            }
+            revisions.update({name: entry_revision(entry) for name, entry in written.items()})
+            return {**entries, **written}
+
+        vault._write_store(_mutate)  # noqa: SLF001
+        return revisions
+
     async def delete(self, key: str, revision: str | None = None) -> bool:
         """Delete *key*; with *revision*, only while the entry still has it.
 
@@ -311,6 +351,13 @@ class SecretStorageServer:
     Where the server takes a refresh token once, the engine's refresh with the
     spent one is refused and it reads the saved sign-in again. Every other store
     is written, the last writer winning.
+
+    A process signing in afresh while a saved sign-in may still be in use keeps
+    that server's entries apart from the vault (:meth:`keep_apart`) until its own
+    sign-in is saved or the hold is released with no unsaved sign-in held
+    (:meth:`release_apart`), so an unfinished sign-in leaves the saved one as it was.
+    A process kept for a refresh it may have sent writes only over the entries it
+    read (:meth:`write_over_seen_only`).
     """
 
     def __init__(self, store: McpGrantStore | None = None) -> None:
@@ -328,6 +375,92 @@ class SecretStorageServer:
         # The last read outcome logged per ``tokens`` key, so an engine that asks
         # again with the same answer adds no line. Bounded like ``_locks``.
         self._logged_read: dict[str, str] = {}
+        # Persisted keys answered from ``_memory`` instead of the vault, until a
+        # write of a tokens entry among them lands (:meth:`keep_apart`) or their
+        # hold is released with no unsaved sign-in of theirs (:meth:`release_apart`).
+        self._kept_apart: frozenset[str] = frozenset()
+        # The hold each kept-apart name belongs to: the token of the last
+        # :meth:`keep_apart` that named it, and the number the next one gets.
+        self._apart_owner: dict[str, int] = {}
+        self._apart_tokens = 0
+        # Names a keep_apart took over from a hold still on them: a sign-in landing
+        # on one ends no hold. A delete of the name, or the end of its hold, clears it.
+        self._taken_over: set[str] = set()
+        # Whether a persisted store or delete lands only over the entry this
+        # process last read or wrote (:meth:`write_over_seen_only`).
+        self._over_seen_only = False
+
+    def write_over_seen_only(self) -> None:
+        """From now on read, write or delete a persisted entry only while it is the one seen.
+
+        Seen: the entry this process last read or wrote, or none if it read none. So
+        a sign-in another process completed meanwhile is never refreshed, replaced
+        or removed by this one: a get of it answers none.
+        """
+        self._over_seen_only = True
+
+    def keep_apart(self, names: Iterable[str]) -> int:
+        """Keep the vault entries *names* (one server's saved sign-in) apart from the vault.
+
+        From now on a get of one answers from this process's memory, so the engine
+        starts with no saved sign-in and asks for one. A delete, as the reset
+        before a sign-in sends for every credential, touches only that memory. A
+        store goes there too, except the first store of a ``tokens`` or
+        ``kiro-path-tokens`` entry: that is the completed sign-in, so it and every
+        entry held for its server are written to the vault in one write
+        (:meth:`McpGrantStore.store_together`), and once that write succeeds that
+        server's names are served from the vault again. The deletes stay in
+        memory: a vault entry the new sign-in does not store again stays as it
+        was. Names kept apart for other servers stay so. An earlier hold's sign-in
+        stored after this call took its names over, and before this hold's delete
+        of it or its release, is written to the vault but ends no hold.
+
+        Returns the hold's token for :meth:`release_apart`. A later call naming
+        the same names takes them over, so this token then releases none of them.
+        """
+        self._apart_tokens += 1
+        held = frozenset(names)
+        self._taken_over |= {name for name in held if name in self._apart_owner}
+        self._apart_owner.update(dict.fromkeys(held, self._apart_tokens))
+        self._kept_apart |= held
+        return self._apart_tokens
+
+    def release_apart(self, token: int) -> None:
+        """Serve the names the hold *token* still owns from the vault again.
+
+        Their entries held in memory are dropped, so a get reads the vault's
+        entry, whoever wrote it since. A name a later :meth:`keep_apart` took
+        over, or whose server's sign-in was saved, is not this hold's any more
+        and is left alone. So is a server whose tokens store is being written,
+        or was stored and its write failed: dropping that sign-in would hand the
+        engine the vault's old one, so the server's names stay apart, as a failed
+        write leaves them, until a write of a sign-in for it lands. The hold's
+        takeover marks end here, so that write ends what is left of it.
+        """
+        owned = {name for name, owner in self._apart_owner.items() if owner == token}
+        signed_in = {
+            _server_of(name)
+            for name in owned
+            if self._writing(name) or (_is_sign_in_key(name) and name in self._memory)
+        }
+        released = {name for name in owned if _server_of(name) not in signed_in}
+        for name in released:
+            del self._apart_owner[name]
+            self._memory.pop(name, None)
+        self._kept_apart -= released
+        self._taken_over -= owned
+
+    def holds_apart(self, names: Iterable[str]) -> bool:
+        """Whether any of *names* is kept apart from the vault now (:meth:`keep_apart`)."""
+        return any(name in self._kept_apart for name in names)
+
+    def _writing(self, key: str) -> bool:
+        """Whether *key* is a sign-in whose store is being written: it holds its lock.
+
+        A request for a kept-apart name holds the lock across an await only there.
+        """
+        lock = self._locks.get(key)
+        return _is_sign_in_key(key) and lock is not None and lock.locked()
 
     def _log_read(self, key: str, outcome: str, client_key_outcome: str) -> None:
         subject = _log_subject(key)
@@ -373,8 +506,9 @@ class SecretStorageServer:
     async def _answer_key(
         self, method: str, key: str, params: dict[str, Any], persisted: bool
     ) -> dict[str, Any]:
+        apart = key in self._kept_apart
         if method == METHOD_SECRET_GET:
-            value = await self._get(key, persisted)
+            value = self._memory.get(key) if apart else await self._get(key, persisted)
             return {} if value is None else {"value": value}
         if method == METHOD_SECRET_STORE:
             value = params.get("value")
@@ -382,14 +516,56 @@ class SecretStorageServer:
                 raise SecretStorageRefused("value must be a string")
             if len(value) > MAX_VALUE_CHARS:
                 raise SecretStorageRefused("value is too large")
-            await self._store_value(key, value, persisted)
+            if apart:
+                await self._store_kept_apart(key, value)
+            else:
+                await self._store_value(key, value, persisted)
             return {}
         if method == METHOD_SECRET_DELETE:
             self._memory.pop(key, None)
-            if persisted:
+            if apart:
+                self._taken_over.discard(key)
+            elif persisted:
                 await self._delete_persisted(key)
             return {}
         raise SecretStorageRefused("unknown secret method")
+
+    async def _store_kept_apart(self, key: str, value: str) -> None:
+        """Hold *value* in memory; a tokens entry writes what is held to the vault.
+
+        Everything held for that server (the names sharing its connection hash)
+        goes in one vault write, so the new tokens and their registration land
+        together or not at all; an entry changed during a write goes in the next
+        one. Until no entry is left to write, a get of a held name is answered from
+        memory, never from the vault's old entry. A failed write leaves the names
+        kept apart and held; a write that lands ends their hold, so no
+        :meth:`release_apart` reaches them. Not while a newer :meth:`keep_apart`
+        took *key* over and has neither deleted it nor been released: that hold
+        stays on.
+        """
+        self._memory[key] = value
+        if not _is_sign_in_key(key):
+            return
+        server = _server_of(key)
+        group = {name for name in self._kept_apart if name.startswith(server)} | {key}
+        written: dict[str, str] = {}
+        while held := {
+            name: self._memory[name]
+            for name in sorted(group)
+            if name in self._memory and written.get(name) != self._memory[name]
+        }:
+            self._seen.update(await self._guarded(self._store.store_together(held)))
+            written.update(held)
+        for name in written:
+            self._memory.pop(name, None)
+        if key not in self._taken_over:
+            self._kept_apart -= group
+            self._taken_over -= group
+            for name in group:
+                self._apart_owner.pop(name, None)
+        self._seen_pair[key] = _token_pair_digest(value)
+        if (subject := _log_subject(key)) is not None:
+            logger.info("%s: sign-in saved", subject)
 
     async def _get(self, key: str, persisted: bool) -> str | None:
         if not persisted:
@@ -399,6 +575,15 @@ class SecretStorageServer:
         except SecretStorageRefused:
             self._log_read(key, "saved sign-in not read (store error)", "not read (store error)")
             raise
+        if self._over_seen_only and (None if found is None else found[1]) != self._seen.get(key):
+            # Not the entry this process last read or wrote: another process's,
+            # which this one must not refresh or clear (write_over_seen_only).
+            self._log_read(
+                key,
+                "saved sign-in not read: it is no longer the one this engine last read or saved",
+                "not read: no longer the one this engine last read or saved",
+            )
+            return None
         if found is None:
             self._seen[key] = None
             self._seen_pair.pop(key, None)
@@ -426,7 +611,21 @@ class SecretStorageServer:
                 "sign-in not saved again: same tokens as this engine last read or saved",
             )
             return
-        self._seen[key] = await self._guarded(self._store.store(key, value))
+        if not self._over_seen_only:
+            self._seen[key] = await self._guarded(self._store.store(key, value))
+        else:
+            revision = await self._guarded(
+                self._store.store_if_revision(key, value, self._seen.get(key))
+            )
+            if revision is None:
+                if subject is not None:
+                    logger.info(
+                        "%s: not saved: the saved entry is no longer the one this engine"
+                        " last read or saved",
+                        subject,
+                    )
+                return
+            self._seen[key] = revision
         if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
             # Removed while this write was on its way: the removal writes its
             # marker before it deletes anything, so a write it did not delete is
@@ -457,10 +656,10 @@ class SecretStorageServer:
         return row_store.is_fenced(None if found is None else found[0])
 
     async def _delete_persisted(self, key: str) -> None:
-        if key not in self._seen:
+        if key not in self._seen and not self._over_seen_only:
             await self._guarded(self._store.delete(key))
             outcome = "cleared without a check: this engine never read or saved it"
-        elif (revision := self._seen[key]) is None:
+        elif (revision := self._seen.get(key)) is None:
             outcome = (
                 "clear skipped: this engine holds no saved sign-in (read none, or already cleared)"
             )

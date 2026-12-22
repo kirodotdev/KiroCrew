@@ -28,6 +28,7 @@ from kiro_crew import crew_log as lg
 from kiro_crew.crew_log import CrewLog, eager, store
 from kiro_crew.crew_log.lease import LEASE_FILE
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 SESSION = "s-retain"
@@ -749,7 +750,7 @@ def test_sweep_refuses_a_linked_session_root_and_reads_nothing_under_it(tmp_path
 
     kind_root = lg.crew_log_root(lg.KIND_SESSION)
     kind_root.rename(elsewhere)
-    kind_root.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(kind_root, elsewhere)
     planted = elsewhere / _store_name("s-outside") / "log.jsonl"
     assert planted.exists(), "fixture did not plant a readable unit under the link"
 

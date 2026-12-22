@@ -8725,6 +8725,7 @@
     },
     "externalOpenFailed": {
       "title": "Impossibile aprire il browser",
+      "editor_title": "Impossibile aprire il tuo editor",
       "copy": "Copia link",
       "copied": "Copiato"
     },
@@ -14681,6 +14682,16 @@
         "extraction_effort_label": "Sforzo di estrazione",
         "effort_hint": "Il valore predefinito usa effort High finché non scegli un livello.",
         "effort_model_unknown_hint": "Il modello viene scelto a runtime, quindi l'effort si applica solo quando il modello risolto lo supporta. Il valore predefinito usa effort High."
+      },
+      "audience": {
+        "all_sources": "Tutte le fonti",
+        "global": "Globale (tutti i Bot)",
+        "global_only": "Solo globale",
+        "show_documents_for": "Bot",
+        "bots_failed": "Impossibile caricare i Bot.",
+        "for_bot": "Solo per il Bot {{name}}",
+        "removed_bot": "un Bot rimosso",
+        "add_for": "Disponibile per"
       }
     },
     "localStorageDebug": {
@@ -21142,6 +21153,7 @@
       "bot_channels_restart_note": "Le chat aperte si disconnettono per un attimo. Se c'è lavoro in corso, {{productName}} chiede prima di interromperlo.",
       "bot_channels_status_connected": "Collegato",
       "bot_channels_status_restart": "Riavvia {{productName}} per collegare",
+      "bot_channels_status_needs_tokens": "Servono un token del bot e un token dell'app per Socket Mode",
       "bot_channels_status_denied": "Disattivato dalla policy dei canali della tua organizzazione",
       "bot_channels_status_hand": "Configurato in config.json",
       "bot_channels_load_error": "Impossibile caricare i canali di questo Bot.",
@@ -21155,6 +21167,7 @@
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot Slack che indichi qui può eseguire strumenti senza chiedertelo, come una persona che indichi. * permette a tutti nei canali e nei messaggi diretti di gruppo indicati sotto di fare lo stesso, mai a un bot né in un messaggio diretto a due.",
       "bot_channels_conversations": "In quali canali ascolta",
       "bot_channels_conversations_hint": "Vuoto significa tutti i canali in cui si trova l'app; i messaggi diretti individuali arrivano sempre. Invita prima l'app: scrivi /invite @ e il suo nome nel canale. Per copiare un ID canale, fai clic sul nome e scorri in About.",
+      "bot_channels_relay_conversations_hint": "Indica almeno un ID canale: il Bot ascolta solo in quei canali, mai nei messaggi diretti.",
       "bot_channels_preview_off": "Attivalo in {{place}} per collegare un'app di chat",
       "bot_channels_sender_owner": "Proprietario",
       "bot_channels_sender_not_shared": "Ospite: non è in Condividi l'accesso a Slack",
@@ -21179,6 +21192,7 @@
       "bot_channels_err_everyone": "Per usare *, aggiungi almeno un canale sotto In quali canali ascolta.",
       "bot_channels_err_conversations": "Un ID canale di Slack è fatto così: C0123ABC.",
       "bot_channels_err_owner": "Un ID membro di Slack è fatto così: U0123ABC.",
+      "bot_channels_err_relay_channel": "Con il Kiro relay, aggiungi almeno un ID canale, come C0123ABC. I messaggi diretti non contano.",
       "bot_channels_err_generic": "Qualcosa è andato storto. Riprova.",
       "drawer_delegated_working": "Attività delegate in esecuzione",
       "details": "Dettagli",
@@ -22759,6 +22773,7 @@
     "preview_expiry": "L'anteprima scade alle {{time}}. Ripetila dopo la scadenza.",
     "previous": "Pagina precedente",
     "removed": "Questa memoria verrà dimenticata.",
+    "removed_record": "Rimosso",
     "replace": "Trova e sostituisci",
     "replace_hint": "Aggiorna testo e valori stringa JSON. Chiavi, origine e ambito restano invariati.",
     "replace_title": "Modifica memorie selezionate",
@@ -22790,6 +22805,12 @@
     "restore_version": "Ripristina «{{value}}»",
     "restore_title": "Ripristina una versione precedente",
     "restore_hint": "Il ripristino salva questo valore come nuova versione. Le versioni precedenti restano nella cronologia.",
+    "restore_removed_title": "Recupera questo ricordo",
+    "bring_back": "Recupera",
+    "keep_removed": "Lascia rimosso",
+    "keep_removed_title": "Lascia rimosso questo ricordo",
+    "closes_proposals": "Chiude le proposte in sospeso: {{count}}",
+    "show_all_proposals": "Mostra tutte le proposte ({{count}})",
     "restored": "Versione ripristinata",
     "restore_now": "Ora",
     "restore_after": "Dopo il ripristino"
@@ -22983,6 +23004,8 @@
     "copy_reason_bot_deleted": "{{target}} è stato eliminato. Per annullare, crea un bot con la sua memoria.",
     "copy_reason_restored": "Interrotta: la memoria di {{store}} è stata ripristinata da un backup. Copia di nuovo per continuare.",
     "copy_reason_repeated_error": "Interrotta: non è riuscita 3 volte di fila. Copia di nuovo per continuare.",
+    "knowledge_docs_failed": "Impossibile leggere le fonti Knowledge di questo Bot.",
+    "knowledge_docs": "Conoscenza di questo Bot: {{formatted}}",
     "undecodable_files_title": "Fuori dalla memoria: UTF-8 non valido",
     "undecodable_files_fix": "Salva ogni file della cartella della memoria come testo UTF-8: {{files}}",
     "undecodable_files_more": "+{{more}} altri"

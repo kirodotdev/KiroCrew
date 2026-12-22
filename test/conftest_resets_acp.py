@@ -165,8 +165,10 @@ def _reset_kas_skill_facts():
 _ACP = "kiro_crew.acp."
 
 #: Module -> the dicts production code only fills in place (other modules import them by name,
-#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+#: so they are emptied, never rebound). Each is keyed by a path, a backend, a view name or a
+#: session id.
 _CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "client_transport": ("_SAID_OMITTED",),
     _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
     _ACP + "launch": ("_self_served_bin_caches",),
     _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
@@ -187,10 +189,11 @@ _CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
 def _forget_acp_plain_caches():
     """Start and end each test with these ACP memos empty.
 
-    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
-    proof of a published view or a name map, keyed by a backend, a directory or a view name
-    that tests reuse under a fresh home, so a value one test filled would be answered to the
-    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    Each is a resolved path, a once-per-release or once-per-session warning slot, a recorded
+    broken extract, a proof of a published view or a name map, keyed by a backend, a
+    directory, a view name or a session id that tests reuse under a fresh home, so a value
+    one test filled would be answered to the next test on the same xdist worker. Left out
+    on purpose: the frame writer thread and its
     stand-down latch (:func:`_stop_frame_recorder_a_test_left` runs the module's own
     ``_reset_for_tests``, which stops and clears them together), the resolution generation
     that fences resolutions still in flight, and the futures a running close awaits

@@ -19,6 +19,8 @@ from agent_home_isolation_helpers import (
     _spec_pinned_to,
 )
 
+from kiro_crew.testing.links import make_dir_link
+
 
 # The non-default data home arm
 def test_override_home_declines_shared_write_even_from_durable_checkout(monkeypatch, tmp_path):
@@ -237,7 +239,7 @@ def test_resolution_equivalent_pin_reads_foreign(monkeypatch, tmp_path):
     own_home = (tmp_path / "real-home").resolve()
     own_home.mkdir()
     alias = tmp_path / "alias-home"
-    alias.symlink_to(own_home)
+    make_dir_link(alias, own_home)
     monkeypatch.delenv("KIRO_HOME", raising=False)
     monkeypatch.delenv("KIROCREW_POD", raising=False)
     monkeypatch.setenv("KIROCREW_HOME", str(own_home))

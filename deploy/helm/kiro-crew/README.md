@@ -7,14 +7,24 @@ which the cluster must provide, and what the defaults restrict.
 ## Install
 
 The chart is published as an OCI artifact on GitHub Container Registry. It is
-versioned on its own: chart `0.2.0` runs Kiro Crew `0.15.0` (its `appVersion`),
-pinned by digest in `image.digest`. Chart `0.1.0` runs Kiro Crew `0.14.0`.
+versioned on its own: each chart version runs one Kiro Crew image (its
+`appVersion`), pinned by digest in `image.digest`.
+
+| Chart | `appVersion` | Engine |
+|---|---|---|
+| `0.3.0` | `0.17.0-rc.6` | KAS, baked into the image |
+| `0.1.0` | `0.14.0` | kiro-cli (`kiroCliBin`) |
+
+Chart `0.2.0` was never published.
 
 ```bash
-helm show chart oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.2.0
-helm install <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.2.0 \
+helm show chart oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0
+helm install <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
   --namespace <namespace> --create-namespace -f <your-values.yaml>
 ```
+
+To run another Kiro Crew image than the chart's, see
+[Image, channels and upgrades](#image-channels-and-upgrades).
 
 Label the namespace `pod-security.kubernetes.io/enforce=restricted` (see
 `serviceAccount` in `values.yaml`); `--create-namespace` does not.
@@ -40,8 +50,8 @@ Label the namespace `pod-security.kubernetes.io/enforce=restricted` (see
 - Agent commands run in Kiro Crew's inner sandbox under the chart's Localhost
   seccomp profile. `allowUnsandboxedAgentExec` is false.
 - Chats run on Kiro Crew's own KAS engine; the chart names no kiro-cli binary.
-  An image that carries the engine (the Kiro Crew image from `0.17.0` on)
-  starts chats with no download. On an image without it, such as `0.15.0`,
+  An image that carries the engine (the Kiro Crew image from `0.17.0` on, the
+  chart's default) starts chats with no download. On an image without it, such as `0.15.0`,
   the gateway downloads the pinned engine (about 55 MB) into the data home
   over TCP 443 at its first start, and again after every pod restart, since
   the data home is an emptyDir.
@@ -51,6 +61,94 @@ Label the namespace `pod-security.kubernetes.io/enforce=restricted` (see
   hosts a Crew that has a team key or a workload identity when the key is
   unset). The seed is written on the first start only; a persistent data home
   keeps its own value.
+
+## Image, channels and upgrades
+
+`image.digest` wins over `image.tag`, and an empty tag uses the chart's
+`appVersion`. The Kiro Crew image `ghcr.io/kirodotdev/kirocrew` carries these
+tags:
+
+| Tag | Moves | Runs |
+|---|---|---|
+| `<version>`, such as `0.16.1` | never | that release |
+| `stable`, `latest` | each stable release | the latest stable release |
+| `insider` | each insider and stable release | the newer of the latest stable release and the latest candidate |
+
+Prefer a digest: a moved tag never reaches a node that already has the
+image, because `image.pullPolicy` is `IfNotPresent`. Resolve a channel tag to
+its multi-arch index digest, then pin it in your values file:
+
+```bash
+docker buildx imagetools inspect ghcr.io/kirodotdev/kirocrew:stable \
+  | awk '$1 == "Digest:" {print $2; exit}'
+```
+
+```yaml
+image:
+  digest: "<the digest above, sha256:…>"
+```
+
+To run one release candidate, pin its version tag's digest (such as
+`0.17.0-rc.6`), not `insider`.
+
+To follow a tag instead, clear the digest and set the tag and pull policy:
+
+```yaml
+image:
+  digest: ""
+  tag: insider
+  pullPolicy: Always
+```
+
+The workload identity needs an image from `0.14.0` on, and
+`tunnel.relay_lease_region` (prod with the relay) needs `0.14.0` on too. An
+image before `0.17.0` downloads the KAS engine at every start (see
+[Defaults](#defaults)).
+
+### Upgrading
+
+Start from every override the release has now, including any given with
+`--set`, and run each step only after the one before it worked:
+
+1. Export the release's overrides to a new file and note its path:
+
+   ```bash
+   values="$(mktemp)"
+   helm get values <release> --namespace <namespace> -o yaml > "$values" && echo "$values"
+   ```
+
+   No path printed means the export failed: stop here.
+2. Open that file in your editor. Keep your overrides; remove `image.digest`,
+   `image.tag` and `kiroCliBin` unless you mean to keep them. When that
+   leaves `image:` with nothing under it, remove the `image:` line too: an
+   empty `image:` is null and the chart fails to render.
+3. Check the file lists every override you expect, such as
+   `persistence.existingClaim`:
+
+   ```bash
+   cat "$values"
+   ```
+
+4. Upgrade with that whole file:
+
+   ```bash
+   helm upgrade <release> oci://ghcr.io/kirodotdev/charts/kiro-crew --version 0.3.0 \
+     --namespace <namespace> --reset-values -f "$values"
+   ```
+
+- An override missing from that file takes the new chart's default. A
+  dropped `--set seccompProfile.operator=true`, for example, points crew-hub
+  at a profile file the nodes may not have, and the new pod cannot start.
+- `--reuse-values` also keeps the previous chart's defaults, so an upgrade
+  from `0.1.0` would keep its `0.14.0` image digest and its `kiroCliBin`.
+- An `image.digest` you keep pins that image on every chart version.
+- `kiroCliBin` is gone in `0.3.0`; a values file that still sets it is
+  ignored.
+- The Deployment uses the `Recreate` strategy, so the Crew is down while the
+  new pod starts. Without `persistence.existingClaim` the data home is an
+  emptyDir, and the new pod starts with a fresh one from the seed. With a
+  claim, the seed leaves the existing `config.json` and `settings/cli.json`
+  alone; a saved `agent.acp_backend` of `kiro` reads as KAS.
 
 ## Kiro stage and Region
 
@@ -63,7 +161,7 @@ Label the namespace `pod-security.kubernetes.io/enforce=restricted` (see
 |---|---|---|
 | Workload identity audience (sidecar and `KIROCREW_WORKLOAD_IDENTITY_AUDIENCE`) | `https://runtime.<host>.kiroservice.kiro.aws.dev` | `https://runtime.<host>.kiroservice.kiro.aws.dev` |
 | Relay lease | `tunnel.relay_lease_url` `https://management.<host>.kiroservice.kiro.aws.dev` | `tunnel.relay_lease_region` `<region>` (Kiro Crew's built-in lease URL; us-east-1, eu-central-1 and eu-west-1) |
-| kiro-cli runtime and control plane | `https://runtime.<host>…` and `https://management.<host>…` | the client defaults |
+| Seed `settings/cli.json` runtime and control plane | `https://runtime.<host>…` and `https://management.<host>…` | the client defaults |
 
 A prod Region outside Kiro Crew's lease table fails the render instead of
 leasing from another Region's control plane; set `relay.leaseUrl` for it.
