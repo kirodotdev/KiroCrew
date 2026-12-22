@@ -1,0 +1,191 @@
+name: Helm Chart CI
+
+# PR gate for deploy/helm/kiro-crew: lint and render it, then install it on a
+# kind cluster twice and check the running pod.
+#   1. Defaults, in a namespace that enforces the restricted Pod Security
+#      profile, with the installer DaemonSet delivering the seccomp profile:
+#      the pod becomes Ready, `helm test` (the sandbox detector) passes, and
+#      crew-hub sets no KIROCREW_KIRO_BIN (the image's own KAS engine runs
+#      the chats; docker-smoke.yml checks the image itself).
+#   2. The workload identity and the relay on
+#      (.github/helm-ci/workload-identity-relay-values.yaml). A SPIRE agent and
+#      the SPIFFE CSI driver stand in for the EKS Pod Identity agent; the EKS
+#      webhook's socket volume is added to svid-fetcher by a JSON patch
+#      (.github/helm-ci/spiffe-socket-patch.json), as the webhook would. The
+#      test checks that the sidecar's JWT-SVID reaches crew-hub with the
+#      chart's audience, that crew-hub mounts no Workload API socket, that the
+#      seed config uses that file as the relay lease credential, and that
+#      `helm test` passes.
+# Nothing signs in to Kiro: the profile ARN is a placeholder and the SVID's
+# trust domain is the test's own. No registry push, no credentials.
+
+on:
+  pull_request:
+    # The default types plus `ready_for_review`: jobs below skip while the PR
+    # is a draft, so leaving draft must start a fresh run on the same head.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "deploy/helm/**"
+      - ".github/helm-ci/**"
+      - ".github/workflows/helm-chart-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-chart-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHART_DIR: deploy/helm/kiro-crew
+  CI_DIR: .github/helm-ci
+  HELM_VERSION: v4.3.1
+  # sha256 of get.helm.sh/helm-<version>-linux-<arch>.tar.gz.
+  HELM_SHA256_AMD64: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+  HELM_SHA256_ARM64: 8cf8f66ecbc252ac8f7f06cca68aba88508ddfde3a6a34feb1678ad1694b4f88
+  KIND_VERSION: v0.33.0
+  # sha256 of github.com/kubernetes-sigs/kind/releases/download/<version>/kind-linux-<arch>.
+  KIND_SHA256_AMD64: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  KIND_SHA256_ARM64: 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+  # kind v0.33.0's own node image for Kubernetes v1.37.0, by digest.
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  KUBECTL_VERSION: v1.37.0
+  # sha256 of dl.k8s.io/release/<version>/bin/linux/<arch>/kubectl.
+  KUBECTL_SHA256_AMD64: 6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f
+  KUBECTL_SHA256_ARM64: 922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3
+  SPIRE_CHART_REPO: https://spiffe.github.io/helm-charts-hardened/
+  SPIRE_CRDS_CHART_VERSION: 0.6.1
+  SPIRE_CHART_VERSION: 0.31.1
+
+jobs:
+  install:
+    name: Lint + kind install (defaults, workload identity + relay)
+    # Skip while the PR is a draft; `ready_for_review` above runs it once the
+    # PR is ready. Non-PR events have no pull_request, so they always run.
+    if: github.event.pull_request.draft != true
+    # Larger-runner group `kirocrew-runners`, as docker-smoke.yml: kind needs
+    # the runner's Docker daemon.
+    runs-on:
+      group: kirocrew-runners
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Helm, kind and kubectl
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; HELM_SUM="$HELM_SHA256_AMD64"; KIND_SUM="$KIND_SHA256_AMD64"; KUBECTL_SUM="$KUBECTL_SHA256_AMD64" ;;
+            aarch64) ARCH=arm64; HELM_SUM="$HELM_SHA256_ARM64"; KIND_SUM="$KIND_SHA256_ARM64"; KUBECTL_SUM="$KUBECTL_SHA256_ARM64" ;;
+            *) echo "::error::Unsupported runner architecture $(uname -m)"; exit 1 ;;
+          esac
+          BIN="$RUNNER_TEMP/bin"
+          mkdir -p "$BIN"
+          TARBALL="helm-${HELM_VERSION}-linux-${ARCH}.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$TARBALL" "https://get.helm.sh/$TARBALL"
+          echo "${HELM_SUM}  $RUNNER_TEMP/$TARBALL" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$TARBALL" -C "$BIN" --strip-components=1 "linux-${ARCH}/helm"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$BIN/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-${ARCH}"
+          echo "${KIND_SUM}  $BIN/kind" | sha256sum -c -
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$BIN/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl"
+          echo "${KUBECTL_SUM}  $BIN/kubectl" | sha256sum -c -
+          chmod +x "$BIN/kind" "$BIN/kubectl"
+          echo "$BIN" >> "$GITHUB_PATH"
+          "$BIN/helm" version
+          "$BIN/kind" version
+          "$BIN/kubectl" version --client
+
+      - name: Lint and render the chart
+        run: |
+          set -euo pipefail
+          helm lint "$CHART_DIR"
+          helm lint "$CHART_DIR" -f "$CI_DIR/workload-identity-relay-values.yaml"
+          helm template ci "$CHART_DIR" --namespace ci > /dev/null
+          helm template ci "$CHART_DIR" --namespace ci -f "$CI_DIR/workload-identity-relay-values.yaml" > /dev/null
+
+      - name: Create the kind cluster
+        run: kind create cluster --name helm-ci --image "$KIND_NODE_IMAGE" --wait 180s
+
+      - name: Install with the defaults
+        run: |
+          set -euo pipefail
+          kubectl create namespace defaults
+          kubectl label namespace defaults pod-security.kubernetes.io/enforce=restricted
+          helm install crew "$CHART_DIR" --namespace defaults \
+            --set seccompProfile.install=true --wait --timeout 10m
+          helm test crew --namespace defaults --timeout 5m
+          ENV="$(kubectl -n defaults exec deploy/crew -c crew-hub -- env)"
+          if grep -q '^KIROCREW_KIRO_BIN=' <<< "$ENV"; then
+            echo "::error::crew-hub sets KIROCREW_KIRO_BIN; the image runs Kiro Crew's own KAS engine."
+            exit 1
+          fi
+          kubectl -n defaults exec deploy/crew -c crew-hub -- kirocrew --version
+          helm uninstall crew --namespace defaults --wait
+
+      - name: Install SPIRE as the Workload API
+        run: |
+          set -euo pipefail
+          helm install spire-crds spire-crds --repo "$SPIRE_CHART_REPO" \
+            --version "$SPIRE_CRDS_CHART_VERSION" --namespace spire-server --create-namespace --wait
+          helm install spire spire --repo "$SPIRE_CHART_REPO" --version "$SPIRE_CHART_VERSION" \
+            --namespace spire-server --set global.spire.trustDomain=example.org \
+            --set global.spire.clusterName=kind --wait --timeout 8m
+
+      - name: Install with the workload identity and the relay
+        run: |
+          set -euo pipefail
+          kubectl create namespace wi
+          kubectl label namespace wi pod-security.kubernetes.io/enforce=restricted
+          # No --wait: until the patch below adds the socket, seed waits for a
+          # JWT-SVID that cannot come.
+          helm install crew "$CHART_DIR" --namespace wi -f "$CI_DIR/workload-identity-relay-values.yaml"
+          FIRST="$(kubectl -n wi get deploy crew -o jsonpath='{.spec.template.spec.initContainers[0].name}')"
+          if [ "$FIRST" != "svid-fetcher" ]; then
+            echo "::error::The first init container is '${FIRST}', not svid-fetcher: the socket patch would land elsewhere."
+            exit 1
+          fi
+          kubectl -n wi patch deploy crew --type json --patch-file "$CI_DIR/spiffe-socket-patch.json"
+          kubectl -n wi rollout status deploy/crew --timeout 8m
+
+      - name: Check the workload identity and the relay config
+        run: |
+          set -euo pipefail
+          kubectl -n wi logs deploy/crew -c seed | grep -Fx 'seed: JWT-SVID file present'
+          # The SVID's audience, read inside crew-hub from the file the gateway
+          # reads, must be the one the chart told the gateway to expect.
+          kubectl -n wi exec deploy/crew -c crew-hub -- python3 -c '
+          import base64, json, os, sys
+          token = open(os.environ["KIROCREW_WORKLOAD_IDENTITY_SVID_FILE"]).read().strip()
+          payload = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          want = os.environ["KIROCREW_WORKLOAD_IDENTITY_AUDIENCE"]
+          if want not in claims["aud"]:
+              sys.exit("JWT-SVID audience %s does not name %s" % (claims["aud"], want))
+          tunnel = json.load(open(os.path.expanduser("~/.kiro/crew/config.json")))["tunnel"]
+          if not tunnel["relay_enabled"] or tunnel["relay_lease_credential"] != os.environ["KIROCREW_WORKLOAD_IDENTITY_SVID_FILE"]:
+              sys.exit("seed config.json tunnel is %s" % tunnel)
+          print("audience", want, "sub", claims["sub"], "relay lease credential", tunnel["relay_lease_credential"])
+          '
+          MOUNTS="$(kubectl -n wi get pod -l app.kubernetes.io/component=crew-hub \
+            -o jsonpath='{.items[0].spec.containers[?(@.name=="crew-hub")].volumeMounts[*].mountPath}')"
+          echo "crew-hub mounts: ${MOUNTS}"
+          if grep -q 'spiffe-workload-api' <<< "$MOUNTS"; then
+            echo "::error::crew-hub mounts the Workload API socket."
+            exit 1
+          fi
+          helm test crew --namespace wi --timeout 5m
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          for ns in defaults wi; do
+            kubectl -n "$ns" describe pods || true
+            kubectl -n "$ns" logs deploy/crew --all-containers --tail 200 || true
+          done
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80 || true
