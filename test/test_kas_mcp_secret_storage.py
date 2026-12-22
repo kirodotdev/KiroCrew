@@ -528,9 +528,9 @@ class _Writes(kss.McpGrantStore):
         self.written.append({key})
         return await super().store(key, value)
 
-    async def store_together(self, values: dict[str, str]) -> dict[str, str]:
+    async def store_together(self, values, again=None):
         self.written.append(set(values))
-        return await super().store_together(values)
+        return await super().store_together(values, again)
 
 
 @pytest.mark.asyncio
@@ -617,10 +617,10 @@ class _HeldWrite(kss.McpGrantStore):
         self.reads_after_write.append(self.written)
         return super().saved_client(names)
 
-    async def store_together(self, values: dict[str, str]) -> dict[str, str]:
+    async def store_together(self, values, again=None):
         self.writing.set()
         await self.release.wait()
-        revisions = await super().store_together(values)
+        revisions = await super().store_together(values, again)
         self.written = True
         return revisions
 
@@ -652,7 +652,7 @@ async def test_a_held_registration_read_during_the_sign_in_write_is_the_new_one(
 class _FailingWrite(kss.McpGrantStore):
     """The grant store, whose one write fails."""
 
-    async def store_together(self, values: dict[str, str]) -> dict[str, str]:
+    async def store_together(self, values, again=None):
         raise OSError("disk full")
 
 

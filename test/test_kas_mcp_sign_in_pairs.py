@@ -564,8 +564,8 @@ async def test_a_client_dropped_during_a_kept_apart_write_stays_beside_its_token
     together, engine = store.store_together, kss.SecretStorageServer(store)
     writes: list[set[str]] = []
 
-    async def write(values):
-        revisions = await together(values)
+    async def write(values, again):
+        revisions = await together(values, again)
         writes.append(set(values))
         if len(writes) == 1:
             engine._memory.pop(_CLIENT_KEY)
@@ -578,6 +578,40 @@ async def test_a_client_dropped_during_a_kept_apart_write_stays_beside_its_token
     await _put(engine, _TOKENS_KEY, _sign_in("R1"))
     assert writes == [{_CLIENT_KEY, _TOKENS_KEY}] * 2
     assert _vault(tmp_path) == {_CLIENT_KEY: _registration("new"), _TOKENS_KEY: _sign_in("R2")}
+
+
+@_PAIR_CASES
+@pytest.mark.parametrize("cleared", [False, True], ids=["refreshed", "cleared"])
+@pytest.mark.asyncio
+async def test_a_second_kept_apart_write_leaves_a_newer_sign_in(tmp_path, tokens_key, cleared):
+    """Another engine refreshes or clears the new tokens before the client is written again."""
+    client_key = _CLIENT_OF[tokens_key]
+    store, other = kss.McpGrantStore(tmp_path), _server(tmp_path)
+    together, engine = store.store_together, kss.SecretStorageServer(store)
+    writes: list[set[str]] = []
+
+    async def write(values, again):
+        revisions = await together(values, again)
+        writes.append(set(values))
+        if len(writes) == 1:
+            engine._memory[client_key] = _registration("later")
+            assert await _get(other, client_key) == _registration("new")
+            assert await _get(other, tokens_key) == _sign_in("R1")
+            await (_drop(other, tokens_key) if cleared else _put(other, tokens_key, _sign_in("R2")))
+        return revisions
+
+    store.store_together = write
+    engine.keep_apart(_ALL_KEYS)
+    await _put(engine, client_key, _registration("new"))
+    await _put(engine, tokens_key, _sign_in("R1"))
+    assert writes == [{client_key, tokens_key}] * 2
+    tokens = {} if cleared else {tokens_key: _sign_in("R2")}
+    assert _vault(tmp_path) == {client_key: _registration("new"), **tokens}
+    # The engine goes on with the client of the saved sign-in, not the later one.
+    assert engine._held[client_key] == _registration("new")
+    if not cleared:
+        assert await _get(engine, tokens_key) == _sign_in("R2")
+        assert await _get(engine, client_key) == _registration("new")
 
 
 @pytest.mark.asyncio

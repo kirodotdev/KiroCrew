@@ -528,12 +528,19 @@ class McpGrantStore:
         await asyncio.to_thread(self._assert_unlinked)
         return await asyncio.to_thread(self._vault.set_if_revision_sync, key, value, revision)
 
-    async def store_together(self, values: dict[str, str]) -> dict[str, str | None]:
+    async def store_together(
+        self, values: dict[str, str], again: Mapping[str, str | None] | None = None
+    ) -> dict[str, str | None]:
         """Store one server's *values*, its tokens among them, in one vault write.
 
         All land or none does, and each tokens entry is saved with the client in
         *values* as :meth:`_SavedEntries.pair` says. Returns the new revisions.
+
+        *again* maps the tokens entries an earlier write already saved to their
+        revisions. One whose revision differs was refreshed or cleared by
+        another engine since: that sign-in, client included, is left as it is.
         """
+        again = again or {}
 
         def decide(saved: _SavedEntries) -> dict[str, str | None]:
             entries: dict[str, str | None] = {}
@@ -542,6 +549,8 @@ class McpGrantStore:
                 if names is None:
                     entries[name] = value
                 elif name == names.tokens:
+                    if name in again and saved.revision(name) != again[name]:
+                        continue
                     entries.update(saved.pair(names, value, _client_in(values, names)))
             return entries
 
@@ -857,6 +866,8 @@ class SecretStorageServer:
         server = _server_of(key)
         group = {name for name in self._kept_apart if name.startswith(server)} | {key}
         written: dict[str, str] = {}
+        landed: dict[str, str] = {}
+        revisions: dict[str, str | None] = {}
         while changed := {
             name: self._memory[name]
             for name in sorted(group)
@@ -864,12 +875,17 @@ class SecretStorageServer:
         }:
             # With what was written before: tokens are always saved with their client.
             held = {**written, **changed}
-            self._seen.update(await self._guarded(self._store.store_together(held)))
+            again = {n: r for n, r in revisions.items() if n in written and n not in changed}
+            saved = await self._guarded(self._store.store_together(held, again))
+            self._seen.update(saved)
+            revisions.update(saved)
             written = held
+            if key in saved:
+                landed = held
         for name in written:
             self._memory.pop(name, None)
         if (names := _sign_in_names(key)) is not None:
-            self._signed_in(names, _client_in(written, names))
+            self._signed_in(names, _client_in(landed, names))
         if key not in self._taken_over:
             self._kept_apart -= group
             self._taken_over -= group
