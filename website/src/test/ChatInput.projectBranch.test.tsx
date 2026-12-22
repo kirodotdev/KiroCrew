@@ -3,9 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import { renderToStaticMarkup } from 'react-dom/server'
 import ChatInput from '../components/ChatInput'
-import { JjIcon } from '../components/BrandIcon'
 import { SlotProvider } from '../providers/SlotContext'
 
 // Pins the project-chip branch contract: the active project button
@@ -74,29 +72,9 @@ describe('ChatInput project chip branch label', () => {
     expect(title).not.toContain('Detached HEAD')
   })
 
-  it('draws the jj logo on a jj chip and keeps the git icons on git chips', () => {
-    const { unmount } = renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
-    // The jj logo is a one-colour mask over currentColor, not a lucide svg.
-    const jj = screen.getByTestId('composer-branch-icon')
-    expect(branchBtn().firstElementChild).toBe(jj)
-    expect(jj.tagName).toBe('SPAN')
-    expect(jj.getAttribute('class')).not.toMatch(/lucide/)
-    expect(jj).toHaveClass('shrink-0')
-    expect(jj).toHaveAttribute('aria-hidden', 'true')
-    expect(jj.style.backgroundColor).toBe('currentcolor')
-    expect(jj.style.width).toBe('13px')
-    expect(jj.style.height).toBe('13px')
-    unmount()
-    for (const [detached, cls] of [[false, 'lucide-git-branch'], [true, 'lucide-git-commit-horizontal']] as const) {
-      const git = renderWithProviders(<ChatInput {...defaultProps} projectBranch="main" projectDetached={detached} />)
-      expect(screen.getByTestId('composer-branch-icon')).toHaveClass(cls)
-      git.unmount()
-    }
-  })
-
-  it('masks the jj icon with the jj logo asset', () => {
-    // jsdom drops the mask longhands, so read React's own serialization.
-    expect(renderToStaticMarkup(<JjIcon size={13} />)).toMatch(/mask-image:url\(&quot;[^&]*jj-mark\.svg/)
+  it('keeps the git commit icon on a jj chip', () => {
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
   })
 
   it('names the same project and branch while a response is running, plus when a pick lands', () => {
