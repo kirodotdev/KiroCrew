@@ -613,6 +613,29 @@ async def test_a_sub_agents_call_goes_to_a_chat_that_draws_cards(runtime_fabric_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [[], {}, {"nested": []}, 7, None])
+@pytest.mark.parametrize("field", ["sessionUpdate", "toolCallId", "status", "_meta"])
+async def test_a_call_frame_with_a_field_of_another_type_never_raises(
+    runtime_fabric_on, monkeypatch, field, bad
+):
+    """The reader serves every chat of the engine, so one odd frame must not end it."""
+    runtime = await _two_running_chats(monkeypatch)
+    update = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call-1",
+        "status": "in_progress",
+        "_meta": {"kiro": {"serverName": "remote"}},
+        field: bad,
+    }
+
+    kas_mcp_open_calls_fabric.note_frame(runtime, "s2", {"update": update})
+    _calls(runtime, "s1", "call-2")
+
+    expected = ["s1"] if field != "status" else ["s1", "s2"]
+    assert kas_mcp_open_calls_fabric.callers(runtime, "remote") == expected
+
+
+@pytest.mark.asyncio
 async def test_the_open_calls_of_an_engine_are_bounded(runtime_fabric_on, monkeypatch):
     monkeypatch.setattr(kas_mcp_open_calls_fabric, "_CALLS_CAP", 2)
     runtime = await _two_running_chats(monkeypatch)

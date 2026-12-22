@@ -23,6 +23,7 @@ Instance fields read: ``_acp_backend``, ``_announced_children``, ``_prompt_reque
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import WeakKeyDictionary
@@ -34,6 +35,8 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import TERMINAL_TOOL_STATUSES
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
+
+logger = logging.getLogger("kiro_crew.acp.runtime")
 
 #: Calls remembered per engine, oldest dropped first. 64 chats run a handful each.
 _CALLS_CAP = 2048
@@ -58,7 +61,18 @@ _CALLS: WeakKeyDictionary[AcpRuntime, dict[tuple[str, str], _Call]] = WeakKeyDic
 
 
 def note_frame(self: AcpRuntime, session_id: str, params: Any) -> None:
-    """Follow one tool-call frame of *session_id* (any other frame is ignored)."""
+    """Follow one tool-call frame of *session_id* (any other frame is ignored).
+
+    Never raises: the reader serves every session on the runtime, and a frame is whatever
+    the engine sent. One this cannot read is not followed.
+    """
+    try:
+        _follow(self, session_id, params)
+    except Exception:  # noqa: BLE001 - an unreadable frame never stops the shared reader
+        logger.debug("Tool call of session %s not followed", session_id, exc_info=True)
+
+
+def _follow(self: AcpRuntime, session_id: str, params: Any) -> None:
     update = params.get("update") if isinstance(params, dict) else None
     if not isinstance(update, dict):
         return
@@ -70,7 +84,7 @@ def note_frame(self: AcpRuntime, session_id: str, params: Any) -> None:
     calls = _CALLS.setdefault(self, {})
     key = (session_id, call_id)
     known, status = calls.get(key), update.get("status")
-    if status in TERMINAL_TOOL_STATUSES:
+    if isinstance(status, str) and status in TERMINAL_TOOL_STATUSES:
         calls.pop(key, None)
         return
     server_name = _kiro_mcp_server_name(update) or (known.server_name if known else "")
