@@ -6,8 +6,9 @@ received all of them: the tab's traffic and the gateway's send work grew with th
 number of workers, and every ``chat_done`` made every tab badge the row, notify
 and re-read that worker's transcript.
 
-For a socket that declared ``chunk_scope.1`` (so it says, in ``chunk_watch``,
-which slots it renders), the frames in
+For a dashboard tab, a socket that declared ``slot_patch`` (its session list applies
+row changes) and ``chunk_scope.1`` (so it says, in ``chunk_watch``, which slots it
+renders), the frames in
 :data:`QUIET_DETAIL_FRAMES` of a slot bound to a work item
 (``DashboardState._work_bound_slots``) are not sent until that socket has watched
 the slot once. What such a tab still gets for the worker is what its session list
@@ -17,11 +18,12 @@ its ``chunk_watch`` adds the slot, the tab reads the transcript (a running turn 
 named under the ack's ``catchup``), and from then on it gets every frame as
 before. Unlike the chunk scope this holds from the socket's first frame, before its
 first ``chunk_watch``: a tab opening onto a worker names it within the same
-connect, and the ack's ``catchup`` covers a turn already running. A capable socket
-that never sends a ``chunk_watch`` (a second socket one tab keeps open) gets no
-bound worker's turn at all. Loaded only with the Runtime Fabric on
-(``websocket_hub``'s seams). A person's own chats are never bound, and a socket
-without the capability (an older bundle, an app token) gets every frame as before.
+connect, and the ack's ``catchup`` covers a turn already running. A tab that never
+sends a ``chunk_watch`` gets no bound worker's turn at all. Loaded only with the
+Runtime Fabric on (``websocket_hub``'s seams). A person's own chats are never bound,
+and any other socket gets every frame as before: an older bundle, an app token, and
+the Crew Companion and Mochi panels, which declare ``chunk_scope.1`` alone and read a
+turn's start, failure and end from ``chat_status``, ``chat_message`` and ``chat_done``.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
+from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG
 
 #: A slot's per-turn frames: its transcript, stream, status line and turn end.
 QUIET_DETAIL_FRAMES = frozenset(
@@ -57,7 +60,7 @@ QUIET_DETAIL_FRAMES = frozenset(
 #: this filter never holds.
 ASK_ROLES = frozenset({"permission", "elicitation"})
 
-#: Socket attribute holding every slot the socket has ever watched.
+#: Socket attribute holding every open slot the socket has watched.
 SEEN_WS_KEY = "_quiet_seen"
 
 
@@ -68,10 +71,11 @@ def _asks_the_person(msg_type: str, data: dict) -> bool:
     return not (isinstance(meta, dict) and "resolved" in meta)
 
 
-def note_watch(ws: Any, watched: frozenset[str]) -> None:
-    """Add *watched* to the slots *ws* has shown; never removed while it is open."""
+def note_watch(owner: Any, ws: Any, watched: frozenset[str]) -> None:
+    """Add *watched* to the slots *ws* has shown; one leaves once its chat has closed."""
+    live = getattr(owner, "_slots", None) or {}
     seen = ws.get(SEEN_WS_KEY) or frozenset()
-    ws[SEEN_WS_KEY] = seen | watched
+    ws[SEEN_WS_KEY] = watched.union(slot for slot in seen if slot in live)
 
 
 def quiet_slot(owner: Any, msg_type: str, data: object) -> str | None:
@@ -92,8 +96,12 @@ def quiet_slot(owner: Any, msg_type: str, data: object) -> str | None:
 
 
 def holds_back(ws: Any, slot: str) -> bool:
-    """Whether *ws* names what it shows (``chunk_scope.1``) and has never shown *slot*."""
-    if not ws.get(chunk_scope.CHUNK_SCOPE_WS_FLAG, False):
+    """Whether *ws* is a dashboard tab that names what it shows and has never shown *slot*.
+
+    A tab declares ``slot_patch`` beside ``chunk_scope.1``: it follows a worker through
+    its session list.
+    """
+    if not (ws.get(chunk_scope.CHUNK_SCOPE_WS_FLAG, False) and ws.get(SLOT_PATCH_WS_FLAG, False)):
         return False
     return slot not in (ws.get(SEEN_WS_KEY) or ())
 

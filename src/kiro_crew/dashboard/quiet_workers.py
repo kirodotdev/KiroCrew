@@ -32,6 +32,10 @@ from kiro_crew.edition_locks import runtime_fabric_on
 logger = logging.getLogger(__name__)
 
 
+#: Past this many opened chats, the closed ones are forgotten; opening one marks it again.
+_MAX_OPENED = 4096
+
+
 def _opened(state: Any) -> set[str]:
     opened = getattr(state, "_person_opened_slots", None)
     return opened if isinstance(opened, set) else set()
@@ -161,6 +165,8 @@ def note_person_opened(state: Any, slot_key: object) -> None:
     if slot is None:
         return  # marked opened by the first focus that finds the slot
     opened.add(slot_key)
+    if len(opened) > _MAX_OPENED:
+        opened.intersection_update(getattr(state, "_slots", {}))
     if getattr(slot, "running", False):
         return  # a running turn summarizes at its own end
 

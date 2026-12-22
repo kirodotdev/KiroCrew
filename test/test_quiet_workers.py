@@ -18,6 +18,7 @@ from kiro_crew.config.loader import KiroCrewConfig, SessionSummaryConfig
 from kiro_crew.dashboard import chat_summary, quiet_workers, slot_retention
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG
 from kiro_crew.history import ConversationLog, HistoryConsolidator
 from kiro_crew.session_map import SessionMap
 from kiro_crew.work_ledger_writes import _write_binding
@@ -237,6 +238,7 @@ def _socket(state, *, capable=True, watch=()):
     ws = _FakeWS()
     state.register_ws(ws, owner=True)
     state.set_chunk_scope_capable(ws, capable)
+    ws[SLOT_PATCH_WS_FLAG] = capable  # a dashboard tab declares both
     if capable:
         state.set_chunk_watch(ws, list(watch))
     return ws
@@ -272,6 +274,7 @@ class TestFrames:
     async def test_a_tab_that_showed_the_worker_gets_it_from_then_on(self, tmp_path):
         state = _dash_state(tmp_path)
         quiet_workers.note_bound(state, WORKER)
+        state._slots[WORKER] = _ChatSlot(WORKER)
         ws = _socket(state)
         state.set_chunk_watch(ws, [WORKER])
         state.set_chunk_watch(ws, [])  # switched away: still a tab that has shown it
@@ -286,6 +289,30 @@ class TestFrames:
         _turn(state, WORKER)
         await _settle(state)
         assert legacy.types() == ["chat_message", "tool_call", "chat_done", "session_projection"]
+
+    async def test_a_panel_that_scopes_streams_alone_still_hears_a_worker_finish(self, tmp_path):
+        # The Crew Companion: chunk_scope.1, no slot_patch, an empty watch. It times a
+        # turn from chat_status to chat_done, so a held chat_done reads as a failure.
+        state = _dash_state(tmp_path)
+        quiet_workers.note_bound(state, WORKER)
+        panel = _socket(state)
+        panel[SLOT_PATCH_WS_FLAG] = False
+        state.broadcast_ws("chat_status", {"slot": WORKER, "text": "working"})
+        state.broadcast_ws("chat_message", {"slot": WORKER, "role": "error", "content": "x"})
+        state.broadcast_ws("chat_done", {"slot": WORKER})
+        await _settle(state)
+        assert panel.types() == ["chat_status", "chat_message", "chat_done"]
+
+    async def test_a_socket_forgets_a_shown_chat_once_it_closed(self, tmp_path):
+        from kiro_crew.dashboard.ws_quiet_scope import SEEN_WS_KEY
+
+        state = _dash_state(tmp_path)
+        ws = _socket(state)
+        state._slots["chat-open"] = _ChatSlot("chat-open")
+        for i in range(50):
+            state.set_chunk_watch(ws, ["chat-open", f"chat-gone-{i}"])
+        state.set_chunk_watch(ws, [])
+        assert ws[SEEN_WS_KEY] == {"chat-open"}
 
     async def test_an_unopened_workers_ask_still_reaches_the_tab(self, tmp_path):
         # A crew member's approval always alerts the person.
@@ -306,10 +333,11 @@ class TestFrames:
         assert ws.types() == ["chat_message", "chat_message", "approval_resolved"]
 
     async def test_a_capable_socket_holds_back_before_its_first_watch(self, tmp_path):
-        # A second socket of one tab never sends chunk_watch: it gets no worker turn.
+        # A tab that has not sent its first chunk_watch gets no worker turn.
         state = _dash_state(tmp_path)
         quiet_workers.note_bound(state, WORKER)
         ws = _FakeWS()
+        ws[SLOT_PATCH_WS_FLAG] = True
         state.register_ws(ws, owner=True)
         state.set_chunk_scope_capable(ws, True)
         _turn(state, WORKER)
@@ -340,3 +368,20 @@ def test_without_a_worker_check_no_session_is_a_worker(tmp_path):
     _bind(WORKER)
     _rows(log, f"dashboard:{WORKER}")
     assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
+
+
+def test_the_opened_chats_kept_are_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(quiet_workers, "_MAX_OPENED", 3)
+    monkeypatch.setattr(quiet_consolidation_fabric, "_MAX_OPENED", 3)
+    log, cons = _consolidator(tmp_path)
+    state = _State(log)
+    state.consolidator = cons
+    for i in range(6):
+        slot = _ChatSlot(f"chat-{i}")
+        slot._turn_admission_reserved = True  # no summary now
+        state._slots = {slot.key: slot}  # the earlier ones closed
+        quiet_workers.note_person_opened(state, slot.key)
+    assert len(state._person_opened_slots) <= 3 and "chat-5" in state._person_opened_slots
+    assert list(quiet_consolidation_fabric._opened(cons)) == [
+        f"dashboard:chat-{i}" for i in (3, 4, 5)
+    ]
