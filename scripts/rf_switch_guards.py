@@ -742,6 +742,8 @@ def _compose(name: str) -> None:
     its own, so this module's ``__doc__`` (the CLI's help) is kept."""
     path = Path(__file__).with_name(f"{name}.py")
     doc = globals().get("__doc__")
+    # Reviewed: the source is this checkout's own sibling file, named by a literal below.
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
     exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), globals())
     globals()["__doc__"] = doc
 
