@@ -393,3 +393,26 @@ async def test_a_step_named_past_the_id_bound_or_by_no_string_is_not_recorded(fi
     frame["params"][field] = value
     rt, _queued, _proc = await _run(ACP_BACKEND_KAS, [frame])
     assert rt._announced_children == {} and rt._workflow_step_nodes == {}
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.asyncio
+async def test_with_a_router_a_step_queues_nothing_on_its_parent():
+    """Every Kiro Agent runtime has a sink, which binds a router on its first workflow
+    frame. The router then owns the step, so an idle parent's queue takes none of its
+    frames, however many a long call sends."""
+    from kiro_crew.acp.workflow_sink import sink_for
+
+    rt, reader, _proc = _make_runtime()
+    rt._acp_backend = ACP_BACKEND_KAS
+    rt._workflow_sink = sink_for(rt, ACP_BACKEND_KAS)
+    queue = _register(rt, PARENT)[PARENT]
+    task = await _start_reader(rt)
+    try:
+        _feed(reader, _node_start())
+        for _ in range(5):
+            _feed(reader, _off_tool_call("in_progress"))
+        await _drain(reader)
+        assert rt._announced_children == {} and queue.empty()
+    finally:
+        await _stop_reader(task)

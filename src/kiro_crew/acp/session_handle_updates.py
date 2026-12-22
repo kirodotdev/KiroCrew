@@ -523,12 +523,12 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 child_tool_call_id = _child_prefix[0].tool_call_id
                 child_key = scoped_tool_cache_key(self._session_id, child_tool_call_id)
                 self._native_child_tool_call_ids.add(child_key)
-                self._native_child_call_subtask[child_key] = _child_prefix[0].sub_session_id
                 if runtime_fabric_on():
                     from kiro_crew.acp.fabric_session_handle_updates import (  # noqa: PLC0415
                         bound_child_calls,
                     )
 
+                    self._native_child_call_subtask[child_key] = _child_prefix[0].sub_session_id
                     bound_child_calls(self._native_child_call_subtask, child_key, update)
                 # Child nested tool: run the shared parser for its cache
                 # SIDE EFFECTS ONLY — the trusted _tool_call_is_shell signal
