@@ -601,3 +601,37 @@ def test_a_batch_of_an_unreadable_lineage_creates_nothing(monkeypatch) -> None:
     resp = asyncio.run(routes.api_work_dispatch_batch(request))
     assert resp.status == 409 and "slack-code-channels.json" in resp.text
     assert wl.list_work_items(CONDUCTOR) == []
+
+
+@pytest.mark.parametrize("step", ["close", "tell", "seed again"])
+def test_a_starts_late_step_leaves_a_worker_that_moved_on(monkeypatch, step) -> None:
+    """The conductor bound the worker to B, or gave it work, between a start's read of it
+    and the step: nothing of A's start reaches it."""
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    old = _worker_item()
+    told: list[str] = []
+
+    async def record(state, worker, text) -> str:
+        told.append(worker)
+        return "it"
+
+    args = (gateway.state, CONDUCTOR, old, "chat-101-w")
+    if step == "seed again":
+        slot = gateway.slots["chat-101-w"] = _Slot("chat-101-w", created_by=CONDUCTOR)
+        slot.messages = []
+        slot.running = True
+        assert asyncio.run(batch_fabric.send_seed(*args, "go", None, again=True)) is False
+        assert gateway.sent == []
+        slot.running = False
+        assert asyncio.run(batch_fabric.send_seed(*args, "go", None, again=True)) is True
+        return
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
+    _worker_item()
+    if step == "close":
+        asyncio.run(batch_fabric.close_unused(gateway.state, CONDUCTOR, "chat-101-w"))
+        assert gateway.closed == []
+        asyncio.run(batch_fabric.close_unused(gateway.state, CONDUCTOR, "chat-102-w"))
+        assert gateway.closed == ["chat-102-w"]
+    else:
+        assert asyncio.run(batch_fabric.tell_unsent(*args, "x", record)) is True and told == []
