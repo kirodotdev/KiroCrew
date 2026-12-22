@@ -2,9 +2,11 @@
 
 A file-read tool call or a shell ``cat`` delivers a skill body without passing
 through the loader. ``resolve_tool_read_keys`` names the served skills such a
-call delivers, recording nothing; ``credit_skill_reads`` records them once the
-read has completed. Only content-delivering reads qualify, and a read through a
-symlink is credited to the canonical served key.
+call delivers, recording nothing (``resolve_tool_read_openings`` adds each
+file's opening text, the proof a failed result can carry); ``credit_skill_reads``
+records them once the read is known to have delivered. Only content-delivering
+reads qualify, and a read through a symlink is credited to the canonical served
+key.
 """
 
 from __future__ import annotations
@@ -19,6 +21,11 @@ if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger("kiro_crew.skills")
+
+#: How much of a skill file's opening a FAILED result's output must hold for the
+#: read to count as delivered: enough to carry the frontmatter's ``name:`` and
+#: ``description:`` lines, so two skills rarely share it.
+_READ_PROOF_CHARS = 200
 
 
 def _tool_read_path_candidates(
@@ -133,7 +140,7 @@ def resolve_tool_read_keys(
 
     Resolution only — nothing is recorded, so the caller can run this off
     the event loop and credit later, once the read is confirmed to have
-    completed. Returns keys deduped, so one command naming a file twice
+    delivered. Returns keys deduped, so one command naming a file twice
     yields it once.
 
     Only content-delivering reads qualify (see
@@ -145,10 +152,68 @@ def resolve_tool_read_keys(
     candidates are filtered on the ``SKILL.md`` basename first and callers
     must keep this off the event loop.
     """
+    return list(_tool_read_realpaths(loader, tool_name, raw_params, command))
+
+
+def resolve_tool_read_openings(
+    loader: SkillsLoader,
+    tool_name: str = "",
+    raw_params: dict | None = None,
+    command: str | None = None,
+) -> dict[str, str]:
+    """``resolve_tool_read_keys``, each key mapped to its file's opening text.
+
+    The opening is the first ``_READ_PROOF_CHARS`` characters of the file the
+    call reads, decoded as the loader decodes it, or ``""`` when it cannot be
+    read. It is what a FAILED result can prove delivery with: ``cat
+    x/SKILL.md; false`` exits non-zero, yet its output holds the body, while a
+    read that was denied or never ran cannot print it. Filesystem-bound like
+    ``resolve_tool_read_keys``.
+    """
+    return {
+        key: _file_opening(loader, realpath)
+        for key, realpath in _tool_read_realpaths(loader, tool_name, raw_params, command).items()
+    }
+
+
+def _file_opening(loader: SkillsLoader, realpath: str) -> str:
+    """The first ``_READ_PROOF_CHARS`` characters of *realpath*, or ``""``.
+
+    Read through the skill-body reader's validated reader
+    (``safe_read_file_bytes_nolink``, the same hardlink admission as
+    ``_read_global_skill_text``), with the loader's unconfined-read admission
+    (``_vet_unconfined_path``) asked of the opened descriptor's own path. A link
+    to a credential file, a FIFO or other non-regular file, a hardlink that is not
+    the installed package's own file, a file outside every skills root, a file
+    over the shared cap, or a read that fails yields ``""`` (no proof).
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skills_discovery import (  # module scope takes only sibling owners
+        _installed_package_bytes_match,
+    )
+
+    try:
+        raw = sk.hooks_module.safe_read_file_bytes_nolink(
+            realpath,
+            admit_hardlinked=_installed_package_bytes_match,
+            opened_path_allowed=lambda opened: loader._vet_unconfined_path(Path(opened)),
+        )
+    except (OSError, sk.hooks_module.FileTooLargeError):
+        return ""
+    if raw is None:
+        return ""
+    # Four bytes a character, plus a BOM: the cut never splits one of the first characters.
+    return sk._decode_skill_text(raw[: _READ_PROOF_CHARS * 4 + 3], strict=False)[:_READ_PROOF_CHARS]
+
+
+def _tool_read_realpaths(
+    loader: SkillsLoader, tool_name: str, raw_params: dict | None, command: str | None
+) -> dict[str, str]:
+    """Each served key a tool call delivers, mapped to the realpath it reads."""
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
     if loader._usage is None:
-        return []
+        return {}
     candidates = [
         c for c in _tool_read_path_candidates(tool_name, raw_params, command) if sk._SKILL_FILE in c
     ]
@@ -160,36 +225,45 @@ def resolve_tool_read_keys(
         # candidate is logged — the one signal that distinguishes drift from
         # a legitimately non-reading tool call.
         if sk.names_skill_file(raw_params, command):
-            logger.debug(
-                "skill-read: %r names a skill but is not a content read "
-                "(tool=%r); check the read-intent allowlists if the provider "
-                "renamed its tools",
-                command or raw_params,
-                tool_name,
-            )
-        return []
+            _log_uncredited(tool_name, 0)
+        return {}
     try:
         realpath_to_key = loader._served_key_by_realpath()
     except OSError:
-        return []
-    keys: list[str] = []
+        return {}
+    reads: dict[str, str] = {}
     for cand in candidates:
         try:
             rp = str(Path(cand).expanduser().resolve())
         except (OSError, RuntimeError, ValueError):
             continue
         key = realpath_to_key.get(rp)
-        if key is not None and key not in keys:
-            keys.append(key)
-    return keys
+        if key is not None and key not in reads:
+            reads[key] = rp
+    if not reads:
+        # A content read of a SKILL.md no served skill owns: a relative path the
+        # gateway's own working directory resolves elsewhere, or a file outside
+        # every skills root.
+        _log_uncredited(tool_name, len(set(candidates)))
+    return reads
+
+
+def _log_uncredited(tool_name: str, n: int) -> None:
+    """Say at info that a call naming a skill file credits no served skill: never its arguments."""
+    logger.info(
+        "skill-read: %r names a SKILL.md but credits no served skill (candidate paths: %d)",
+        tool_name,
+        n,
+    )
 
 
 def credit_skill_reads(loader: SkillsLoader, keys: list[str]) -> None:
     """Record a delivery for each key in *keys*. Best-effort, never raises.
 
-    Separate from ``resolve_tool_read_keys`` so the credit lands only after
-    the read has actually completed — a tool call that was denied or failed
-    must not leave a delivery behind.
+    Separate from ``resolve_tool_read_keys`` so the credit lands only once the
+    read is known to have delivered — a completed result, or a failed one
+    whose output holds the file's opening; a tool call that was denied or
+    never ran must not leave a delivery behind.
     """
     for key in keys:
         loader._record_use(key)

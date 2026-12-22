@@ -89,6 +89,7 @@ Security controls (fixed as acceptance criteria):
   6. The caller runs the returned dict through ``_redact_strings`` before it is
      cached and served.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -101,9 +102,10 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from kiro_crew import hooks
+from kiro_crew import usage_limit_contract as contract
 
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
@@ -923,22 +925,48 @@ def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
             days = None
         if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
             entry["days_left"] = days
+        entry.update(_amounts(g, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
         out.append(entry)
     return out
 
 
-def _add_on_credits(breakdowns: list[dict]) -> dict[str, float] | None:
-    """The purchased credit packs GetUsageLimits lists under ``overageCredits``, as one sum.
+def _add_on_totals(b: dict) -> dict[str, float] | None:
+    """An entry's ``addOnMetadata`` totals as ``{"left", "total"}``, plus money amounts when sent.
 
-    A credit-pool admin's "Buy more credits" shows here, beside a seat plan's own
-    overage packs. The result is ``{"left", "total"}`` over every pack with a
-    readable used amount and a total above zero (the Kiro CLI drops the rest);
-    ``None`` when there is none.
+    The pack bar always reads the totals: ``addOns[]`` lists at most five packs.
+    """
+    meta = b.get(contract.ADD_ON_METADATA_KEY)
+    if not isinstance(meta, dict):
+        return None
+    used = _bounded(meta.get(contract.ADD_ON_TOTAL_USED_KEY))
+    total = _bounded(meta.get(contract.ADD_ON_TOTAL_LIMIT_KEY))
+    if used is None or total is None or total <= 0:
+        return None
+    out = {"left": max(total - min(used, total), 0.0), "total": total}
+    out.update(
+        _amounts(
+            meta, contract.ADD_ON_TOTAL_USED_AMOUNT_KEY, contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY
+        )
+    )
+    return out
+
+
+def _add_on_credits(breakdowns: list[dict]) -> dict[str, float] | None:
+    """The add-on credit packs of an answer, as one bar.
+
+    The plan pool's own ``addOnMetadata`` totals win (:func:`_add_on_totals`); another
+    entry's, the organization's pool included, are never the user's. Otherwise the packs listed under ``overageCredits`` are summed: a credit-pool
+    admin's "Buy more credits" shows there, beside a seat plan's own overage packs.
+    The result is ``{"left", "total"}`` over every pack with a readable used amount
+    and a total above zero (the Kiro CLI drops the rest); ``None`` when there is none.
 
     The packs of the first entry that lists any are summed, so a pool's entry and
     the user's share listing the same packs never count them twice; the caller
     puts the plan pool first.
     """
+    totals = _add_on_totals(breakdowns[0]) if breakdowns else None
+    if totals is not None:
+        return totals
     left = whole = 0.0
     for b in breakdowns:
         packs = b.get("overageCredits")
@@ -1067,6 +1095,29 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     return True
 
 
+def _breakdowns_of(data: object) -> list[dict]:
+    """An answer's ``usageBreakdownList`` entries that are objects, ``[]`` for none."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    return [b for b in rows if isinstance(b, dict)] if isinstance(rows, list) else []
+
+
+def _plan_pool_of(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks from an answer, ``None`` when there is none."""
+    return _plan_pool(_breakdowns_of(data))
+
+
+def _amounts(item: dict, used_key: str, limit_key: str) -> dict[str, float]:
+    """``used_amount`` and ``limit_amount``, money in the pool's currency, when *item* has both.
+
+    The service owns the credit-to-money rate, so an amount is never computed here:
+    an item without both fields stays in credits.
+    """
+    used, limit = _bounded(item.get(used_key)), _bounded(item.get(limit_key))
+    if used is None or limit is None or limit <= 0:
+        return {}
+    return {"used_amount": used, "limit_amount": limit}
+
+
 def _used_plan_pool(data: object) -> dict | None:
     """The plan pool :func:`_map_response` picks, when it carries a used amount."""
     rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
@@ -1188,7 +1239,19 @@ def _map_response(data: dict) -> dict | None:
             result["cost_usd"] = cost
 
     result.update(plan_fields(data))
+    result.update(_balance_fields(breakdowns, credit))
+    return result
 
+
+def _balance_fields(breakdowns: list[dict], credit: dict) -> dict[str, object]:
+    """The balances beside the plan pool's monthly numbers, read the same with or without them.
+
+    Bonus grants, the add-on packs, the organization's shared pool and the currency
+    of any money amount. A reading of usage windows carries these too
+    (``kiro_usage_fields.with_windows``), so a plan with no usable monthly limit
+    still shows its balances. *credit* is the plan pool :func:`_plan_pool` picked.
+    """
+    result: dict[str, object] = {}
     # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
     # breakdown entries (promotional / welcome or free-trial pools) that are spent
     # BEFORE the plan; kiro-cli's text output shows the same thing as a "Bonus
@@ -1244,6 +1307,22 @@ def _map_response(data: dict) -> dict | None:
     pool = _organization_pool(breakdowns, credit)
     if pool:
         result["credit_pool"] = pool
+
+    currency = credit.get(contract.CURRENCY_KEY)
+    amounts: list[dict[str, Any]] = [*bonus_credits, packs or {}]
+    if (
+        isinstance(currency, str)
+        and len(currency) == 3
+        and currency.isascii()
+        and currency.isalpha()
+    ):
+        if any("used_amount" in item for item in amounts):
+            result["currency"] = currency.upper()
+    else:
+        # No currency to show money in: the amounts stay credits only.
+        for item in amounts:
+            item.pop("used_amount", None)
+            item.pop("limit_amount", None)
 
     return result
 
@@ -1431,7 +1510,9 @@ def _get_usage(
     except ValueError:
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
-    mapped = with_windows(_map_response(body), body)
+    pool = _plan_pool_of(body)
+    balances = _balance_fields(_breakdowns_of(body), pool) if pool is not None else {}
+    mapped = with_windows(_map_response(body), body, pool, balances)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.

@@ -311,8 +311,8 @@ class PlanHost:
     #: keeps the caller's bus address (a pod unit call whose call site asked for it).
     #: Both lists above are empty then.
     session_services_kept: bool = False
-    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
-    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    #: Namespace only: the directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when no private directory could be made.
     tmux_tmpdir: str = ""
 
 
