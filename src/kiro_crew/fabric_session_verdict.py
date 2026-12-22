@@ -1,8 +1,9 @@
 """The facts the runtime fabric reads about one session's placement, and three answers.
 
-Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. No caller asks
-it yet. An answer decides only from the facts here; the checks a caller already makes
-stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
+Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The share
+placement (``providers.chat_share_fabric``) asks :func:`join_refusal`; the other two
+answers have no caller yet. An answer decides only from the facts here; the checks a
+caller already makes stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
 The answers:
@@ -19,8 +20,11 @@ Facts describe the session, never a person: every caller of the gateway shares o
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from typing import Final, Literal
+
+logger = logging.getLogger(__name__)
 
 
 class Tri(enum.Enum):
@@ -47,7 +51,7 @@ class SessionFacts:
       passes it to ``resolve_chat_share``.
     * ``masks``: whether the edition hides or seals any directory for the session
       (``platform.interfaces.SessionMasks``, both lists). UNKNOWN: unreadable.
-      Owner: the share placement; decides joining.
+      Owner: the share placement; decides joining (:func:`mask_tree`).
     * ``registry_declared``: whether the host declares an MCP registry. Owner: the
       HTTP front's session setup; decides the HTTP scope.
     * ``org_rule_start``: the organization's sandbox rule the placement starts from, one
@@ -80,7 +84,8 @@ class RefusalRow:
 
 #: Every join refusal code the package gives. ``test_fabric_session_verdict.py`` reads
 #: the codes from the source and fails on one missing here, so a new code joins this
-#: table, and ``metrics.chat_runtime_share.REFUSAL_REASONS``, in the same change.
+#: table, and ``metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`` when main has no twin
+#: of it, in the same change.
 JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
     RefusalRow("sharing_disabled", "sharing_disabled"),
     RefusalRow("backend_not_chat_shareable", "backend_not_chat_shareable"),
@@ -94,11 +99,12 @@ JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
     RefusalRow("member_session", "member_session"),
     RefusalRow("auto_permission_mode", "auto_permission_mode"),
     RefusalRow("native_subagents", "native_subagents"),
+    RefusalRow("session_masks_unreadable", None),
 )
 
 
-def facts_at_placement(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
-    """The facts of *session_key*'s placement that have a reader today."""
+def facts_in_memory(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
+    """The facts of *session_key* that need no read, for a caller on the event loop."""
     from kiro_crew import session_mounts
 
     return SessionFacts(
@@ -107,15 +113,63 @@ def facts_at_placement(session_key: str | None, *, remote_workspace: bool) -> Se
     )
 
 
+def facts_at_placement(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
+    """The facts of *session_key*'s placement that have a reader today. Blocking: the
+    edition's masks may read the filesystem."""
+    facts = facts_in_memory(session_key, remote_workspace=remote_workspace)
+    return replace(facts, masks=read_masks(session_key))
+
+
+def read_masks(session_key: str | None) -> Tri:
+    """Whether the edition hides or seals any directory for *session_key*. Blocking.
+
+    Asked with the identity the spawn asks with (``acp.launch.resolve_session_masks``),
+    and either list counts: two sessions whose read-only folders differ run under
+    different masks too. A failed answer is UNKNOWN, so the session starts a process of
+    its own, where the spawn's own resolution refuses it. An edition without the method
+    has asked for nothing.
+    """
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.platform.interfaces import SpawnIdentity
+
+    try:
+        ask = getattr(current_context().sandbox, "session_masks", None)
+        if ask is None:
+            return Tri.NO
+        masks = ask(SpawnIdentity(session_key or ""))
+        return Tri.YES if tuple(masks.hidden_dirs) or tuple(masks.readonly_dirs) else Tri.NO
+    except Exception:  # noqa: BLE001 - unreadable is an answer: an engine of its own
+        logger.warning("the session masks of %s are unreadable", session_key, exc_info=True)
+        return Tri.UNKNOWN
+
+
+def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
+    """The session tree a process with *facts*' masks serves, ``""`` when it has none.
+
+    The masks are the process's (``platform.interfaces.SpawnIdentity``: one process, one
+    session tree), so a masked session shares only inside its own tree, as on main. Reads
+    the gateway's live slots: call it on the event loop.
+    """
+    if facts is None or facts.masks is not Tri.YES:
+        return ""
+    from kiro_crew.acp.chat_runtime_sharing import share_tree_root_of
+
+    return share_tree_root_of(session_key)
+
+
 def join_refusal(facts: SessionFacts) -> str:
     """The :data:`JOIN_REFUSALS` code that keeps the session on its own engine, or ``""``.
 
-    The two refusals main has too, in the order ``chat_sharing_ineligible_reason`` asks.
+    The two refusals main has too, in the order ``chat_sharing_ineligible_reason`` asks,
+    then masks that could not be read. Masks that were read refuse nothing: they key the
+    process (:func:`mask_tree`).
     """
     if facts.remote_workspace:
         return "session_environment"
     if facts.bound_work_dir:
         return "session_workspace"
+    if facts.masks is Tri.UNKNOWN:
+        return "session_masks_unreadable"
     return ""
 
 

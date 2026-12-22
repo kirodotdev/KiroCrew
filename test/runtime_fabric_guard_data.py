@@ -261,6 +261,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.config.resolution", "drop_fabric_fields"),
         ("kiro_crew.config.schema", "_served_help"),
         ("kiro_crew.config.schema", "served"),
+        ("kiro_crew.metrics.chat_runtime_share", "record_refused"),
         ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
         ("kiro_crew.permission_floor", "refusal_for"),
         ("kiro_crew.session_idle_clock", "hibernate_limit"),

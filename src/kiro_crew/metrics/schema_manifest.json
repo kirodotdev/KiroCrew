@@ -554,6 +554,7 @@
             "origin_not_dashboard",
             "other",
             "session_environment",
+            "session_masks_unreadable",
             "session_workspace",
             "sharing_disabled"
           ]

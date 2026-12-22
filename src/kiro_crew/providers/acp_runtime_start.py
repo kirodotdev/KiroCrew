@@ -1017,6 +1017,10 @@ async def _start_kiro_runtime_impl(
             f"the {self._client.backend!r} chat lost its shared placement before it "
             "started; start it again"
         )
+    if share is None and runtime_fabric_on():
+        from kiro_crew.providers.chat_share_fabric import carry_refusal
+
+        carry_refusal(self, runtime)
 
     async def _found_shared_runtime() -> AcpRuntime:
         """The registry's miss path for a shared placement: one fresh process."""
@@ -1219,6 +1223,10 @@ async def _start_kiro_runtime_impl(
                     founder_hosts_other_sessions=self.hosts_other_sessions,
                     background_qos=self.background_qos,
                 )
+                if runtime_fabric_on():
+                    from kiro_crew.providers.chat_share_fabric import carry_refusal
+
+                    carry_refusal(self, runtime)
                 if remote is not None:
                     await attach_remote_workspace(runtime)
                     remember_remote_workspace(
