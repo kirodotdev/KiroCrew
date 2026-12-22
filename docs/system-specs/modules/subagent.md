@@ -2480,7 +2480,10 @@ its agents before then refuses the mode. So:
 The match is on the owner marker, never the name alone: a hand-authored agent
 that merely ends in `--readonly` stays listed and spawnable.
 
-Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
+Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins. Rungs
+1-4 are `admission/start_rungs.admitting_rung`, which a workflow the model starts
+under the `interactive` and `reads` approval modes climbs too
+([workflows](workflows.md), HTTP surface):
 1. **YOLO mode**: skips approval, runs immediately
 2. **Per-spawn `approval_mode="auto"`**: skips approval, runs immediately
 3. **Parent trusted**: parent session has `approval_policy="auto"` (set by

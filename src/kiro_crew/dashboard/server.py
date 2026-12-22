@@ -783,6 +783,7 @@ async def start_dashboard(
     schedule_memory_preparation: "Callable[[DashboardState], asyncio.Task[None] | None] | None" = None,
     approval_mode: str | None = None,
     headless: bool = False,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start the dashboard web server.  Returns ``(runner, state)``.
 
@@ -816,6 +817,7 @@ async def start_dashboard(
         slack_client=slack_client,
         owner_id=owner_id,
     )
+    state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
