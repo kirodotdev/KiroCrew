@@ -90,11 +90,52 @@ function saveTab(tab: GroupId): void {
   } catch { /* noop */ }
 }
 
-/** The chip's tone: on is calm, a pause or a hold asks for a look, the rest are quiet. */
-function stateVariant(state: string): 'ok' | 'warn' | 'muted' {
-  if (state === 'on' || state === 'waiting') return 'ok'
-  if (state.startsWith('paused') || state.startsWith('held') || state.startsWith('not running') || state.startsWith('off')) return 'warn'
-  return 'muted'
+/** The gateway's own state words, each with its chip label and tone. A state
+ *  string is `<word>`, `<word> (<reason>)` or `on, last <status>`; the chip shows
+ *  the word, translated, and the full string stays in the row's details, where it
+ *  wraps. A word this build does not know shows as sent, quiet. */
+const STATE_WORDS: Record<string, { label: () => string; tone: 'ok' | 'warn' | 'muted' }> = {
+  on: { label: () => i18nT('pages.automationsPage.state_on'), tone: 'ok' },
+  waiting: { label: () => i18nT('pages.automationsPage.state_waiting'), tone: 'ok' },
+  paused: { label: () => i18nT('pages.automationsPage.state_paused'), tone: 'warn' },
+  'auto-paused': { label: () => i18nT('pages.automationsPage.state_auto_paused'), tone: 'warn' },
+  held: { label: () => i18nT('pages.automationsPage.state_held'), tone: 'warn' },
+  off: { label: () => i18nT('pages.automationsPage.state_off'), tone: 'warn' },
+  'not running': { label: () => i18nT('pages.automationsPage.state_not_running'), tone: 'warn' },
+  stopped: { label: () => i18nT('pages.automationsPage.state_stopped'), tone: 'muted' },
+  failing: { label: () => i18nT('pages.automationsPage.state_failing'), tone: 'warn' },
+}
+
+/** The chip for *state*: its short word and tone. `on, last error` is a job that
+ *  runs but whose last run failed, so it reads as failing. */
+export function stateChip(state: string): { label: string; tone: 'ok' | 'warn' | 'muted' } {
+  const word = /^on, last (error|fail)/.test(state) ? 'failing' : state.split(' (', 1)[0].split(',', 1)[0].trim()
+  const known = STATE_WORDS[word]
+  return known ? { label: known.label(), tone: known.tone } : { label: word, tone: 'muted' }
+}
+
+/** The gateway's kind words, translated; one this build does not know shows as
+ *  sent. A monitor's kind keeps its provider name: `monitor (github_pull_request)`. */
+const KIND_WORDS: Record<string, () => string> = {
+  agent: () => i18nT('pages.automationsPage.kind_agent'),
+  reminder: () => i18nT('pages.automationsPage.kind_reminder'),
+  script: () => i18nT('pages.automationsPage.kind_script'),
+  command: () => i18nT('pages.automationsPage.kind_command'),
+  'check-in': () => i18nT('pages.automationsPage.kind_check_in'),
+  loop: () => i18nT('pages.automationsPage.kind_loop'),
+  monitor: () => i18nT('pages.automationsPage.kind_monitor'),
+  patrol: () => i18nT('pages.automationsPage.kind_patrol'),
+  'heartbeat task': () => i18nT('pages.automationsPage.kind_heartbeat_task'),
+  'webhook source': () => i18nT('pages.automationsPage.kind_webhook_source'),
+  'webhook callback': () => i18nT('pages.automationsPage.kind_webhook_callback'),
+  'resource subscription': () => i18nT('pages.automationsPage.kind_resource_subscription'),
+}
+
+export function kindLabel(kind: string): string {
+  const [word, rest] = kind.split(' (', 2)
+  const label = KIND_WORDS[word]
+  if (!label) return kind
+  return rest ? `${label()} (${rest}` : label()
 }
 
 /** A store a section reads, when it could not be read. */
@@ -104,14 +145,15 @@ const unreadable = (data: AutomationsResponse, store: string) =>
 function TriggerItem({ row }: { row: AutomationRow }) {
   const [open, setOpen] = useState(false)
   const detailId = `automation-detail-${row.source}-${row.id}`
+  const chip = stateChip(row.state)
   const meta = [
-    row.kind,
+    kindLabel(row.kind),
     row.owner,
     row.next_fire ? i18nT('pages.automationsPage.next_when', { when: fmtRelative(row.next_fire * 1000) }) : '',
     row.last_fire ? i18nT('pages.automationsPage.last_when', { when: fmtRelative(row.last_fire * 1000) }) : '',
   ].filter(Boolean)
   const fields: [string, string][] = [
-    [i18nT('pages.automationsPage.col_kind'), row.kind],
+    [i18nT('pages.automationsPage.col_kind'), kindLabel(row.kind)],
     [i18nT('pages.automationsPage.col_owner'), row.owner],
     [i18nT('pages.automationsPage.col_target'), row.target || '—'],
     [i18nT('pages.automationsPage.col_next'), row.next_fire ? fmtDateTimeNumeric(row.next_fire * 1000) : '—'],
@@ -137,7 +179,7 @@ function TriggerItem({ row }: { row: AutomationRow }) {
             {meta.flatMap((item, i) => (i ? [' · ', item] : [item]))}
           </span>
         </span>
-        <Badge variant={stateVariant(row.state)} className="shrink-0">{row.state}</Badge>
+        <Badge variant={chip.tone} className="shrink-0">{chip.label}</Badge>
       </button>
       {open && (
         <div id={detailId} className="mb-3 ml-6 space-y-3 rounded-lg border border-border p-3" data-testid={`automation-detail-${row.source}-${row.id}`}>

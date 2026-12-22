@@ -2898,7 +2898,9 @@ categories: Time, Watches and Events, each with its row count, Time open by
 default and the last one opened kept in this browser (`kc-automations-tab`,
 synced like `kc-cron-folders-collapsed`). In a tab each section is a list, not a
 table, so nothing scrolls sideways at a narrow width: a row shows its name, a
-state chip and one meta line (kind, owner, next and last run as relative time),
+state chip (the state's one word, translated: Active, Paused, Held, Off, Not
+running, Failing for `on, last error` ...; the full state and its reason stay
+in the row's details, where they wrap) and one meta line (kind, translated; owner; next and last run as relative time),
 and opens in place (`aria-expanded`) to its fields and Open link. A row
 carries its kind, owner, target, next and last fire, state and Open path, and a
 **Managed** badge when `managed`; never a cron message, script or summary (a

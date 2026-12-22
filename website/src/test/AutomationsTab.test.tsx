@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import AutomationsTab from '../pages/overview/AutomationsTab'
+import AutomationsTab, { kindLabel, stateChip } from '../pages/overview/AutomationsTab'
 import { getAdvertisedSurfaces } from '../surfaces/registry'
 import '../surfaces/builtins'
 import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
@@ -160,6 +160,31 @@ describe('AutomationsTab', () => {
     renderWithProviders(<AutomationsTab />)
     expect(await screen.findByTestId('automations-error')).toBeInTheDocument()
     expect(screen.queryByTestId('automations-tab-time')).toBeNull()
+  })
+})
+
+describe('Automations state chip and kind words', () => {
+  it.each([
+    ['on', 'Active', 'ok'],
+    ['on, last ok', 'Active', 'ok'],
+    ['on, last error', 'Failing', 'warn'],
+    ['auto-paused', 'Auto-paused', 'warn'],
+    ['paused (3 wakes today; resumes at the next UTC day)', 'Paused', 'warn'],
+    ["off (webhook source 'agent' refused by the security policy)", 'Off', 'warn'],
+    ['not running (AutoNudge is not running)', 'Not running', 'warn'],
+    ['held (approval)', 'Held', 'warn'],
+    ['stopped (owner stopped it)', 'Stopped', 'muted'],
+    ['waiting', 'Waiting', 'ok'],
+    ['something new', 'something new', 'muted'],
+  ])('%s -> %s, %s', (state, label, tone) => {
+    // The chip is one short word: the full reason stays in the details, where it wraps.
+    expect(stateChip(state)).toEqual({ label, tone })
+  })
+
+  it('translates the gateway kind words and keeps a monitor provider', () => {
+    expect(kindLabel('reminder')).toBe('Reminder')
+    expect(kindLabel('monitor (github_pull_request)')).toBe('Monitor (github_pull_request)')
+    expect(kindLabel('brand-new kind')).toBe('brand-new kind')
   })
 })
 
