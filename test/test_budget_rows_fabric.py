@@ -37,6 +37,8 @@ from kiro_crew.testing.wait import finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 
 PARENT = "dashboard:chat-1-1"
+#: The bound under test and the pace of its looks, so small that three looks pass it.
+TICK = 0.001
 
 
 def _budget(slots: int = 10_000, machine: int = 2) -> AgentBudget:
@@ -156,12 +158,12 @@ class _Waits(waits_fabric.StartWaits):
 
 @pytest.mark.asyncio
 async def test_rf_row_17_waiting_for_a_slot_never_expires(monkeypatch):
-    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", 0.001)
+    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)
     waits = _Waits(waits_fabric.SLOT)
 
     async def wait() -> None:
         # Three looks are three times the bound: a wait that counted would have ended.
-        async with waits_fabric.bounded(waits, "subagent:a", 0.001):
+        async with waits_fabric.bounded(waits, "subagent:a", TICK):
             await waits.third.wait()
 
     await finished(wait(), "a wait for a slot")
@@ -177,10 +179,10 @@ async def test_rf_row_17_waiting_for_a_slot_never_expires(monkeypatch):
 )
 @pytest.mark.asyncio
 async def test_rf_row_17_an_expired_wait_names_its_own_cause(monkeypatch, kind, text):
-    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", 0.001)
+    monkeypatch.setattr(waits_fabric, "LIMIT_TTL_SECS", TICK)
 
     async def wait() -> None:
-        async with waits_fabric.bounded(_Waits(kind), "subagent:a", 0.002):
+        async with waits_fabric.bounded(_Waits(kind), "subagent:a", 2 * TICK):
             await asyncio.Event().wait()
 
     with pytest.raises(RuntimeError) as exc:

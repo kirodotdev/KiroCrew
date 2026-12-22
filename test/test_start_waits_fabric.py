@@ -22,6 +22,8 @@ from kiro_crew.start_waits_fabric import ENGINE, SEAT, SLOT
 from kiro_crew.testing.wait import async_wait_until, finished
 
 SLOT_KEY = "chat-1"
+#: A wait's own look again, far past any test: only the wake under test ends it.
+NEVER_SECS = 1e6
 
 
 @pytest.fixture
@@ -75,7 +77,7 @@ async def test_rf_row_33_each_wait_names_itself_on_the_chats_row(budget, state, 
     key = effective_session_key(state._slots[SLOT_KEY])
     waits = {
         SLOT: lambda: budget.acquire(key, priority=PRIORITY_CONDUCTOR),
-        ENGINE: lambda: table._park(60.0, None, None, key),
+        ENGINE: lambda: table._park(NEVER_SECS, None, None, key),
         SEAT: lambda: work_dispatch_batch._wait_for_a_seat(state, SLOT_KEY),
     }
     for kind, wait in waits.items():
@@ -124,7 +126,7 @@ async def test_rf_row_55_a_closed_session_wakes_the_parked_start(budget, state, 
     starts = work_dispatch_batch._Starts()
     monkeypatch.setattr(work_dispatch_batch, "STARTS", starts)
     monkeypatch.setattr(work_dispatch_batch, "_seat_refusal", refusal)
-    monkeypatch.setattr(work_dispatch_batch, "SEAT_RECHECK_SECS", 1e6)
+    monkeypatch.setattr(work_dispatch_batch, "SEAT_RECHECK_SECS", NEVER_SECS)
     parked = asyncio.ensure_future(work_dispatch_batch._wait_for_a_seat(state, SLOT_KEY))
     await async_wait_until(lambda: len(starts._seat_waiters) == 1)
     assert len(asked) == 1
@@ -142,11 +144,11 @@ async def test_rf_row_55_a_slot_that_left_by_any_path_wakes_the_parked_start(sta
     monkeypatch.setattr(work_dispatch_batch, "STARTS", starts)
     start_waits_push_fabric.slots_listed(state)  # nothing parked: nothing read
     assert starts._slots_seen == frozenset()
-    parked = asyncio.ensure_future(starts.next_seat_change(1e6))
+    parked = asyncio.ensure_future(starts.next_seat_change(NEVER_SECS))
     await async_wait_until(lambda: len(starts._seat_waiters) == 1)
     start_waits_push_fabric.slots_listed(state)  # the first list a parked start sees
     await finished(parked, "a first look")
-    parked = asyncio.ensure_future(starts.next_seat_change(1e6))
+    parked = asyncio.ensure_future(starts.next_seat_change(NEVER_SECS))
     await async_wait_until(lambda: len(starts._seat_waiters) == 1)
     start_waits_push_fabric.slots_listed(state)
     assert not parked.done() and len(starts._seat_waiters) == 1  # the same slots
@@ -159,7 +161,7 @@ async def test_rf_row_55_a_slot_that_left_by_any_path_wakes_the_parked_start(sta
 async def test_rf_row_55_a_returned_seat_wakes_the_parked_start(monkeypatch):
     starts = work_dispatch_batch._Starts()
     give_back = starts.hold_seat("chat-1")
-    parked = asyncio.ensure_future(starts.next_seat_change(1e6))
+    parked = asyncio.ensure_future(starts.next_seat_change(NEVER_SECS))
     await async_wait_until(lambda: len(starts._seat_waiters) == 1)
     give_back()
     await finished(parked, "the seat's return")
