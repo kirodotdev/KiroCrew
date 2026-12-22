@@ -609,6 +609,10 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     """
     if op not in OPS:
         return False
+    if session_key.startswith("cron:"):
+        sessions = getattr(state, "sessions", None)
+        getter = getattr(sessions, "get_approval_policy", None)
+        return bool(callable(getter) and getter(session_key) == "auto")
     slot = _person_slot(state, session_key)
     if slot is None or asks_nobody(state, session_key, request):
         return False
