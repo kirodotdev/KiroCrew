@@ -26,9 +26,12 @@
  *    Revoking clears readiness, so the load watchdog, its error panel and Retry
  *    take over. A load never clears readiness by itself: a new document can
  *    announce ready before its iframe `load` fires (see paneLoadFailure.ts).
- *  - A valid reply restores readiness without a remount and clears a stale
- *    `timedOut` verdict, so a later revocation starts a fresh watchdog instead
- *    of showing the old panel at once.
+ *  - A valid reply restores readiness without a remount, but only readiness the
+ *    lease itself revoked: a pane cleared for any other reason (a reload) is
+ *    ready only once its app announces `mc-embedded-ready`, because the answer
+ *    comes from main.tsx before the app and its bridge mount. A restoring
+ *    reply also clears a stale `timedOut` verdict, so a later revocation
+ *    starts a fresh watchdog instead of showing the old panel at once.
  *  - A revocation of a ready pane re-mints it once. The next automatic re-mint
  *    waits for a Retry, or for a reply from a document loaded after the
  *    revocation: a late reply from the document being replaced restores
@@ -62,6 +65,8 @@ interface Lease {
   replacing: boolean
   /** Given up on (see `invalidate`): no ping, no renewal until Retry. */
   givenUp: boolean
+  /** Readiness was cleared by this lease, so a reply may restore it. */
+  revoked: boolean
 }
 
 export interface PaneLease {
@@ -112,7 +117,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false }
+        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false, revoked: false }
         leasesRef.current.set(id, l)
       }
       return l
@@ -129,6 +134,7 @@ export function usePaneLease(opts: {
       paneLog('lease-lost', { id, after, wasReady })
       if (!wasReady) return
       dispatch(clearPaneReady(id))
+      l.revoked = true
       if (remintedRef.current.has(id)) return
       remintedRef.current.add(id)
       void optsRef.current.remint(id)
@@ -169,6 +175,7 @@ export function usePaneLease(opts: {
         l.nonces = new Set()
         l.misses = 0
         l.replacing = false
+        l.revoked = false
         if (!l.capable || l.givenUp || !ping(id, l)) return
         l.timer = window.setTimeout(() => {
           l.timer = undefined
@@ -185,11 +192,12 @@ export function usePaneLease(opts: {
         l.nonces.clear()
         l.misses = 0
         if (!l.replacing) remintedRef.current.delete(id)
-        if (!store.getState().instances.ready?.[id]) {
+        if (l.revoked) {
+          l.revoked = false
           dispatch(setPaneReady(id))
           paneLog('lease-renewed', { id })
+          optsRef.current.setTimedOut(prev => (prev[id] ? { ...prev, [id]: false } : prev))
         }
-        optsRef.current.setTimedOut(prev => (prev[id] ? { ...prev, [id]: false } : prev))
         return true
       },
       invalidate: id => {

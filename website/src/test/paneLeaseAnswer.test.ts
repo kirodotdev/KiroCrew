@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { installPaneLeaseAnswer } from '../lib/paneLeaseAnswer'
 
 const HUB = 'http://127.0.0.1:7777'
@@ -26,5 +29,17 @@ describe('installPaneLeaseAnswer', () => {
     fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 7 })
     fromParent({ type: 'mc-embedded-ping', v: 1, nonce: 'x'.repeat(65) })
     expect(post).not.toHaveBeenCalled()
+  })
+})
+
+describe('installPaneLeaseAnswer wiring', () => {
+  it('is installed by main.tsx for an embedded pane, the document whose bridge announces lease: 1', () => {
+    // The bridge tells the parent this pane answers pings; without the install
+    // in main.tsx nothing would, and every healthy pane would lose its lease.
+    const here = dirname(fileURLToPath(import.meta.url))
+    const main = readFileSync(join(here, '../main.tsx'), 'utf8')
+    expect(main).toMatch(/^if \(isEmbeddedPane\(\)\) installPaneLeaseAnswer\(\)$/m)
+    const bridge = readFileSync(join(here, '../components/EmbeddedHostBridge.tsx'), 'utf8')
+    expect(bridge).toMatch(/type: 'mc-embedded-ready', v: 1, lease: 1/)
   })
 })

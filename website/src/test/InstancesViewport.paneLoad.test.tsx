@@ -961,6 +961,67 @@ describe('InstancesViewport pane ready lease', () => {
     expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
   })
 
+  it('a reloaded pane that answers the ping stays not ready until its app announces ready', async () => {
+    const p = await mountReadyPane()
+    // A token re-mint reloads the pane: its readiness is cleared for the new document.
+    await act(async () => { p.store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok2' } })) })
+    expect(p.isReady()).toBe(false)
+    await p.load()
+    // The new document's entry script answers before its bridge mounts.
+    await p.alive(p.lastNonce())
+    expect(p.isReady()).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    expect(p.isReady()).toBe(true)
+  })
+
+  it('re-mints again after a newer document answered the lease', async () => {
+    const p = await mountReadyPane()
+    const announce = () => act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // The re-minted document loads, announces ready and answers: the budget reopens.
+    await p.load()
+    await announce()
+    await p.alive(p.lastNonce())
+    expect(p.isReady()).toBe(true)
+    // A later document dies: it gets its own automatic re-mint.
+    await p.load()
+    await p.advance(15_000)
+    expect(p.isReady()).toBe(false)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(2)
+  })
+
+  it('Retry puts a given-up lease-capable pane back on the lease', async () => {
+    const p = await mountReadyPane()
+    vi.mocked(api.connectInstance).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' })
+    const post = (data: unknown, source?: unknown) => act(async () => {
+      const ev = new MessageEvent('message', { data, origin: PANE })
+      if (source) Object.defineProperty(ev, 'source', { value: source })
+      window.dispatchEvent(ev)
+    })
+    for (let i = 0; i < 4; i++) {
+      await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
+      await post({ type: 'mc-auth-expired' })
+      await p.advance(11_000)
+    }
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    await act(async () => { screen.getByRole('button', { name: /Retry/i }).click() })
+    // Retry remounts the frame: the new document announces ready and is pinged again.
+    const frame = document.querySelector('iframe') as HTMLIFrameElement
+    const win = { postMessage: vi.fn() }
+    Object.defineProperty(frame, 'contentWindow', { value: win, configurable: true })
+    await post({ type: 'mc-embedded-ready', v: 1, lease: 1 }, win)
+    const ping = win.postMessage.mock.calls.map(c => c[0]).find(m => m?.type === 'mc-embedded-ping')
+    expect(ping).toEqual(expect.objectContaining({ nonce: expect.any(String) }))
+    await post({ type: 'mc-embedded-alive', v: 1, nonce: ping.nonce }, win)
+    expect(p.isReady()).toBe(true)
+  })
+
   it('a healthy hidden warm pane keeps ready', async () => {
     const p = await mountReadyPane()
     await act(async () => { p.store.dispatch(setActiveId(null)) })
