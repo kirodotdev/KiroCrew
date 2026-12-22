@@ -22,6 +22,7 @@ from kiro_crew.fabric_session_verdict import SessionFacts, Tri
 from kiro_crew.metrics import chat_runtime_share
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.interfaces import SessionMasks
+from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.shared_crew import containment
 
 _SRC = Path(kiro_crew.__file__).resolve().parent
@@ -146,12 +147,10 @@ def test_an_edition_without_the_method_masks_nothing(monkeypatch):
 
 @pytest.mark.parametrize("masks", [None, Tri.NO, Tri.UNKNOWN, Tri.YES])
 def test_only_a_masked_session_keys_its_tree(monkeypatch, masks):
-    monkeypatch.setattr(
-        chat_runtime_sharing, "share_tree_placement_of", lambda key: (f"root-of-{key}", True)
-    )
-    tree = verdict.mask_tree(SessionFacts(masks=masks), _KEY)
+    monkeypatch.setattr(chat_share, "share_tree_root_of", lambda key: f"root-of-{key}")
+    tree = chat_share_fabric.mask_tree(SessionFacts(masks=masks), _KEY)
     assert tree == (f"root-of-{_KEY}" if masks is Tri.YES else "")
-    assert verdict.mask_tree(None, _KEY) == ""
+    assert chat_share_fabric.mask_tree(None, _KEY) == ""
 
 
 @pytest.mark.parametrize(

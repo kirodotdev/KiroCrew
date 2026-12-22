@@ -1,0 +1,172 @@
+"""Every table a server's frames fill on the loopback MCP front is bounded.
+
+A server behind the front is a person's own program and may send what it likes. The
+front keeps its frames for a GET stream and its open questions until the client answers;
+each of those, and what the engine's own frames fill, is bounded by count and by bytes,
+and what is past a bound is answered or named, never held.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Iterator
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front
+from kiro_crew.mcp_gateway import http_front_events as events
+from kiro_crew.mcp_gateway import http_per_chat, http_rule, per_chat_record
+from kiro_crew.testing.wait import async_wait_until
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+
+def _ask(req_id: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "method": "elicitation/create", "params": {}}
+
+
+def _note(text: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"t": text}}
+
+
+class _Virtual:
+    def __init__(self) -> None:
+        self.closed = False
+        self.sent: list[dict[str, Any]] = []
+        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    async def send(self, msg: dict[str, Any]) -> None:
+        self.sent.append(msg)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[http_per_chat.PerChatCopy]:
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    made = http_per_chat.copy_for("k-kept", "browser", "rk", lambda: (_Virtual(), None))
+    made.virtual = _Virtual()
+    yield made
+    for each in list(http_per_chat._COPIES.values()):
+        each.close()
+
+
+async def _relayed(copy: http_per_chat.PerChatCopy, asks: list[dict[str, Any]], session) -> None:
+    """Relay *asks* to *session*, whose client reads its stream as they come."""
+    relay = asyncio.ensure_future(copy._relay(copy.virtual))
+    try:
+        for n, ask in enumerate(asks, start=1):
+            copy.virtual.events.put_nowait(ask)
+            await async_wait_until(
+                lambda n=n: session.read + len(copy.virtual.sent) + session.events.qsize() == n
+            )
+            while not session.events.empty():
+                session.given.append(session.events.get_nowait())
+                session.read += 1
+    finally:
+        relay.cancel()
+
+
+def _reading_session(copy: http_per_chat.PerChatCopy) -> Any:
+    session: Any = http_per_chat.PerChatSession(copy, lambda sid: None)
+    session.read, session.given = 0, []
+    return session
+
+
+@pytest.mark.asyncio
+async def test_a_question_past_the_bound_is_refused_and_the_open_ones_are_still_answered(
+    copy, monkeypatch
+):
+    monkeypatch.setattr(events, "MAX_OPEN_ASKS", 3)
+    session = _reading_session(copy)
+    await _relayed(copy, [_ask(n) for n in range(5)], session)
+
+    assert len(copy._owner_of) == 3
+    assert [(m["id"], m["error"]["code"]) for m in copy.virtual.sent] == [(3, -32603), (4, -32603)]
+    # The first, long since read off the stream, still finds its way back.
+    await session.send({"jsonrpc": "2.0", "id": session.given[0]["id"], "result": {"ok": 1}})
+    assert copy.virtual.sent[-1] == {"jsonrpc": "2.0", "id": 0, "result": {"ok": 1}}
+    assert len(copy._owner_of) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_question_under_an_id_too_long_to_keep_is_refused(copy):
+    session = _reading_session(copy)
+    long_id = "x" * (events.MAX_ASK_ID_CHARS + 1)
+    await _relayed(copy, [_ask(long_id), _ask("ok")], session)
+    assert [m["id"] for m in copy.virtual.sent] == [long_id]
+    assert [a.server_id for a in copy._owner_of.values()] == ["ok"]
+
+
+def test_the_event_queue_holds_no_more_than_its_bytes(monkeypatch):
+    monkeypatch.setattr(events, "MAX_QUEUED_BYTES", 1000)
+    queue = events.EventQueue()
+    gone: list[Any] = []
+    for n in range(20):
+        frame = _note(f"{n:03d}" + "y" * 200)
+        gone += queue.make_room(frame)
+        queue.put_nowait(frame)
+    assert 0 < queue.held_bytes <= 1000 and queue.qsize() < 5
+    assert [f["params"]["t"][:3] for f in gone] == [f"{n:03d}" for n in range(len(gone))]
+    # One frame past the bound on its own is still delivered.
+    big = _note("z" * 5000)
+    queue.make_room(big)
+    queue.put_nowait(big)
+    assert queue.qsize() == 1 and queue.get_nowait() is big and queue.held_bytes == 0
+
+
+def test_a_question_dropped_for_its_bytes_is_handed_back_for_refusal(copy, monkeypatch):
+    monkeypatch.setattr(events, "MAX_QUEUED_BYTES", 400)
+    session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    assert session.push(copy._ask(session, _ask("srv-1"))) == []
+    assert session.push(_note("a")) == []
+    dropped = session.push(_note("b" * 350))
+    assert [d["method"] for d in dropped] == ["elicitation/create"]
+
+
+def test_a_shared_servers_open_questions_are_bounded(monkeypatch):
+    monkeypatch.setattr(events, "MAX_OPEN_ASKS", 4)
+    asks = events.OpenAsks()
+    for n in range(10):
+        asks.opened(str(n))
+    asks.opened("k" * (events.MAX_ASK_ID_CHARS + 1))
+    assert list(asks._keys) == ["6", "7", "8", "9"]
+    asks.closed("9")
+    asks.closed("never asked")
+    assert len(asks) == 3
+
+
+def test_the_lists_a_copy_asks_again_are_bounded(copy, monkeypatch):
+    monkeypatch.setattr(http_per_chat, "_MAX_GIVEN_LISTS", 3)
+    for n in range(8):
+        copy._note_given("tools/list", f'{{"cursor": {n}}}', "digest")
+    copy._note_given("tools/list", "c" * (per_chat_record.MAX_LIST_KEY_BYTES + 1), "digest")
+    assert [key[1] for key in copy.given_lists] == [f'{{"cursor": {n}}}' for n in (5, 6, 7)]
+
+
+def test_an_engines_rule_frames_are_bounded(monkeypatch):
+    monkeypatch.setattr(http_rule, "_MAX_SESSIONS", 3)
+    runtime = SimpleNamespace()
+    for n in range(6):
+        frame = {"sessionId": f"s{n}", "policyState": {"nested": "x" * 10_000}}
+        http_rule.note_frame(runtime, http_rule.GOVERNANCE, frame)
+    http_rule.note_frame(runtime, http_rule.GOVERNANCE, {"sessionId": "s" * 300})
+    frames = runtime._http_rule_frames
+    assert list(frames) == ["s3", "s4", "s5"]
+    assert frames["s5"] == {http_rule.GOVERNANCE: {"policyState": "unreadable"}}
+    # Held or not, a state no verdict names keeps the session waiting, as before.
+    assert http_rule.verdict(frames["s5"][http_rule.GOVERNANCE], None) == http_rule.PENDING
+    for n in range(6):
+        http_rule._hand_back(runtime, f"dashboard:chat-{n}")
+    assert not http_rule.handed_back(runtime, "dashboard:chat-0")
+    assert http_rule.handed_back(runtime, "dashboard:chat-5")
+
+
+def test_an_oversized_handshake_is_not_kept_on_its_grant():
+    small = {"capabilities": {}}
+    assert http_front._kept_init(small) is small
+    big = {"capabilities": {"x": "y" * per_chat_record.MAX_HANDSHAKE_KEY_BYTES}}
+    assert http_front._kept_init(big) is None

@@ -100,6 +100,7 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     open_pair,
     room_for_pairs,
 )
+from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _backend_up,
     _close_unclaimed,
@@ -131,12 +132,14 @@ logger = logging.getLogger(__name__)
 LOOPBACK = "127.0.0.1"
 #: Largest request body read, the same bound a stub frame has.
 _MAX_BODY_BYTES = 64 * 1024 * 1024
-#: How many server-initiated messages wait for a GET stream; the oldest go first.
-_MAX_QUEUED_EVENTS = 256
 #: The name of the task that drains a closed session's socket (:func:`_read_to_eof`).
 _DRAIN_TASK = "mcp-http-drain"
 #: How long a closed session waits for the daemon's serve task to end on its own.
 _SERVE_END_SECS = 5.0
+#: How long the listener's stop waits, once every session is closed, for a response
+#: still being written: an engine that stopped reading, or a body that never ends, must
+#: not use up the time the pool's own shutdown has (``shutdown_budget``).
+_STOP_SECS = 2.0
 #: How long a registered virtual connection may take to get its backend.
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
@@ -595,7 +598,10 @@ class _VirtualSession:
         #: starts its backend from the chat engine's launch.
         self.per_chat = per_chat
         self.session_id = secrets.token_hex(16)
-        self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_MAX_QUEUED_EVENTS)
+        self.events = EventQueue()
+        #: What a shared server asked this session's client and it has not answered (a
+        #: per-chat copy keeps its own, ``http_per_chat.PerChatCopy._owner_of``).
+        self.asked = OpenAsks()
         self.waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.writer: Optional[asyncio.StreamWriter] = None
         self.reader: Optional[asyncio.StreamReader] = None
@@ -708,7 +714,10 @@ class _VirtualSession:
                     waiter = self.waiters.pop(_id_key(msg.get("id")), None)
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
-                        if self.per_chat is None or not _server_lost(msg):
+                        lost = _server_lost(msg)
+                        if lost:
+                            self.asked.clear()  # its server is gone: no answer has a reader
+                        if self.per_chat is None or not lost:
                             continue
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
@@ -726,11 +735,22 @@ class _VirtualSession:
                             msg.get("id"),
                         )
                         continue
-                if self.events.full():
-                    await self._refuse_evicted(self.events.get_nowait())
+                msg = sized(msg, len(line))
+                for evicted in self.events.make_room(msg):
+                    await self._refuse_evicted(evicted)
+                self._note_ask(msg)
                 self.events.put_nowait(msg)
         finally:
             self.close()
+
+    def _note_ask(self, msg: dict[str, Any]) -> None:
+        """Keep, or drop on the server's own cancel, what a shared server asks here."""
+        if self.per_chat is not None:
+            return
+        if is_ask(msg):
+            self.asked.opened(_id_key(msg["id"]))
+        elif msg.get("method") == "notifications/cancelled" and isinstance(msg.get("params"), dict):
+            self.asked.closed(_id_key(msg["params"].get("requestId")))
 
     async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
         """Answer a server request dropped from the full queue, so its server waits for nothing.
@@ -750,8 +770,9 @@ class _VirtualSession:
 
     def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""
-        if "method" not in frame or "id" not in frame:
+        if not is_ask(frame):
             return None
+        self.asked.closed(_id_key(frame["id"]))
         logger.warning("http_front: %r sent %r; %s; refused", self.server, frame["method"], why)
         error = {"code": -32603, "message": f"not delivered: {why}"}
         return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
@@ -781,6 +802,8 @@ class _VirtualSession:
 
     async def send(self, msg: dict[str, Any]) -> None:
         await self._write(msg)
+        if "method" not in msg:
+            self.asked.closed(_id_key(msg.get("id")))
         params = msg.get("params")
         if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
             # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
@@ -891,7 +914,10 @@ def _authorized(request: Any) -> Optional[_Grant]:
     if request.headers.get("Origin"):
         return None
     host, _, port = request.headers.get("Host", "").rpartition(":")
-    if host not in (LOOPBACK, "localhost") or not port.isdigit() or int(port) != http_port():
+    if host not in (LOOPBACK, "localhost") or not port.isdigit():
+        return None
+    # A stopping front still takes what a call in flight needs to finish (:func:`_drains`).
+    if int(port) != (http_port() or _STATE.get("drain_port", 0)):
         return None
     auth = request.headers.get("Authorization", "")
     scheme, _, token = auth.partition(" ")
@@ -996,12 +1022,24 @@ async def _authorized_or_held(request: Any) -> Optional[_Grant]:
     return grant
 
 
+def _drains(grant: _Grant, server: str, session_id: str, msg: dict[str, Any]) -> bool:
+    """Whether *msg* helps a call in flight end: an answer to a server, or a cancel.
+
+    All a front past :func:`begin_stop` takes, on a session it already has.
+    """
+    session = grant.sessions.get(session_id)
+    if session is None or session.server != server or session_id in grant.rebuilding:
+        return False
+    return "method" not in msg or msg.get("method") == "notifications/cancelled"
+
+
 async def _handle_post(request: Any) -> Any:
     from aiohttp import web
 
     grant = await _authorized_or_held(request)
     if grant is None:
         return _refuse(request, 401)
+    draining = bool(_STATE.get("stopping"))  # as it arrived: one before the stop is work
     server = request.match_info.get("server", "")
     if server not in grant.registers:
         return _refuse(request, 404, grant)
@@ -1016,6 +1054,8 @@ async def _handle_post(request: Any) -> Any:
         # (``daemon/connection.py``), and no MCP message carries it.
         return _refuse(request, 400)
     session_id = request.headers.get("Mcp-Session-Id", "")
+    if draining and not _drains(grant, server, session_id, msg):
+        return _refuse(request, 503)
     if not session_id and msg.get("method") == "server/discover":
         # Kiro Crew's servers speak the session protocol; KAS then initializes.
         error = {"code": -32601, "message": "server/discover is not supported"}
@@ -1042,7 +1082,7 @@ async def _handle_post(request: Any) -> Any:
         if not _keep(grant, session):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
-            grant.init_params = msg["params"]
+            grant.init_params = _kept_init(msg["params"])
     elif session.server != server:
         return _refuse(request, 404, grant)
     if "method" not in msg or "id" not in msg:
@@ -1056,6 +1096,16 @@ async def _handle_post(request: Any) -> Any:
         return await _answer_call(request, grant, session, msg)
     finally:
         _STATE["calls"] = calls_in_flight() - 1
+
+
+def _kept_init(params: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """*params*, or ``None`` when longer than the record keeps (``per_chat_record``).
+
+    Every grant holds its engine's, and one answer carries them all at a restart.
+    """
+    from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
+
+    return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
 
 
 async def _open_virtual(grant: _Grant, server: str) -> Optional[_VirtualSession]:
@@ -1226,7 +1276,7 @@ async def _handle_delete(request: Any) -> Any:
     from aiohttp import web
 
     grant = await _authorized_or_held(request)
-    if grant is None:
+    if grant is None or _STATE.get("stopping"):
         return _refuse(request, 401)
     session = grant.sessions.get(request.headers.get("Mcp-Session-Id", ""))
     if session is not None and session.server == request.match_info.get("server", ""):
@@ -1261,6 +1311,7 @@ async def start(
         max_headers=_MAX_HEADERS,
         max_field_size=_MAX_FIELD_SIZE,
         max_line_size=_MAX_LINE_SIZE,
+        shutdown_timeout=_STOP_SECS,
     )
     await runner.setup()
     _cap_connections(runner.server)
@@ -1272,6 +1323,8 @@ async def start(
     # The re-grant window, bounded by the gateway's own wait for a grant frame.
     _STATE.update(
         stopping=False,
+        drain_port=0,
+        sock=sock,
         regrant_done=False,
         regrant_until=time.monotonic() + http_session._GRANT_TIMEOUT_SECS,
         held={},

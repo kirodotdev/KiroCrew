@@ -192,6 +192,20 @@ async def test_a_shared_user_server_is_an_http_element_in_every_chat_and_no_proc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["key", "meta"])
+async def test_a_server_the_session_start_waits_for_keeps_its_stub(front, where):
+    """The engine holds ``session/new`` for it, and the rule that serves it comes after."""
+    waited = {"waitForReady": True} if where == "key" else {}
+    if where == "meta":
+        waited["_meta"] = {"kiro": {"waitForReady": True}}
+    entries = [dict(_stub("kirocrew-core"), **waited), dict(_stub("memory"), **waited)]
+    entries.append(_stub("other"))
+    out = await http_session.serve_over_http("/sock", ME, "dashboard:chat", "stub-w", entries)
+    # Kiro Crew's own never wait for the rule, so a waited one goes over the front.
+    assert [e.get("type") for e in out] == ["http", None, "http"] and out[1] is entries[1]
+
+
+@pytest.mark.asyncio
 async def test_the_caller_of_a_user_server_call_is_the_grants_whatever_the_request_says(front):
     [element] = await http_session.serve_over_http(
         "/sock", ME, "dashboard:chat-a", "stub-a", [_stub("memory")]

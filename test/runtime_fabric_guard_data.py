@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "9990fe7af99b"
+MAIN_BASE = "260eb353eb4e"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -62,6 +62,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
     "kiro_crew.mcp_gateway.http_front_budget": "L5a",
+    "kiro_crew.mcp_gateway.http_front_events": "L5a",
     "kiro_crew.mcp_gateway.http_front_probes": "L5a",
     "kiro_crew.mcp_gateway.http_front_stop": "L5a",
     "kiro_crew.mcp_gateway.http_front_stream": "L5a",
@@ -410,6 +411,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_gateway.backend", "spawn_backend"),
         ("kiro_crew.mcp_gateway.backend_record", "publish"),
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
+        ("kiro_crew.mcp_gateway.backend_routing", "_route_backend_message"),
         ("kiro_crew.mcp_gateway.claim", "_evict_dead_bindings_over_cap"),
         ("kiro_crew.mcp_gateway.claim", "_remember_claim"),
         ("kiro_crew.mcp_gateway.claim", "send_claim"),
@@ -1363,6 +1365,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/host_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_budget.py": "L5a",
+    "src/kiro_crew/mcp_gateway/http_front_events.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_probes.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stop.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front_stream.py": "L5a",

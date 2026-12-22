@@ -25,7 +25,6 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import spawn_call_receipts
-from kiro_crew.acp._dispatch_parts.tool_result_events import _mcp_result_text
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -39,6 +38,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
+from kiro_crew.agent_sdk.turn_events_fabric import _mcp_result_text
 
 #: The harnesses whose captured ``completed`` frames carry an MCP result's text
 #: (``test/fixtures/acp_frames/<harness>/``), beside kiro-cli

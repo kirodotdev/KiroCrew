@@ -321,9 +321,9 @@ async def test_a_live_daemon_answers_401_for_a_grant_revoked_while_its_session_o
     port = await start_front(_daemon)
     try:
         _grant()
-        _mark(stopping)
         status = asyncio.ensure_future(_status(port, _request(port, body=_rpc("initialize"))))
         await finished(started.wait(), "the session opening")
+        _mark(stopping)  # a stop that began while a request it had taken was at work
         http_front._drop(next(iter(http_front._GRANTS)))
         let_go.set()
         assert await finished(status, "the answer") == _expected(stopping, 401)

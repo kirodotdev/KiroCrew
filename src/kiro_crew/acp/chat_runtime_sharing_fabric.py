@@ -634,7 +634,7 @@ class ChatRuntimeKey:
         neither joins another spec's process nor lets another spec join its own.
     ``mask_tree``
         The session tree of a session its edition hides or seals a directory for
-        (``fabric_session_verdict.mask_tree``), ``""`` for one with no masks. The masks
+        (``providers.chat_share_fabric.mask_tree``), ``""`` for one with no masks. The masks
         are the process's, resolved once for its founder, so a session of another tree
         would run under the founder's folders. Every process this key places honours
         it: a live one, a launch in flight and a warm spare (``runtime_spare``).

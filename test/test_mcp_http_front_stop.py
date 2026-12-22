@@ -243,10 +243,9 @@ async def test_an_idle_stream_is_sent_a_keepalive(front, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_begin_stop_ends_the_handler_of_an_idle_keep_alive_connection(front):
-    # aiohttp 3.14's ``pre_shutdown`` cancels an idle connection's handler at once,
-    # so no request sent on it is served; its socket closes at aiohttp's keep-alive
-    # timer or at ``stop()``. Without ``pre_shutdown`` the handler keeps serving it.
+async def test_begin_stop_closes_an_idle_keep_alive_connection(front):
+    # Left open, it would take the client's next request and never answer it; closed,
+    # that request goes on a new connection, which the next daemon takes.
     async with aiohttp.ClientSession() as http:
         assert http_front.apply_grant(_grant_frame(), os.getpid(), os.getpid())["type"] == (
             "http-granted"
@@ -259,8 +258,6 @@ async def test_begin_stop_ends_the_handler_of_an_idle_keep_alive_connection(fron
         server = http_front._STATE["runner"].server
         # The answered request leaves its connection open and idle, for keep-alive.
         await async_wait_until(lambda: len(server.connections) == 1)
-        (handler,) = server.connections
         await finished(http_front.begin_stop(), "begin_stop()")
-        await async_wait_until(lambda: handler._task_handler.done())
-        await finished(http_front.stop(), "http_front.stop()")
         await async_wait_until(lambda: not server.connections)
+        await finished(http_front.stop(), "http_front.stop()")
