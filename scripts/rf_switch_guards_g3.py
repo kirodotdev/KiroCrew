@@ -20,6 +20,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -156,15 +157,23 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
                 os.symlink(repo / rel, tree / rel)
         yield tree
     finally:
-        for args in (("worktree", "remove", "--force", str(tree)), ("worktree", "prune")):
-            subprocess.run(
-                ["git", "-C", str(repo), *args],
-                env=_git_env(),
-                capture_output=True,
-                check=False,
-                timeout=300,
-            )
+        left = _remove_worktree(repo, tree)
         shutil.rmtree(holder, ignore_errors=True)
+        if left and (left := _remove_worktree(repo, tree)):  # the entry alone, no files
+            print(f"guard3: the git worktree entry of {tree} is left: {left}", file=sys.stderr)
+
+
+def _remove_worktree(repo: Path, tree: Path) -> str:
+    """Remove *tree*, its files and its git worktree entry; why it failed, or empty.
+    Only *tree*: ``git worktree prune`` would also drop the entry of any other worktree
+    whose folder is out of reach now (an unmounted volume)."""
+    try:
+        _git(repo, "worktree", "remove", "--force", str(tree))
+    except subprocess.CalledProcessError as exc:
+        return exc.stderr.strip() or f"git exit {exc.returncode}"
+    except subprocess.TimeoutExpired:
+        return "git worktree remove timed out"
+    return ""
 
 
 def main_copy_name(rel: str) -> str:
@@ -399,10 +408,20 @@ def exit_on_sigterm() -> Iterator[None]:
 
 
 def artifact_dir(root: Path, main: str, now: datetime | None = None) -> Path:
-    """Where one run leaves its evidence: ``build/rf-guard3/<UTC time>-<main>/`` (``build``
-    is ignored by git), so a later run does not overwrite an earlier one."""
+    """A new folder for one run's evidence: ``build/rf-guard3/<UTC time>-<main>/`` (``build``
+    is ignored by git), with ``-2``, ``-3`` after it while another run made that name in
+    the same second. Made here, so no two runs write to one folder."""
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
-    return root / "build" / "rf-guard3" / f"{stamp}-{main[:12]}"
+    parent = root / "build" / "rf-guard3"
+    parent.mkdir(parents=True, exist_ok=True)
+    out, n = parent / f"{stamp}-{main[:12]}", 1
+    while True:
+        try:
+            out.mkdir()
+            return out
+        except FileExistsError:
+            n += 1
+            out = parent / f"{stamp}-{main[:12]}-{n}"
 
 
 def shown(path: Path, root: Path) -> str:
