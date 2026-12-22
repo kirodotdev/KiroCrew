@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew import agent_budget, budget_report, mcp_core
 from kiro_crew.agent_budget import AgentBudget
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.mcp_core import _call_tool_deferrable
 from kiro_crew.mcp_shared import drive_deferred
 
@@ -264,14 +265,16 @@ async def _generated_state(seed: int) -> tuple[AgentBudget, list[Any]]:
         tasks.append(asyncio.create_task(budget.acquire(f"agent-{i}", lean=lean)))
         await _settled()
     if cap_set:  # a learned cap near the agent turns running, so it may be full
-        learned = budget._cap()
-        learned.cap, learned._throttle_at = rng.randint(1, budget._agents + 3), 1000.0
+        learned = budget._learn(budget.capacity.throttle(ANYONE))
+        learned.cap, learned._throttle_at = rng.randint(1, budget.agent_in_flight + 3), 1000.0
         if cap_on and rng.random() < 0.5:  # the checker's G1: a start the full cap holds
-            learned.cap = budget._agents + 1
+            learned.cap = budget.agent_in_flight + 1
             tasks.append(asyncio.create_task(budget.acquire("agent-held", lean=True)))
             await _settled()
         if cap_on and rng.random() < 0.2:  # a turn back from its retry sleep, as a resumer
-            budget._resumers.append(("agent:resumer", asyncio.get_running_loop().create_future()))
+            budget.capacity.throttle(ANYONE).resumers.append(
+                ("agent:resumer", asyncio.get_running_loop().create_future())
+            )
     if rng.random() < 0.2:
         budget.note_throttle(retry_after=60)
     # Turns parked in a tool call (tracked while the cap is on): some noted 10 s before
@@ -381,11 +384,13 @@ async def test_under_a_learned_cap_no_number_is_foreseen(resumer):
     budget._read_shares()
     for i in range(4):
         await budget.acquire(f"agent:w{i}")
-    learned = budget._cap()
+    learned = budget._learn(budget.capacity.throttle(ANYONE))
     learned.cap, learned._throttle_at = 5, clock[0]  # agent work runs one below: full
     tasks: list[Any] = []
     if resumer:
-        budget._resumers.append(("agent:resumer", asyncio.get_running_loop().create_future()))
+        budget.capacity.throttle(ANYONE).resumers.append(
+            ("agent:resumer", asyncio.get_running_loop().create_future())
+        )
     else:
         tasks.append(asyncio.create_task(budget.acquire("agent:waiter", lean=True)))
         await _settled()
@@ -398,7 +403,7 @@ async def test_under_a_learned_cap_no_number_is_foreseen(resumer):
         line = budget_report.forecast_line(forecast)
         granted = await _granted_at_once(budget, 3, tasks)
     finally:
-        budget._resumers.clear()
+        budget.capacity.throttle(ANYONE).resumers.clear()
         await _drop_all(budget, tasks)
     assert forecast is not None and granted > 0
     assert (forecast["fit"], forecast["wait"], forecast["room"]) == (None, None, None)

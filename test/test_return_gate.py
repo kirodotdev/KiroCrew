@@ -34,6 +34,7 @@ from kiro_crew.agent_budget import (
     PRIORITY_PERSON,
     AgentBudget,
 )
+from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
 from kiro_crew.learned_throttle_cap import START_WIDTH_CEILING, LearnedCap, StartWidth
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -102,7 +103,7 @@ async def _width_six(budget: AgentBudget, clock: _Clock, last: str = "r-5") -> l
     width = StartWidth()
     width.note(3, 0.0)
     width.note(3, clock.now)
-    budget._start_width = width
+    budget.capacity.throttle(ANYONE).start_width = width
     assert width.width(3, clock.now) == 6
     return keys
 
@@ -141,18 +142,17 @@ def test_with_no_throttle_windows_full_at_the_ceiling_keep_it_there():
     assert width.width(START_WIDTH_CEILING, 93.0) == START_WIDTH_CEILING
 
 
-def test_a_learned_cap_past_the_start_width_ceiling_is_the_bound(monkeypatch):
-    in_flight = property(lambda self: START_WIDTH_CEILING + 10)
-    monkeypatch.setattr(AgentBudget, "agent_in_flight", in_flight)
+def test_a_learned_cap_past_the_start_width_ceiling_is_the_bound():
     clock = _Clock()
     budget = _budget(clock)
     width = StartWidth()
     width.note(START_WIDTH_CEILING, 0.0)
-    budget._start_width = width
-    budget._held_kind_agents = START_WIDTH_CEILING + 10
+    budget.capacity.throttle(ANYONE).start_width = width
+    budget.capacity.throttle(ANYONE).agents = START_WIDTH_CEILING + 10
+    budget.capacity.throttle(ANYONE).held_kind_agents = START_WIDTH_CEILING + 10
     assert budget._agents_full()  # no cap: the ceiling holds
-    budget._learned = LearnedCap()
-    budget._learned.cap = START_WIDTH_CEILING + 100
+    budget.capacity.throttle(ANYONE).learned = LearnedCap()
+    budget.capacity.throttle(ANYONE).learned.cap = START_WIDTH_CEILING + 100
     assert not budget._agents_full()  # a learned cap is not bound by the ceiling
 
 
@@ -276,7 +276,7 @@ async def test_a_stuck_line_lets_its_front_hold_go_and_it_counts_again():
     budget = _budget(clock)
     keys = await _width_six(budget, clock)
     futures = _come_back(budget, keys)
-    budget._start_width = _NoRoom()
+    budget.capacity.throttle(ANYONE).start_width = _NoRoom()
     before = budget.agent_in_flight
     clock.now += budget_mod.RETURN_HOLD_MAX_SECS
     budget._wake()  # r-5's timer fires: the line counts as stuck
@@ -293,7 +293,7 @@ async def test_a_line_with_no_room_lets_exactly_one_hold_go_per_bound():
     await _hold(budget, ["a"] + keys)
     _as_held_kind(budget, ["a"])
     _park(budget, clock, keys)
-    budget._start_width = _NoRoom()
+    budget.capacity.throttle(ANYONE).start_width = _NoRoom()
     futures = _come_back(budget, keys)
     assert all(f is not None for f in futures)
     for k in range(1, 6):
@@ -327,7 +327,7 @@ async def test_a_hold_that_waits_again_waits_only_until_the_line_counts_as_stuck
     monkeypatch.setattr(
         budget_mod, "RETURN_HOLD_MAX_SECS", 1000.0
     )  # flake-ok: virtual clock, no real wait
-    budget._start_width = _NoRoom()
+    budget.capacity.throttle(ANYONE).start_width = _NoRoom()
     await finished(budget.await_return("r-3", futures[3]), "await_return")
     assert waits == [600.0] and futures[3].done()  # the front, let go by _wake at 1000 s
 
@@ -341,7 +341,7 @@ async def test_the_turn_ending_drops_its_hold_at_once():
     futures = _come_back(budget, keys)
     budget.release("r-5")
     assert futures[5].done()
-    assert all(key != "r-5" for key, _ in budget._resumers)
+    assert all(key != "r-5" for key, _ in budget.capacity.throttle(ANYONE).resumers)
 
 
 # ── The wire ──
@@ -522,7 +522,9 @@ async def test_the_width_samples_a_count_with_its_parks_swept():
     await _hold(budget, ["a-0", "a-1", "a-2"] + [f"r-{i}" for i in range(6)])
     _park(budget, clock, [f"r-{i}" for i in range(6)])
     await _hold(budget, ["x"])  # a new window opens at this grant
-    assert budget._width()._peak == 4  # 3 running and x, not the 6 parked
+    assert (
+        budget._width_of(budget.capacity.throttle(ANYONE))._peak == 4
+    )  # 3 running and x, not the 6 parked
 
 
 @pytest.mark.asyncio
@@ -619,7 +621,11 @@ async def test_any_other_returned_turn_is_answered_at_once(held_budget, agent):
     handle = await _returned_handle(held_budget, agent=agent)
     assert handle._runtime.responses == [(5, {"hooks": []})] and not handle._hook_tasks
     held = budget._held["r-5"]
-    assert held.counts and not held.retrying and all(k != "r-5" for k, _ in budget._resumers)
+    assert (
+        held.counts
+        and not held.retrying
+        and all(k != "r-5" for k, _ in budget.capacity.throttle(ANYONE).resumers)
+    )
 
 
 @pytest.mark.asyncio
@@ -682,7 +688,7 @@ async def test_the_binding_stat_runs_only_for_a_turn_the_budget_could_take(
         priority = {"person": PRIORITY_PERSON, "conductor": PRIORITY_CONDUCTOR}
         await _hold(budget, [key], priority=priority.get(turn, PRIORITY_BACKGROUND))
     if turn == "parked_room":
-        budget._start_width = None
+        budget.capacity.throttle(ANYONE).start_width = None
     budget.note_in_tool(key, False, restart=True)
     if turn in ("person", "conductor"):
         budget._held[key].returned = True  # even marked back from a park
@@ -702,11 +708,13 @@ async def test_only_a_held_kind_reaches_the_budget_and_counts_for_the_width(
 ):
     budget, clock = held_budget
     await _width_six(budget, clock)
-    budget._start_width = None  # a fresh width with no window yet: room for everyone
+    budget.capacity.throttle(ANYONE).start_width = (
+        None  # a fresh width with no window yet: room for everyone
+    )
     taken: list[str] = []
     takes = budget.takes_return
     monkeypatch.setattr(budget, "takes_return", lambda key: taken.append(key) or takes(key))
-    before = budget._held_kind_agents
+    before = budget.capacity.throttle(ANYONE).held_kind_agents
     handle = AcpSessionHandle("sid", asyncio.Queue(), _Runtime())
     handle._session_key = "r-5"
     handle.kas_projected_agent = agent
@@ -714,7 +722,9 @@ async def test_only_a_held_kind_reaches_the_budget_and_counts_for_the_width(
     await handle._answer_kas_hooks_request(_list("postToolUse"))
     assert handle._runtime.responses == [(5, {"hooks": []})]  # room: answered at once
     assert taken == (["r-5"] if joins else [])
-    assert budget._held_kind_agents == before + joins  # r-5 was counted, not parked
+    assert (
+        budget.capacity.throttle(ANYONE).held_kind_agents == before + joins
+    )  # r-5 was counted, not parked
 
 
 @pytest.mark.asyncio
@@ -731,14 +741,14 @@ async def test_a_full_line_that_is_not_stuck_ends_the_walk_at_its_front(monkeypa
     await _hold(budget, ["a"] + keys)
     _as_held_kind(budget, ["a"])
     _park(budget, clock, keys)
-    budget._start_width = _NoRoom()
+    budget.capacity.throttle(ANYONE).start_width = _NoRoom()
     futures = _come_back(budget, keys)
     calls = [0]
     full = budget._agents_full
 
-    def _counted() -> bool:
+    def _counted(who: ThrottleKey) -> bool:
         calls[0] += 1
-        return full()
+        return full(who)
 
     monkeypatch.setattr(budget, "_agents_full", _counted)
     budget._wake()
@@ -759,7 +769,9 @@ async def test_an_old_off_cap_waiter_does_not_make_a_new_return_hold_look_stuck(
     await _hold(budget, keys)
     budget.note_throttle(key="w0", per_account=True)  # a cap of 3: agent work runs 2
     sleeper = asyncio.ensure_future(_sleep_in_off_cap(budget, "w5"))
-    await async_wait_until(lambda: any(k == "w5" for k, _ in budget._resumers))
+    await async_wait_until(
+        lambda: any(k == "w5" for k, _ in budget.capacity.throttle(ANYONE).resumers)
+    )
     clock.now += 700
     budget.note_in_tool("w4", True)
     clock.now += 31
@@ -837,7 +849,9 @@ async def test_the_line_s_width_check_samples_a_count_with_its_parks_swept():
     await _hold(budget, ["a-0", "a-1", "a-2"] + [f"r-{i}" for i in range(6)])
     _park(budget, clock, [f"r-{i}" for i in range(6)])
     budget._agents_full()  # a new window opens at this read
-    assert budget._width()._peak == 3  # the 6 parked are not in flight
+    assert (
+        budget._width_of(budget.capacity.throttle(ANYONE))._peak == 3
+    )  # the 6 parked are not in flight
 
 
 @pytest.mark.asyncio
@@ -847,7 +861,7 @@ async def test_a_stuck_line_lets_its_front_hold_go_even_in_a_person_s_pause():
     keys = await _width_six(budget, clock)
     await _hold(budget, ["p"], priority=PRIORITY_PERSON)
     futures = _come_back(budget, keys)
-    budget._start_width = _NoRoom()
+    budget.capacity.throttle(ANYONE).start_width = _NoRoom()
     clock.now += budget_mod.RETURN_HOLD_MAX_SECS
     budget.note_throttle(key="p", per_account=True)  # a person's pause, renewed now
     budget._wake()

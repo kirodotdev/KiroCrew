@@ -24,6 +24,7 @@ from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, KAS_CLIENT_CAPABILITIES, JsonRpcMessage
 from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_BACKGROUND
 from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.fabric_engine_capacity import ANYONE
 from kiro_crew.hooks import ScriptHookStore, set_global_hook_store
 from kiro_crew.learned_throttle_cap import StartWidth
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -84,7 +85,7 @@ async def test_off_a_hooks_list_gets_mains_answer_and_nothing_is_held(tmp_path, 
     await finished(AGENT_BUDGET.acquire("r-5", priority=PRIORITY_BACKGROUND), "acquire")
     await handle._answer_kas_hooks_request(_list(trigger))
     assert handle._runtime.responses == [(5, expected)]
-    assert not handle._hook_tasks and AGENT_BUDGET._resumers == []
+    assert not handle._hook_tasks and AGENT_BUDGET._all_resumers() == []
     assert AGENT_BUDGET._held == {}  # the budget is lifted off: nothing is counted
 
 
@@ -97,7 +98,9 @@ async def test_off_the_binding_stat_is_never_reached(monkeypatch):
     handle = AcpSessionHandle("sid", asyncio.Queue(), _Runtime())
     handle._session_key = "w-1"
     handle.kas_projected_agent = MATE_WORKER_AGENT
-    monkeypatch.setattr(AGENT_BUDGET, "_start_width", _NoRoom())  # a line that is full
+    monkeypatch.setattr(
+        AGENT_BUDGET.capacity.throttle(ANYONE), "start_width", _NoRoom()
+    )  # a line that is full
     await finished(AGENT_BUDGET.acquire("w-1", priority=PRIORITY_BACKGROUND), "acquire")
     AGENT_BUDGET.note_in_tool("w-1", True)
     if "w-1" in AGENT_BUDGET._in_tool:  # parked at once; off, nothing is tracked at all

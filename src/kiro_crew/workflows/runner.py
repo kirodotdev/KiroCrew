@@ -1163,13 +1163,19 @@ class WorkflowRunner:
             return await self._run_traced(
                 source, run_id=run_id, session_key=session_key, on_event=on_event, **kwargs
             )
-        from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key  # noqa: PLC0415
+        from kiro_crew.agent_budget import (  # noqa: PLC0415
+            AGENT_BUDGET,
+            ANYONE,
+            workflow_run_key,
+        )
 
         run_key = workflow_run_key(run_id)
         if session_key:
             AGENT_BUDGET.note_parent(run_key, session_key)
         try:
-            await AGENT_BUDGET.acquire(run_key)
+            throttle = getattr(self._agent_fn, "budget_throttle", None)  # the service sets it
+            who = ANYONE if throttle is None else await throttle(run_key, session_key)
+            await AGENT_BUDGET.acquire(run_key, throttle=who)
         except asyncio.CancelledError:
             # Cancelled in line: the run ends as any cancelled run does, with a
             # result rather than a raise (``run_background`` maps it).
