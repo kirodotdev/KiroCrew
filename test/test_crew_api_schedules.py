@@ -294,6 +294,24 @@ async def test_an_app_creates_lists_changes_and_deletes_its_schedule(client) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_run_waiting_out_its_start_delay_is_the_next_run(client) -> None:
+    # Hourly: its next match is an hour after it was made, so every read below agrees on it.
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+    crons = client.state.crons
+    # The due-scan claimed this match's run, which waits out its start delay.
+    claim = crons._claim_run(job_id, "scheduled")
+    claim.waiting_until = 1_700_000_500.0
+    _, listed = await _call(client, "GET", schedules.PATH)
+    assert listed["data"][0]["next_run_at"] == 1_700_000_500
+    _, changed = await _call(client, "PATCH", _item(created["id"]), {"name": "Renamed"})
+    assert changed["next_run_at"] == 1_700_000_500
+    crons._runs.release(job_id, claim)
+    _, listed = await _call(client, "GET", schedules.PATH)
+    assert listed["data"][0]["next_run_at"] == created["next_run_at"]
+
+
+@pytest.mark.asyncio
 async def test_each_caller_reaches_only_its_own_schedules(client) -> None:
     _, mine = await _create(client)
     _, owners = await _create(client, {**ASK, "model": OWNER_MODEL}, headers=AS_OWNER)

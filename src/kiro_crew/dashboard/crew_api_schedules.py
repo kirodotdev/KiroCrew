@@ -199,9 +199,15 @@ def _spec(job: Any) -> dict[str, Any]:
     return spec
 
 
-def served(job: Any) -> dict[str, Any]:
-    """The contract's ``Schedule`` for *job*."""
-    next_at = compute_next_run_ts(job) if job.enabled else None
+def served(job: Any, waiting_until: float | None = None) -> dict[str, Any]:
+    """The contract's ``Schedule`` for *job*.
+
+    *waiting_until* is the job's ``CronService.run_waiting_until``: a due run waiting
+    out its start delay starts then, so that is its next run, not the next match.
+    """
+    next_at = None
+    if job.enabled:
+        next_at = waiting_until if waiting_until is not None else compute_next_run_ts(job)
     last_run: dict[str, Any] | None = None
     if job.crew_api_run_at and job.crew_api_status:
         # One record, written together (``crew_api_schedule_runs.set_outcome``):
@@ -395,7 +401,8 @@ async def _list(request: web.Request) -> web.Response:
         page, has_more = _page(list(by_id), request.query.get("after"), limit)
     except _Invalid as invalid:
         return await _refused(request, op, 400, "invalid_request", str(invalid))
-    rows = [served(by_id[schedule_id]) for schedule_id in page]
+    listed = [by_id[schedule_id] for schedule_id in page]
+    rows = [served(job, crons.run_waiting_until(job.id)) for job in listed]
     await _audit(request, op, f"grant={who.grant_id or '-'} schedules={len(rows)}")
     return web.json_response(
         {
@@ -644,7 +651,7 @@ async def _update(request: web.Request) -> web.Response:
         return await _not_found(request, op)
     request.app["state"].push_refresh("crons")
     await _audit(request, op, f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job.id}")
-    return web.json_response(served(job))
+    return web.json_response(served(job, crons.run_waiting_until(job.id)))
 
 
 # ── delete ──────────────────────────────────────────────────────────────────
