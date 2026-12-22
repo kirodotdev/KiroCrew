@@ -24,7 +24,9 @@ no escape and stays allowed.  It FAILS CLOSED on a transport argument it cannot 
 A git/tar remote host, and a host named in such a command value, is refused only when it
 is a LITERAL self address (loopback names and addresses, this host's own cached
 names/addresses), with no DNS or hosts-file alias lookup, so a first-seen dotted remote
-such as ``github.com`` or a ProxyJump bastion is never pending-refused.  A remote host
+such as ``github.com`` or a ProxyJump bastion is never pending-refused, except while the
+first own-name read of a process that starts none at boot runs (off Linux; that read adds
+this host's fully qualified name, ``_own_fqdn_pending``).  A remote host
 holding an unquoted glob is refused when the glob can match a self name, since the shell
 may expand the word to one (``local*:x``); a quoted glob, and a glob that keeps no literal
 character (``*:*``), names no self host.  Globs are also read in the PROGRAM word (``g*t``)

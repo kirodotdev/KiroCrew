@@ -153,7 +153,8 @@ def _git_remote_word_dials_self(operand: str, *, remote_word: bool = False) -> b
     number, ``origin``, a local path, even ``localhost`` -- is a local path to
     git, never ssh, so it returns False without any host or DNS lookup.  The
     host is read LITERALLY: ``dns=False`` (literal self addresses only; see the
-    module docstring), so ``git@github.com:x`` is never pending-refused.  A glob
+    module docstring), so ``git@github.com:x`` is never pending-refused outside the
+    first own-name read off Linux (``_own_fqdn_pending``).  A glob
     host counts only as bash expands it (``_glob_host_is_self``): unquoted
     ``local*:x`` can name this host; ``'local*:x'``, ``*:*``, ``github*:x`` cannot.
     """
@@ -170,7 +171,9 @@ def _git_remote_word_dials_self(operand: str, *, remote_word: bool = False) -> b
                 t = "ssh://" + t[len(alias) :]
                 break
         t = _decode_url_authority(t)
-        return _operand_targets_self(t, host_position=True, dns=False, match_globs=False)
+        return _operand_targets_self(
+            t, host_position=True, dns=False, match_globs=False, fqdn_pending=True
+        )
     head = t.split("/", 1)[0]
     if ":" not in head or not head.split(":", 1)[0]:
         return False  # a bare word or local path: git never dials it
@@ -186,7 +189,9 @@ def _git_remote_word_dials_self(operand: str, *, remote_word: bool = False) -> b
             before_port, sep, _port = host.rpartition(":")
             if sep and before_port and ":" not in before_port:
                 host = before_port
-            if _operand_targets_self(host, host_position=True, dns=False, match_globs=False):
+            if _operand_targets_self(
+                host, host_position=True, dns=False, match_globs=False, fqdn_pending=True
+            ):
                 return True
     # In a remote word the path after a plain host names no host, read as a tar
     # remote archive is (``_tar_archive_targets_self``).
@@ -195,7 +200,12 @@ def _git_remote_word_dials_self(operand: str, *, remote_word: bool = False) -> b
         set(pre) & set("$`[") or set(post.replace("$((", "")) & set("$`@")
     )
     return _operand_targets_self(
-        t, host_position=host_position, dns=False, match_globs=False, file_operand=True
+        t,
+        host_position=host_position,
+        dns=False,
+        match_globs=False,
+        file_operand=True,
+        fqdn_pending=True,
     )
 
 

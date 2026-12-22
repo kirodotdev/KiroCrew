@@ -613,7 +613,10 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.security.host_addresses import (  # noqa: F401
         _darwin_interface_addresses,
+        _is_mdns_name,
         _linux_netlink_addresses,
+        _resolver_search_domains,
+        _windows_computer_names,
         _windows_interface_addresses,
     )
     from kiro_crew.security.hosts_file import (  # noqa: F401

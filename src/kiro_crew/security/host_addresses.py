@@ -27,8 +27,10 @@ namespace, which a patch through ``argv_floor`` reaches -- the seam tests monkey
 from __future__ import annotations
 
 import ctypes
+import re
 import socket
 import struct
+import subprocess
 import sys
 
 
@@ -118,6 +120,53 @@ def _windows_computer_names() -> "set[str]":
     except Exception:
         return names
     return names
+
+
+_SCUTIL_SEARCH_DOMAIN_RE = re.compile(r"^\s*search domain\[\d+\]\s*:\s*(\S+)", re.M)
+
+
+def _is_mdns_name(name: str) -> bool:
+    """True for ``local`` and any name under it: macOS resolves those over mDNS."""
+    return name == "local" or name.endswith(".local")
+
+
+def _parse_scutil_search_domains(text: str) -> "set[str]":
+    """The ``search domain[N]`` values of ``scutil --dns`` output, lowered, mDNS ones dropped."""
+    found = (m[1].strip().lower().rstrip(".") for m in _SCUTIL_SEARCH_DOMAIN_RE.finditer(text))
+    return {d for d in found if d and not _is_mdns_name(d)}
+
+
+def _resolver_search_domains() -> "set[str]":
+    """The DNS search domains this machine's resolver appends, read locally, best-effort.
+
+    macOS: the ``search domain[N]`` lines of ``scutil --dns`` (configd's own state, no
+    query).  Windows: the ``SearchList``, ``Domain`` and ``DhcpDomain`` values of the
+    Tcpip parameters key.  No resolver, no packet.  ``local`` and names under it (mDNS)
+    are dropped.  Elsewhere, or on any failure, it contributes an empty set.
+    """
+    try:
+        if sys.platform == "darwin":
+            scutil = ["scutil", "--dns"]
+            out = subprocess.run(
+                scutil, capture_output=True, text=True, encoding="utf-8", timeout=5
+            ).stdout
+            return _parse_scutil_search_domains(out)
+        if sys.platform == "win32":
+            import winreg
+
+            key = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+            values: "list[str]" = []
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+                for value in ("SearchList", "Domain", "DhcpDomain"):
+                    try:
+                        values.append(str(winreg.QueryValueEx(handle, value)[0]))
+                    except OSError:
+                        continue
+            found = (d.strip().lower().rstrip(".") for v in values for d in re.split(r"[,\s]+", v))
+            return {d for d in found if d and not _is_mdns_name(d)}
+    except Exception:
+        return set()
+    return set()
 
 
 def _parse_netlink_addr_dump(data: bytes) -> "set[str]":
