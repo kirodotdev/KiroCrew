@@ -13785,7 +13785,7 @@
         "bot_messaging": "Messagerie Bot",
         "bot_messaging_desc": "Des canaux et messages directs où tes Bots et des personnes discutent. Redémarre {{productName}} après l’avoir activé ou désactivé.",
         "automations": "Onglet Automatisations",
-        "automations_desc": "Ajoute un onglet Automatisations à Personnaliser : tout ce qui démarre du travail tout seul, en lecture seule, chacun avec un lien vers l’endroit où il se contrôle."
+        "automations_desc": "Ajoute un onglet Automatisations à Personnaliser : tout ce qui démarre du travail tout seul, en lecture seule, chacun avec un lien vers l’endroit où il se contrôle."
       },
       "kasBundleCard": {
         "installed": "Moteur intégré {{version}}",
@@ -22185,11 +22185,11 @@
       "open_chat": "Ouvrir le chat",
       "open_webhooks": "Ouvrir dans Webhooks",
       "none": "Aucun",
-      "store_fix": "Corrigez {{file}}, puis rechargez la page.",
-      "store_access": "Autorisez {{productName}} à lire {{file}}, puis rechargez la page.",
-      "store_fix_unknown": "{{productName}} n’a pas trouvé cette liste. Vérifiez le dossier de données, puis rechargez la page.",
-      "load_failed": "Impossible de charger les automatisations. Rechargez la page ; si l’échec persiste, consultez le journal de la passerelle.",
-      "total": "Total : {{n}}",
+      "store_fix": "Corrige {{file}}, puis recharge la page.",
+      "store_access": "Autorise {{productName}} à lire {{file}}, puis recharge la page.",
+      "store_fix_unknown": "{{productName}} n’a pas trouvé cette liste. Vérifie le dossier de données, puis recharge la page.",
+      "load_failed": "Impossible de charger les automatisations. Recharge la page ; si l’échec persiste, consulte le journal de la passerelle.",
+      "total": "Total : {{n}}",
       "next_when": "Prochaine {{when}}",
       "last_when": "Dernière {{when}}",
       "partial_files": "Les totaux excluent les fichiers illisibles.",
