@@ -157,8 +157,24 @@ def test_the_heartbeat_counts_as_running_only_while_its_loop_runs(task, running)
 def test_autonudge_lists_only_the_loops_the_running_service_holds() -> None:
     from kiro_crew.dashboard.handlers.automations import _LIVE_LOOP_FIELDS, _autonudge_loaded
 
-    loop = SimpleNamespace(id="n1", **{name: name for name in _LIVE_LOOP_FIELDS})
+    fields = {name: name for name in _LIVE_LOOP_FIELDS}
+    loop = SimpleNamespace(id="n1", monitor=None, gate=False, **fields)
     service = SimpleNamespace(load_refused=False, list_all=lambda: [loop])
-    assert _autonudge_loaded(service) == {"n1": {name: name for name in _LIVE_LOOP_FIELDS}}
+    assert _autonudge_loaded(service) == {"n1": {**fields, "approval_stalled": True}}
     assert _autonudge_loaded(None) is None
     assert _autonudge_loaded(SimpleNamespace(load_refused=True, list_all=lambda: [loop])) is None
+
+
+@pytest.mark.parametrize(
+    "monitor, gate, held", [(None, False, True), (object(), False, False), (object(), True, True)]
+)
+def test_an_approval_stall_holds_a_loop_but_not_a_structured_monitor(monitor, gate, held) -> None:
+    from kiro_crew.dashboard.handlers.automations import _LIVE_LOOP_FIELDS, _autonudge_loaded
+
+    fields = {name: None for name in _LIVE_LOOP_FIELDS}
+    fields["approval_stalled"] = True
+    loop = SimpleNamespace(id="n1", monitor=monitor, gate=gate, **fields)
+    service = SimpleNamespace(load_refused=False, list_all=lambda: [loop])
+    # A structured monitor keeps firing through a stalled approval, as
+    # `/api/autonudge` reports it (`paused_for_approval`).
+    assert _autonudge_loaded(service)["n1"]["approval_stalled"] is held

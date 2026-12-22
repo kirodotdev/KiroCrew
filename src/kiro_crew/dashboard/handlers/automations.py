@@ -64,12 +64,20 @@ _LIVE_LOOP_FIELDS = (
 def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
     """The loops a running AutoNudge service accepted, by id; ``None`` when it
     does not run. Read on the event loop, which is the thread that changes them."""
+    from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+
     if not _autonudge_running(service):
         return None
-    return {
-        loop.id: {name: getattr(loop, name) for name in _LIVE_LOOP_FIELDS}
-        for loop in service.list_all()
-    }
+    loaded = {}
+    for loop in service.list_all():
+        fields = {name: getattr(loop, name) for name in _LIVE_LOOP_FIELDS}
+        # As `/api/autonudge` reads it (`paused_for_approval`): a structured
+        # monitor's tick never reads the flag and keeps firing, so it is no hold.
+        fields["approval_stalled"] = bool(fields["approval_stalled"]) and not (
+            is_structured_monitor_loop(loop)
+        )
+        loaded[loop.id] = fields
+    return loaded
 
 
 def _heartbeat_running(state: object) -> bool:
