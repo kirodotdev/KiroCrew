@@ -67,7 +67,7 @@ class SessionFacts:
       Owner: the share placement; decides joining.
     * ``masks``: whether the edition hides or seals any directory for the session
       (``platform.interfaces.SessionMasks``, both lists). UNKNOWN: unreadable.
-      Owner: the share placement; decides joining (:func:`mask_tree`).
+      Owner: the share placement; decides joining (``mask_tree`` there).
     * ``registry_declared``: whether the host declares an MCP registry. Owner: the
       HTTP front's session setup; decides the HTTP scope.
     * ``org_rule_start``: the organization's sandbox rule the placement starts from, one
@@ -205,20 +205,6 @@ def read_masks(session_key: str | None) -> Tri:
         return Tri.UNKNOWN
 
 
-def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
-    """The session tree a process with *facts*' masks serves, ``""`` when it has none.
-
-    The masks are the process's (``platform.interfaces.SpawnIdentity``: one process, one
-    session tree), so a masked session shares only inside its own tree, as on main. Reads
-    the gateway's live slots: call it on the event loop.
-    """
-    if facts is None or facts.masks is not Tri.YES:
-        return ""
-    from kiro_crew.agent_sdk.chat_runtime_sharing import share_tree_placement_of
-
-    return share_tree_placement_of(session_key)[0]
-
-
 def join_refusal(facts: SessionFacts) -> str:
     """The :data:`JOIN_REFUSALS` code that keeps the session on its own engine, or ``""``.
 
@@ -226,7 +212,8 @@ def join_refusal(facts: SessionFacts) -> str:
     then Shared Crew's hard mode, then masks that could not be read, then an engine that
     starts MCP servers itself. Hard mode promises each admitted turn its person's slice,
     and a shared engine runs in the instance slice.
-    Masks that were read refuse nothing: they key the process (:func:`mask_tree`).
+    Masks that were read refuse nothing: they key the process
+    (``providers.chat_share_fabric.mask_tree``).
     """
     if facts.remote_workspace:
         return "session_environment"

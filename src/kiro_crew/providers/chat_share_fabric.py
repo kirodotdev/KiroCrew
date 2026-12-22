@@ -5,7 +5,7 @@ reads the switch first and hands the start here. With it off that module runs ma
 ``chat_runtime_sharing`` preview exactly. What differs here: the key carries the
 gateway's one sharing pool (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.share_principal_of`)
 instead of its session tree (a session with masks keeps the tree beside it,
-``fabric_session_verdict.mask_tree``), a KAS start records its readiness, a lease-table wait is
+``mask_tree``), a KAS start records its readiness, a lease-table wait is
 timed as queue time, a joiner whose MCP init failed closes a poisoned engine to joins,
 and a KAS engine at the native sub-agent floor lets such a chat share. Every unchanged
 method of main's placement is inherited from :mod:`kiro_crew.providers.chat_share`, and
@@ -219,7 +219,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
             tool_surface_pinned=self._tool_surface_pinned,
             project_seal=self._project_seal,
             kas_code_intelligence=self._kas_code_intelligence,
-            mask_tree=fabric_session_verdict.mask_tree(_facts_of(p), self.session_key),
+            mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
 
     async def place(
@@ -728,6 +728,18 @@ def _keep_facts(provider: AcpProvider, facts: SessionFacts | None) -> None:
 def _facts_of(provider: AcpProvider) -> SessionFacts | None:
     facts = getattr(provider, "_session_facts", None)
     return facts if isinstance(facts, SessionFacts) else None
+
+
+def mask_tree(facts: SessionFacts | None, session_key: str) -> str:
+    """The session tree a process with *facts*' masks serves, ``""`` when it has none.
+
+    The masks are the process's (``platform.interfaces.SpawnIdentity``: one process, one
+    session tree), so a masked session shares only inside its own tree, as on main. Reads
+    the gateway's live slots: call it on the event loop.
+    """
+    if facts is None or facts.masks is not Tri.YES:
+        return ""
+    return main.share_tree_root_of(session_key)
 
 
 def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
