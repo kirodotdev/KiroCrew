@@ -371,9 +371,7 @@ async def test_an_injected_steer_emits_exactly_one_span(spans, monkeypatch, held
             client._active_tool_calls.discard("tc-1")
             await client._send_held_steers()
         send.assert_awaited_once()
-        assert client._steers_accepted == [
-            (1, acp_types.wrap_user_message("private injected steer"))
-        ]
+        assert client._steers_accepted == [acp_types.wrap_user_message("private injected steer")]
     finally:
         turn.finish(None)
     (steer,) = _named(spans, steps.SPAN_STEER)

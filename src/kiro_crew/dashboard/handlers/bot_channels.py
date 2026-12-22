@@ -83,6 +83,13 @@ def _preview_on(cfg: KiroCrewConfig) -> bool:
     return preview_on(PREVIEW_NAME, cfg)
 
 
+def _slack_relay(cfg: KiroCrewConfig) -> bool:
+    """Whether ``slack.transport`` is ``relay``: a Slack entry then takes no token."""
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    return getattr(getattr(cfg, "slack", None), "transport", "") == SLACK_TRANSPORT_RELAY
+
+
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
     from kiro_crew.config.paths import data_home
@@ -99,6 +106,8 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         "preview": _preview_on(cfg),
         "channel_types": sorted(bot_channels.CHANNEL_TYPES),
         "connections": connections,
+        # "relay" or "socket": the Slack form asks for tokens only over Socket Mode.
+        "slack_transport": "relay" if _slack_relay(cfg) else "socket",
         # What the owner field offers on a button: the built-in Slack's saved
         # owner id, when there is one. The route is the owner's only.
         "saved_owner_id": _saved_owner_id(cfg),
@@ -216,7 +225,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/channels/{kind} — add or edit one connection.
 
     Body ``{"member", "create": bool, "tokens": {<id>: <value>},
-    "allow_senders": [<user id>, ...], "owner_id": <member id or "">}``. The typed tokens go to the vault under
+    "allow_senders": [<user id>, ...], "owner_id": <member id or "">}``. With
+    ``slack.transport: relay`` a Slack save needs no token and at least one channel
+    id (:func:`kiro_crew.bot_channels.parse_request`). The typed tokens go to the vault under
     this save's own names first, then the entry to ``config.json`` with
     ``secret://`` references; an edit that leaves a token out keeps the stored one.
     A refused or failed write drops this save's names. A written one deletes no
@@ -251,8 +262,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         )
     creating = body.get("create") is True
     kind = request.match_info["kind"]
+    # Over the relay a Slack entry takes no token (fresh below is then empty) and
+    # must list a channel; the transport is read once, for the parse and the build.
+    relay = kind == "slack" and _slack_relay(cfg)
     try:
-        parsed = bot_channels.parse_request(kind, body, creating=creating)
+        parsed = bot_channels.parse_request(kind, body, creating=creating, relay=relay)
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
@@ -278,7 +292,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         return _refuse("vault_write_failed", "the token could not be saved", 500)
 
     def build(current: object) -> dict[str, Any]:
-        return bot_channels.build_entry(kind, slug, bot, parsed, now=now, rev=rev, current=current)
+        return bot_channels.build_entry(
+            kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
+        )
 
     failed = await _write_config(_mutate_entry(server, build, creating=creating))
     if failed is not None:

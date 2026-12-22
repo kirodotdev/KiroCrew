@@ -56,6 +56,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
 | `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
+| `config/sections_agent_capacity.py` | `CAPACITY_META`: the labels and help texts of the `AgentConfig` fields for runtime sharing, sub-agent limits, memory thresholds, admission, start limits and dependency waits. The fields and their defaults stay in `config/sections_agent.py`. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
 | `config/sections_limits.py` | The bounds constants the loader's clamps and the dashboard's write gate share, and `resource_limits`. |
@@ -1597,6 +1598,10 @@ object value is checked leaf by leaf; a rule with a clamp function is unchanged)
 because the loader answers such a value by clamping or replacing it, or by falling
 back to UTC.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
+The time zone check is `cron_service.schedule.timezone_setting_error`, which the
+`_TEXT_CHECKS` entry asks too: it lives in the scheduler's module, so
+`config set timezone` does not import `kiro_crew.dashboard.handlers`
+(`test/test_cli_config_set_timezone_import.py` holds that in a fresh interpreter).
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);

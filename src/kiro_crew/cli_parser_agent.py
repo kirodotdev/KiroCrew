@@ -1654,7 +1654,18 @@ Examples:
     )
     app_startup.add_argument("name", help="App name")
     app_startup.add_argument("--revoke", action="store_true", help="Withdraw the approval")
-    app_init = app_sub.add_parser("init", help="Scaffold a new app")
+    app_init = app_sub.add_parser(
+        "init",
+        help="Scaffold a new app",
+        # Raw, so argparse does not wrap a URL at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Extension points (contributes) and permissions in app.json:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md\n"
+            "App Kit docs:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+        ),
+    )
     app_init.add_argument("name", help="App name (kebab-case)")
     app_init.add_argument("--dir", default=".", help="Output directory (default: current)")
     app_init.add_argument("--backend", action="store_true", help="Include backend stub")

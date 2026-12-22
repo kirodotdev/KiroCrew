@@ -1010,10 +1010,10 @@ class _ResolvedRoots(NamedTuple):
     # credential leaf: ``pod.runtime.build_pod_env`` sets it and
     # ``acp.client._apply_pod_home_remap`` makes it the literal ``HOME`` of a
     # pod-spawned kiro-cli child, so that child's whole credential store -- the
-    # runtime identity store ``pod.runtime._seed_pod_os_home`` snapshots in, and
-    # the MCP OAuth grants that child MINTS under ``.aws/sso/cache`` -- lives
-    # under this root. No host SSO cache contents are copied in; that staging was
-    # removed. It is therefore anchored by re-anchoring EVERY ``home_dirs`` entry
+    # MCP OAuth grants it MINTS under ``.aws/sso/cache`` -- lives under this root.
+    # Nothing from the host is copied in: neither the SSO cache nor, since kiro-cli
+    # left the chats, its identity store. It is therefore anchored by
+    # re-anchoring EVERY ``home_dirs`` entry
     # in ``_home_dir_targets_uncached``, rather than through
     # ``_OVERRIDE_ANCHORED_LEAVES``, which maps one leaf to the roots that move
     # it. Without it the relocated tree sits at a path no matcher
@@ -1136,10 +1136,10 @@ def _resolved_root_key() -> _ResolvedRoots:
     unset. It is an ALTERNATE ``$HOME``: ``pod.runtime.build_pod_env`` sets it
     and ``acp.client._apply_pod_home_remap`` makes it the literal ``HOME`` of a
     pod-spawned kiro-cli child, so kiro-cli's own ``$HOME``-derived credential
-    store — the runtime identity store ``pod.runtime._seed_pod_os_home`` mirrors
-    in, and the MCP OAuth grants that pod's own child MINTS under
+    store — the MCP OAuth grants that pod's own child MINTS under
     ``.aws/sso/cache`` — lives under this root rather than under the real home.
-    No host SSO cache contents are copied in; that staging was removed. Anchoring
+    Nothing from the host is copied in: neither the SSO cache nor, since kiro-cli
+    left the chats, its identity store. Anchoring
     it here is what fences the relocated tree, and it is the ONLY layer that can:
     the pod child's mount namespace must keep that tree readable AND writable
     because kiro-cli writes its grants there and no env lever relocates them. So

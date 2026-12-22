@@ -384,8 +384,9 @@ class AcpSessionHandle:
         # terminal; reported consumed only if the turn ends cleanly
         # (``_release_proven_steers``).
         self._steers_proven: list[str] = []
-        # Wrapped text of this turn's codex steers whose ``steer()`` call has
-        # already returned True. Only these are released as consumed: the
+        # Wrapped text of this turn's codex and claude steers whose ``steer()`` call
+        # has already returned True and which are not reported consumed yet
+        # (``read_steers``). Only these are released as consumed: the
         # caller persists the steer's row synchronously on that return, so a
         # consumption report can never clear a pending entry whose row does
         # not exist yet. Matched by identity (``_release_proven_steers``).

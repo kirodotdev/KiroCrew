@@ -234,7 +234,8 @@ class TestKillRunningProcess:
     def test_unknown_job_returns_false(self):
         assert kill_running_process("nope") is False
 
-    def test_already_exited_process_returns_false(self):
+    def test_already_exited_process_returns_false(self, monkeypatch):
+        monkeypatch.setattr(cron_script.platform_compat, "IS_POSIX", True)
         proc = _FakeProc(returncode=0)
         cron_script._RUNNING_PROCS["j1"] = proc
         assert kill_running_process("j1") is False

@@ -129,16 +129,15 @@ def _value_error(parts: list[str], value: object) -> str | None:
         return None
     if any("." in part for part in parts):
         return None
-    # Deferred: they load the whole dashboard handlers package, which only a time zone or
-    # a number pays for.
     if key == "timezone":
-        from kiro_crew.dashboard.handlers.config_all_settings import _timezone_error
+        from kiro_crew.cron_service.schedule import timezone_setting_error
 
-        return _timezone_error(value) if isinstance(value, str) else None
+        return timezone_setting_error(value) if isinstance(value, str) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None  # kept on its own path: saved with a warning (_non_finite_paths)
+    # Deferred: it loads the whole dashboard handlers package, which only a number pays for.
     from kiro_crew.dashboard.handlers.core import _editable_config_spec
 
     spec = _editable_config_spec(key)
