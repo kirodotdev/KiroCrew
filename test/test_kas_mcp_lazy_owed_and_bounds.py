@@ -319,3 +319,59 @@ def test_a_stop_that_finished_leaves_nothing_to_end():
     server.finish(0)
     server.end_running()
     assert stubborn.stops == 1 and server.running == [] and stubborn.signals == []
+
+
+# -- the sockets of launchers that were killed --
+
+
+@pytest.mark.asyncio
+async def test_an_ask_looks_past_every_dead_launchers_socket(monkeypatch, tmp_path):
+    """A scan names three; after a crash the live one can be behind many dead ones."""
+    from kiro_crew.acp import kas_mcp_list_ask as ask
+
+    sockets = [tmp_path / f"k.{n}" for n in range(8)]
+
+    async def _ask_one(path: Any) -> bool | None:
+        if path is sockets[-1]:
+            return True
+        sockets.remove(path)
+        return None
+
+    live = sockets[-1]
+    monkeypatch.setattr(ask, "running_launchers", lambda _key: list(sockets[:3]))
+    monkeypatch.setattr(ask, "_ask_one", _ask_one)
+    assert await ask._ask("k") is True
+    assert sockets == [live]
+
+
+@pytest.mark.asyncio
+async def test_an_ask_tries_a_silent_launcher_once(monkeypatch, tmp_path):
+    from kiro_crew.acp import kas_mcp_list_ask as ask
+
+    silent, dead = tmp_path / "k.1", tmp_path / "k.2"
+    names, tried = [silent, dead], []
+
+    async def _ask_one(path: Any) -> bool | None:
+        tried.append(path)
+        if path == dead:
+            names.remove(dead)
+            return None
+        return False
+
+    monkeypatch.setattr(ask, "running_launchers", lambda _key: list(names))
+    monkeypatch.setattr(ask, "_ask_one", _ask_one)
+    assert await ask._ask("k") is False
+    assert tried == [silent, dead]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="the launcher listens on AF_UNIX")
+async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path):
+    import socket
+
+    from kiro_crew.acp import kas_mcp_list_ask as ask
+
+    path = tmp_path / "k.1"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.bind(str(path))
+    assert await ask._ask_one(path) is None and not path.exists()

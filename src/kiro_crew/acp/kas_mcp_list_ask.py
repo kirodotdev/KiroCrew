@@ -75,7 +75,9 @@ def running_launchers(key: str) -> list[Path]:
     return [p for _, p in sorted(found, key=lambda item: item[0], reverse=True)][:_TRIES]
 
 
-async def _ask_one(path: Path) -> bool:
+async def _ask_one(path: Path) -> bool | None:
+    """Whether the launcher at *path* asked its server again; ``None`` when none listens
+    there and its socket file is now gone."""
     # Each wait is bounded (a timeout is an OSError): a launcher that never answers
     # would hold the ask every start of its key joins, and the next one is never asked.
     # The bound is the launcher's own wait for its server plus a second, never less.
@@ -88,8 +90,8 @@ async def _ask_one(path: Path) -> bool:
         try:
             path.unlink()
         except OSError:
-            pass
-        return False
+            return False
+        return None
     except OSError:
         return False
     try:
@@ -102,10 +104,23 @@ async def _ask_one(path: Path) -> bool:
 
 
 async def _ask(key: str) -> bool:
-    for path in await asyncio.to_thread(running_launchers, key):
-        if await _ask_one(path):
-            return True
-    return False
+    # A gateway that was killed leaves one dead socket per launcher, and a scan looks at
+    # a few names only: while it finds dead ones, which are removed, look again.
+    asked: set[Path] = set()
+    while True:
+        removed = False
+        for path in await asyncio.to_thread(running_launchers, key):
+            if path in asked:
+                continue
+            answer = await _ask_one(path)
+            if answer:
+                return True
+            if answer is None:
+                removed = True
+            else:
+                asked.add(path)
+        if not removed or len(asked) >= _TRIES:
+            return False
 
 
 def _shared_ask(key: str) -> asyncio.Task[bool]:
