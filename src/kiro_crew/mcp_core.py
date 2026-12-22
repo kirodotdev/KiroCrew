@@ -363,9 +363,20 @@ def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
     folders whose listed ``path`` has the same segments the answer, so a folder the walk
     reaches comes before any folder whose own name holds the path. The store breaks a tie in
     its own file order, which the listing does not carry, so the caller takes a sole folder
-    only."""
+    only. A walk that branched across same-named siblings also returns the other folders
+    listed with that path: a sole chain left there is one of several the path renders, not
+    the folder the caller chose."""
     segments = _folder_path_segments(ref, cut=cut)
+
+    def listed() -> list[Any]:
+        return [
+            f
+            for f in folders
+            if f.get("id") and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
+        ]
+
     reached: list[Any] = [{"id": ""}]
+    branched = False
     for seg in segments:
         parents = {str(f.get("id") or "") for f in reached}
         named = [
@@ -375,13 +386,12 @@ def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
             and str(f.get("name", "")).strip().lower() == seg
         ]
         if not named or (cut and len(named) > 1):
-            return [
-                f
-                for f in folders
-                if f.get("id")
-                and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
-            ]
+            return listed()
+        branched = branched or len(named) > 1
         reached = named
+    if branched:
+        ids = {str(f.get("id") or "") for f in reached}
+        reached = reached + [f for f in listed() if str(f.get("id") or "") not in ids]
     return reached
 
 
