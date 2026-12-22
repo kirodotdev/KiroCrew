@@ -1,7 +1,7 @@
 /**
  * What a chat's start waits for (`start_wait`, sent only by a gateway with shared
  * engines): the row and the open chat say it where "Thinking…" would stand, a conductor
- * at its cap of open sessions says it while idle, and a row without the field, or with a
+ * at its cap of open sessions says it only while idle, and a row without the field, or with a
  * kind this build has no words for, keeps the text it had.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,7 +69,6 @@ const LABELS: Array<[string, string]> = [
   ['memory', 'Waiting for free RAM'],
   ['rate_limit', "Waiting for the model's rate limit"],
   ['engine', 'Waiting for an agent process'],
-  ['seat', 'Waiting for a session to close'],
 ]
 
 describe('row 33: what a start waits for', () => {
@@ -85,6 +84,13 @@ describe('row 33: what a start waits for', () => {
   it('an idle conductor whose dispatched starts wait for a session says so', () => {
     const { getByTestId } = renderRow({ running: false, start_wait: 'seat', last_message: 'dispatched' })
     expect(getByTestId('session-seat-wait').textContent).toBe('Waiting for a session to close')
+  })
+
+  it('a conductor whose own turn runs shows that turn, not the starts it dispatched', () => {
+    const { getByText, queryByText } = renderRow({ running: true, start_wait: 'seat' })
+    expect(getByText(/^Thinking/)).toBeTruthy()
+    expect(queryByText('Waiting for a session to close')).toBeNull()
+    expect(startWaitStatus({ running: true, start_wait: 'seat' })).toBeNull()
   })
 
   it('no field, and a kind with no words, keep the text the row had', () => {

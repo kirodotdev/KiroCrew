@@ -5,7 +5,10 @@ work ledger's dispatch, for a free session. Each wait notes itself here for as l
 lasts (:meth:`StartWaits.note`), and two readers use the note:
 
 * **the person.** The chat's row in the slot list says what the start waits for
-  (:meth:`StartWaits.put_on_row`). A sub-agent has no row: its wait is counted on its
+  (:meth:`StartWaits.put_on_row`). A ``seat`` is waited for by the starts a conductor
+  dispatched, on their own task, so its own turn may be running then: the row says it only
+  while no wait of the chat's own start is open, and the dashboard shows it only on an idle
+  chat. A sub-agent has no row: its wait is counted on its
   parent's, in the fields main's own queued sub-agents use.
 * **the bound.** Main ends a sub-agent's start that waited for memory longer than
   ``agent.subagent_queue_max_wait_secs``, and never one that waits for a slot. A start in
@@ -126,13 +129,15 @@ class StartWaits:
                 logger.debug("start waits: the slot list was not pushed", exc_info=True)
 
     def on(self, key: str) -> str:
-        """What *key*'s start waits for now, ``""`` for none."""
-        held = self._notes.get(_row_key(key))
-        return held[-1].kind() if held else ""
+        """What *key*'s own start waits for now, else :data:`SEAT` while starts it
+        dispatched wait for a free session, ``""`` for none."""
+        kinds = [note.kind() for note in self._notes.get(_row_key(key), ())]
+        own = [kind for kind in kinds if kind != SEAT]
+        return own[-1] if own else (SEAT if kinds else "")
 
     def put_on_row(self, row: dict[str, Any], session_key: str) -> None:
-        """Add *session_key*'s waits to its slot-list row: ``start_wait``, only while its own
-        start waits, and its waiting sub-agents in main's ``subagents_queued`` pair."""
+        """Add *session_key*'s waits to its slot-list row: ``start_wait`` (:meth:`on`), only
+        while one is open, and its waiting sub-agents in main's ``subagents_queued`` pair."""
         if (kind := self.on(session_key)) and "running" in row:
             row["start_wait"] = kind
         children = self._children.get(_row_key(session_key))

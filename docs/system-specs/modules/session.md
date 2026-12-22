@@ -8556,7 +8556,9 @@ its own.
 (`budget_wait`, asked at each read), `engine` in the lease table's `_park`, `seat` for a ledger dispatch at
 its conductor's session cap (`work_dispatch_batch._wait_for_a_seat`). The chat's slot row carries it as
 `start_wait`, absent while nothing waits and always with the fabric off; the sidebar row and the open chat
-show a sentence for it where "Thinking" would stand. A waiting sub-agent has no row, so it counts in its
+show a sentence for it where "Thinking" would stand. `seat` is the exception: the dispatched starts wait on
+their own task while the conductor's turn may be working, so a wait of its own start wins the field, and the
+dashboard says `seat` only on an idle chat's row, never over a running turn's status. A waiting sub-agent has no row, so it counts in its
 parent row's `subagents_queued` with main's own reasons. A wait that opens or ends pushes the slot list
 (`dashboard/start_waits_push_fabric.py`). A `seat` wait ends on the close that frees the seat, not on a
 timer: `_close_slot`, a returned seat and any slot list whose keys changed wake it, and

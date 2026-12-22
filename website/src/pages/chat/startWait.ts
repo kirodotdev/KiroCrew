@@ -18,8 +18,12 @@ export function startWaitText(kind: string | undefined): string | null {
   }
 }
 
-/** The same label where the open chat shows a start's progress in place of "Thinking…". */
+/**
+ * The wait a RUNNING chat shows in place of "Thinking…", on its row and in the open chat.
+ * Never `seat`: those are the starts a conductor dispatched, waiting on their own while its
+ * turn works (it reviews and closes the workers they wait for), so the turn's status stays.
+ */
 export function startWaitStatus(slot: { running?: boolean; start_wait?: string } | null | undefined): EnvironmentStart | null {
-  const text = slot?.running ? startWaitText(slot.start_wait) : null
+  const text = slot?.running && slot.start_wait !== 'seat' ? startWaitText(slot.start_wait) : null
   return text === null ? null : { label: text, stage: text, elapsed: '', steps: [] }
 }

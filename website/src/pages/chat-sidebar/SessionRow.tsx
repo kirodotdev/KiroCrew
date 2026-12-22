@@ -34,7 +34,7 @@ import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
 import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
-import { startWaitText } from '../chat/startWait'
+import { startWaitStatus, startWaitText } from '../chat/startWait'
 import { slotStatusText } from './slotStatusText'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
@@ -696,8 +696,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // status still shows, and between cycles it falls back to the last message.
     // Reads the RAW `s.running`, not `runningSet`: the widened flag includes this
     // very loop, and an idle-between-cycles row must show its last message.
-    const queuedLabel = !s.running ? null : s.admission_queued ? i18nT('sharedCrew.queued_send') : startWaitText(s.start_wait)
-    // A conductor's dispatched starts wait for a free session: no turn of its own runs then.
+    const queuedLabel = !s.running ? null : s.admission_queued ? i18nT('sharedCrew.queued_send') : startWaitStatus(s)?.label ?? null
+    // A conductor's dispatched starts wait for a free session. Said while it is idle: a running turn shows its own work.
     const seatWait = !s.running && s.start_wait === 'seat'
     const goalLoopDetail = wfActive
       ? wfActive.label

@@ -91,6 +91,39 @@ async def test_rf_row_33_each_wait_names_itself_on_the_chats_row(budget, state, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seat_first", [True, False])
+async def test_rf_row_33_a_conductors_own_start_is_said_before_its_dispatched_ones(
+    budget, state, monkeypatch, seat_first
+):
+    """Its dispatched starts wait on a task of their own, whatever its own turn does."""
+    monkeypatch.setattr(work_dispatch_batch, "STARTS", work_dispatch_batch._Starts())
+    monkeypatch.setattr(work_dispatch_batch, "_seat_refusal", lambda state, key: "its cap")
+    key = effective_session_key(state._slots[SLOT_KEY])
+
+    async def begin(wait) -> asyncio.Task:
+        held = len(budget.waits._notes.get(SLOT_KEY, ()))
+        task = asyncio.ensure_future(wait)
+        await async_wait_until(lambda: len(budget.waits._notes.get(SLOT_KEY, ())) == held + 1)
+        return task
+
+    def seat():
+        return work_dispatch_batch._wait_for_a_seat(state, SLOT_KEY)
+
+    def own():
+        return budget.acquire(key, priority=PRIORITY_CONDUCTOR)
+
+    if seat_first:
+        parked, started = await begin(seat()), await begin(own())
+    else:
+        started, parked = await begin(own()), await begin(seat())
+    assert _row(state)["start_wait"] == SLOT
+    await _drop(started)
+    assert _row(state)["start_wait"] == SEAT
+    await _drop(parked)
+    assert "start_wait" not in _row(state)
+
+
+@pytest.mark.asyncio
 async def test_rf_row_33_a_waiting_sub_agent_counts_on_its_parents_row(budget, state):
     key = effective_session_key(state._slots[SLOT_KEY])
     budget.note_parent("subagent:a", key)
