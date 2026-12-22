@@ -92,6 +92,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from kiro_crew.acp import raw_sdk_workflow_cards as cards
+from kiro_crew.acp import workflow_steer
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.session_handle_native_children import NATIVE_CHILD_ROSTER_CAP
 from kiro_crew.acp.types import (
@@ -446,18 +447,21 @@ def expect_dashboard_turn(client: Any, expected: bool = True) -> None:
         state.dashboard_turn = expected
 
 
-def begin_draw(client: AcpClient) -> bool:
+def begin_draw(client: AcpClient, *, prompted: bool = True) -> bool:
     """Start a dispatch; whether it is the dashboard turn :func:`expect_dashboard_turn`
     marked, which takes the mark and alone draws what waits (:func:`pending_events`).
 
     That turn has drawn no retry notice yet, and every card listed with its final status
     in the last one is settled, so a later turn's fresh card tracker never draws it
-    again. Any other dispatch changes nothing: what waits stays for the next dashboard
-    turn.
+    again. Any other dispatch leaves what waits for the next dashboard turn.
+
+    Each dispatch starts what is noted of who works in it (``workflow_steer``);
+    *prompted* says that a prompt started it, not the agent.
     """
     if client.backend not in ACP_BACKENDS_RAW_SDK_TASKS:
         return False
     state = client._raw_sdk
+    workflow_steer.start_dispatch(state.agent_calls.steer, prompted=prompted)
     if not state.dashboard_turn:
         return False
     state.dashboard_turn = False

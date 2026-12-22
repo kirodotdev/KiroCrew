@@ -1568,6 +1568,7 @@ class AcpClient:
     cancel_session = _client_turn_control.cancel_session
     _audit_cancelled_approvals = _client_turn_control._audit_cancelled_approvals
     steer = _client_turn_control.steer
+    forget_refused_steer = _client_turn_control.forget_refused_steer
     _steering_request_ready = _client_turn_control._steering_request_ready
     _steering_waiters = _client_turn_control._steering_waiters
     _steering_request_texts = _client_turn_control._steering_request_texts
@@ -1617,9 +1618,9 @@ class AcpClient:
     # (turn request id, ``<user_message>``-wrapped text) for each steer accepted
     # into the running turn and not yet released by its terminal.
     _steers_accepted: list[tuple[int, str]]
-    # (turn request id, text) for each steer that arrived while a tool call of
-    # the running turn was open, oldest first, until it is sent.
-    _steers_held: list[tuple[int, str]]
+    # (turn request id, text, origin) for each steer that arrived while a tool call
+    # of the running turn was open, oldest first, until it is sent.
+    _steers_held: list[tuple[int, str, str]]
     # Monotonic stamp of when ``_steers_held`` last went from empty to holding one
     # steer; read only for the seconds the steer log lines report.
     _steers_held_since: float = 0.0
@@ -1660,7 +1661,9 @@ class AcpClient:
         """
         unresolved = getattr(self, "_held_steers_unanswered", ())
         buffered = {
-            text for _, text in getattr(self, "_steers_held", None) or () if text not in unresolved
+            text
+            for _, text, _ in getattr(self, "_steers_held", None) or ()
+            if text not in unresolved
         }
         return frozenset(buffered | getattr(self, "_held_steers_unsent", set()))
 

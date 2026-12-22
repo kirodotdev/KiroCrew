@@ -50,6 +50,7 @@ from kiro_crew.acp import (
     kas_profile,
     kas_wire,
     mcp_block_refresh,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
     add_credits,
@@ -1439,6 +1440,7 @@ async def _run_turn(
             _mark(self._session_id, False)
         self._agent_turn_reading = False
         self._first_event_due_since = None
+        workflow_steer.end_turn(self)
         if not self._turn_done.is_set():
             self._turn_done.set()
         # A cycle the agent began while this turn read is handed off now: a second

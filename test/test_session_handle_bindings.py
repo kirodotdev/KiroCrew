@@ -422,6 +422,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "cd7af0b62a79",
         "session_handle_native_children",
     ),
+    "forget_refused_steer": ("function", False, "b60c5fea256e", "session_handle_steering"),
     "get_valid_effort_levels": (
         "function",
         False,

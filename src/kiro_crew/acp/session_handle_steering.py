@@ -25,7 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import batch_guard, workflow_steer
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
@@ -110,15 +110,20 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
         # A session whose own harness state carries the per-chat client's steering
         # floor (claude's ``ClaudeSharedSession``) is steered as that client steers.
         claude = _is_claude(self)
-        if claude and not _claude_steer_ready(self):
-            # As the per-chat client: below the adapter release that takes the
-            # request, or while a tool call of the turn is open (claude moves a
-            # running tool to the background on a steer and ends the turn early),
-            # nothing is sent and the caller queues the text as the next turn.
-            # shortcut: the per-chat client holds such a steer until the tool
-            # call ends; hold it here too if queueing proves too late.
+        if claude and not _claude_takes_steers(self):
+            # Below the adapter release that takes the request, as the per-chat client.
             return False
-        sent = await self._steer_via_steering_request(text, idle_prompt_required=claude)
+        # Claude moves its own running tool to the background on a steer and ends the turn
+        # early, so nothing is sent while one is open: the caller queues the text.
+        # shortcut: the per-chat client holds such a steer until the tool call ends; hold
+        # it here too if queueing proves too late.
+        sent = False
+        try:
+            if not (claude and workflow_steer.handle_root_call_open(self)):
+                sent = await self._steer_via_steering_request(text, idle_prompt_required=claude)
+        finally:
+            if not sent:
+                workflow_steer.note_refused(self, origin)
         if sent:
             trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
         return sent
@@ -137,6 +142,11 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
     # (tracing/steps.py): its mode, never its text.
     trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
     return True
+
+
+def forget_refused_steer(self: AcpSessionHandle) -> None:
+    """The caller dropped the last message it queued for a refused :meth:`steer`."""
+    workflow_steer.forget_refused(self)
 
 
 async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
@@ -194,17 +204,12 @@ def _is_claude(handle: AcpSessionHandle) -> bool:
     return callable(getattr(_harness_state(handle), "_steering_adapter_floor_met", None))
 
 
-def _claude_steer_ready(handle: AcpSessionHandle) -> bool:
-    """Whether a claude session of the shared runtime takes a steer now.
-
-    Its adapter release takes ``_session/steering`` (the per-chat client's own
-    floor, read on the session's harness state), and no tool call of the turn
-    is open.
-    """
+def _claude_takes_steers(handle: AcpSessionHandle) -> bool:
+    """Whether the adapter release of a claude session on the shared runtime takes
+    ``_session/steering``: the per-chat client's own floor, read on the session's
+    harness state."""
     floor = getattr(_harness_state(handle), "_steering_adapter_floor_met", None)
-    if not callable(floor) or floor() is not True:
-        return False
-    return handle._tool_tracker.current is None and not handle._tool_dispatched
+    return callable(floor) and floor() is True
 
 
 async def _steer_via_steering_request(
@@ -624,13 +629,16 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
     proven, self._steers_proven = self._steers_proven, []
     accepted, self._steers_accepted = self._steers_accepted, []
     released = [p for p in proven if any(p is a for a in accepted)]
+    total = len(accepted)
     ran = claude_steer_runs(self).take(accepted)
     if self._turn_steering_denied or refusal:
-        return []
-    if self._cancelled or reason == STOP_REASON_CANCELLED:
-        return ran
-    if reason != STOP_REASON_END_TURN:
-        return []
+        released = []
+    elif self._cancelled or reason == STOP_REASON_CANCELLED:
+        released = ran
+    elif reason != STOP_REASON_END_TURN:
+        released = []
+    if len(released) < total:
+        workflow_steer.note_unrun(self)
     return released
 
 
