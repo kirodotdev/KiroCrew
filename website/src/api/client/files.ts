@@ -335,9 +335,12 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
      *  request dies client-side and the server unlinks its partials through
      *  the disconnect path the upload handler already has. `onProgress`
      *  hears each step of the bytes going out. */
-    uploadFiles: async (files: File[], signal?: AbortSignal, onProgress?: UploadProgress) =>
+    /** `overLimit` is a composer's "Upload anyway": the server holds this
+     *  request to its "Upload anyway" ceilings instead of the configured limits. */
+    uploadFiles: async (files: File[], signal?: AbortSignal, onProgress?: UploadProgress, { overLimit = false }: { overLimit?: boolean } = {}) =>
       uploadComposerFiles(files, async body => {
-        const res = await fetch(COMPOSER_UPLOAD_PATH, { method: 'POST', body, ...(signal ? { signal } : {}) },
+        const url = overLimit ? `${COMPOSER_UPLOAD_PATH}?over_limit=1` : COMPOSER_UPLOAD_PATH
+        const res = await fetch(url, { method: 'POST', body, ...(signal ? { signal } : {}) },
           (url, init) => sendWithProgress(url, init, onProgress))
         checkSessionExpired(res)
         return res
@@ -355,13 +358,14 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
      * reads as data the caller can report instead of an exception to catch.
      */
     uploadToDirectory: async (
-      dir: string, file: File,
+      dir: string, file: File, { overLimit = false }: { overLimit?: boolean } = {},
     ): Promise<
       { ok: true; path: string; name: string } | { ok: false; status: number; code?: string; error: string }
     > => {
       const fd = new FormData()
       fd.append('file', file)
-      const q = new URLSearchParams({ dir })
+      // `overLimit`: the Files panel's "Upload anyway", as on `uploadFiles`.
+      const q = new URLSearchParams(overLimit ? { dir, over_limit: '1' } : { dir })
       const res = await fetch(`/api/directory-upload?${q}`, { method: 'POST', body: fd })
       checkSessionExpired(res)
       let body: { path?: string; name?: string; error?: string; code?: string }

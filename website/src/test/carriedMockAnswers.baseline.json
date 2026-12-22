@@ -1059,10 +1059,6 @@
     "src/test/ChatPane.unmountRelease.test.tsx": [
       "detail"
     ],
-    "src/test/ChatPane.uploadError.test.tsx": [
-      "api.dashboardConfig",
-      "api.uploadFiles"
-    ],
     "src/test/ChatPane.voiceAutoSubmit.test.tsx": [
       "api.crewWorkers"
     ],

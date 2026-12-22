@@ -9,6 +9,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
+        _MAX_VIDEO_UPLOAD_BYTES,
         ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
@@ -17,7 +18,9 @@ if TYPE_CHECKING:
         MODEL_PICKER_HIDDEN_MODELS_MAX,
         PREFERRED_LANGUAGES,
         SESSION_FOLDER_ROOT_MAX_CHARS,
+        UPLOAD_ANYWAY_MAX_BYTES,
         VALID_MEMORY_MODES,
+        VIDEO_UPLOAD_ANYWAY_MAX_BYTES,
         _body_err_code,
         _sel,
         all_chats_choice,
@@ -139,6 +142,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "model_picker_hidden_models",
             "model_picker_configured",
             "upload_max_mb",
+            "video_upload_max_mb",
+            "upload_anyway_max_mb",
+            "video_upload_anyway_max_mb",
             "knowledge_upload_max_mb",
             "knowledge_upload_max_bytes",
         }
@@ -1015,10 +1021,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "bitbucket_server_hosts": list(cfg.dashboard.bitbucket_server_hosts),
             # And for Gerrit, likewise recognized only through its allowlist.
             "gerrit_hosts": list(cfg.dashboard.gerrit_hosts),
-            # Read-only: the per-file upload ceiling (`dashboard.upload_max_mb`).
-            # Both composers pre-check against it and name it in their refusal;
-            # the upload handlers enforce it again server-side.
+            # Read-only: the per-file upload ceiling (`dashboard.upload_max_mb`)
+            # and a chat video's own one. Every composer checks each file
+            # against them before sending it and names the one it is over; the
+            # upload handlers enforce them again server-side. The `_anyway_`
+            # figures are the most an "Upload anyway" (`over_limit=1`) accepts:
+            # a file past them gets no such button.
             "upload_max_mb": cfg.dashboard.upload_max_mb,
+            "video_upload_max_mb": _MAX_VIDEO_UPLOAD_BYTES // (1024 * 1024),
+            "upload_anyway_max_mb": UPLOAD_ANYWAY_MAX_BYTES // (1024 * 1024),
+            "video_upload_anyway_max_mb": VIDEO_UPLOAD_ANYWAY_MAX_BYTES // (1024 * 1024),
             # Read-only: the Knowledge upload ceiling, which ingestion's own
             # `knowledge.max_ingest_file_mb` also bounds. The Knowledge page
             # shows it, rounded to one decimal; the page pre-checks a file

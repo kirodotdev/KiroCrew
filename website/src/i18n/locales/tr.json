@@ -12767,7 +12767,6 @@
       "external_prefill_title": "Bu istemi inceleyin",
       "failed_to_apply_plan": "Plan uygulanamadı",
       "file_not_found_on_disk_it_may_have_been_moved_or": "_Dosya diskte bulunamadı. Taşınmış veya silinmiş olabilir._",
-      "file_too_large": "Dosya çok büyük: {{name}} (en fazla {{max}} MB). Yine de paylaşmak için @ yazıp ardından dosyanın {{productName}} çalıştıran bilgisayardaki konumunu girin, örneğin @~/Downloads/{{name}}.",
       "filter_agents": "Ajanları filtrele",
       "focus_popped_out_window": "Ayrılmış pencereye odaklan",
       "followup_chat_not_created": "Yeni sohbet açılamadı. Yeniden denemek için düğmeye tekrar basın.",
@@ -12923,6 +12922,9 @@
       "update_entry_load_failed": "Güncelleme girişi yüklenemedi. Güncellemeleri Ayarlar bölümünden denetleyin.",
       "upload_failed_error": "Yükleme başarısız: {{error}}",
       "upload_limit_unavailable": "Yükleme boyutu sınırı alınamadı; bu nedenle her dosyayı sunucu denetler.",
+      "upload_anyway": "Yine de yükle",
+      "file_over_upload_limit": "{{name}}, {{max}} MB yükleme sınırından büyük.",
+      "file_over_upload_ceiling": "{{name}}, burada yüklenebilecek en büyük boyut olan {{max}} MB’tan büyük.",
       "what_can_i_do_for_you": "Sizin için ne yapabilirim?",
       "worktree_creation_returned_no_path": "Çalışma ağacı oluşturma işlemi yol döndürmedi",
       "your_crewmate": "Botunuz"

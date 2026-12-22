@@ -8105,8 +8105,11 @@ documents use the buffered path, whose per-file ceiling is
 request through `dashboard/upload_limits.py` so an edit applies to the next
 upload). Audio uses the same ceiling through the media streaming path, while
 video raises that path's ceiling to 512 MB. An over-cap buffered file answers
-413 with code `file_too_large` and an error naming the file, the limit, and
-sharing the file by its path with `@` as the way in. The per-upload diagnostic
+413 with code `file_too_large` and an error naming only the file and the limit.
+It does not suggest typing the file's path with `@`: an `@` token is sent as
+text and names files under the chat's project on the gateway, never a file on
+the machine running the browser.
+The per-upload diagnostic
 (sha256 of the received bytes against a chunked read-back of the stored file)
 runs on a worker thread, so a file near the ceiling never stalls the event loop;
 the stored file is registered for cleanup before that await, so a request
@@ -8118,11 +8121,43 @@ follow. `POST /api/knowledge/ingest` enforces the smaller of that ceiling and
 `knowledge.max_ingest_file_mb` (0 disables the second bound), because ingestion
 refuses a staged file over `knowledge.max_ingest_file_mb`; it streams to a staged
 file, so there the ceiling bounds disk rather than memory. `GET
-/api/dashboard/config` serves `upload_max_mb` and `knowledge_upload_max_mb`
-read-only. Both composers pre-check against `upload_max_mb` once the config has
-served a usable figure (before that, only the server's 413 applies, and the chat
-pane shows nothing about it), and a pre-check refusal renders as a
-`StatusNotice` hint because nothing was sent. On the Knowledge page, which
+/api/dashboard/config` serves, read-only, `upload_max_mb`, `knowledge_upload_max_mb`,
+`video_upload_max_mb` (the 512 MB video ceiling) and the "Upload anyway" ceilings
+`upload_anyway_max_mb` (512, the loader's bound on `upload_max_mb`) and
+`video_upload_anyway_max_mb` (4096).
+
+Every surface that uploads (the main chat page, a chat pane, the side chat, a
+decision card and the Files panel) checks each file's size before sending any
+byte (`utils/uploadLimits.ts`), so a file over its limit is refused at once
+instead of after it has uploaded in full. A chat video is held to
+`video_upload_max_mb` and any other file to `upload_max_mb`; the Files panel
+holds every file, video included, to `upload_max_mb`, as
+`/api/directory-upload` does. When the config has not answered yet, the upload
+waits up to 5 seconds for it rather than going unchecked, with the files' chips
+shown and Send held on the main chat page; only a config that cannot be read
+leaves the check to the server's 413, which the composers then say beside the
+attempt. A refusal renders as a `StatusNotice` hint because nothing was sent.
+When every file over its limit is within its "Upload anyway" ceiling, the hint
+carries **Upload anyway** (`components/UploadAnyway.tsx`): it sends the same
+files once, to the slot or folder they were picked for, with `over_limit=1`,
+which both upload routes honour by holding that request to the ceilings
+instead of the configured limits. It changes no setting. A file cancelled
+from its chip while the limits load is left out of the check and the offer,
+so **Upload anyway** never sends it. If the person switches chats while the
+limits load, a refusal stays with the chat where the files were picked, including
+its files and **Upload anyway** offer, and appears when that chat is shown again.
+A memory-mode switch during the wait moves the files to the replacement chat, so
+the refusal and its offer go there (`composerUploadSlot`). A chat pane that is
+gone by then, such as the Split View pane the replacement took the place of,
+holds them in `utils/slotUploadHints.ts` until a pane shows that chat.
+Only a dashboard
+session can lift a limit this way: `POST /api/upload/file` ignores
+`over_limit=1` from an app token or an internal caller, which pass its owner
+gate without being judged, and `/api/directory-upload` admits only the owner. Any other hint, or
+dismissing it, withdraws the button. The Files panel sends the files that fit
+and holds back only the rest. A transport failure during an upload (a dropped
+connection, including one the server closes after refusing a body) reports
+"Upload failed: Connection error", never a size. On the Knowledge page, which
 always states the limit, a failed config read is reported through an inline
 `ErrorNotice` saying uploads still work and the server checks each file, and
 the page then shows no "Max N MB per file" figure (otherwise it interpolates

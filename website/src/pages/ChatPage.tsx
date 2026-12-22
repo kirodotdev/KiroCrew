@@ -98,6 +98,7 @@ import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
 import ChatDropOverlay from '../components/ChatDropOverlay'
+import { UploadAnywayButton } from '../components/UploadAnyway'
 import SessionGridView from '../components/SessionGridView'
 import { mcpAppTabTitle } from '../lib/mcpAppSrcdoc'
 import { holdChatTranscriptMount } from '../lib/mountedChatTranscript'
@@ -363,7 +364,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     pendingSessions, setPendingSessions, pendingSessionsRef,
     stageSessionRef, unstageSessionRef, canStageSessionRef,
     chatPaneEl, setChatPaneEl,
-    uploadError, setUploadError, uploadHint, setUploadHint,
+    uploadError, setUploadError, uploadHint, setUploadHint, setUploadHintFor, uploadOffer,
     resizedInfo, setResizedInfo,
   } = staging
   usePinnedScrollOrigin(chatPaneEl)
@@ -440,6 +441,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       setUploading,
       setUploadError,
       setUploadHint,
+      setUploadHintFor,
       setResizedInfo,
       snipSlotRef,
       setSnipFrame,
@@ -481,11 +483,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     handleSnipComplete,
     handleSnipCancel,
     composerUploadFiles,
+    uploadAnyway,
     handleOptimizeResult,
     dragOver,
     dropTargetProps,
   } = resources
   const sendHeld = useComposerSendHeld(activeSlot)
+  const uploadHintFooter = uploadOffer
+    ? <UploadAnywayButton onClick={() => uploadAnyway(uploadOffer)} testId="upload-anyway" />
+    : null
 
   // Open the Subagents panel from a completion card. A per-agent event
   // deep-links to the agent it reports on, so the panel lands on that
@@ -1306,7 +1312,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
           embedded={embedded} activeSlot={activeSlot} connected={connected} dispatch={dispatch} isMobile={isMobile} navigate={navigate} provider={provider} setVoiceRecoverySlot={setVoiceRecoverySlot}
           switchSlotGone={switchSlotGone} retryOpen={retryOpen} titleInTopbar={titleInTopbar} undeletableHistory={undeletableHistory} unresumableResume={unresumableResume} crewWindow={crewWindow} messages={messages}
           slotRunning={slotRunning} splitMode={splitMode} selectionCapabilitiesQ={selectionCapabilitiesQ} actionError={actionError} setActionError={setActionError} setUploadError={setUploadError}
-          setUploadHint={setUploadHint} snipFrame={snipFrame} uploadError={uploadError} uploadHint={uploadHint} handleSnipCancel={handleSnipCancel} handleSnipComplete={handleSnipComplete}
+          setUploadHint={setUploadHint} snipFrame={snipFrame} uploadError={uploadError} uploadHint={uploadHint} uploadHintFooter={uploadHintFooter} handleSnipCancel={handleSnipCancel} handleSnipComplete={handleSnipComplete}
           closeSessionTab={closeSessionTab} openShortNameMatch={openShortNameMatch} resumeSidClosed={resumeSidClosed} ownsSessionTabs={ownsSessionTabs} selectSessionTab={selectSessionTab} sessionTabs={sessionTabs}
           setSidError={setSidError} setSidMatches={setSidMatches} sidError={sidError} sidMatches={sidMatches} splitFeatureEnabled={splitFeatureEnabled} chipDefault={chipDefault}
           dismissPinStatus={dismissPinStatus} pinError={pinError} pinStatus={pinStatus} inlineSidePanelShowing={inlineSidePanelShowing} openSidebar={openSidebar} sidebarOpen={sidebarOpen}

@@ -43,6 +43,8 @@ import ErrorNotice from './ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import VoicePlaybackNotice from './VoicePlaybackNotice'
 import StatusNotice from './StatusNotice'
+import { UploadAnywayButton } from './UploadAnyway'
+import type { ServedUploadLimits } from '../utils/uploadLimits'
 import { Btn } from './ui'
 import ChatDropOverlay from './ChatDropOverlay'
 import { ReadOnlyCodeCtx } from './markdown/contexts'
@@ -635,7 +637,7 @@ export default function ChatPane({
   useEffect(() => { setFollowUpPicked(new Set()); followUpInsertedRef.current = null }, [followUpOptionsKey, singleSourceKey, followUpMulti, slotKey])
   // Quick Send parity with ChatPage: same query key, so the cache is shared
   // with the page and no extra request is made for a pane.
-  const { data: dashCfg, error: dashCfgError } = useQuery<{ quick_send?: boolean; decisions_enabled?: boolean; upload_max_mb?: number; link_previews?: boolean }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
+  const { data: dashCfg, error: dashCfgError } = useQuery<{ quick_send?: boolean; decisions_enabled?: boolean; link_previews?: boolean } & ServedUploadLimits>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
   // Whether the split send button may offer `Auto (decision model)`: the fleet ceiling and
   // the owner's consent, both the gateway's answers (see useJevAutoSend).
   const jevAutoConsented = useJevAutoSend()
@@ -842,7 +844,7 @@ export default function ChatPane({
 
   const {
     uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
-    uploadFiles, dragOver, dropTargetProps,
+    uploadFiles, dragOver, dropTargetProps, uploadOffer, uploadAnyway,
   } = useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, dashCfg, dashCfgError })
 
 
@@ -1554,6 +1556,7 @@ export default function ChatPane({
           testId="chat-pane-upload-hint"
           message={uploadHint}
           onDismiss={() => setUploadHint('')}
+          footer={uploadOffer ? <UploadAnywayButton onClick={() => uploadAnyway(uploadOffer)} testId="chat-pane-upload-anyway" /> : undefined}
         />
         {/* No hand-off: the composer draft (`input`) below is unsaved local state. */}
         <ErrorNotice

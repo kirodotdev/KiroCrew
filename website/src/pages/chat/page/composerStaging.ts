@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import type { UploadAnywayOffer } from '../../../components/UploadAnyway'
 
 import { useComposerPastes, type ComposerPasteSlice } from '../../../chat-core/composer/composerPastes'
 import { useComposerDraftSelector, type ComposerDraftStore } from '../../../chat-core/composer/draftStore'
@@ -98,7 +99,31 @@ export function useComposerStaging({ activeSlot, splitMode, composerSlotRef, pic
   // itself decided (too many files, file too large) — nothing was attempted, so
   // it stays plain status text.
   const [uploadError, setUploadError] = useState('')
-  const [uploadHint, setUploadHint] = useState('')
+  type SlotUploadHint = { message: string; offer: UploadAnywayOffer<string | null> | null }
+  const [uploadHints, setUploadHints] = useState<Record<string, SlotUploadHint>>({})
+  const uploadHintKey = activeSlot ?? ''
+  const uploadHintState = uploadHints[uploadHintKey]
+  const uploadHint = uploadHintState?.message ?? ''
+  const uploadOffer = uploadHint ? uploadHintState?.offer ?? null : null
+  // A validation hint belongs to the chat whose files were picked. Keeping the
+  // message and offer together prevents a late size check from leaving its
+  // button on another chat or losing it when the person switches back.
+  const setUploadHintFor = useCallback((forSlot: string | null, next: SetStateAction<string>, offer: UploadAnywayOffer<string | null> | null = null) => {
+    const key = forSlot ?? ''
+    setUploadHints(prev => {
+      const message = typeof next === 'function' ? next(prev[key]?.message ?? '') : next
+      if (!message) {
+        if (!(key in prev)) return prev
+        const updated = { ...prev }
+        delete updated[key]
+        return updated
+      }
+      return { ...prev, [key]: { message, offer } }
+    })
+  }, [])
+  const setUploadHint = useCallback<Dispatch<SetStateAction<string>>>((next) => {
+    setUploadHintFor(activeSlot, next)
+  }, [activeSlot, setUploadHintFor])
   // Resize details keyed by uploaded server path. Rendered as a badge on the
   // attachment chip itself (FilePreviewStrip) instead of a banner — the info
   // describes one staged file, so it lives on that file's chip. Keyed by the
@@ -115,7 +140,8 @@ export function useComposerStaging({ activeSlot, splitMode, composerSlotRef, pic
     stagedNowRef,
     stageSessionRef, unstageSessionRef, canStageSessionRef,
     chatPaneEl, setChatPaneEl,
-    uploadError, setUploadError, uploadHint, setUploadHint,
+    uploadError, setUploadError, uploadHint, setUploadHint, setUploadHintFor,
+    uploadOffer,
     resizedInfo, setResizedInfo,
   }
 }

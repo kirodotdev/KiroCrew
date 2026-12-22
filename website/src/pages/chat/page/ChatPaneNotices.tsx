@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { X } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -127,6 +127,8 @@ function paneCopy(_languageGeneration: number, facts: {
 
 interface ChatPaneNoticesProps {
   uploadHint: string
+  /** A control under the upload hint: the too-large hint's raise button. */
+  uploadHintFooter?: ReactNode
   setUploadHint: (hint: string) => void
   uploadError: string
   setUploadError: (error: string) => void
@@ -166,6 +168,7 @@ interface ChatPaneNoticesProps {
  */
 export default function ChatPaneNotices({
   uploadHint,
+  uploadHintFooter,
   setUploadHint,
   uploadError,
   setUploadError,
@@ -213,7 +216,9 @@ export default function ChatPaneNotices({
           without navigating away -- so the draft survives. */}
       {uploadHint && (
         <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
-          <span className="text-sm text-text flex-1">{uploadHint}</span>
+          {uploadHintFooter
+            ? <div className="flex-1 min-w-0"><span className="text-sm text-text">{uploadHint}</span><div>{uploadHintFooter}</div></div>
+            : <span className="text-sm text-text flex-1">{uploadHint}</span>}
           <Btn onClick={() => setUploadHint('')} aria-label={copy.dismiss} className="shrink-0 px-1.5 py-0.5 text-muted hover:text-text"><X className="w-3.5 h-3.5" /></Btn>
         </div>
       )}

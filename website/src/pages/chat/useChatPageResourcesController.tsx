@@ -31,7 +31,9 @@ import { openCrewSession } from './command-center/CrewWorkerList'
 import type { ChatMessage } from '../../types'
 import { mergeIntoDraft, setDraft } from '../../utils/chatDrafts'
 import { classifyDrop } from '../../utils/dropClassify'
-import { servedUploadMb, spliceDirTokens, VIDEO_EXT } from '../../utils/fileTokens'
+import { spliceDirTokens } from '../../utils/fileTokens'
+import { loadUploadLimits, oversizeHint, oversizeRefusal, type ServedUploadLimits } from '../../utils/uploadLimits'
+import type { UploadAnywayOffer } from '../../components/UploadAnyway'
 import { pinSlotSuccession, releaseSlotSuccession, resolveSlotSuccession } from '../../utils/slotSuccession'
 import { holdSlotUploadFailure } from '../../utils/slotUploadFailures'
 import {
@@ -93,6 +95,8 @@ interface ChatPageResourcesCapturePorts {
   setUploading: Dispatch<SetStateAction<boolean>>
   setUploadError: Dispatch<SetStateAction<string>>
   setUploadHint: Dispatch<SetStateAction<string>>
+  /** Set a validation hint and its offer for the chat whose files were picked. */
+  setUploadHintFor: (slot: string | null, hint: string, offer?: UploadAnywayOffer<string | null> | null) => void
   setResizedInfo: Dispatch<SetStateAction<Record<string, ResizeInfo>>>
   snipSlotRef: MutableRef<string | null>
   setSnipFrame: Dispatch<SetStateAction<HTMLCanvasElement | null>>
@@ -147,6 +151,7 @@ export function useChatPageResourcesController({
     setUploading,
     setUploadError,
     setUploadHint,
+    setUploadHintFor,
     setResizedInfo,
     snipSlotRef,
     setSnipFrame,
@@ -187,7 +192,7 @@ export function useChatPageResourcesController({
   // on each tick. Instead the WS 'slots' push carries the allowlist generation
   // (see useWebSocket), which invalidates this query only when the allowlist
   // actually changes — an edit on disk still propagates, without the churn.
-  const { data: sourceHostCfg, error: sourceHostError, errorUpdatedAt: sourceHostErrorAt } = useQuery<{ gitlab_hosts?: string[]; jira_hosts?: string[]; github_hosts?: string[]; bitbucket_server_hosts?: string[]; gerrit_hosts?: string[]; upload_max_mb?: number }>({
+  const { data: sourceHostCfg, error: sourceHostError, errorUpdatedAt: sourceHostErrorAt } = useQuery<{ gitlab_hosts?: string[]; jira_hosts?: string[]; github_hosts?: string[]; bitbucket_server_hosts?: string[]; gerrit_hosts?: string[] } & ServedUploadLimits>({
     queryKey: ['dashboardConfig'],
     queryFn: fetchDashboardConfig,
     staleTime: 30_000,
@@ -833,35 +838,45 @@ export function useChatPageResourcesController({
 
   /** Upload files via browser File API (cross-platform) */
   // The client-side pre-checks that refuse a file set BEFORE anything is sent:
-  // too many files, or one over the cap. Returns the hint to show, or null when
-  // the set passes. Synchronous and side-effect-free so a caller (handleDrop)
-  // can decide the refusal in the same tick as the drop, rather than after an
-  // upload's network round-trip. Video is exempt: its server-side ceiling is
-  // far higher than this per-file cap, so the figure would be a lie for a
-  // recording; an over-cap recording's own 413 surfaces through the upload
-  // error branch instead. Until the config has served a usable cap there is
-  // nothing to check against, so the server's 413 is the only check.
-  const localUploadRefusal = useCallback((files: File[]): string | null => {
-    if (files.length > 20) return i18nT('pages.chatPage.too_many_files_max_20')
-    const maxMb = servedUploadMb(sourceHostCfg?.upload_max_mb)
-    const big = maxMb === null ? undefined : files.find(f => !VIDEO_EXT.test(f.name) && f.size > maxMb * 1024 * 1024)
-    if (big) return i18nT('pages.chatPage.file_too_large', { name: big.name, max: maxMb })
+  // too many files, or one over its limit. Returns the hint to show and
+  // whether "Upload anyway" can send the set, or null when it passes.
+  // Synchronous and side-effect-free so a caller (handleDrop) can decide the
+  // refusal in the same tick as the drop, rather than after an upload's
+  // network round-trip. A file over its limit would otherwise upload in full,
+  // a long wait for a large video, only for the server to refuse it. A video
+  // is held to the video limit, anything else to `dashboard.upload_max_mb`. A
+  // limit not served is not checked; the server's 413 is the only check for it.
+  const localUploadRefusal = useCallback((files: File[], limits: ServedUploadLimits | undefined): { hint: string; anyway: boolean } | null => {
+    if (files.length > 20) return { hint: i18nT('pages.chatPage.too_many_files_max_20'), anyway: false }
+    const over = oversizeRefusal(files, limits)
+    if (over) return { hint: oversizeHint(over), anyway: over.anyway }
     return null
-  }, [sourceHostCfg])
+  }, [])
 
   // Resolves true when a client-side pre-check refused the files and set its
   // own hint (too many, or one over the cap), so a caller that also wants to
   // show a hint (a mixed drop carrying a refused folder) does not overwrite it.
-  const uploadFiles = useCallback(async (files: File[], targetSlot?: string | null): Promise<boolean> => {
+  // `overLimit` is the hint's "Upload anyway": no size check, and the server
+  // holds the request to its "Upload anyway" ceilings.
+  const uploadFiles = useCallback(async (files: File[], targetSlot?: string | null, { overLimit = false }: { overLimit?: boolean } = {}): Promise<boolean> => {
     if (!files.length) return false
     // Same slot-capture pattern as takeScreenshot — see note there. An explicit
     // targetSlot (e.g. the slot that initiated a snip) overrides the live slot
     // so an async capture lands where it started, not where the user switched to.
     const requestSlot = targetSlot !== undefined ? targetSlot : activeSlotRef.current
     setUploadError('')
-    setUploadHint('')
-    const refusal = localUploadRefusal(files)
-    if (refusal) { setUploadHint(refusal); return true }
+    // Every hint and offer here is keyed to the chat the files belong to, never
+    // through setUploadHint, which is bound to the chat on screen: a Browser
+    // panel annotation can upload for a chat the person has since left.
+    setUploadHintFor(requestSlot, '')
+    const refuse = (refusal: { hint: string; anyway: boolean }, offered: File[] = files, at: string | null = requestSlot) => {
+      setUploadHintFor(at, refusal.hint, refusal.anyway ? { files: offered, target: at } : null)
+    }
+    // The limits have not been read yet (the page just loaded) or the read
+    // failed: the size check waits for them below, after Send is held.
+    const awaitLimits = !overLimit && sourceHostCfg === undefined
+    const refusal = files.length > 20 || (!overLimit && !awaitLimits) ? localUploadRefusal(files, sourceHostCfg) : null
+    if (refusal) { refuse(refusal); return true }
     setUploading(true)
     // One request per file, each with its own AbortController, Send hold and
     // registry entry (so its own chip, progress and cancel). Each controller
@@ -876,6 +891,41 @@ export function useChatPageResourcesController({
       registerComposerUpload(requestSlot, controller, file.name)
       return controller
     })
+    if (awaitLimits) {
+      // Each file shows as uploading, and holds Send, while the limits load;
+      // nothing is sent until they are checked against them.
+      const limits = await loadUploadLimits(queryClient)
+      // A file cancelled from its chip during the wait is neither checked nor
+      // offered again: "Upload anyway" must never send it.
+      const kept = files.filter((_, index) => !controllers[index].signal.aborted)
+      const late = kept.length ? localUploadRefusal(kept, limits) : null
+      // Where the set lives now, read before any file is unregistered: a
+      // memory-mode switch during the wait hands every upload of requestSlot,
+      // with its hold, to the replacement chat, and deletes requestSlot's chat.
+      const at = composerUploadSlot(controllers[0]) ?? requestSlot
+      if (late) {
+        for (const controller of controllers) {
+          const landing = composerUploadSlot(controller) ?? requestSlot
+          unregisterComposerUpload(landing, controller)
+          finishComposerAttachment(landing, [])
+        }
+        setUploading(false)
+        // Off screen the hint keeps its files and Upload anyway offer until
+        // that chat is shown again.
+        refuse(late, kept, at)
+        return true
+      }
+      // No limit could be read: the server checks each file alone. Said beside
+      // the attempt; the server's 413 replaces it if a file is refused. Not
+      // said when every file was cancelled, since then nothing is sent.
+      if (limits === undefined && kept.length > 0) {
+        reportAttachmentFailure(
+          i18nT('pages.chatPage.upload_limit_unavailable'),
+          at,
+          message => setUploadError(message),
+        )
+      }
+    }
     await Promise.all(files.map(async (file, index) => {
       const controller = controllers[index]
       let completedPaths: string[] = []
@@ -885,7 +935,7 @@ export function useChatPageResourcesController({
         // Through the shared in-flight limit: a file waiting its turn has sent
         // nothing, and a cancel while it waits drops it unsent (an AbortError).
         const res = await runQueuedUpload(controller.signal, () => api.uploadFiles([file], controller.signal,
-          (loaded, total) => reportComposerUploadProgress(controller, loaded, total)))
+          (loaded, total) => reportComposerUploadProgress(controller, loaded, total), { overLimit }))
         if (res.error) {
           failure = i18nT('pages.chatPage.upload_failed_error', { error: res.error })
         } else if (res.paths?.length) {
@@ -920,7 +970,13 @@ export function useChatPageResourcesController({
     // The files were sent (a server-side refusal surfaces as an error above,
     // not a local pre-check hint), so no local-refusal hint was set.
     return false
-  }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure])
+  }, [activeSlotRef, localUploadRefusal, sourceHostCfg, queryClient, setUploadError, setUploadHintFor, setUploading, setResizedInfo, reportAttachmentFailure])
+
+  // The too-large hint's "Upload anyway": the same files, to the slot they
+  // were picked in, once, past the configured limits. No setting changes.
+  const uploadAnyway = useCallback((offer: UploadAnywayOffer<string | null>) => {
+    void uploadFiles(offer.files, offer.target, { overLimit: true })
+  }, [uploadFiles])
 
   /** The overlay's crop: `uploadFiles` takes its own hold synchronously (before
    *  its first await) and only then is the snip's released, so Send is never
@@ -1007,7 +1063,7 @@ export function useChatPageResourcesController({
     // drop — not from an async callback that could land in another session or
     // over a newer refusal if the user switches session or drops again while
     // the upload runs.
-    const filesRefusedLocally = files.length > 0 && localUploadRefusal(files) !== null
+    const filesRefusedLocally = files.length > 0 && localUploadRefusal(files, sourceHostCfg) !== null
     if (files.length) uploadFiles(files)
     // A dropped folder whose resolved path can't be written as a composer
     // folder token (a space or `@`, or a filesystem root) is refused — nothing
@@ -1026,7 +1082,7 @@ export function useChatPageResourcesController({
       if (!files.length) setUploadError('')
       setUploadHint(i18nT('components.chatInput.tree_drop_folder_refused'))
     }
-  }, [composerLockedRef, currentProjectRef, inputRef, voiceCaretRef, voicePendingCaretRef, setInput, setUploadError, setUploadHint, uploadFiles, localUploadRefusal])
+  }, [composerLockedRef, currentProjectRef, inputRef, voiceCaretRef, voicePendingCaretRef, setInput, setUploadError, setUploadHint, uploadFiles, localUploadRefusal, sourceHostCfg])
   /** The composer's own paste/attach entry: refused while it is locked, unlike
    *  a snip or panel annotation, which name the slot they land in. */
   const composerUploadFiles = useCallback((files: File[]): Promise<void> | undefined => {
@@ -1074,6 +1130,7 @@ export function useChatPageResourcesController({
     handleSnipCancel,
     uploadFiles,
     composerUploadFiles,
+    uploadAnyway,
     handleOptimizeResult,
     dragOver,
     dropTargetProps,

@@ -7,6 +7,9 @@ dashboard advertises for it. The Knowledge upload is also bounded by
 so its ceiling is the smaller of the two. Video keeps its own, larger ceiling in
 the upload handler.
 
+A composer's "Upload anyway" sends one upload past those limits, up to the
+``*_ANYWAY_MAX_BYTES`` ceilings below. It changes no setting.
+
 Deliberately separate from ``handlers.files._MAX_UPLOAD_BYTES``: that constant
 also bounds the in-memory READ paths (file-raw, file-download, office and sheet
 preview), which raising the upload ceiling must not widen.
@@ -15,8 +18,9 @@ preview), which raising the upload ceiling must not widen.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
-from kiro_crew.config.sections import DashboardConfig
+from kiro_crew.config.sections import UPLOAD_MAX_MB_MAX, DashboardConfig
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +28,24 @@ logger = logging.getLogger(__name__)
 #: itself so the figure has one spelling. Answered when the config cannot be
 #: read, so a broken config never refuses every upload.
 DEFAULT_UPLOAD_MAX_BYTES = DashboardConfig().upload_max_mb * 1024 * 1024
+
+#: The most an "Upload anyway" lets a buffered upload reach: the loader's bound on
+#: ``dashboard.upload_max_mb``. The owner could set the limit that high, so the
+#: one-off override never holds more in memory than the setting itself allows.
+UPLOAD_ANYWAY_MAX_BYTES = UPLOAD_MAX_MB_MAX * 1024 * 1024
+
+#: The most an "Upload anyway" lets a chat video reach. A video streams to disk,
+#: so this bounds disk space and transfer time, not gateway memory.
+VIDEO_UPLOAD_ANYWAY_MAX_BYTES = 4096 * 1024 * 1024
+
+#: The query parameter, ``over_limit=1``, a composer's "Upload anyway" adds to an
+#: upload request. Any other value, or none, keeps the configured limits.
+OVER_LIMIT_PARAM = "over_limit"
+
+
+def over_limit_requested(query: Mapping[str, str]) -> bool:
+    """Whether a request's *query* asks for the "Upload anyway" ceilings."""
+    return query.get(OVER_LIMIT_PARAM) == "1"
 
 
 def upload_max_bytes() -> int:

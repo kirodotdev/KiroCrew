@@ -41,6 +41,8 @@ if TYPE_CHECKING:
         OWNER_ONLY_FILE_MODE,
         PATH_MARKS,
         SNIFF_BYTES,
+        UPLOAD_ANYWAY_MAX_BYTES,
+        VIDEO_UPLOAD_ANYWAY_MAX_BYTES,
         WINDOWS_DEVICE_STEMS,
         _is_path_too_long_error,
         _PathProbeBusy,
@@ -53,6 +55,7 @@ if TYPE_CHECKING:
         ensure_directory,
         is_owner_only_target,
         logger,
+        over_limit_requested,
         part_stream,
         pinned_fs,
         platform_compat,
@@ -292,7 +295,9 @@ async def api_upload_file(request: web.Request) -> web.Response:
 
     Accepts multipart form data with one or more 'file' fields.
     Saves files to the data home's uploads/ and returns server-side paths
-    that ACP's _send_prompt() can detect for image inlining.
+    that ACP's _send_prompt() can detect for image inlining. ``over_limit=1``
+    (a composer's "Upload anyway") holds the request to the ``*_ANYWAY_MAX_BYTES``
+    ceilings instead of the configured limits.
     """
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
@@ -306,6 +311,16 @@ async def api_upload_file(request: web.Request) -> web.Response:
     # Read once per request, off the loop: a config load stats and may parse
     # files. ``dashboard.upload_max_mb``; video keeps _MAX_VIDEO_UPLOAD_BYTES.
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)
+    max_video_bytes = _MAX_VIDEO_UPLOAD_BYTES
+    # "Upload anyway" (``over_limit=1``): the owner chose to send a file past
+    # those limits, for this request only. It reaches the ceilings, never past.
+    # Only a dashboard session, which the owner gate above judged, may ask. An app
+    # token or an internal caller passes that gate without being judged, so its
+    # request keeps the configured limits whatever it sends.
+    over_limit = request.get("app") == "" and over_limit_requested(request.query)
+    if over_limit:
+        max_upload_bytes = max(max_upload_bytes, UPLOAD_ANYWAY_MAX_BYTES)
+        max_video_bytes = max(max_video_bytes, VIDEO_UPLOAD_ANYWAY_MAX_BYTES)
     name_max = await asyncio.to_thread(_name_max, upload_dir)
     max_upload_mb = max_upload_bytes // 1024 // 1024
     from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
@@ -444,7 +459,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
                 return web.json_response({"error": "Invalid filename"}, status=400)
             if ext in _ALLOWED_VIDEO_EXT or ext in _ALLOWED_AUDIO_EXT:
                 is_video = ext in _ALLOWED_VIDEO_EXT
-                max_bytes = _MAX_VIDEO_UPLOAD_BYTES if is_video else max_upload_bytes
+                max_bytes = max_video_bytes if is_video else max_upload_bytes
                 accepted_exts = _ALLOWED_VIDEO_EXT if is_video else _ALLOWED_AUDIO_EXT
                 media_name = "video" if is_video else "audio"
                 # Media streams to an unpublished temp file because neither ACP
@@ -525,11 +540,11 @@ async def api_upload_file(request: web.Request) -> web.Response:
                     )
                     return web.json_response(
                         {
+                            # No "type @ and its path" advice: an @ token is sent as
+                            # text and names files on the gateway, never the file on
+                            # the machine running the browser that sent this one.
                             "error": (
-                                f"File too large: {Path(fname).name} (max {max_upload_mb} MB). "
-                                "To share it anyway, type @ followed by its location on the "
-                                "computer running Kiro Crew, for example "
-                                f"@~/Downloads/{Path(fname).name}."
+                                f"File too large: {Path(fname).name} (max {max_upload_mb} MB)"
                             ),
                             "code": "file_too_large",
                         },
@@ -620,7 +635,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
         operation="upload.file",
         outcome="success",
         source="dashboard",
-        resources=f"files:{len(paths)}",
+        resources=f"files:{len(paths)}" + (" over_limit" if over_limit else ""),
     )
     return web.json_response({"paths": paths})
 
@@ -661,7 +676,9 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     containers included: unlike ``api_upload_file``, which streams a video
     against the larger ``_MAX_VIDEO_UPLOAD_BYTES`` (512 MB), this endpoint
     applies no media-specific cap, so a video or audio file is still refused
-    past that limit (``file_too_large``). There is no
+    past that limit (``file_too_large``). A request carrying ``over_limit=1``,
+    the Files panel's "Upload anyway", is held to ``UPLOAD_ANYWAY_MAX_BYTES``
+    instead, as ``api_upload_file`` holds one. There is no
     credential/secret content scan here, deliberately matching
     ``api_upload_file``'s own boundary rather than the OUTBOUND ``file_send``
     gate's (``_gate_upload_file``'s credential scan): that scan protects
@@ -927,8 +944,12 @@ async def api_directory_upload(request: web.Request) -> web.Response:
     # binary extension still has its signature checked after the read.
     ext = Path(safe_name).suffix.lower()
 
-    # ``dashboard.upload_max_mb``, read off the loop like api_upload_file.
+    # ``dashboard.upload_max_mb``, read off the loop like api_upload_file, or
+    # the buffered "Upload anyway" ceiling for an ``over_limit=1`` request.
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)
+    over_limit = over_limit_requested(request.query)
+    if over_limit:
+        max_upload_bytes = max(max_upload_bytes, UPLOAD_ANYWAY_MAX_BYTES)
     data = bytearray()
     while True:
         chunk = await part.read_chunk(8192)
@@ -1205,6 +1226,6 @@ async def api_directory_upload(request: web.Request) -> web.Response:
         operation="upload.directory",
         outcome="success",
         source="dashboard",
-        resources=str(dest),
+        resources=str(dest) + (" over_limit" if over_limit else ""),
     )
     return web.json_response({"ok": True, "path": str(dest), "name": safe_name})

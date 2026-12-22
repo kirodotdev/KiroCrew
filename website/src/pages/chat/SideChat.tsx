@@ -17,6 +17,7 @@ import ChatInput from '../../components/ChatInput'
 import ErrorNotice from '../../components/ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../../guide/trustRoot'
 import StatusNotice from '../../components/StatusNotice'
+import { UploadAnywayButton } from '../../components/UploadAnyway'
 import InfoTip from '../../components/InfoTip'
 import { SlotProvider } from '../../providers/SlotContext'
 import { useConnected } from '../../hooks/useConnected'
@@ -330,7 +331,7 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
   // on the slot's side draft beside the text (`stagedFiles`).
   const {
     uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
-    uploadFiles, dropTargetProps, uploadKey,
+    uploadFiles, dropTargetProps, uploadKey, uploadOffer, uploadAnyway,
   } = useSideChatUploads(slot)
   const onDraftChange = useCallback((next: string) => { writeSideChatDraft(slot, next); setLengthHint(null) }, [slot])
   // The collapsed paste blocks behind the `[ Paste #N · M lines ]` tokens in
@@ -1247,6 +1248,7 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
             testId="side-chat-upload-hint"
             message={uploadHint}
             onDismiss={() => setUploadHint('')}
+            footer={uploadOffer ? <UploadAnywayButton onClick={() => uploadAnyway(uploadOffer)} testId="side-chat-upload-anyway" /> : undefined}
           />
           {/* No hand-off: the side question's draft in this composer is unsaved. */}
           <ErrorNotice

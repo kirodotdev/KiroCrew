@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -36,6 +36,7 @@ vi.mock('../api/client', () => ({
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
     uploadFiles: vi.fn().mockResolvedValue({ paths: [] }),
     dashboardConfig: vi.fn().mockResolvedValue({ upload_max_mb: 100 }),
+    patchConfig: vi.fn().mockResolvedValue({}),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
@@ -65,6 +66,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
+import { handOverComposerUploads } from '../utils/composerSendHolds'
 
 function makeStore(slotKey: string) {
   return configureStore({
@@ -98,6 +100,11 @@ function renderPane(slotKey: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Every test starts from the same served limit and upload answer: clearAllMocks
+  // keeps implementations, so a test that left the config answering `{}` (no
+  // limit) or a pending promise would otherwise decide what a later test sees.
+  ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue({ upload_max_mb: 100 })
+  ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockReset().mockResolvedValue({ paths: [] })
 })
 
 describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)', () => {
@@ -131,7 +138,7 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
     // not claim a size ceiling either.
     await waitFor(() => expect(screen.getByText(/Connection error/i)).toBeInTheDocument())
     expect(screen.queryByText(/Failed to fetch/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/max \d+ MB/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\d+ MB/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /dismiss/i })).toBeInTheDocument()
   })
 
@@ -158,37 +165,116 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
     expect(api.uploadFiles).not.toHaveBeenCalled()
   })
 
-  it('reports an oversized document, and exempts video so its own 413 reports the real cap', async () => {
+  it('reports an oversized document', async () => {
     const bigDoc = new File(['x'], 'huge.png', { type: 'image/png' })
     Object.defineProperty(bigDoc, 'size', { value: 101 * 1024 * 1024 })
-    const { container, unmount } = renderPane('pane-bigdoc')
+    const { container } = renderPane('pane-bigdoc')
     await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalled())
     await new Promise(r => setTimeout(r, 0))
-    let fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     Object.defineProperty(fileInput, 'files', { value: [bigDoc] })
     fireEvent.change(fileInput)
 
     // The gateway served 100 MB, the true ceiling for a document, so the
     // message can state it, and names the way to get the file in anyway.
-    await waitFor(() => expect(screen.getByText(/File too large: huge\.png \(max 100 MB\)\. To share it anyway, type @ followed by its location on the computer running Kiro Crew, for example @~\/Downloads\/huge\.png\./)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('huge.png is larger than the 100 MB upload limit.')).toBeInTheDocument())
     expect(api.uploadFiles).not.toHaveBeenCalled()
-    unmount()
+  })
 
-    // A recording is exempt from the client guard at ANY size, so it reaches
-    // the server and an over-cap one is refused by its own 413 -- which states
-    // the real video ceiling instead of this message's document cap.
+  it('leaves a video to the server when the gateway serves no video limit', async () => {
+    // An older gateway serves only `upload_max_mb`: the document limit is not
+    // a video's, so the recording goes up and the server's 413 names its cap.
     const bigVideo = new File(['x'], 'screencap.mp4', { type: 'video/mp4' })
     Object.defineProperty(bigVideo, 'size', { value: 600 * 1024 * 1024 })
     ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       paths: [], error: 'Video exceeds the 512 MB limit',
     })
-    const second = renderPane('pane-bigvideo')
-    fileInput = second.container.querySelector('input[type="file"]') as HTMLInputElement
+    const { container } = renderPane('pane-bigvideo')
+    await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalled())
+    await new Promise(r => setTimeout(r, 0))
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
     Object.defineProperty(fileInput, 'files', { value: [bigVideo] })
     fireEvent.change(fileInput)
     await waitFor(() => expect(api.uploadFiles).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByText(/Video exceeds the 512 MB limit/)).toBeInTheDocument())
-    expect(screen.queryByText(/max \d+ MB/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/upload limit/)).not.toBeInTheDocument()
+  })
+
+  describe('with the video limit and the Upload anyway ceilings served', () => {
+    const served = { upload_max_mb: 100, video_upload_max_mb: 512, upload_anyway_max_mb: 512, video_upload_anyway_max_mb: 4096 }
+    beforeEach(() => {
+      ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockResolvedValue(served)
+    })
+    afterEach(() => {
+      ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ upload_max_mb: 100 })
+    })
+
+    async function pick(key: string, file: File) {
+      const view = renderPane(key)
+      await waitFor(() => expect(api.dashboardConfig).toHaveBeenCalled())
+      await new Promise(r => setTimeout(r, 0))
+      const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement
+      Object.defineProperty(fileInput, 'files', { value: [file] })
+      fireEvent.change(fileInput)
+      return view
+    }
+    function sized(name: string, type: string, mb: number) {
+      const file = new File(['x'], name, { type })
+      Object.defineProperty(file, 'size', { value: mb * 1024 * 1024 })
+      return file
+    }
+
+    it('refuses a video over its own limit before sending any of it', async () => {
+      // The reported case: a 512.02 MB recording used to upload in full, then
+      // fail on the server's 413.
+      const video = new File(['x'], 'GMT-recording.mp4', { type: 'video/mp4' })
+      Object.defineProperty(video, 'size', { value: 536_892_409 })
+      await pick('pane-video-over', video)
+      await waitFor(() => expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent('GMT-recording.mp4 is larger than the 512 MB upload limit.'))
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+    })
+
+    it('holds a video to the video limit, not the document limit', async () => {
+      await pick('pane-video-ok', sized('demo.mov', 'video/quicktime', 150))
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalled())
+      expect(screen.queryByText(/upload limit/)).not.toBeInTheDocument()
+    })
+
+    it('sends the same file once past the limit on Upload anyway, changing no setting', async () => {
+      const video = sized('screencap.mp4', 'video/mp4', 513)
+      await pick('pane-anyway', video)
+      const anyway = await screen.findByRole('button', { name: 'Upload anyway' })
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+      fireEvent.click(anyway)
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+      const [sent, , , opts] = (api.uploadFiles as ReturnType<typeof vi.fn>).mock.calls[0]
+      expect(sent).toEqual([video])
+      expect(opts).toEqual({ overLimit: true })
+      expect(api.patchConfig).not.toHaveBeenCalled()
+      // The hint and its button go once the file is on its way.
+      expect(screen.queryByTestId('chat-pane-upload-hint')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('chat-pane-upload-anyway')).not.toBeInTheDocument()
+    })
+
+    it('sends an ordinary pick without the over-limit flag', async () => {
+      await pick('pane-plain', sized('notes.txt', 'text/plain', 1))
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+      expect((api.uploadFiles as ReturnType<typeof vi.fn>).mock.calls[0][3]).toEqual({ overLimit: false })
+    })
+
+    it('offers no Upload anyway for a file past what it can accept', async () => {
+      await pick('pane-past-ceiling', sized('disk.zip', 'application/zip', 600))
+      await waitFor(() => expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent('disk.zip is larger than 512 MB, the most that can be uploaded here.'))
+      expect(screen.queryByTestId('chat-pane-upload-anyway')).not.toBeInTheDocument()
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+    })
+
+    it('withdraws Upload anyway when the hint is dismissed', async () => {
+      await pick('pane-anyway-dismiss', sized('screencap.mp4', 'video/mp4', 513))
+      await screen.findByTestId('chat-pane-upload-anyway')
+      fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
+      expect(screen.queryByTestId('chat-pane-upload-anyway')).not.toBeInTheDocument()
+    })
   })
 
   it('pre-checks against the gateway-served upload_max_mb and names it', async () => {
@@ -218,11 +304,11 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
       Object.defineProperty(fileInput, 'files', { value: [bigZip] })
       ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockClear()
       fireEvent.change(fileInput)
-      await waitFor(() => expect(screen.getByText(/File too large: game\.zip \(max 200 MB\)/)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText('game.zip is larger than the 200 MB upload limit.')).toBeInTheDocument())
       // A pre-check refusal is a validation hint (nothing was sent), not a
       // failure: it renders as a status notice, never through the error banner.
       expect(screen.getByTestId('chat-pane-upload-hint')).toHaveAttribute('role', 'status')
-      expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent(/max 200 MB/)
+      expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent(/200 MB upload limit/)
       expect(screen.queryByTestId('chat-pane-upload-error')).not.toBeInTheDocument()
       expect(api.uploadFiles).not.toHaveBeenCalled()
     } finally {
@@ -230,7 +316,7 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
     }
   })
 
-  it('skips the pre-check until the config answers, so an early drop is judged by the server', async () => {
+  it('waits for the config before sending an early drop, then checks it', async () => {
     let release: (v: unknown) => void = () => {}
     ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(r => { release = r }))
     try {
@@ -241,10 +327,82 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
       Object.defineProperty(fileInput, 'files', { value: [zip] })
       ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockClear()
       fireEvent.change(fileInput)
-      // No figure is known yet: the 100 MB default is not presented as the
-      // gateway's limit, so the file goes to the server, which enforces it.
-      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalled())
-      expect(screen.queryByText(/File too large/)).not.toBeInTheDocument()
+      // No figure is known yet, so nothing is sent: an unchecked file could
+      // upload in full only to be refused. The file shows as waiting meanwhile.
+      await screen.findByTestId('composer-upload-chip')
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+      await act(async () => { release({ upload_max_mb: 100 }) })
+      await waitFor(() => expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent('early.zip is larger than the 100 MB upload limit.'))
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+    } finally {
+      release({ upload_max_mb: 100 })
+      ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
+    }
+  })
+
+  it('leaves a file cancelled while the config loads out of the check and Upload anyway', async () => {
+    let release: (v: unknown) => void = () => {}
+    ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(r => { release = r }))
+    try {
+      const kept = new File(['x'], 'kept.zip', { type: 'application/zip' })
+      Object.defineProperty(kept, 'size', { value: 150 * 1024 * 1024 })
+      const dropped = new File(['x'], 'dropped.zip', { type: 'application/zip' })
+      Object.defineProperty(dropped, 'size', { value: 160 * 1024 * 1024 })
+      const { container } = renderPane('pane-cfg-cancel')
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+      Object.defineProperty(fileInput, 'files', { value: [kept, dropped] })
+      ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockClear()
+      fireEvent.change(fileInput)
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel uploading dropped.zip' }))
+      await act(async () => { release({ upload_max_mb: 100, upload_anyway_max_mb: 512 }) })
+      await waitFor(() => expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent('kept.zip is larger than the 100 MB upload limit.'))
+      expect(screen.getByTestId('chat-pane-upload-hint')).not.toHaveTextContent('dropped.zip')
+      fireEvent.click(screen.getByRole('button', { name: 'Upload anyway' }))
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+      expect((api.uploadFiles as ReturnType<typeof vi.fn>).mock.calls[0][0]).toEqual([kept])
+    } finally {
+      release({ upload_max_mb: 100 })
+      ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
+    }
+  })
+
+  it('gives a late size refusal and its Upload anyway to the pane mounted for the chat a memory-mode switch made', async () => {
+    let release: (v: unknown) => void = () => {}
+    ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(r => { release = r }))
+    try {
+      const zip = new File(['x'], 'switched.zip', { type: 'application/zip' })
+      Object.defineProperty(zip, 'size', { value: 150 * 1024 * 1024 })
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const store = makeStore('pane-before')
+      // SessionGridView keys a pane by its chat, so the replacement chat a
+      // memory-mode switch makes gets a new pane in the old one's place.
+      const tree = (slot: string) => (
+        <Provider store={store}>
+          <QueryClientProvider client={qc}>
+            <ThemeProvider>
+              <MemoryRouter>
+                <ChatPane key={slot} slotKey={slot} />
+              </MemoryRouter>
+            </ThemeProvider>
+          </QueryClientProvider>
+        </Provider>
+      )
+      const { container, rerender } = render(tree('pane-before'))
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+      Object.defineProperty(fileInput, 'files', { value: [zip] })
+      ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockClear()
+      fireEvent.change(fileInput)
+      await screen.findByTestId('composer-upload-chip')
+      // The switch hands the waiting upload and its Send hold to the new chat.
+      handOverComposerUploads('pane-before', 'pane-after')
+      rerender(tree('pane-after'))
+      await act(async () => { release({ upload_max_mb: 100, upload_anyway_max_mb: 512 }) })
+      await waitFor(() => expect(screen.getByTestId('chat-pane-upload-hint')).toHaveTextContent('switched.zip is larger than the 100 MB upload limit.'))
+      expect(screen.queryByTestId('composer-upload-chip')).not.toBeInTheDocument()
+      expect(api.uploadFiles).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Upload anyway' }))
+      await waitFor(() => expect(api.uploadFiles).toHaveBeenCalledTimes(1))
+      expect((api.uploadFiles as ReturnType<typeof vi.fn>).mock.calls[0][0]).toEqual([zip])
     } finally {
       release({ upload_max_mb: 100 })
       ;(api.dashboardConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
@@ -275,7 +433,7 @@ describe('ChatPane upload — a refused upload is surfaced, not silent (#5707)',
         ;(api.uploadFiles as ReturnType<typeof vi.fn>).mockClear()
         fireEvent.change(fileInput)
         await waitFor(() => expect(api.uploadFiles).toHaveBeenCalled())
-        expect(screen.queryByText(/File too large/)).not.toBeInTheDocument()
+        expect(screen.queryByText(/upload limit/)).not.toBeInTheDocument()
         if (failed) {
           const banner = await screen.findByTestId('chat-pane-upload-error')
           expect(banner).toHaveTextContent("Couldn't load the upload size limit, so the server checks each file instead.")

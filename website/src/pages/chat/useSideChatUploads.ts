@@ -4,6 +4,7 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { addSideChatFiles, readSideChatDraft, writeSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
 import { useChatPaneUploads } from '../../components/ChatPane'
 import { useComposerArrivals } from '../../utils/composerSendHolds'
+import type { ServedUploadLimits } from '../../utils/uploadLimits'
 
 /**
  * Side Chat's attachment uploads: the main composer's upload flow
@@ -50,7 +51,7 @@ export function useSideChatUploads(slot: string) {
   const setInput = useCallback((next: SetStateAction<string>) => {
     writeSideChatDraft(slot, typeof next === 'function' ? next(readSideChatDraft(slot)) : next)
   }, [slot])
-  const { data: dashCfg, error: dashCfgError } = useQuery<{ upload_max_mb?: number }>({
+  const { data: dashCfg, error: dashCfgError } = useQuery<ServedUploadLimits>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000,
   })
   const uploads = useChatPaneUploads({
