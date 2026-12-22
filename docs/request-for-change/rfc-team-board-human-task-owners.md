@@ -52,13 +52,13 @@ through `session_send`, so the withholding of `session_send` is left as it is.
     (`src/kiro_crew/conductor_board_contract.py`, `ConductorBoardTask`).
   - The pipeline board's contract states that a conductor typing owner names into
     the cell that must say what a person should do is the defect the contract
-    exists to stop (`src/kiro_crew/pipeline_board_contract.py`, module docstring`). An owner on that
+    exists to stop (`src/kiro_crew/pipeline_board_contract.py`, module docstring). An owner on that
     board is an explicit anti-goal.
   - The work ledger's `WorkBoardItem` carries a worker session key and no person
     (`src/kiro_crew/work_vocab.py`, `WorkBoardItem`).
 - **The Crew board is owner-only.** `GET /api/crew-board` calls
   `require_owner_dashboard_request` first
-  (`src/kiro_crew/dashboard/handlers/work_ledger_board.py`, the `/api/crew-board` read handler`).
+  (`src/kiro_crew/dashboard/handlers/work_ledger_board.py`, the `/api/crew-board` read handler).
 - **A person has an identity, but no role.** `Principal` is the server-issued
   identity (`src/kiro_crew/shared_crew/contracts.py`, `Principal`) and `derive_principal`
   resolves it per request (`src/kiro_crew/shared_crew/identity.py`, `derive_principal`). Roles
@@ -67,11 +67,11 @@ through `session_send`, so the withholding of `session_send` is left as it is.
   (section 7), but `people_policy` has no hit anywhere in `src/` or `website/src/`.
 - **Only the owner can confirm a change card.** Confirmation is refused with
   `owner_only` for anyone but the dashboard owner
-  (`src/kiro_crew/dashboard/handlers/change_cards.py`, the `owner_only` refusal`), and a card has no
+  (`src/kiro_crew/dashboard/handlers/change_cards.py`, the `owner_only` refusal), and a card has no
   field naming a required approver.
 - **An app cannot install a Bot.** `ctx.crewmate` is held off by
   `PREVIEW_ENABLED = False` (`src/kiro_crew/apps/crewmate_sdk.py`, `PREVIEW_ENABLED`; the field
-  is `src/kiro_crew/apps/context.py`, the `crewmate` field`) and `permissions.proposeCrewmate` is
+  is `src/kiro_crew/apps/context.py`, the `crewmate` field) and `permissions.proposeCrewmate` is
   documented as a preview, switched off (the `permissions.proposeCrewmate` row of `docs/app-kit/manifest-reference.md`).
   The owner path works: importing a `.kirobot` file raises a `crewmate.import`
   card that the owner applies.
@@ -85,7 +85,7 @@ through `session_send`, so the withholding of `session_send` is left as it is.
   prefix.
 - **`session_send` is withheld on purpose.** It runs text as another session's
   user turn, and "nothing bounds WHAT is sent"
-  (`src/kiro_crew/agent_parts/spec_grants.py`, the `session_send` entry`). Reach is bounded by the creator
+  (`src/kiro_crew/agent_parts/spec_grants.py`, the `session_send` entry). Reach is bounded by the creator
   fence (`src/kiro_crew/dashboard/session_control_parts/caller_access.py`, `_outside_reach`,
   `src/kiro_crew/dashboard/session_control_parts/target_authorization.py`, `authorize_target`),
   which has no peer exemption. The 2026-09-13 decision declined an inbox
@@ -154,15 +154,21 @@ through `session_send`, so the withholding of `session_send` is left as it is.
   `src/kiro_crew/apps/bridges_mcp.py`), and the worker spec is derived from that
   spec (`rederive_worker_agent` in
   `src/kiro_crew/agent_materialization/worker_agent.py`, whose docstring names app
-  MCP registration as a writer of the default spec). So the tools reach a Bot's
-  **worker**, which does the work; a Bot's own chat is a dispatch-only conductor
-  ([rfc-mate-owned-agent-config.md](rfc-mate-owned-agent-config.md)) and does not
-  call them itself. Tools: list and read tasks, propose a change,
-  `ask_bot(target, question)`, `pending_requests()`, `answer(request_id, text)`.
-- **Requests.** `ask_bot` writes a request record addressed to the target Bot.
-  The target Bot reads it with `pending_requests` and answers, within the target's
-  switch. The answer is stored and returned to the asker as data. Every request
-  and answer is recorded through `ctx.audit`.
+  MCP registration as a writer of the default spec). So the task tools reach a
+  Bot's **worker**, which does the work; a Bot's own chat is a dispatch-only
+  conductor ([rfc-mate-owned-agent-config.md](rfc-mate-owned-agent-config.md)).
+  Tools: list and read tasks, propose a change.
+- **Request tools in the Bot's own chat.** `ask_bot(target, question)`,
+  `pending_requests()` and `answer(request_id, text)` sit on a second server that
+  the app offers in `contributes.botChatServers`, the one exception to the
+  dispatch-only chat
+  ([the 2026-11-23 decision](../decisions/2026-11-23-bot-chats-may-mount-owner-approved-app-servers.md)).
+  That is where a server learns which Bot calls it (Open question 5).
+- **Requests.** `ask_bot` writes a request record from the calling Bot to the
+  target Bot and wakes the target (`permissions.bots` `wake`, the request id as
+  `ref`). The target Bot reads it with `pending_requests` and answers, within the
+  target's switch. The answer is stored and returned to the asker as data. Every
+  request and answer is recorded through `ctx.audit`.
 - **Switches.** The per-Bot "accept requests from other Bots" switch is off by
   default and is set by the Bot's owner on the app's page. A team-level default
   can be set to open; the per-Bot switch can always turn a Bot off, immediately,
@@ -191,9 +197,11 @@ through `session_send`, so the withholding of `session_send` is left as it is.
   - Enabling the app wrote `team-board:board` into the user-level agent spec
     (`~/.kiro/agents/kirocrew.json`), which every gateway of that user reads whatever
     its `KIROCREW_HOME`. A test gateway therefore changes the spec of a real one on
-    the same machine until the app is disabled.
-  - Not measured: whether a worker session receives `KIROCREW_SESSION_LABEL`, and how
-    the page renders in a browser.
+    the same machine until the app is disabled. That write is a platform defect
+    outside this RFC and goes to its own issue; open PR
+    [#24034](https://github.com/kirodotdev/KiroCrew/pull/24034) changes that writer.
+  - Not measured: whether a Bot's chat receives `KIROCREW_SESSION_LABEL` on each
+    harness (Open question 5), and how the page renders in a browser.
 - **Distribution.** Published in a team's own registry (`registries` in config), so
   another team can install the same app and change the roles, rules and Bots.
 
@@ -229,7 +237,7 @@ draft, and is not started until that lands.
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 | `team-board` app, its MCP server, Team Bot and role Bot bundles, published in a team registry | A task cannot be saved without an owner; an `ask_bot` to a Bot whose switch is off returns a refusal and writes no request; turning the switch off drops an unanswered request; every request and answer has an audit row; a meetings action item becomes a task only after a person confirms it |
+| 0 | `team-board` app, its MCP server, Team Bot and role Bot bundles, published in a team registry | A task cannot be saved without an owner; an `ask_bot` to a Bot whose switch is off returns a refusal and writes no request; turning the switch off drops an unanswered request; every request and answer has an audit row; a request tool called from a session that is not a ticked Bot's own chat is refused; a meetings action item becomes a task only after a person confirms it |
 | 1a | Enable `ctx.crewmate` | An app with `proposeCrewmate` raises a card; the owner applies it; an app without the permission cannot |
 | 1b | Acting person to app handlers | The id equals the `derive_principal` result for the same request, and a forged header or body field is ignored |
 | 1c | Required approver on a change card | A card naming person A is refused for person B and confirmed by A; a card naming nobody behaves as today |
@@ -237,7 +245,7 @@ draft, and is not started until that lands.
 | 3 | Cross-Crew | Blocked on remote dispatch |
 
 Phase 0 is blocked on nothing. Phases 1b and 1c are blocked on a maintainer's view
-of Open questions 2 and 3.
+of Open questions 2 and 4; neither needs a tool to learn its Bot (Open question 5).
 
 ## Backward compatibility
 
@@ -255,8 +263,9 @@ governance scope all behave as they do today. Removes nothing.
 - **Open teams.** A team that sets Bot-to-Bot requests fully open accepts that a
   compromised Bot can ask any other. The per-Bot switch only stops later requests.
   Whether that, plus the audit record, is an adequate floor is Open question 3.
-- **Identity.** The owner of a task, and the sender of a request, are taken from
-  the server-derived principal, never from a body, header, tool argument or agent
+- **Identity.** The owner of a task is taken from the server-derived principal,
+  and the sending Bot of a request from the session label the gateway sets on that
+  Bot's chat (Open question 5), never from a body, header, tool argument or agent
   text ([rfc-per-person-execution.md](rfc-per-person-execution.md), requirement R2).
   The gateway already strips any `X-KiroCrew-Principal` a caller sends, so extending
   that claim keeps the same property; an app-supplied owner id would not.
@@ -300,9 +309,50 @@ governance scope all behave as they do today. Removes nothing.
    right place for `pending_requests` and `answer`, given that a Bot only reads
    its requests when a worker runs? The pilot should measure how long a request
    waits for an idle Bot and whether a cron-driven check is needed. A tool also
-   needs to know who is calling. The only hook an app has is the opt-in
-   `x-kirocrew-session-label` on an `mcpServers` entry, which hands the server the
-   session key: a session, not a Bot, and absent for a warm-pool or pooled server.
-   Whether a call can be mapped to a Bot from there is open.
+   needs to know which Bot is calling.
+
+   **Answer** (proposed, code read at `9afdb97b3c`): Phase 0 needs no core change.
+   The request tools move to the Bot's own chat, and the Bot is named by the
+   session label the gateway already sets there.
+   - **The source.** Since [#37813](https://github.com/kirodotdev/KiroCrew/pull/37813)
+     an app can offer a server in `contributes.botChatServers`. It joins a Bot's
+     chat only while the default-off `bot_chat_app_tools` preview is on, the owner
+     approved the `tools` Bot scope, and the owner ticked that Bot. The gateway
+     then stamps the entry with `KIROCREW_SESSION_LABEL = dashboard:<the chat's slot>`
+     (`conductor_session_spec` in `src/kiro_crew/bot_chat_app_tools.py`, through
+     `stamp_session_label` in `src/kiro_crew/agent_sdk/agent_specs.py`). A
+     Bot's chat slot is `member-<slug>` or `member-<slug>.memory-<store>`
+     (`member_slot_key` in `src/kiro_crew/members_parts/member_sessions.py`),
+     and the slug is the `id` that `GET /api/members` returns for a ticked Bot.
+   - **The check.** The server reads the label at start, accepts only those two
+     shapes, and checks the slug against `GET /api/members` (`read` scope). No
+     label, any other shape (a worker's session key, an app turn ending
+     `.app-<app>`) or an unticked slug is refused. No tool takes a caller argument. The
+     decision record's own example works this way: its Team Mode app knows a lead
+     by this label and answers `not_a_lead` to any other session.
+   - **What the model controls.** Tool arguments only. The label is in the
+     server's environment and is set last, over any declared value. It is a
+     label, not an attestation: the server cannot present it to the gateway as the
+     session (`src/kiro_crew/acp/session_label.py`, module docstring). The stronger
+     sources are not open to an app: the signed per-session token and
+     `KIROCREW_SESSION_KEY` are withheld from every server Kiro Crew did not author
+     (same docstring), and the gateway's `kirocrew.caller` block reaches only a
+     pooled backend (`src/kiro_crew/mcp_caller.py`, module docstring), which a
+     labelled server never is. A
+     worker's label is its own session key, and the map from a worker to its Bot
+     is the execution record (`worker_session_spec` in `src/kiro_crew/mate_worker.py`),
+     which the app API does not return.
+   - **The idle Bot.** The three tools fit that decision's rules (the app's own
+     coordination data, an answer in seconds). `ask_bot` wakes the target
+     (`POST /api/members/{id}/wake`), so no cron is needed.
+   - **Limits.** A preview, off on LTS, and absent for a Bot whose chat runs on the
+     Kiro CLI harness (`docs/app-kit/manifest-reference.md`,
+     `contributes.botChatServers`). The pilot measures that the label arrives.
+   - **Phases 1b and 1c.** They need the acting person, not the Bot. A person
+     reaches the app through its page, where only `owner-session` names anyone
+     (`_proxy_principal` in `src/kiro_crew/apps/routes_proxy.py`;
+     `agent-tool` and `app-token` carry no id). So 1b stays Open question 2 and 1c
+     Open question 4. A Bot's change to a task stays a proposal its human owner
+     confirms on the page.
 6. A shared Crew host with per-person execution, or one Crew per person joined
    through the hub, as the first target?
