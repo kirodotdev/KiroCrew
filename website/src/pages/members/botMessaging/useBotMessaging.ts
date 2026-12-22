@@ -75,15 +75,18 @@ function useLive() {
   useEffect(() => {
     if (!on) return undefined
     return botMessagingApi.subscribe(() => {
-      // A read still out is left alone, not owed a follow-up: one started the moment
-      // a slow refusal lands would clear its error before any notice saw it. The
-      // next tick reads again.
-      // shortcut: a read that never answers pauses the poll until it does; bound the
-      // reads with lib/withDeadline if a hung gateway read shows up.
-      if (qc.isFetching({ queryKey: KEY }) > 0) return
+      // A people or channel read still out is left alone, not owed a follow-up: one
+      // started the moment a slow refusal lands would clear its error before any
+      // notice saw it. The next tick reads again. Other reads (a channel's messages,
+      // the status) do not hold the poll.
+      // shortcut: a people or channel read that never answers pauses the poll until
+      // it does; bound the reads with lib/withDeadline if a hung gateway read shows up.
+      if ([keys.users, keys.conversations].some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) return
       const blocked = [keys.users, keys.conversations].some(k => isBotMessagingBlocked(qc.getQueryState(k)?.error))
       const now = Date.now()
-      if (!blocked && qc.getQueryState(keys.conversations)?.status === 'success') recheckAt.delete(qc)
+      // Only a refusal slows the poll: once the settled reads say anything else (the
+      // policy lifted, a restart still under way), it re-reads every tick again.
+      if (!blocked) recheckAt.delete(qc)
       if (blocked && !recheckAt.has(qc)) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)
       if (now < (recheckAt.get(qc) ?? 0)) return
       if (blocked) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)

@@ -152,6 +152,24 @@ describe('Bot messaging channel rows', () => {
     expect(list.mock.calls.length).toBeGreaterThan(asked)
   })
 
+  it('once a re-check gets something other than the refusal, the poll reads every tick again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
+    const list = vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error(POLICY_REFUSED))
+    await renderIn(<ul><RosterChannelRows /></ul>)
+    await screen.findByTestId('bot-messaging-roster-error')
+    await act(async () => { poll() })
+    // The policy is lifted and the gateway restarts: the re-check gets a plain failure.
+    list.mockRejectedValue(new Error('bot messaging is starting'))
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('bot messaging is starting'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(BLOCKED_RECHECK_MS); poll(); await vi.advanceTimersByTimeAsync(10) })
+    const after = list.mock.calls.length
+    await act(async () => { poll(); await vi.advanceTimersByTimeAsync(10) })
+    expect(list.mock.calls.length).toBeGreaterThan(after)
+  })
+
   it('a failed list that later reads fine clears its notice', async () => {
     let poll: () => void = () => {}
     vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
