@@ -355,6 +355,16 @@ def _mark_attempt(slug: str, name: str, at: float, names: frozenset[str]) -> Non
         _write_book(book)
 
 
+def _unmark_attempt(slug: str, name: str, at: float) -> None:
+    """Take back the attempt booked at *at* for *name*, when it is still the last one."""
+    with _book_locked():
+        book = _read_book_strict()
+        row = (book.get(slug) or {}).get(name)
+        if isinstance(row, dict) and row.get("tried") == at:
+            del row["tried"]
+            _write_book(book)
+
+
 class _NotSent(RuntimeError):
     """The summary's prompt is not sent: the page, the switch or the pause changed."""
 
@@ -379,33 +389,43 @@ def _still_wanted(slug: str, summary: dict[str, Any], slot: str, digest: str = "
 
 
 async def _confirm_still_wanted(
-    slug: str, summary: dict[str, Any], slot: str, digest: str = ""
-) -> None:
-    """``run_bg_oneliner``'s ``confirm_session``: :func:`_still_wanted`, once the session
-    is had, since getting one can take seconds in which any of its answers can change."""
-    from kiro_crew import crew_pause
-
-    await crew_pause.ensure_loaded()
-    await asyncio.to_thread(_still_wanted, slug, summary, slot, digest)
-
-
-def _send_gate(
     slug: str,
     summary: dict[str, Any],
     slot: str,
     names: frozenset[str] = frozenset(),
     digest: str = "",
-) -> None:
-    """``run_bg_oneliner``'s ``prompt_gate``: :func:`_still_wanted` once more after the
-    session's send permit is had, then the attempt is booked.
+) -> float:
+    """``run_bg_oneliner``'s ``confirm_session``: :func:`_still_wanted` once the session
+    is had, since getting one can take seconds in which any of its answers can change,
+    then the floor is booked. Returns the booked time, ``0`` for none.
 
-    Another turn can hold the permit for a while, and the Bot can be paused or its
-    data replaced meanwhile. Booked only here, at the send, so a prompt that is never
-    sent holds back no later tick, and the tick a newer record brought runs at once.
+    Off the loop. A tick that arrived meanwhile (``_AGAIN``) refuses too: the run goes
+    round again on the newer data. The booking is taken back when the send gate then
+    refuses (:func:`_summarize`), so a prompt never sent holds back no later tick.
     """
-    _still_wanted(slug, summary, slot, digest)
-    if slug:
-        _mark_attempt(slug, summary["name"], time.time(), names)
+    from kiro_crew import crew_pause
+
+    await crew_pause.ensure_loaded()
+    await asyncio.to_thread(_still_wanted, slug, summary, slot, digest)
+    if slug in _AGAIN:
+        raise _NotSent("a newer record arrived")
+    if not slug:
+        return 0.0
+    at = time.time()
+    await asyncio.to_thread(_mark_attempt, slug, summary["name"], at, names)
+    return at
+
+
+def _send_gate(slug: str, slot: str) -> None:
+    """``run_bg_oneliner``'s ``prompt_gate``: memory only, since the transport calls it
+    on the loop under its write lock. Another turn can hold the send permit for a while
+    after :func:`_confirm_still_wanted`; a pause or a newer record meanwhile stops it."""
+    from kiro_crew import crew_pause
+
+    if crew_pause.root_paused(slot):
+        raise _NotSent("the Bot is paused")
+    if slug in _AGAIN:
+        raise _NotSent("a newer record arrived")
 
 
 async def _summarize(
@@ -425,6 +445,15 @@ async def _summarize(
         logger.warning("page summary %r: its inputs do not fit one prompt", summary.get("name"))
         return ""
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    booked = {"at": 0.0, "sent": False}
+
+    async def confirm(_session: Any) -> None:
+        booked["at"] = await _confirm_still_wanted(slug, summary, slot, names, digest)
+
+    def gate() -> None:
+        _send_gate(slug, slot)
+        booked["sent"] = True
+
     try:
         text = await run_bg_oneliner(
             getattr(state, "sessions", None),
@@ -434,17 +463,22 @@ async def _summarize(
             timeout=TIMEOUT_S,
             crew_log_kind="summary",
             crew_log_session_key=slot,
-            confirm_session=lambda _session: _confirm_still_wanted(slug, summary, slot, digest),
-            prompt_gate=lambda: _send_gate(slug, summary, slot, names, digest),
+            confirm_session=confirm,
+            prompt_gate=gate,
             # One attempt per floor: a rejected model's fallback would be a second
             # prompt inside it. The next tick past the floor tries again.
             retry_rejected_model=False,
         )
-    except _NotSent as exc:
-        logger.info("page summary %r: not sent: %s", summary.get("name"), exc)
-        return ""
-    except Exception:
-        logger.warning("page summary %r: the model call failed", summary.get("name"), exc_info=True)
+    except Exception as exc:
+        if booked["at"] and not booked["sent"]:
+            # Booked at the session, refused at the send: nothing went out.
+            await asyncio.to_thread(_unmark_attempt, slug, summary["name"], booked["at"])
+        if isinstance(exc, _NotSent) or (booked["at"] and not booked["sent"]):
+            logger.info("page summary %r: not sent: %s", summary.get("name"), exc)
+        else:
+            logger.warning(
+                "page summary %r: the model call failed", summary.get("name"), exc_info=True
+            )
         return ""
     return str(text or "")
 

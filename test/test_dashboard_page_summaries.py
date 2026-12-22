@@ -66,9 +66,9 @@ def test_a_bad_summary_is_refused(summary: dict[str, Any], says: str):
 
 async def _sent(slug, summary, slot, names, digest):
     """What the real call does before the prompt goes out: the session's check, then
-    the send gate after the permit, which books the floor."""
-    await page_summaries._confirm_still_wanted(slug, summary, slot, digest)
-    page_summaries._send_gate(slug, summary, slot, names, digest)
+    which books the floor, then the memory-only send gate after the permit."""
+    await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
+    page_summaries._send_gate(slug, slot)
 
 
 @pytest.fixture
@@ -601,3 +601,19 @@ def test_a_prompt_holding_a_credential_is_refused_without_repeating_it() -> None
     with pytest.raises(ArtifactValidationError) as info:
         _canon([{**SUMMARY, "prompt": f"Say whether CI is healthy. Token: {secret}"}])
     assert secret not in str(info.value)
+
+
+def test_the_send_gate_reads_nothing_from_disk(monkeypatch) -> None:
+    """The transport calls it on the loop under its write lock: memory only."""
+    from kiro_crew import crew_pause
+
+    def no_disk(*_a, **_k):
+        raise AssertionError("the send gate read from disk")
+
+    for name in ("applied_summaries", "latest_records", "_may_reach_model", "_mark_attempt"):
+        monkeypatch.setattr(page_summaries, name, no_disk)
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
+    page_summaries._send_gate("ada-bot", "s1")
+    page_summaries._AGAIN.add("ada-bot")
+    with pytest.raises(page_summaries._NotSent):
+        page_summaries._send_gate("ada-bot", "s1")

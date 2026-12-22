@@ -195,10 +195,11 @@ no Heartbeat pays again for an answer the log cannot take. A paused Bot starts n
 are checked again once the background session is had and just before the prompt goes out
 (`run_bg_oneliner`'s `confirm_session`), so a change while a session is being got sends
 nothing. The same step re-hashes the sources, so a prompt whose data a newer record
-replaced is not sent. The same checks run once more in the
-`prompt_gate`, after the session's send permit is had, since another turn can hold it
-meanwhile. The floor starts there, at the send, so a prompt never sent holds back no
-later tick, and a rejected model's fallback is off (`retry_rejected_model=False`), so
+replaced is not sent. The floor is booked there, off the loop.
+After the session's send permit is had (another turn can hold it), a memory-only
+`prompt_gate` stops the send when the Bot was paused or a newer record arrived meanwhile,
+and the booking is then taken back, so a prompt never sent holds back no later tick;
+ a rejected model's fallback is off (`retry_rejected_model=False`), so
 one floor sends at most one prompt. A summary `prompt` a credential or exfiltration
 redactor would change is refused at save, and the refusal does not repeat it. The book's
 read-modify-write holds a file lock beside it as well as a thread lock, since
