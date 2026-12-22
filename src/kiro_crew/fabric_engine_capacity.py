@@ -46,6 +46,9 @@ MIN_SLOTS = 4
 LIMIT_TTL_SECS = 30.0
 #: How old a reading a claim may still be granted on: the age plus the line's own recheck.
 STALE_SECS = 2 * LIMIT_TTL_SECS
+#: The longest a claim waits for a reading: far past a read of ``/proc``, and all a person's
+#: message can lose to a stalled probe on the thread the readings share.
+READING_WAIT_SECS = 2.0
 #: How long the danger line holds one background claim back before it meets the ordinary
 #: limit: the lease table's own bound on a start with no engine
 #: (``FLOOR_HOLD_READINGS`` readings, pinned equal by a test).
@@ -258,7 +261,7 @@ class EngineCapacity:
 
     def meeting(self, key: ThrottleKey) -> list[ThrottleState]:
         """Every state whose throttles may be *key*'s."""
-        return [state for state in self.states.values() if state.key.meets(key)]
+        return [state for state in list(self.states.values()) if state.key.meets(key)]
 
     def in_flight(self, key: ThrottleKey) -> int:
         """Agent turns with a model call possibly in flight under *key*'s limit."""
@@ -364,7 +367,8 @@ class ThrottleLine:
 
     def _tightest(self) -> "LearnedCap | None":
         """The learned cap status reads show: the lowest one any account has."""
-        learned = [s.learned for s in self.capacity.states.values() if s.learned is not None]
+        states = list(self.capacity.states.values())  # read from any thread
+        learned = [s.learned for s in states if s.learned is not None]
         capped = [(c.cap, i) for i, c in enumerate(learned) if c.cap is not None]
         return learned[min(capped)[1]] if capped else (learned[-1] if learned else None)
 
@@ -375,11 +379,19 @@ class ThrottleLine:
         return learned.cap if learned is not None else None
 
     def learned_cap_state(self) -> dict[str, Any]:
-        """The learned cap for status reads: counts only."""
+        """The learned cap for status reads: counts only. It changes nothing, since a
+        status read may run on any thread and only the gateway's loop may park a turn:
+        a turn due to park is counted as parked here and parked at the loop's next read."""
+        cut = self._clock() - PARK_SECS
+        due = [
+            held
+            for key, since in list(self._in_tool.items())
+            if since <= cut and (held := self._held.get(key)) is not None and held.agent
+        ]
         state: dict[str, Any] = {
             "cap": None,
-            "agent_in_flight": self.agent_in_flight,
-            "parked": self._parked,
+            "agent_in_flight": self.capacity.in_flight(ANYONE) - sum(h.counts for h in due),
+            "parked": self._parked + sum(not h.parked for h in due),
             "park_unknown_keys": self._park_unknown,
         }
         learned = self._tightest()

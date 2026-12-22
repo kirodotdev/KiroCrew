@@ -82,6 +82,10 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
         await asyncio.wait(
             {get, ended}, timeout=front._SSE_KEEPALIVE_SECS, return_when=asyncio.FIRST_COMPLETED
         )
+    except asyncio.CancelledError:
+        if get.done() and not get.cancelled():  # taken off the queue, for no reader
+            session._refuse_dropped(get.result(), "its GET stream ended")
+        raise
     finally:
         ended.cancel()
         if not get.done():
@@ -129,6 +133,11 @@ async def _handle_get(request: Any) -> Any:
             await response.write(b": keepalive\n\n")
             continue
         try:
+            # Judged again for each event: the verdict can change under an open stream.
+            refusal = await http_rule.held_back(grant, server)
+            if refusal is not None:
+                session._refuse_dropped(msg, refusal)
+                break
             await response.write(b"event: message\ndata: " + json.dumps(msg).encode() + b"\n\n")
         except (ConnectionError, asyncio.CancelledError):
             session._refuse_dropped(msg, "its GET stream ended")  # taken, never written

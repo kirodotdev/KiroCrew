@@ -83,6 +83,9 @@ _MAX_GIVEN_LISTS = per_chat_record.MAX_LISTS
 _MAX_RETRY_DELAY_SECS = 60.0
 #: How long a start waits in all for the server's answers to what it asks for itself.
 _START_ANSWER_SECS = 4.0
+#: The longest each list that start left unanswered is waited for after it, behind the
+#: chat's calls (:meth:`PerChatCopy._recheck_late`).
+_LATE_ANSWER_SECS = 60.0
 _SUBSCRIBE, _UNSUBSCRIBE = "resources/subscribe", "resources/unsubscribe"
 _INTERNAL_ERROR = -32603
 #: The daemon's answers that end the backend under a connection before anything
@@ -278,6 +281,8 @@ class PerChatCopy:
         #: The cancels of closed sessions' calls still being written.
         self._closing: set[asyncio.Future[None]] = set()
         self._pump: Optional[asyncio.Task[None]] = None
+        #: The lists a start did not see answered in time, asked again behind the calls.
+        self._late: Optional[asyncio.Task[None]] = None
         self.closed = False
         #: Whether the running copy served a request that can hold state: a copy
         #: that did not ends once idle (:meth:`stop_if_idle`), as the launcher's.
@@ -424,33 +429,55 @@ class PerChatCopy:
         """Ask the copy every list this chat was answered before the copy started.
 
         An answer that differs from the one this chat was given is announced to this
-        copy's own sessions only: another chat's copy answers for itself. Stops at
-        the first await after which the copy was closed.
+        copy's own sessions only: another chat's copy answers for itself. The chat's
+        call waits for this until *ask_by* at most; the lists not answered by then are
+        asked again behind it (:meth:`_recheck_late`).
         """
-        asked = dict(self.given_lists)
-        for (method, params_json), given in sorted(asked.items(), key=lambda kv: kv[0]):
-            virtual = self.virtual
+        virtual, asked = self.virtual, sorted(self.given_lists)
+        for n, key in enumerate(asked):
             if self.closed or virtual is None or virtual.closed:
                 return
-            params = json.loads(params_json)
-            msg: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id(), "method": method}
-            if params is not None:
-                msg["params"] = params
-            try:
-                reply = await self._asked_at_start(virtual, msg, ask_by)
-            except ConnectionError:
+            if not await self._recheck_list(virtual, key, ask_by):
+                if self._late is not None:
+                    self._late.cancel()
+                self._late = asyncio.ensure_future(self._recheck_late(virtual, asked[n:]))
                 return
-            if self.closed or reply is None:
+
+    async def _recheck_late(self, virtual: Any, keys: list[tuple[str, str]]) -> None:
+        """Ask *virtual* each list of *keys*, each under its own bound; no call waits for it."""
+        for key in keys:
+            if self.closed or virtual.closed or self.virtual is not virtual:
                 return
-            await self._note_list(method, params, reply)
-            if self.closed:
-                return
-            now = _list_digest(reply)
-            if now is None:
-                continue  # an error says nothing of the list: asked again next start
-            self._note_given(method, params_json, now)
-            if now != given:
-                await self.broadcast({"jsonrpc": "2.0", "method": _LIST_CHANGED[method]})
+            if not await self._recheck_list(virtual, key, time.monotonic() + _LATE_ANSWER_SECS):
+                logger.info("http_per_chat: %r did not answer %s after its start", self.server, key)
+
+    async def _recheck_list(self, virtual: Any, key: tuple[str, str], ask_by: float) -> bool:
+        """Ask *virtual* the list *key* and announce a change; False when *ask_by* passed first.
+
+        Stops, True, at the first await after which the copy was closed.
+        """
+        method, params_json = key
+        params = json.loads(params_json)
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id(), "method": method}
+        if params is not None:
+            msg["params"] = params
+        try:
+            reply = await self._asked_at_start(virtual, msg, ask_by)
+        except ConnectionError:
+            return True  # the server ended: the next start asks again
+        if reply is None:
+            return self.closed
+        if self.closed:
+            return True
+        await self._note_list(method, params, reply)
+        now, given = _list_digest(reply), self.given_lists.get(key)
+        # An error says nothing of the list: asked again next start.
+        if self.closed or now is None or given is None:
+            return True
+        self._note_given(method, params_json, now)
+        if now != given:
+            await self.broadcast({"jsonrpc": "2.0", "method": _LIST_CHANGED[method]})
+        return True
 
     async def _note_list(self, method: str, params: Any, reply: dict[str, Any]) -> None:
         """Record the copy's answer to a list request in the record other chats read.
@@ -532,8 +559,8 @@ class PerChatCopy:
     async def _progress(self, msg: dict[str, Any]) -> None:
         """A call's progress, to the session that made it alone, under its own token.
 
-        Two sessions may pick the same token, so each call goes to the server under its
-        copy-side id. Progress naming no call in flight is late and reaches no session.
+        Two sessions may pick the same token, so the second call goes to the server under
+        its copy-side id. Progress naming no call in flight is late and reaches no session.
         """
         params = msg.get("params")
         token = params.get("progressToken") if isinstance(params, dict) else None
@@ -729,13 +756,17 @@ class PerChatCopy:
         method = str(msg.get("method"))
         if method not in kas_mcp_lazy.STATELESS_REQUESTS:
             self.pinned = True
+        held_before = session in self._subscribers.get(_uri(msg) or "", ())
         if method in (_SUBSCRIBE, _UNSUBSCRIBE) and self._shared_subscription(session, msg):
             return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
         out = dict(msg, id=inner)
         token = _progress_token(msg)
+        # A harness's token is the id of its tool call, which an approval is keyed by
+        # (``backend_wire._carry_tool_call_id``): kept unless another call here holds it.
+        named = token if isinstance(token, str) and token not in self._progress_to else inner
         if token is not None:
-            self._progress_to[inner] = (session, token)
-            meta = dict(msg["params"]["_meta"], progressToken=inner)
+            self._progress_to[named] = (session, token)
+            meta = dict(msg["params"]["_meta"], progressToken=named)
             out["params"] = dict(msg["params"], _meta=meta)
         callers = getattr(virtual, "request_callers", None)
         if callers is not None and session.caller is not None:
@@ -753,7 +784,7 @@ class PerChatCopy:
         finally:
             if callers is not None:
                 callers.pop(inner, None)
-            self._progress_to.pop(inner, None)
+            self._progress_to.pop(named, None)
             self.last_activity = time.monotonic()
         if method in _LIST_METHODS:
             digest = _list_digest(reply)
@@ -761,7 +792,8 @@ class PerChatCopy:
                 self._note_given(method, _list_params(msg.get("params")), digest)
             await self._note_list(method, msg.get("params"), reply)
         elif method in (_SUBSCRIBE, _UNSUBSCRIBE):
-            self._subscription_answered(session, msg, "result" in reply)
+            if method == _UNSUBSCRIBE or not held_before:  # a refused repeat drops no hold
+                self._subscription_answered(session, msg, "result" in reply)
         elif method == "logging/setLevel" and "result" in reply:
             params = msg.get("params")
             self.log_level = params.get("level") if isinstance(params, dict) else None
@@ -966,6 +998,8 @@ class PerChatCopy:
             self._starting.close()
         if self._pump is not None:
             self._pump.cancel()
+        if self._late is not None:
+            self._late.cancel()
         if _COPIES.get(self.key) is self:
             # A copy made for the same key after this one is not this one's to drop.
             del _COPIES[self.key]

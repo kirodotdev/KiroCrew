@@ -18,8 +18,8 @@ from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 _T = TypeVar("_T")
 
-#: The longest a shutdown waits for calls on their way from the gate to the queue. The
-#: hand-over is a few lines on a running thread, so this only bounds one that died there.
+#: The longest the interpreter's exit waits for calls on their way from the gate to the
+#: queue: its hook stops the workers itself, and must not hang on a thread that died.
 _HANDOFF_WAIT_SECS = 5.0
 
 
@@ -37,8 +37,10 @@ class GatedEnqueueOnlyThreadPoolExecutor(EnqueueOnlyThreadPoolExecutor):
         #: ``cpu_lane.ThreadGate`` or ``None``: background calls wait there for a place
         #: while a person's turn runs.
         self._gate = gate
-        #: Calls taken for the gate and not queued yet; ``shutdown`` waits for zero.
+        #: Calls taken for the gate and not queued yet.
         self._handing = 0
+        #: ``shutdown`` ran: whoever brings ``_handing`` to zero queues the stop.
+        self._stop_due = False
         #: ``shutdown(cancel_futures=True)`` ran: a held call is cancelled, not queued.
         self._cancelling = False
         super().__init__(max_workers, thread_name_prefix, join_at_exit=join_at_exit)
@@ -60,13 +62,12 @@ class GatedEnqueueOnlyThreadPoolExecutor(EnqueueOnlyThreadPoolExecutor):
         def start() -> bool:
             with self._handed:
                 self._handing -= 1
-                self._handed.notify_all()
-                cancelling = self._cancelling
-                if future.done():  # cancelled while it waited for a place
-                    return False
-                if not cancelling:
+                gone = future.done()  # cancelled while it waited for a place
+                if not gone and not self._cancelling:
                     self._queue_locked(future, fn, args, kwargs)
-            if cancelling:
+                dropped = gone or self._cancelling
+                self._stop_locked()
+            if dropped:
                 future.cancel()
                 return False
             future.add_done_callback(lambda _f: gate.done())
@@ -85,6 +86,13 @@ class GatedEnqueueOnlyThreadPoolExecutor(EnqueueOnlyThreadPoolExecutor):
         self._work_queue.put((future, fn, args, kwargs, enqueue_only_pool._monotonic()))
         if not self._idle_semaphore.acquire(timeout=0):
             self._wanted.release()
+
+    def _stop_locked(self) -> None:
+        """Queue the workers' stop once, behind every call this pool took."""
+        if self._stop_due and self._handing == 0:
+            self._stop_due = False
+            self._work_queue.put(None)
+            self._handed.notify_all()
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         with self._shutdown_lock:
@@ -105,9 +113,11 @@ class GatedEnqueueOnlyThreadPoolExecutor(EnqueueOnlyThreadPoolExecutor):
             # A call held for a place still runs (unless cancelled): queued ahead of the stop.
             self._gate.release_all()
         with self._handed:
-            # A call another thread took from the gate is queued ahead of the stop too.
-            self._handed.wait_for(lambda: self._handing == 0, _HANDOFF_WAIT_SECS)
-            self._work_queue.put(None)
+            # A call another thread took from the gate goes first: it queues the stop then.
+            self._stop_due = True
+            self._stop_locked()
+            if enqueue_only_pool._exiting:
+                self._handed.wait_for(lambda: self._handing == 0, _HANDOFF_WAIT_SECS)
         self._wanted.release()
         if wait:
             self._grower.join()

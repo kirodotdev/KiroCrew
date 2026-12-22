@@ -1424,20 +1424,13 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     from kiro_crew.edition_locks import runtime_fabric_on
 
     fabric = runtime_fabric_on()
-    mcp_done: Any = None
-    mcp_keys: dict[str, Any] = {}
     if fabric:
         # ``mcp_servers``: servers the run reported missing, fenced by this parent's
-        # own set, written after the busy and gone checks and undone if the dispatch
-        # fails.
+        # own set, written and taken back inside the continuation's own claim.
         from kiro_crew.dashboard import continue_mcp_grant
 
-        mcp_done, mcp_keys, mcp_refusal = await continue_mcp_grant.grant_for_continue(
-            state, body.get("mcp_servers"), conv_id, parent_session
-        )
-        if mcp_refusal is not None:
-            await child_admission.abandon()
-            return mcp_refusal
+        named = body.get("mcp_servers")
+        grant = continue_mcp_grant.ContinueGrant(state, named, conv_id, parent_session)
         try:
             with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
                 info = await _continue_on_loop(
@@ -1452,22 +1445,18 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
                     cwd=resumed_cwd,
                     _memory_mode=admitted_mode,
                     **({"_preassigned_id": run_id} if run_id else {}),
+                    **({"_grant": grant} if named is not None else {}),
                 )
-        except asyncio.CancelledError:  # a gateway stop: taken back as a raise is
-            await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-            raise
         except Exception:
             # The run may have started: spawn_async awaits more after a start. The
-            # grant is taken back (least scope, never silently wider). The admitted
-            # child is left as the new-run route leaves it on a raise: abandoning it
-            # here would end a live child's admission.
+            # admitted child is left as the new-run route leaves it on a raise:
+            # abandoning it here would end a live child's admission.
             continue_mcp_grant.logger.warning(
                 "continue of %s raised in its dispatch", conv_id, exc_info=True
             )
-            unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-            if unknown is not None:
-                return unknown
-            return continue_mcp_grant.dispatch_raised(mcp_done is not None)
+            if grant.refusal is not None:
+                return grant.refusal
+            return continue_mcp_grant.dispatch_raised(grant.done is not None)
     else:
         with admitted_scope(child_admission), owner_grants.dispatching(arrived_withheld):
             info = await _continue_on_loop(
@@ -1487,13 +1476,9 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
         if not fabric:
             await child_admission.abandon()
         else:
-            from kiro_crew.dashboard import continue_mcp_grant
-
-            unknown = await continue_mcp_grant.abandon_and_undo(
-                child_admission, f"subagent:{conv_id}", mcp_done
-            )
-            if unknown is not None:
-                return unknown
+            await continue_mcp_grant.abandon(child_admission, conv_id)
+            if grant.refusal is not None:
+                return grant.refusal
     else:
         # A continuation runs on its conversation's session key
         # (``subagent:<original-id>``), so that is the key its nested spawns name.
@@ -1526,10 +1511,9 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     if stopped is not None:
         if not fabric:
             return stopped
-        from kiro_crew.dashboard import continue_mcp_grant
-
-        unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
-        return unknown if unknown is not None else stopped
-    return web.json_response(
-        {"id": info.id, "conversation": conv_id, "status": "spawned", **mcp_keys}
-    )
+        return grant.refusal if grant.refusal is not None else stopped
+    if fabric:
+        return web.json_response(
+            {"id": info.id, "conversation": conv_id, "status": "spawned", **grant.keys}
+        )
+    return web.json_response({"id": info.id, "conversation": conv_id, "status": "spawned"})

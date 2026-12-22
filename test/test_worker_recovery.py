@@ -296,13 +296,13 @@ def test_an_item_whose_worker_session_is_gone_after_a_restart_is_told(monkeypatc
     state = SimpleNamespace(_slots={"alive": alive, "c": conductor})
     monkeypatch.setattr(wr, "_session_key", lambda s: "dashboard:" + s.key)
     assert asyncio.run(wr.report_orphans(state)) == 1
-    assert [(i, a.func) for i, _s, a in calls] == [(item_id, wl.apply_setup_failure_report)]
+    assert [i for i, _s, _a in calls] == [item_id]
     assert "not open after" in calls[0][1]
     # A conductor that is gone too has nobody to tell.
     gone = SimpleNamespace(_slots={"alive": _Slot("alive")})
     assert wr.orphaned_items(wr._live_keys(gone)) == []
     # Told once: a blocked item already says why, so the next start leaves it.
-    wl.apply_setup_failure_report(CONDUCTOR, item_id, summary=calls[0][1])
+    assert calls[0][2](CONDUCTOR, item_id, summary=calls[0][1])["item"].status == "blocked"
     assert asyncio.run(wr.report_orphans(state)) == 0
 
 
@@ -1115,6 +1115,128 @@ def test_a_dead_turn_whose_item_cannot_be_read_is_tried_again(monkeypatch) -> No
     monkeypatch.setattr(wl, "read_work_item", read)
     rec._ensure_running = lambda: None  # type: ignore[method-assign]
     turn = _turn(WORKER, state=rec.state, slot=slot)
-    assert wr._may_resume(WORKER), "a start keeps a worker whose item it cannot read"
+    assert wr._start_reason(WORKER) == "restart", "a start keeps an item it cannot read"
     asyncio.run(rec.on_dead_turn(turn, "runtime_died", "", "chat_stopped_error"))
     assert slot.key in rec.due and rung == []
+
+
+def _orphan_world(monkeypatch) -> tuple[Any, str, tuple[str, str], list[asyncio.Task[Any]]]:
+    item_id = _bound_item()
+    _counting_harness(monkeypatch)
+    conductor = _Slot(CONDUCTOR.split(":")[-1])
+    conductor.messages = [{"role": "user", "content": "goal"}]
+    state = SimpleNamespace(_slots={conductor.key: conductor})
+    tasks: list[asyncio.Task[Any]] = []
+    monkeypatch.setattr(wr, "_track", lambda _s, task: tasks.append(task))
+    owes = wl.read_binding(wr._worker_key(WORKER))
+    assert owes is not None and owes[1] == item_id
+    return state, wr._worker_key(WORKER), owes, tasks
+
+
+def test_an_orphan_report_never_replaces_a_report_made_meanwhile(monkeypatch) -> None:
+    import kiro_crew.dashboard.memory_guard_report as mgr
+
+    state, worker, owes, _tasks = _orphan_world(monkeypatch)
+    real = mgr.record_gateway_report
+
+    async def late(*args: Any, **kwargs: Any) -> Any:  # the board lock came late
+        wl.apply_worker_report(CONDUCTOR, owes[1], status="done", summary="it is done")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "record_gateway_report", late)
+    assert wr._orphan(worker, wr._live_keys(state)) == owes
+    assert asyncio.run(wr._tell_orphan(state, worker, owes, wr.ORPHAN_SUMMARY)) is None
+    assert wl.read_work_item(CONDUCTOR, owes[1]).summary == "it is done"
+
+
+def test_an_orphan_seeded_by_hand_meanwhile_is_not_told(monkeypatch) -> None:
+    state, worker, owes, _tasks = _orphan_world(monkeypatch)
+    state._slots["w"] = back = _Slot(worker)
+    back.running = True
+    assert asyncio.run(wr._tell_orphan(state, worker, owes, wr.ORPHAN_SUMMARY)) is None
+    assert wl.read_work_item(CONDUCTOR, owes[1]).status is None
+
+
+def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
+    import kiro_crew.dashboard.memory_guard_report as mgr
+
+    state, worker, owes, tasks = _orphan_world(monkeypatch)
+    real, fails = mgr.record_gateway_report, [2]
+
+    async def record(*args: Any, **kwargs: Any) -> Any:
+        if fails[0]:
+            fails[0] -= 1
+            return ""
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "record_gateway_report", record)
+    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+    monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)  # flake-ok: no wait between tries
+
+    async def main() -> int:
+        told = await wr.report_orphans(state)
+        await asyncio.gather(*tasks)
+        return told
+
+    assert asyncio.run(main()) == 0 and len(tasks) == 1
+    item = wl.read_work_item(CONDUCTOR, owes[1])
+    assert item.status == "blocked" and item.summary.startswith(wr.ORPHAN_SUMMARY)
+
+
+def test_work_handed_back_by_a_fail_verdict_is_resumed_and_told(monkeypatch) -> None:
+    """``done``, ruled ``fail``: the correction's turn is the worker's again. The verdict
+    leaves the status, so the recovery and its reports read the verdict beside it."""
+    item_id = _bound_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="did it")
+    assert wr.open_item(WORKER) is None and wr._start_reason(WORKER) == ""
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="fail", fails=1)
+    rec, resumed, _filed = _counting_harness(monkeypatch)
+    assert wr._start_reason(WORKER) == "restart"
+    asyncio.run(rec._resume("w", "restart", ""))
+    assert len(resumed) == 1
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "progress" and wr.tries_spent(item.summary) == 1
+
+
+def test_a_start_leaves_a_parked_worker_to_the_sign_in_probe(monkeypatch) -> None:
+    """Every parked worker would start on the engine that is still signed out."""
+    from kiro_crew.dashboard import chat_resume_all as cra
+    from kiro_crew.dashboard import transient_resume
+
+    item_id = _bound_item()
+    wl.apply_recovery_report(
+        CONDUCTOR, item_id, summary=wr.RECOVERY_SIGN_IN_WAIT, wake_at=wr._iso_in(60)
+    )
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    state = rec.state
+    setattr(state, wr._ATTR, rec)
+    rec._ensure_running = lambda: None  # type: ignore[method-assign]
+
+    async def nothing(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cra, "_memory_preparation_settled", nothing)
+    monkeypatch.setattr(
+        cra, "collect_interrupted_idle", lambda *_a, **_k: [("w", state._slots["w"])]
+    )
+    monkeypatch.setattr(transient_resume, "reschedule_after_start", nothing)
+    monkeypatch.setattr(wr, "report_orphans", nothing)
+    monkeypatch.setattr("kiro_crew.dashboard.work_dispatch_batch.restart_unstarted", nothing)
+    monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    asyncio.run(wr.resume_after_start(state))
+    assert rec.signed_out == {"w"} and "w" not in rec.due
+
+
+@pytest.mark.parametrize("gone", ["chat", "item"])
+def test_a_canary_that_sent_no_turn_tests_nothing(monkeypatch, gone) -> None:
+    """Its chat or its item closed while it was parked: the sign-in is still unknown."""
+    item_id = _bound_item()
+    rec, resumed, _filed = _counting_harness(monkeypatch)
+    rec.signed_out, rec.canary, rec.noticed_sign_out = {"other"}, "w", True
+    if gone == "chat":
+        del rec.state._slots["w"]
+    else:
+        wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    asyncio.run(rec._resume("w", "signed_out", ""))
+    assert resumed == [] and rec.canary == ""
+    assert rec.noticed_sign_out and rec.signed_out == {"other"}

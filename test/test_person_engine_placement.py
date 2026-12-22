@@ -223,3 +223,16 @@ async def test_a_prewarm_of_a_persons_chat_predicts_the_class_its_claim_takes():
             return cpu_lane.PERSON_PLACEMENT.get()
 
     assert await asyncio.create_task(flag()) is True
+
+
+def test_a_worker_reopened_from_history_is_still_not_a_persons_chat():
+    """The reopen restores USER and keeps the creator beside it, not as ``_created_by``."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.person_chats_fabric import is_person_chat
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    slot = SimpleNamespace(_origin=SlotOrigin.USER, _created_by="", _app="", _saved_created_by="")
+    assert is_person_chat(slot)
+    slot._saved_created_by = "chat-lead"
+    assert not is_person_chat(slot)

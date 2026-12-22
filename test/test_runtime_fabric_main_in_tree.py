@@ -455,6 +455,22 @@ def test_m1_a_main_reading_cli_arm_after_the_landing_exits_zero_naming_it(
     assert "not judged, landed:" in capsys.readouterr().out
 
 
+def test_m1_off_projection_after_the_landing_needs_no_pinned_main(
+    landing, monkeypatch, capsys
+) -> None:
+    """A depth-two checkout of a later PR lacks MAIN_BASE, and nothing is compared with it
+    any more: the structural checks still run."""
+    data = SimpleNamespace(**vars(_DATA), MAIN_BASE=landing.m0, FILE_LANE={})
+    repo = landing.clone("seam_edit", 2)  # sets g.REPO
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    monkeypatch.setattr(g, "load_data", lambda: data)
+    monkeypatch.setattr(g, "fabric_predicate", lambda _data: lambda _module: False)
+    monkeypatch.setattr(g, "read_rows", lambda: rows)
+    code = g.main(["off-projection"])
+    out = capsys.readouterr().out
+    assert code == 0 and "Guard 4 off-projection: 0 finding(s)" in out, out
+
+
 # ── D5 and M1: the twin pins across the same history ────────────────────────────
 
 

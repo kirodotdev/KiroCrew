@@ -86,6 +86,22 @@ WITHDRAWN_ROW = (
 )
 
 
+#: The attribute holding ``{slot key: names}`` of a grant whose delivery failed.
+_UNDELIVERED = "_work_grant_undelivered"
+
+
+def _undelivered(state: Any) -> dict[str, list[str]]:
+    """The failed deliveries of the slots still open on *state*."""
+    kept = getattr(state, _UNDELIVERED, None)
+    if not isinstance(kept, dict):
+        kept = {}
+        setattr(state, _UNDELIVERED, kept)
+    slots = getattr(state, "_slots", None)
+    for gone in [k for k in kept if isinstance(slots, dict) and k not in slots]:
+        del kept[gone]
+    return kept
+
+
 def granted_text(names: list[str]) -> str:
     """The fixed line the worker reads, in its notice and in its item's decision."""
     return (
@@ -346,14 +362,18 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 key, OPERATION, "denied", resources=item_id, error="worker_record_unavailable"
             )
             return routes._refuse_503("worker_record_unavailable", f"The worker's record: {exc}")
-        if not added:
+        # A grant whose reload failed is on the record and not in the running worker: asked
+        # for again, it is delivered again.
+        failed = _undelivered(state)
+        names = added or failed.get(getattr(slot, "key", ""), [])
+        if not names:
             return web.json_response(
                 {"ok": True, "item_id": item_id, "servers_added": [], "already_granted": held}
             )
         note = ""
         try:
             delivery = await deliver(
-                state, slot, session_key, backend, granted_text(added), reload_row=GRANTED_ROW
+                state, slot, session_key, backend, granted_text(names), reload_row=GRANTED_ROW
             )
         except Exception:  # noqa: BLE001 - the grant is committed; say so, never a 500
             logger.warning("grant on %s committed but not delivered", item_id, exc_info=True)
@@ -362,7 +382,12 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "the grant stands and reaches the worker at its next start; the notice was "
                 "not delivered, so tell the worker yourself if it is waiting"
             )
-        note = "; ".join(n for n in (note, await _answer(state, key, item, added)) if n)
+        if delivery == NOT_DELIVERED:
+            failed[slot.key] = names
+        else:
+            failed.pop(getattr(slot, "key", ""), None)
+        if added:  # a delivery made again answers nothing: the grant's own call did
+            note = "; ".join(n for n in (note, await _answer(state, key, item, added)) if n)
         return web.json_response(
             {
                 "ok": True,
@@ -464,13 +489,14 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
-    try:
-        _clear(record_key, None)
-        logger.warning("grant on %s dropped at revive", record_key)
-        return True
-    except Exception as exc:  # noqa: BLE001 - see the docstring
-        logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
-        return False
+    for _attempt in range(2):  # another write on the record first: read it again, once
+        try:
+            _clear(record_key, None)
+            logger.warning("grant on %s dropped at revive", record_key)
+            return True
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
+    return False
 
 
 def _clear(session_key: str, slot: Any) -> str | None:

@@ -103,6 +103,7 @@ async def _opened(daemon: _Daemon) -> http_front._VirtualSession:
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -280,6 +281,7 @@ async def test_a_close_while_open_waits_for_ready_ends_the_open(
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -367,6 +369,7 @@ async def test_a_register_refused_closes_with_no_pump(monkeypatch: pytest.Monkey
         pid_start_id=None,
         registers={"srv": {"type": "register"}},
         sessions={},
+        opening=set(),
         rule=http_rule.NOT_IN_FORCE,
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
@@ -484,7 +487,7 @@ async def test_each_queued_server_request_is_answered_exactly_once(seed: int) ->
 
 
 def test_a_close_with_no_running_loop_raises_nothing() -> None:
-    session = http_front._VirtualSession(SimpleNamespace(sessions={}), "srv")  # type: ignore[arg-type]
+    session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     written: list[bytes] = []
     session.writer = SimpleNamespace(write=written.append, close=lambda: None)  # type: ignore[assignment]
     session.events.put_nowait(_REQ)

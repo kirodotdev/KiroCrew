@@ -307,6 +307,10 @@ _scans_lock = threading.Lock()
 #: How long a finished scan answers a check dispatched before it: the blind window it adds.
 SHELL_SCAN_SHARE_SECS = 10.0
 _last_scans: dict[tuple[str, int], WalkDone] = {}
+#: The runtimes whose last scan is kept, and the most characters one holds: a larger one
+#: answers the checks that waited for it and is not kept.
+_LAST_SCANS_MAX = 16
+_LAST_SCAN_MAX_CHARS = 262_144
 
 
 def shared_shell_scan(
@@ -411,4 +415,10 @@ def _end_scan(
             keep = done.read_at - _TREE_SAMPLE_KEEP_SECS
             for old in [k for k, d in _last_scans.items() if (d.read_at or 0) < keep]:
                 _last_scans.pop(old)
-            _last_scans[key] = done
+            # A finished scan's command lines outlive their processes until the next one.
+            size = sum(len(str(row)) for row in rows)
+            _last_scans.pop(key, None)
+            if size <= _LAST_SCAN_MAX_CHARS:
+                _last_scans[key] = done
+            while len(_last_scans) > _LAST_SCANS_MAX:
+                del _last_scans[next(iter(_last_scans))]

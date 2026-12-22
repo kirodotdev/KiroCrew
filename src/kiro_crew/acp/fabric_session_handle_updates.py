@@ -10,7 +10,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
+    TOOL_CALL_CACHE_MAX_ENTRIES,
+    TOOL_CALL_CACHE_MAX_KEY_CHARS,
+)
 from kiro_crew.acp.session_handle_native_children import closed_child_sid
+from kiro_crew.acp.types import TERMINAL_TOOL_STATUSES
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -29,3 +35,22 @@ def tool_or_child_running(tracker: Any, roster: dict) -> bool:
     if tracker.any_active or tracker.evicted:
         return True
     return not all(closed_child_sid(row) for row in roster.values())
+
+
+def bound_child_calls(calls: dict[str, str], key: str, update: dict[str, Any]) -> None:
+    """Keep *calls* (each native child's open call -> its sub-agent) to the open calls.
+
+    *key* is the row the frame *update* just wrote. It names the asker of that call's
+    permission request, which comes before the call runs, so a finished call's row goes.
+    An over-long id is not kept, and past the provenance caches' own count the oldest row
+    goes: that call's card then shows no sub-agent name.
+    """
+    status = update.get("status")
+    if (
+        (isinstance(status, str) and status in TERMINAL_TOOL_STATUSES)
+        or len(key) > TOOL_CALL_CACHE_MAX_KEY_CHARS
+        or len(calls.get(key, "")) > MAX_ACP_SESSION_ID_LEN
+    ):
+        calls.pop(key, None)
+    while len(calls) > TOOL_CALL_CACHE_MAX_ENTRIES:
+        del calls[next(iter(calls))]

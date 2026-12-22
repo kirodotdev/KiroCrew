@@ -60,6 +60,31 @@ async def test_a_dead_but_alive_engine_is_reaped_before_its_session_moves(runtim
 
 
 @pytest.mark.asyncio
+async def test_a_session_whose_close_went_unanswered_waits_for_the_reap_too(runtime_fabric_on):
+    """The wedged engine never answered its close, so it holds no lease and is still loaded
+    there when a stalled write for a chat beside it declares the engine dead."""
+    events: list[str] = []
+    table = FabricRuntimeOwnership()
+    old = _Engine(41, events)
+    old._unconfirmed_teardowns = {"sid-a"}
+
+    async def spawn_old():
+        return old
+
+    async def spawn_new():
+        events.append("spawn new")
+        return _Engine(42, events)
+
+    left = await table.acquire("k", "dashboard:chat-a", spawn_old, cap=4)
+    await table.acquire("k", "dashboard:chat-b", spawn_old, cap=4)
+    table.note_unconfirmed_close(41, "dashboard:chat-a", "sid-a")
+    await table.release(left.lease)
+    old.dead = True
+    await finished(table.acquire("k", "dashboard:chat-a", spawn_new, cap=4), "its return")
+    assert events == ["kill 41", "spawn new"]
+
+
+@pytest.mark.asyncio
 async def test_a_runtime_whose_process_already_exited_is_not_killed_again(runtime_fabric_on):
     events: list[str] = []
     table = FabricRuntimeOwnership()

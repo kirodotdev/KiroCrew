@@ -465,6 +465,22 @@ def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
     assert first.key != late.key and late.key == late._build_key()
 
 
+def test_a_process_placed_alone_is_no_spare():
+    """No later chat has its key."""
+    alone = _kas_placement(LEAD, POOL)
+    table = FabricRuntimeOwnership()
+    spawn, _made = _spawner()
+
+    async def scenario():
+        with patch("kiro_crew.runtime_ownership.table", return_value=table):
+            runtime = await alone._place_alone(spawn, "a keyed input kept moving")
+            runtime.acp_backend = ACP_BACKEND_KAS  # only a KAS engine is ever a spare
+            return runtime, await table.release(alone.lease, keep_spare=True)
+
+    runtime, ended = asyncio.run(scenario())
+    assert ended is runtime
+
+
 # -- two scopes never share --------------------------------------------------------
 
 

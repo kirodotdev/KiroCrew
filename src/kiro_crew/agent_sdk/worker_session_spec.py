@@ -43,11 +43,15 @@ def worker_session_spec(
 
     if runtime_fabric_on():
         from kiro_crew.acp.session_mcp import project_agent_spec
+        from kiro_crew.agent_files import LITE_AGENT_FILENAME
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-        if backend == ACP_BACKEND_KAS and work_dir and project_agent_spec(agent, work_dir)[0]:
-            # Only a checkout spec of the same name makes KAS's order differ from the
-            # checkout-first read below.
+        if backend == ACP_BACKEND_KAS and (
+            agent == Path(LITE_AGENT_FILENAME).stem
+            or (work_dir and project_agent_spec(agent, work_dir)[0])
+        ):
+            # A checkout spec of the same name makes KAS's order differ from the
+            # checkout-first read below, and KAS never reads a file for the lite agent.
             return _kas_session_spec(agent, work_dir)
     if has_mirror(backend):
         spec, _snapshot = _session_spec_and_snapshot_for(
@@ -67,7 +71,7 @@ def _kas_session_spec(agent: str, work_dir: str | Path | None) -> dict[str, Any]
     additions (``session_spec_on``, which records nothing), then only the checkout's
     switch-off keys, so a checkout spec of the same name neither adds nor removes a
     server. Any other name (a Bot's file, a checkout-only agent, Crew's own service
-    agents) reads what the projection hands KAS. ``None`` when no spec resolves.
+    agents, the lite agent's template) reads what the projection hands KAS. ``None`` when no spec resolves.
     """
     from kiro_crew.acp import kas_agents
     from kiro_crew.acp.default_crew_servers import session_spec_on
@@ -77,7 +81,7 @@ def _kas_session_spec(agent: str, work_dir: str | Path | None) -> dict[str, Any]
     )
     from kiro_crew.acp.session_mcp import project_agent_spec
     from kiro_crew.agent import require_fresh_derived_spec
-    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
 
@@ -89,7 +93,8 @@ def _kas_session_spec(agent: str, work_dir: str | Path | None) -> dict[str, Any]
         service = is_mate_service_agent(agent)
         if service and not kas_agents.agent_spec_absent(mate_agents_dir(), agent):
             return resolve_projected_spec(agents_dir, agent, work_dir)[0]
-        if kas_agents.agent_spec_absent(agents_dir, agent):
+        lite = agent == Path(LITE_AGENT_FILENAME).stem
+        if lite or kas_agents.agent_spec_absent(agents_dir, agent):
             return resolve_projected_spec(agents_dir, agent, work_dir)[0]
         spec = session_spec_on(
             ACP_BACKEND_KAS, agent, kas_agents.load_agent_spec(agents_dir, agent)

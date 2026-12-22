@@ -59,6 +59,8 @@ def restart(monkeypatch):
         return port, ME, [], []
 
     async def _ask(_path: str, frame: dict) -> dict:
+        if frame.get("handshakes"):  # asked once the pass is over (``keep_handshakes``)
+            return {"type": "http-handshakes", "handshakes": []}
         log["marker"].append((frame.get("regrant_done"), len(log["grants"])))
         return {"type": "http-regrant-done"}
 
@@ -112,7 +114,7 @@ async def test_a_stub_sessions_claim_lands_while_re_grants_are_still_pending(res
 async def test_a_failing_re_grant_pass_does_not_stop_the_claims(restart, monkeypatch):
     mgr, log = restart
 
-    async def _raises(*_a: Any) -> int:
+    async def _raises(*_a: Any, **_k: Any) -> int:
         raise RuntimeError("re-grant pass failed")
 
     monkeypatch.setattr(http_session, "regrant_after_restart", _raises)
@@ -142,9 +144,9 @@ async def test_the_pass_end_is_sent_after_the_last_re_grant_and_only_one_pass_ru
     passes: list[int] = []
     real = http_session.regrant_after_restart
 
-    async def _counted(path: str, daemon_pid: Any) -> int:
+    async def _counted(path: str, daemon_pid: Any, **kwargs: Any) -> int:
         passes.append(daemon_pid)
-        return await real(path, daemon_pid)
+        return await real(path, daemon_pid, **kwargs)
 
     monkeypatch.setattr(http_session, "regrant_after_restart", _counted)
     await mgr._replay_bindings_when_ready()

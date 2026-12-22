@@ -283,7 +283,8 @@ async def retry_unbound_as(
     closed = frozenset(item.item_id for item in items if item.is_terminal)
     batch.unfinished(key, closed=closed)  # a closed item's goes
     stored = await asyncio.to_thread(batch.stored_specs, board, closed)
-    starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
+    starts = await asyncio.to_thread(batch.start_counts, board)
+    made = batch.last_made(starts)
     # Read after the last await and added before the next, so two choosers running
     # together never both queue one item.
     queued = batch.queued_item_ids(key)
@@ -322,6 +323,7 @@ async def retry_unbound_as(
         stored_session, stored_spec = stored[item_id]
         tag = json.dumps(stored_session, sort_keys=True)
         sessions[tag] = stored_session
+        stored_spec = {**stored_spec, batch.MADE_FIELD: made.get(item_id, "")}
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
@@ -360,6 +362,25 @@ def batch_note_start(key: str, item_id: str) -> bool:
     except (WorkLedgerError, OSError):
         return False
     return True
+
+
+def batch_note_made(key: str, item_id: str, worker: str) -> None:
+    """Record the session a start of *item_id* opened, before its bind. BLOCKING; a
+    record that fails costs only a second session after a restart."""
+    from kiro_crew.dashboard import work_dispatch_batch as batch
+
+    try:
+        batch.note_made(work_ledger.conductor_dir(session_ledger.ledger_key(key)), item_id, worker)
+    except (WorkLedgerError, OSError):
+        logger.warning("batch dispatch: the session of item %r was not recorded", item_id)
+
+
+def serves_none(worker: str) -> bool:
+    """Whether *worker* is bound to no item; an unreadable binding is a no. BLOCKING."""
+    try:
+        return work_ledger.read_binding(session_ledger.ledger_key(worker), strict=True) is None
+    except (WorkLedgerError, OSError, ValueError):
+        return False
 
 
 def batch_board_ready(key: str) -> bool:
@@ -468,8 +489,15 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     grefusal = await routes._dispatch_guidance(request, key, extra, guided)
     if grefusal is not None:
         return grefusal
+    # Main's one-item check of a dispatch, asked before anything is stored or created.
+    await routes.session_control.load_code_channel_lineage()
+    lineage = routes._is_code_channel_worker(state, caller)
+    lrefusal = routes._refuse_code_channel_worker(key, lineage, "dispatch")
+    if lrefusal is not None:
+        return lrefusal
     created: dict[str, dict[str, Any]] = {}
     unknown: dict[str, dict[str, Any]] = {}
+    not_known: list[dict[str, Any]] = []
     not_created: list[dict[str, Any]] = []
     # Each spec is stored under an id minted here BEFORE its item is created with that id,
     # so an item never exists without its spec; a spec whose create never ran names no
@@ -508,7 +536,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             landed = await asyncio.to_thread(_landed, key, minted[index])
         if landed is None:  # not known: its spec stays stored, as when nothing was read
             unknown[minted[index]] = spec
-            payload["error"] = f"{payload.get('error') or status}; its create could not be read"
+            why = f"{payload.get('error') or status}; its create could not be read"[:300]
+            not_known.append({"index": index, "item_id": minted[index], "error": why})
+            continue
         if not landed:
             not_created.append(
                 {
@@ -550,6 +580,8 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "starting": len(created),
             "not_created": not_created[:50],
             "not_created_total": len(not_created),
+            # Neither: such an item may exist, and its seed is kept for ``retry_unbound``.
+            **({"not_known": not_known[:50], "not_known_total": len(not_known)} if unknown else {}),
         }
     )
 

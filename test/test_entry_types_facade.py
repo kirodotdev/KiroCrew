@@ -75,7 +75,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "session/unrestored": "8e9b3dfe651250654e3a55429d30c595",
     "session/adopted": "525b48ab9bf5d674f4398dcf207417b1",
     "session/released": "f1a9ee739bac4c27677df8d0170d2feb",
-    "session/spawned": "7386772d486639f42c99e15c5e0b2a48",
+    "session/spawned": "69bc841c8721844b8c3e3588346ea96a",
     "turn/started": "5c73cbe26718dbfb3f7b05d394a87005",
     "turn/refused": "ca0956bd4860ef29a9d758a69d510525",
     "turn/completed": "111392f95544c1173c3bc341bd4db8e0",

@@ -672,6 +672,7 @@ class ContinuationCoordinator(ManagerComponent):
         approval_mode: str | None = None,
         silent: bool = False,
         _settings_from: str = "",
+        _before_accept: Any = None,
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
         prelude, then ``spawn_async`` (write-before-ack with the store write on
@@ -752,6 +753,15 @@ class ContinuationCoordinator(ManagerComponent):
                 done=True,
                 parent_session_key=parent_session_key,
                 error=busy_error,
+            )
+        # Nothing else holds the conversation now, and the caller's claim keeps it so.
+        if _before_accept is not None and (refused := await _before_accept()):
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error=refused,
             )
         settings_id = _settings_from or conv_id
         original = self._manager._agents.get(settings_id)

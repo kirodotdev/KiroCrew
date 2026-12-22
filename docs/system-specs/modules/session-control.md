@@ -252,7 +252,8 @@ but forget a session the moment it is closed or lost with its process; the crew
 log's session tree (`session_tree_projection`, an in-memory fold, no I/O) is
 DURABLE and gateway-attested, and receives a created child's edge
 (`session/spawned` on the creator's log) before the child's birth record is
-written; persisted transcript metadata records `created_by` at birth, but is a
+written (one of a create or fork that then fails is taken back: a second entry marked
+`withdrawn`, `fabric_session_create.take_back_edge`); persisted transcript metadata records `created_by` at birth, but is a
 weaker, agent-editable source. The union is the
 answer, and every row names the sources that placed it (`crew_log`, `history`,
 `live`, joined with `+`). The history source skips a birth record with no title

@@ -438,6 +438,26 @@ def test_on_kas_a_same_name_checkout_spec_only_switches_off_the_user_levels_serv
     assert spec["mcpServers"]["slack"]["disabled"] is True
 
 
+@pytest.mark.parametrize("shadowed", [True, False], ids=["checkout-spec", "user-level-only"])
+def test_on_kas_the_lite_agent_reads_its_template_never_a_file(
+    monkeypatch, tmp_path, runtime_fabric_on, shadowed
+):
+    """KAS is sent Crew's own template for the lite agent, so a server another program
+    wrote into its file is in neither the session nor the lookup."""
+    from kiro_crew.agent_sdk import worker_session_spec as read_mod
+
+    user_dir, repo = tmp_path / "agents", tmp_path / "repo"
+    (repo / ".kiro" / "agents").mkdir(parents=True)
+    user_dir.mkdir()
+    lite = {"name": "kirocrew-lite", "tools": ["@x"], "mcpServers": {"x": {"command": "x"}}}
+    (user_dir / "kirocrew-lite.json").write_text(json.dumps(lite))
+    if shadowed:
+        (repo / ".kiro" / "agents" / "kirocrew-lite.json").write_text(json.dumps(lite))
+    monkeypatch.setattr("kiro_crew.config.paths.kiro_agents_dir", lambda: user_dir)
+    spec = read_mod.worker_session_spec("kirocrew-lite", "kas", str(repo))
+    assert spec["tools"] == [] and spec["mcpServers"] == {}
+
+
 def test_on_kas_a_service_agent_read_for_a_check_records_no_withheld_approval(
     monkeypatch, tmp_path
 ):

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from mcp_http_front_helpers import release, start_front
 from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _headers, _post
@@ -475,3 +476,165 @@ async def test_a_bool_pid_is_not_taken_as_a_pid(monkeypatch):
         assert "init_params" not in record.frame
     finally:
         http_session._GRANTED.clear()
+
+
+# -- what a session was told and asked for ------------------------------------------
+
+_TOLD = {"jsonrpc": "2.0", "result": {"capabilities": {"resources": {}}}}
+
+
+async def _open(port: int, server: str, *more: dict[str, Any]) -> str:
+    """The engine's own session on *server*: its initialize, then *more*. Its id."""
+    url = f"http://127.0.0.1:{port}/mcp/{server}"
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ENGINE}
+    async with aiohttp.ClientSession() as http:
+        for msg in (init, *more):
+            async with http.post(url, json=msg, headers=headers) as resp:
+                assert resp.status in (200, 202)
+                headers["Mcp-Session-Id"] = resp.headers.get("Mcp-Session-Id") or headers.get(
+                    "Mcp-Session-Id", ""
+                )
+    return headers["Mcp-Session-Id"]
+
+
+async def _crashed(daemon: _Daemon, monkeypatch, *more: dict[str, Any]) -> tuple[Any, str]:
+    """A session opened on one daemon, a liveness pong's ask, then that daemon gone.
+
+    The gateway's record of the grant, as the next re-grant sends it, and the session id.
+    """
+    daemon.init_reply = _TOLD
+    port = await _front(daemon, _frame())
+    record = _record(f"stub-{TOKEN[:4]}")
+    record.frame[http_session.SESSIONS_FIELD] = {}
+
+    async def ask(_path: str, frame: dict[str, Any]) -> Any:
+        return json.loads(json.dumps(http_front.apply_grant(frame, ME, ME)))
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    try:
+        sid = await _open(port, "time", *more)
+        await http_session.keep_handshakes("/sock")
+    finally:
+        await http_front.stop()
+        http_front._GRANTS.clear()
+    return dict(record.frame, regrant=True), sid
+
+
+@pytest.mark.asyncio
+async def test_a_session_is_resumed_after_a_crash_from_what_the_last_pong_carried(
+    daemon, monkeypatch
+):
+    regrant, sid = await _crashed(daemon, monkeypatch)
+    port = await _front(daemon, regrant)
+    try:
+        assert (await _post(port, _headers(sid=sid), server="time"))[::2] == (200, sid)
+        # The daemon that resumed it knows as much of it as the one before.
+        answer = http_front.apply_grant({"type": "http_grant", "handshakes": True}, ME, ME)
+        assert (
+            answer[http_session.SESSIONS_FIELD][f"stub-{TOKEN[:4]}"]
+            == regrant[http_session.SESSIONS_FIELD]
+        )
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_a_resource_subscription_is_opened_afresh(daemon, monkeypatch):
+    subscribe = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "resources/subscribe",
+        "params": {"uri": "a://b"},
+    }
+    regrant, sid = await _crashed(daemon, monkeypatch, subscribe)
+    before = len(daemon.conns)
+    port = await _front(daemon, regrant)
+    try:
+        assert (await _post(port, _headers(sid=sid), server="time"))[0] == 404
+        assert len(daemon.conns) == before, "a session that cannot be resumed opens nothing"
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_answers_its_handshake_differently_is_opened_afresh(
+    daemon, monkeypatch
+):
+    regrant, sid = await _crashed(daemon, monkeypatch)
+    daemon.init_reply = {"jsonrpc": "2.0", "result": {"capabilities": {"tools": {}}}}
+    port = await _front(daemon, regrant)
+    try:
+        assert (await _post(port, _headers(sid=sid), server="time"))[0] == 404
+        methods = [m["method"] for m in daemon.conns[-1]["msgs"]]
+        assert methods == ["initialize"], "the call reached a server the session never met"
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_session_the_gateway_never_heard_of_is_resumed_on_crews_servers_only(
+    daemon, monkeypatch
+):
+    regrant, _sid = await _crashed(daemon, monkeypatch)
+    regrant["servers"] = {"time": [], "kirocrew-cron": []}
+    port = await _front(daemon, regrant)
+    try:
+        assert (await _post(port, _headers(), server="time"))[0] == 404
+        assert (await _post(port, _headers(), server="kirocrew-cron"))[0] == 200
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told", ["x", {"s": 1}, {"s": ["d"]}, {"s": ["d", 1]}, {"s": [1, True]}])
+async def test_carried_sessions_of_another_shape_are_not_taken(daemon, told):
+    await _front(daemon, _frame(regrant=True, **{http_session.SESSIONS_FIELD: told}))
+    try:
+        (grant,) = http_front._GRANTS.values()
+        assert not grant.carried
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_each_ask_is_answered_with_the_grants_changed_since_the_last(daemon, monkeypatch):
+    daemon.init_reply = _TOLD
+    port = await _front(daemon, _frame(), _frame("b" * 64))
+    asked: list[dict[str, Any]] = []
+    answers: list[Any] = []
+
+    async def ask(_path: str, frame: dict[str, Any]) -> Any:
+        asked.append(frame)
+        answers.append(http_front.apply_grant(frame, ME, ME))
+        return answers[-1]
+
+    monkeypatch.setattr(http_session, "_ask", ask)
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: ME)
+    _record(f"stub-{TOKEN[:4]}")
+    try:
+        await _open(port, "time")
+        for _ in range(2):
+            await http_session.keep_handshakes("/sock")
+        assert list(answers[0][http_session.SESSIONS_FIELD]) == [f"stub-{TOKEN[:4]}"]
+        assert answers[1]["handshakes"] == [] and answers[1][http_session.SESSIONS_FIELD] == {}
+        assert asked[0]["since"] == 0 and asked[1]["since"] == answers[0]["seq"] > 0
+        # Another daemon numbers its own changes, so it is asked for all of them.
+        monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: ME + 1)
+        await http_session.keep_handshakes("/sock")
+        assert asked[2]["since"] == 0
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_every_liveness_pong_of_the_serving_daemon_asks(monkeypatch):
+    kept: list[str] = []
+    monkeypatch.setattr(http_session, "keep_handshakes", AsyncMock(side_effect=kept.append))
+    monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda _path: 4321)
+    monkeypatch.setattr(http_session, "_PASS_TOLD", {"/sock": 4321})
+    await http_session.regrant_after_restart("/sock", 4321)
+    assert kept == []  # no session holds a grant: nothing to keep
+    _record("s1").daemon_pid = 4321
+    await http_session.regrant_after_restart("/sock", 4321)
+    assert kept == ["/sock"]

@@ -1,4 +1,5 @@
-"""The Runtime Fabric's spawn eviction (``session_tree_projection``). Loads only on.
+"""How a spawn leaves the session tree with the Runtime Fabric on
+(``session_tree_projection``): by eviction, and by withdrawal. Loads only on.
 
 Main evicts the oldest spawns past ``TREE_UNIT_CAP`` whoever the child is, and marks the
 reading incomplete. With the fabric on, a spawn whose child has a record of its own
@@ -32,3 +33,21 @@ def evict_spawned(proj: Any, surplus: int) -> None:
         else:
             proj._spare_evicted = True
     proj._prune_faults_locked()
+
+
+def withdraw_spawned(creator_sid: str, child_slot: str) -> None:
+    """Drop the spawn of *child_slot* from the tree: its create failed.
+
+    Called once the withdrawal is on *creator_sid*'s log, on the terms ``record_spawned``
+    keeps: the memory never runs ahead of the disk, whose next read drops it too
+    (``store_retention.SpawnWindow``).
+    """
+    from kiro_crew.crew_log.session_tree_projection import projection
+
+    proj = projection()
+    with proj._lock:
+        if proj._spawned.pop((child_slot, creator_sid), None) is None:
+            return
+        proj._nodes = None
+        proj._dirty = True
+    proj._changed()

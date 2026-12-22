@@ -236,6 +236,8 @@ class LedgerEval(DeferredTool):
             return
         if not self._write(item_id, body):
             return
+        if verdict == "fail":
+            row["fails"] = body["fails"]  # the reply names the count now on the ledger
         if verdict == "pass":
             close: dict[str, Any] = {
                 "action": "close",

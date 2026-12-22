@@ -616,7 +616,9 @@ async def load_session(
             # The scope create_session gave this session (``kas_mcp_session_scope``), with
             # each server's lists now (``kas_mcp_list_ask``).
             from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
+            from kiro_crew.acp.kas_mcp_session_scope import owner_generations  # noqa: PLC0415
 
+            resident_generations = owner_generations(session_key)
             kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
@@ -756,6 +758,13 @@ async def load_session(
             helper_parent=helper_parent,
         )
         if before_send is not None and not await before_send(mcp_fingerprint):
+            if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on() and resident_generations:
+                # Nothing is sent: a child still joins the servers the resident session runs.
+                from kiro_crew.acp.kas_mcp_session_scope import (  # noqa: PLC0415
+                    note_owner_generations,
+                )
+
+                note_owner_generations(session_key, resident_generations)
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     if runtime_fabric_on():
         from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415

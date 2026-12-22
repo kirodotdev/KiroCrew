@@ -69,6 +69,9 @@ SESSION_FIELDS: tuple[str, ...] = (
     "mcp_servers",
 )
 
+#: A retried item's session from an earlier start, beside its stored spec (:func:`last_made`).
+MADE_FIELD = "made"
+
 #: The stored template of each batch, under the conductor's board.
 BATCH_DIR = "dispatch"
 
@@ -88,8 +91,26 @@ def note_start(board: Path, item_id: str) -> None:
     append_line(board / BATCH_DIR / STARTS_FILE, item_id, fsync=True)
 
 
+def note_made(board: Path, item_id: str, worker: str) -> None:
+    """Record that a start of *item_id* opened session *worker*. BLOCKING.
+
+    ``<item> <worker>`` beside the starts, serialized as :func:`note_start` is. A gateway
+    that exits before the bind leaves the session open and the item unbound, and the next
+    start then binds that session instead of opening a second one.
+    """
+    from kiro_crew.atomic_write import append_line
+
+    append_line(board / BATCH_DIR / STARTS_FILE, f"{item_id} {worker}", fsync=True)
+
+
+def last_made(starts: Counter[str]) -> dict[str, str]:
+    """``{item: the session its last recorded start opened}`` of :func:`start_counts`."""
+    return {item: worker for item, _, worker in (k.partition(" ") for k in starts) if worker}
+
+
 def start_counts(board: Path) -> Counter[str]:
-    """How many starts *board*'s record holds per item. BLOCKING."""
+    """How many starts *board*'s record holds per item, in the order first recorded (a
+    :func:`note_made` line is a key of its own). BLOCKING."""
     try:
         text = (board / BATCH_DIR / STARTS_FILE).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -674,7 +695,9 @@ async def start_items(
             while True:
                 # Outside the lane: one conductor at its own cap must not hold every
                 # other conductor's starts.
-                seated = await _wait_for_a_seat(state, key)
+                # A start that binds the session an earlier one opened needs no new seat.
+                made = _unseeded_slot(state, str(spec.get(MADE_FIELD) or ""))
+                seated = not made and await _wait_for_a_seat(state, key)
                 async with STARTS.lane():
                     # Another start of this creator may have taken the seat while this
                     # one queued for the lane: a busy seat is waited for, not refused.
@@ -813,6 +836,15 @@ async def _wait_for_a_seat(state: Any, key: str) -> bool:
     return False
 
 
+def _unseeded_slot(state: Any, worker: str) -> bool:
+    """Whether *worker* is open here and holds no turn: a start may still bind it."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    slots = getattr(state, "_slots", None)
+    slot = slots.get(worker) if worker and isinstance(slots, dict) else None
+    return slot is not None and wr._never_seeded(slot)
+
+
 async def _start_one(
     state: Any,
     key: str,
@@ -864,26 +896,36 @@ async def _start_one(
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
+    worker = str(spec.get(MADE_FIELD) or "")
+    if worker and not await asyncio.to_thread(fabric.serves_none, worker):
+        worker = ""
+    if not _unseeded_slot(state, worker):
+        worker = ""
     try:  # filed in the caller's folder, as a one-item create is; a failed read files none
         folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
     except Exception:  # noqa: BLE001
         folder = ""
     try:
-        created = await sc.create_session(
-            state,
-            caller_session_key=key,
-            title=str(spec.get("session_title") or spec.get("title") or ""),
-            agent=str(session.get("agent") or ""),
-            agent_kind=str(session.get("agent_kind") or ""),
-            folder_id=folder,
-            folder_inherited=bool(folder),
-            model=str(session.get("model") or ""),
-            reasoning_effort=session.get("reasoning_effort"),
-            trigger_skills=session.get("skills"),
-            mcp_servers=session.get("mcp_servers"),
-            caller_fenced=fence,
-            ledger_item_id=item_id,
-        )
+        if not worker:
+            created = await sc.create_session(
+                state,
+                caller_session_key=key,
+                title=str(spec.get("session_title") or spec.get("title") or ""),
+                agent=str(session.get("agent") or ""),
+                agent_kind=str(session.get("agent_kind") or ""),
+                folder_id=folder,
+                folder_inherited=bool(folder),
+                model=str(session.get("model") or ""),
+                reasoning_effort=session.get("reasoning_effort"),
+                trigger_skills=session.get("skills"),
+                mcp_servers=session.get("mcp_servers"),
+                caller_fenced=fence,
+                ledger_item_id=item_id,
+            )
+            worker = str(created.get("target") or "")
+            if worker:
+                async with STARTS.record_lane():
+                    await asyncio.to_thread(fabric.batch_note_made, key, item_id, worker)
     except Exception as exc:  # noqa: BLE001 - written on the item
         seat()
         release_ledger_exempt(state, key, item_id)
@@ -891,7 +933,6 @@ async def _start_one(
             await write("decide", _failed("session_create", _say(exc)))
         return
     seat()  # the session it made is counted from here
-    worker = str(created.get("target") or "")
     if not worker:
         await write("decide", _failed("session_create", "the reply named no session"))
         return

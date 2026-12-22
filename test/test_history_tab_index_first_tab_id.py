@@ -179,3 +179,40 @@ def test_a_declined_rewrite_puts_no_tab_id_in_the_index(tmp_path):
     assert "tab-t" not in legacy.read_text(encoding="utf-8")
     assert log._tab_id_index is not None
     assert _kept_index(log) == _fresh_index(tmp_path)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("write", ["append", "birth", "save"])
+def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(
+    tmp_path, monkeypatch, write, raises
+):
+    """A file the rebuild could not read may hold any tab id: the next segment of its tab
+    is not added in place beside it, so the next read finds both, as on main."""
+    first, second = "dashboard:chat-t-1", "dashboard:chat-t-2"
+    ConversationLog(tmp_path).append(first, "user", "older", tab_id="tab-t")
+    log = ConversationLog(tmp_path)
+    real = log._read_metadata_status
+
+    def held(key, *args, **kwargs):
+        if key != first:
+            return real(key, *args, **kwargs)
+        if raises:
+            raise OSError("held open by another program")
+        return {}, False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(log, "_read_metadata_status", held)
+        with log._lock:
+            log._rebuild_tab_id_index()
+        assert log._tab_id_index == {}
+
+    if write == "append":
+        log.append(second, "user", "newer", tab_id="tab-t")
+    elif write == "birth":
+        _birth(log, second, "tab-t")
+        log.append(second, "user", "newer")
+    else:  # a slot save writes its file itself, then names the tab id
+        ConversationLog(tmp_path).append(second, "user", "newer", tab_id="tab-t")
+        log.note_tab_id(second, "tab-t")
+    assert [m["content"] for m in log.read_messages_chained(second)] == ["older", "newer"]
+    assert _kept_index(log) == _fresh_index(tmp_path)

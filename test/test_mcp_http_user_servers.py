@@ -18,6 +18,7 @@ import json
 import os
 import socket
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -549,6 +550,20 @@ async def test_a_cold_person_server_is_not_opened_by_the_grant_and_the_next_chat
 @pytest.mark.asyncio
 async def test_a_refusing_stub_stays_a_stub(front):
     entries = [_stub("memory"), _stub("secret-server", "--refuse")]
+    out = await http_session.serve_over_http("/sock", ME, "dashboard:a", "stub-a", entries)
+    assert out[0]["type"] == "http" and out[1] == entries[1]
+
+
+@pytest.mark.asyncio
+async def test_a_refusing_stub_the_rewriter_writes_stays_a_stub(front):
+    """Its ``--refuse`` is inside the one flag envelope the rewriter emits."""
+    from kiro_crew.mcp_gateway import rewriter_spec
+
+    written = rewriter_spec._refusing_stub_entry(
+        server_name="secret-server", agent_name="kirocrew", work_dir=Path("/w")
+    )
+    assert "--refuse" not in written["args"]
+    entries = [_stub("memory"), {"name": "secret-server", **written, "env": []}]
     out = await http_session.serve_over_http("/sock", ME, "dashboard:a", "stub-a", entries)
     assert out[0]["type"] == "http" and out[1] == entries[1]
 
