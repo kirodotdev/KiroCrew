@@ -872,7 +872,8 @@ measures again after redaction, which can lengthen a row, and adds
 `RESPONSE_CUT_NOTE` after the last row shown: how many of the walked elements are
 shown, and that a lower `text_limit` or `max_tree_nodes` fits more. It returns a
 `RenderedTree`, a `str` whose `shown` names the indices of the rows it shows, and
-`tools._render_snapshot` narrows the cached snapshot to those rows
+`tools._shape_snapshot` (whose text `_render_snapshot` returns) narrows the cached
+snapshot to those rows
 (`SnapshotIndex.keep_shown`, which leaves the entry alone when a later walk has
 replaced it), so an index past the cut is refused as not in the last state instead
 of acting on an element the model was never shown. What a reply writes ahead of a
@@ -2469,7 +2470,7 @@ and the three trailer slots: window origin, focus, selection), cut from the reda
 text it returns. A tree has none when the walk was cut by its node or depth budget,
 when the response cut it, when it has no records, and when redaction changed its line
 count (a credential match spanning a line break joins lines). `refresh_diff.keep`,
-called by `tools._render_snapshot` for every tree it renders, narrows the cache to a
+called by `tools._shape_snapshot` for every tree it renders, narrows the cache to a
 cut tree's rows as before, and with the key on keeps a whole tree's lines on the
 window's cache entry as `refresh_diff.Shown` (with the walk's node, depth and text
 budgets and each row's index, role, subrole and depth). `tools._refreshed` reads the
@@ -9971,8 +9972,8 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists + the `keep_screen_awake` and `desktop_agent_screenshots` switches (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
-| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
-| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
+| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping (`_observe` is `computer_get_state`'s walk and capture, returning its text beside the shaped snapshot); the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
+| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers (`_shape_snapshot` returns the shaped snapshot beside the text `_render_snapshot` returns), the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
 | `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |

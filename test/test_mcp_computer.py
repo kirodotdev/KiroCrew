@@ -26,7 +26,13 @@ import pytest
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
-from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
+from mcp_computer_helpers import (
+    _SESSION,
+    _dispatch,
+    _enable,
+    _get_state,
+    _switch_screenshot_channel,
+)
 
 from kiro_crew import mcp_computer, mcp_core
 from kiro_crew.computer_use import effect
@@ -37,6 +43,7 @@ from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     MUTATING_TOOLS,
     READ_ONLY_TOOLS,
+    SCREENSHOT_DIR_NAME,
     SECURE_PLACEHOLDER,
     TOOL_CLICK,
     TOOL_DRAG,
@@ -51,6 +58,7 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.testing.fake_computer_use import (
     FAKE_FILES_APP,
+    FAKE_JPEG_BYTES,
     FAKE_LEAKY_TITLE,
     FAKE_LOGIN_APP,
     FAKE_SECRET_VALUE,
@@ -1066,6 +1074,67 @@ def test_get_state_relays_a_path_not_bytes(keystone: Path, fake_backend: FakeCom
     assert "Screenshot:" in state
     assert base64.b64encode(FAKE_JPEG_BYTES).decode() not in state
     assert "\xff\xd8" not in state
+
+
+def _observed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    """Every ``(text, snapshot)`` pair ``tools._observe`` returns from here on."""
+    seen: list[tuple[str, Any]] = []
+    observe = cu_tools._observe
+
+    def spy(*args: Any, **kwargs: Any) -> tuple[str, Any]:
+        seen.append(observe(*args, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(cu_tools, "_observe", spy)
+    return seen
+
+
+def test_get_state_returns_the_text_of_the_pair_it_observed(
+    keystone: Path, fake_backend: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
+):
+    """``_observe`` returns the reply text beside the snapshot that text was rendered from."""
+    _enable(keystone)
+    seen = _observed(monkeypatch)
+    reply = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, screenshot=True)
+    ((text, snap),) = seen
+    assert reply == text
+    assert snap.image_jpeg == FAKE_JPEG_BYTES and snap.image_path in text
+
+    reply = _dispatch(TOOL_GET_STATE, app=FAKE_LOGIN_APP.name, screenshot=True)
+    text, snap = seen[-1]
+    assert reply == text
+    assert (snap.image_jpeg, snap.image_path) == (b"", "")
+
+
+@pytest.mark.parametrize(
+    "at_pre_check, at_ceiling",
+    [(True, False), (True, True), (False, False), (False, True)],
+    ids=["open-then-shut", "open", "shut", "shut-then-open"],
+)
+def test_the_observed_pair_holds_only_a_screenshot_the_ceiling_passed(
+    keystone: Path,
+    fake_backend: FakeComputerUseBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    at_pre_check: bool,
+    at_ceiling: bool,
+):
+    """``_observe`` asks about the screenshot channel before it captures, and the ceiling
+    asks again with the capture in hand. The pair's snapshot is the ceiling's: a capture
+    the ceiling withheld is in neither that snapshot nor the reply."""
+    _enable(keystone)
+    _switch_screenshot_channel(monkeypatch, fake_backend, before=at_pre_check, after=at_ceiling)
+    seen = _observed(monkeypatch)
+    reply = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, screenshot=True)
+    ((text, snap),) = seen
+    assert reply == text
+    walks = [kwargs for method, kwargs in fake_backend.calls if method == "snapshot"]
+    assert [walk["want_image"] for walk in walks] == [at_pre_check]
+    if at_pre_check and at_ceiling:
+        assert snap.image_jpeg == FAKE_JPEG_BYTES
+        assert SCREENSHOT_DIR_NAME in snap.image_path and snap.image_path in reply
+    else:
+        assert (snap.image_jpeg, snap.image_path) == (b"", "")
+        assert SCREENSHOT_DIR_NAME not in reply
 
 
 def test_action_result_includes_the_refreshed_tree(

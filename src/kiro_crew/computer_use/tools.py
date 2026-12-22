@@ -180,6 +180,7 @@ from kiro_crew.computer_use.tools_shape import (
     _render_apps,
     _render_snapshot,
     _shape_desktop_sentence,
+    _shape_snapshot,
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
@@ -212,6 +213,7 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PolicyConfig,
     PolicyStateError,
+    Snapshot,
     SnapshotRequest,
     StaleIndex,
     with_resend_note,
@@ -868,35 +870,9 @@ def _run(
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
     if tool_name == TOOL_GET_STATE:
-        req = service.snapshot_request(
-            max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
-            max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
-            text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
-            want_image=_opt_bool(clean, ARG_SCREENSHOT),
-        )
-        # Pixels a policy forbids are never CAPTURED, not merely stripped after
-        # the fact — and the omission is announced, because a model that asked for
-        # a screenshot and silently got none retries in a loop. The response
-        # shaper below is still the enforcement point (it holds even if this
-        # pre-check is bypassed); this is the "don't do the work" optimization.
-        channels = gate.permitted_observation_channels(
-            session_key=session_key, agent=agent, app=app
-        )
-        notes: list[str] = []
-        suppressed = bool(req.want_image and OBS_SCREENSHOT not in channels)
-        if suppressed:
-            req = replace(req, want_image=False)
-            notes.append(gate.withheld_screenshot_note(session_key=session_key))
-        notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
-        return _render_snapshot(
-            svc.snapshot(target, req, session_key=session_key),
-            req,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            extra_notes=tuple(notes),
-            screenshot_suppressed=suppressed,
-        )
+        return _observe(
+            clean, svc, target, cfg, verify_anchor, session_key=session_key, agent=agent, app=app
+        )[0]
 
     # ── Mutating verbs ──
     # A refreshed structural view follows every action, but WITHOUT pixels: a
@@ -1017,6 +993,47 @@ def _audit_focus_take(
         agent=agent,
         app_label=target.label,
         cause=service.reported_focus_cause(outcome),
+    )
+
+
+def _observe(
+    clean: Mapping[str, Any],
+    svc: service.ComputerUseService,
+    target: AppRef,
+    cfg: PolicyConfig,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+) -> "tuple[str, Snapshot]":
+    """Walk and capture *target* for ``computer_get_state``: the text and its snapshot."""
+    req = service.snapshot_request(
+        max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
+        max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
+        text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
+        want_image=_opt_bool(clean, ARG_SCREENSHOT),
+    )
+    # Pixels a policy forbids are never CAPTURED, not merely stripped after
+    # the fact — and the omission is announced, because a model that asked for
+    # a screenshot and silently got none retries in a loop. The response
+    # shaper below is still the enforcement point (it holds even if this
+    # pre-check is bypassed); this is the "don't do the work" optimization.
+    channels = gate.permitted_observation_channels(session_key=session_key, agent=agent, app=app)
+    notes: list[str] = []
+    suppressed = bool(req.want_image and OBS_SCREENSHOT not in channels)
+    if suppressed:
+        req = replace(req, want_image=False)
+        notes.append(gate.withheld_screenshot_note(session_key=session_key))
+    notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
+    return _shape_snapshot(
+        svc.snapshot(target, req, session_key=session_key),
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=tuple(notes),
+        screenshot_suppressed=suppressed,
     )
 
 

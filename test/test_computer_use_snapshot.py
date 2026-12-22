@@ -1014,6 +1014,32 @@ class TestTheCeilingRoundTripIsLossless:
         assert "<focused>" in text
         assert "Focus: element" in text
 
+    def test_the_shaper_returns_its_text_and_the_snapshot_it_rendered(self, fake, monkeypatch):
+        """``_shape_snapshot`` returns ``_render_snapshot``'s text beside the rebuilt
+        snapshot, which loses its image when the ceiling withholds the screenshot."""
+        import dataclasses
+
+        from kiro_crew.computer_use import gate
+        from kiro_crew.computer_use import tools as cu_tools
+        from kiro_crew.computer_use.types import ALL_OBSERVATION_CHANNELS, OBS_SCREENSHOT
+
+        path = "/spool/shot.jpeg"
+        snap = dataclasses.replace(_snap(fake, FAKE_FILES_APP, want_image=True), image_path=path)
+        assert snap.image_jpeg
+        who = {"session_key": "dashboard:main", "agent": "kirocrew", "app": FAKE_FILES_APP.name}
+        text, shaped = cu_tools._shape_snapshot(snap, SnapshotRequest(), **who)
+        assert text == cu_tools._render_snapshot(snap, SnapshotRequest(), **who)
+        assert path in text
+        assert shaped == snap
+
+        tree_only = frozenset(ALL_OBSERVATION_CHANNELS) - {OBS_SCREENSHOT}
+        monkeypatch.setattr(gate, "permitted_observation_channels", lambda **_who: tree_only)
+        text, shaped = cu_tools._shape_snapshot(snap, SnapshotRequest(), **who)
+        assert path not in text
+        assert shaped == dataclasses.replace(
+            snap, image_path="", image_jpeg=b"", image_width=0, image_height=0
+        )
+
     def test_a_malformed_frame_becomes_None_not_a_bogus_rect(self):
         """A partial/re-typed rect must not render as a plausible wrong rectangle.
 
