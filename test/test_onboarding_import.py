@@ -119,6 +119,54 @@ class TestSourceDetection:
 
         assert not any(source["id"] == "openclaw" for source in result["sources"])
 
+    def test_openclaw_profile_workspace_reads_openclaw_home(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        openclaw_home = tmp_path / "srv"
+        (openclaw_home / ".openclaw-work").mkdir(parents=True)
+        workspace = openclaw_home / ".openclaw" / "workspace-work"
+        workspace.mkdir(parents=True)
+        (workspace / "MEMORY.md").write_text(
+            "Remember the profile workspace under OPENCLAW_HOME.",
+            encoding="utf-8",
+        )
+
+        plan = _api().preview_import(
+            ["openclaw"],
+            home=home,
+            env={"OPENCLAW_HOME": str(openclaw_home), "OPENCLAW_PROFILE": "work"},
+        )
+
+        assert _categories(plan, "openclaw") == {"memories": 1, "workspaces": 1}
+        assert not any(item.get("failed") for item in plan["skipped"])
+
+    def test_openclaw_profile_skips_an_absent_default_workspace_without_failing(
+        self, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "home"
+        state = home / ".openclaw-work"
+        state.mkdir(parents=True)
+        workspace = tmp_path / "default-workspace"
+        workspace.mkdir()
+        (workspace / "MEMORY.md").write_text(
+            "Remember the configured default workspace.",
+            encoding="utf-8",
+        )
+        (state / "openclaw.json").write_text(
+            json.dumps({"agents": {"defaults": {"workspace": str(workspace)}}}),
+            encoding="utf-8",
+        )
+
+        plan = _api().preview_import(
+            ["openclaw"],
+            home=home,
+            env={"OPENCLAW_PROFILE": "work"},
+        )
+
+        assert _categories(plan, "openclaw") == {"memories": 1, "workspaces": 1}
+        assert not any(item.get("failed") for item in plan["skipped"])
+        assert not any(item["reason"] == "workspace_unavailable" for item in plan["skipped"])
+
     def test_openclaw_profile_selects_profile_state_and_default_workspace(
         self, tmp_path: Path
     ) -> None:

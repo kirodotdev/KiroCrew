@@ -105,7 +105,11 @@ def _openclaw_context(
         workspace_paths.append(_expand_root(workspace_override, home))
     profile = _openclaw_profile(env)
     if profile:
-        workspace_paths.append(home / ".openclaw" / f"workspace-{profile}")
+        openclaw_home = env.get("OPENCLAW_HOME", "").strip()
+        profile_base = _expand_root(openclaw_home, home) if openclaw_home else home
+        profile_workspace = profile_base / ".openclaw" / f"workspace-{profile}"
+        if profile_workspace.is_dir():
+            workspace_paths.append(profile_workspace)
     if (root / "workspace").is_dir():
         workspace_paths.append(root / "workspace")
     if (root / "workspace-main").is_dir():

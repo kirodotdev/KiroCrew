@@ -362,6 +362,8 @@ class TestRootDiscovery:
         (root / "workspace-main").mkdir()
         override = tmp_path / "explicit-workspace"
 
+        profile_workspace = tmp_path / ".openclaw" / "workspace-rev"
+        profile_workspace.mkdir(parents=True)
         _config_paths, workspaces = openclaw_source._openclaw_context(
             root,
             tmp_path,
@@ -370,10 +372,40 @@ class TestRootDiscovery:
 
         assert workspaces == (
             override,
-            tmp_path / ".openclaw" / "workspace-rev",
+            profile_workspace,
             root / "workspace",
             root / "workspace-main",
         )
+
+    def test_profile_workspace_uses_openclaw_home_and_existing_folders_only(
+        self, tmp_path: Path
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        openclaw_home = tmp_path / "srv"
+        root = openclaw_home / ".openclaw-work"
+        root.mkdir(parents=True)
+        profile_workspace = openclaw_home / ".openclaw" / "workspace-work"
+        profile_workspace.mkdir(parents=True)
+
+        _config_paths, workspaces = openclaw_source._openclaw_context(
+            root,
+            home,
+            {"OPENCLAW_HOME": str(openclaw_home), "OPENCLAW_PROFILE": "work"},
+        )
+
+        assert workspaces == (profile_workspace,)
+        assert home / ".openclaw" / "workspace-work" not in workspaces
+
+    def test_an_absent_profile_workspace_is_not_a_candidate(self, tmp_path: Path) -> None:
+        root = tmp_path / ".openclaw-rev"
+        root.mkdir()
+
+        _config_paths, workspaces = openclaw_source._openclaw_context(
+            root, tmp_path, {"OPENCLAW_PROFILE": "rev"}
+        )
+
+        assert workspaces == ()
 
     def test_hermes_ignores_a_localappdata_that_does_not_exist(self, tmp_path: Path) -> None:
 
