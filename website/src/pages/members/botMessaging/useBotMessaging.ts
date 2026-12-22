@@ -145,7 +145,10 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   const conversationsError = useHeldReadError(conversations).error as Error | null
   const messagesError = useHeldReadError(messages).error as Error | null
   const known = on && !conversations.isSuccess ? lastRefusal.get(qc) ?? null : null
-  return usersError ?? conversationsError ?? known ?? (id ? messagesError : null) ?? null
+  // A policy refusal from either list wins: it says why nothing here can work,
+  // where a plain read error (a restart) does not.
+  const errors = [usersError, conversationsError, known, id ? messagesError : null]
+  return errors.find(isBotMessagingBlocked) ?? errors.find(e => e !== null) ?? null
 }
 
 /** Whether the channels policy keeps bot messaging off: nothing it offers can work. */

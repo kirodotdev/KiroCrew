@@ -22,7 +22,7 @@ import { reportForError } from '../../../utils/errorReport'
 import type { BotMessagingStatus, Conversation as Channel, ListenMode, Msg } from './botMessagingApi'
 import { REACTION_EMOJI } from './reactionEmoji'
 import {
-  botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
+  botMessagingView, isBotMessagingBlocked, useBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -792,6 +792,8 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       </div>
     )
   }
+  // Either list's policy refusal turns Create off, not only the Bot list's.
+  const policyOff = useBotMessagingBlocked()
   const usersBlocked = isBotMessagingBlocked(usersError)
   return (
     <Modal
@@ -803,7 +805,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating || usersBlocked || (!!usersError && !loaded)} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || usersBlocked || policyOff || (!!usersError && !loaded)} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>

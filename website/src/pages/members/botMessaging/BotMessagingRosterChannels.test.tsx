@@ -209,6 +209,14 @@ describe('Bot messaging channel rows', () => {
     expect(screen.getAllByTestId('bot-messaging-new-channel').every(b => b.getAttribute('aria-disabled') === 'true')).toBe(true)
   })
 
+  it('a policy refusal of the channel list wins over a plain failure of the people list', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('offline'))
+    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
+    await renderIn(<ul><RosterChannelRows /></ul>)
+    expect(await screen.findByTestId('bot-messaging-roster-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    expect(screen.getByTestId('bot-messaging-new-channel')).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('while the policy refuses, New channel says why and opens no dialog', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error(POLICY_REFUSED))
     await renderIn(<ul><RosterChannelRows /></ul>)
