@@ -507,6 +507,33 @@ describe('one Back entry per session open, none per close', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  it('reopens the closed tab\'s session on Forward after the close stepped Back', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+
+    await traverseTo(store, 'forward', NEW.key)
+    expect(idx()).toBe(1)
+  })
+
+  it('stays on the landing on Forward after closing the session on screen stepped Back', async () => {
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await act(async () => { await store.dispatch(deleteSlot(NEW.key)) })
+    for (let i = 0; i < 4; i++) await act(async () => { store.dispatch(sseSlots([ORIGIN, THIRD])) })
+    await waitFor(() => expect(idx()).toBe(0))
+
+    await traverse('forward')
+
+    await waitFor(() => expect(idx()).toBe(1))
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+  })
+
   it('steps Back when closing the session on screen before its switch push commits', async () => {
     const { store, router } = await openOrigin()
     router.hold()
