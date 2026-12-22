@@ -2052,6 +2052,31 @@ from another tab or channel cannot publish its pre-import copy over the restored
 file. It then sets `ui_prefs_restored`, only when the archive carried a vetted
 `ui-prefs.json`.
 
+**An installed `config.json` brings the archive's approval, hook and sandbox
+settings.** Neither the import nor `kirocrew restore` removes any of them from the
+archive's document: the `hooks` section (`auto_approve_sources`,
+`auto_approve_tools`, `auto_approve_tool_identities` and the rest), `agent.sandbox`
+and `agent.dangerously_skip_permissions` arrive as the archive wrote them, and each
+takes effect as a `kirocrew config set` write does: the `hooks` section live,
+`agent.sandbox` as its entry under `AgentConfig` says, and a restart-only key such as
+`agent.dangerously_skip_permissions` only from the next gateway start (the running
+gateway keeps the value it started with until then). Replace also installs the
+archive's `config.local.json`, which outranks `config.json` and can carry the same
+keys; no Merge installs it. When the archive carries no `config.local.json`, Replace
+leaves this install's own overlay in place, and its keys still outrank the restored
+`config.json`. Neither tool pauses the archive's message-only crons (the cron
+sanitizer pauses only command and script jobs, see [cli](cli.md)), so an enabled one
+runs its prompt on schedule under the settings then in effect. Replace installs the
+document whenever the archive carries a usable one (for `kirocrew restore`, when it
+restores the `config` component). A Merge installs it only into a home with no
+`config.json`, which in practice is a home where Kiro Crew has never run:
+`kirocrew setup` writes one, and so does the gateway's first start (the first Bot's
+roster, `first_crewmate.create_first_crewmate_once`). So `kirocrew restore --mode
+merge` installs it only into a data home nothing has set up yet (the installer runs
+`kirocrew setup --agent-only`, which writes one), and a dashboard Merge, which runs
+on a started gateway, usually keeps this install's copy. Restore only an archive you
+made; the dashboard's Replace confirmation says so.
+
 ## Shared Crew (`dashboard.shared_crew`)
 
 `config/sections_shared_crew.py` owns the section. Every integer is clamped to

@@ -96,6 +96,8 @@ The default per-wake execution budget is 30 minutes. Script and command subproce
 
 A `persistent_session` job (the default) has ONE dashboard chat tab, `Cron: <name>`, for its whole life — every run appends to the same conversation rather than opening a new tab per run. Replying in that tab is a normal follow-up turn against the job's accumulated session.
 
+An agent job that a dashboard chat schedules with `cron_add` writes its results into the bell and, by default, this tab, not into that chat; a command job's output goes to the bell. The chat gets a script job's `Done`/`Report` message, and what an agent run sends with `send_message(session="origin")`. A Bot's agent job also reports to the Bot's chat. The `cron_add` reply says where the results go, and that a one-time job removes itself after a run that succeeds, so `cron_list` no longer lists it.
+
 Each run appends a pair of rows so the runs stay distinguishable inside that one tab:
 
 | Row | Header | Content |

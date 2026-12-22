@@ -948,7 +948,9 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
 
     The injected puller (``remote_puller.on_patrol_tick``) is bounded per board and
     decides itself whether the board needs a pull; the probe cannot reach a peer. It
-    also sweeps retired peer slots to close (``remote_puller.sweep_closes``).
+    also sweeps retired peer slots to close (``remote_puller.sweep_closes``). Its
+    answer, True when the board needed a pull, is kept in ``_remote_patrols`` until the
+    next tick, for the stranded-loop reconciler.
     """
     pull = self._remote_report_puller
     if pull is None or not loop.active or not self._observes_work_ledger(loop):
@@ -963,13 +965,20 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if held:
         self._firing.add(loop.id)
     try:
-        await pull(loop.slot_key)
+        pulled = await pull(loop.slot_key)
     except Exception:  # noqa: BLE001 - a failed pull must never fail the tick
+        pulled = False
         logger.debug("AutoNudge: remote report pull failed for loop %s", loop.id, exc_info=True)
     finally:
         if held:
             self._firing.discard(loop.id)
             self._pulled_forward.discard(loop.id)
+    # Only a ``True`` answer marks the patrol remote; a loop removed during the pull
+    # is not marked again, since its removal already cleared the mark.
+    if pulled is True and loop.id in self._loops:
+        self._remote_patrols.add(loop.id)
+    else:
+        self._remote_patrols.discard(loop.id)
 
 
 async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> bool:

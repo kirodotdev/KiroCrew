@@ -68,7 +68,9 @@ class TestCli:
 
         calls: list[tuple[Any, ...]] = []
         monkeypatch.setattr(
-            cli, "connect", lambda s, b, builtin: calls.append(("connect", s, b, builtin)) or 3
+            cli,
+            "connect",
+            lambda s, b, builtin, only: calls.append(("connect", s, b, builtin, only)) or 3,
         )
         monkeypatch.setattr(
             posture_gate, "main", lambda m, serve: calls.append(("posture", m, serve)) or 4
@@ -76,11 +78,14 @@ class TestCli:
         monkeypatch.setattr(file_gate, "main", lambda s: calls.append(("gate", s)) or 5)
         assert cli.main(["connect", "--server", "chat", "--bot", "momo"]) == 3
         assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin"]) == 3
+        only = ["--only-conversation", "home-momo"]
+        assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin", *only]) == 3
         assert cli.main(["posture", "--member", "chat", "--serve"]) == 4
         assert cli.main(["gate-file", "--server", "chat"]) == 5
         assert calls == [
-            ("connect", "chat", "momo", False),
-            ("connect", "chat", "momo", True),
+            ("connect", "chat", "momo", False, ""),
+            ("connect", "chat", "momo", True, ""),
+            ("connect", "chat", "momo", True, "home-momo"),
             ("posture", "chat", True),
             ("gate", "chat"),
         ]

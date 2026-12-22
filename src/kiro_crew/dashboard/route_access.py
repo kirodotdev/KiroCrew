@@ -846,6 +846,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/bot-messaging/status"): RouteAccess(
         "crew_api.bot_messaging.status.read", UNSTABLE
     ),
+    # A Bot's home channel, made on first open: everyone the owner gate admits.
+    ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"): RouteAccess(
+        "crew_api.bot_messaging.home.open", UNSTABLE
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
