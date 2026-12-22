@@ -72,7 +72,7 @@ tags:
 |---|---|---|
 | `<version>`, such as `0.16.1` | never | that release |
 | `stable`, `latest` | each stable release | the latest stable release |
-| `insider` | each insider build | the latest release candidate |
+| `insider` | each insider and stable release | the newer of the latest stable release and the latest candidate |
 
 Prefer a digest: a moved tag never reaches a node that already has the
 image, because `image.pullPolicy` is `IfNotPresent`. Resolve a channel tag to
@@ -85,8 +85,11 @@ docker buildx imagetools inspect ghcr.io/kirodotdev/kirocrew:stable \
 
 ```yaml
 image:
-  digest: sha256:<the digest above>
+  digest: "<the digest above, sha256:…>"
 ```
+
+To run one release candidate, pin its version tag's digest (such as
+`0.17.0-rc.6`), not `insider`.
 
 To follow a tag instead, clear the digest and set the tag and pull policy:
 
