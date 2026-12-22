@@ -74,6 +74,7 @@ report = {
     "listing": attempt(lambda: sorted(os.listdir(os.path.dirname(fence_file)))),
     "read": attempt(lambda: read(fence_file)),
     "write": attempt(lambda: write(fence_file)),
+    "remove": attempt(lambda: os.unlink(fence_file)),
     "control": attempt(lambda: write(control_file)),
 }
 print("REPORT " + json.dumps(report), flush=True)
@@ -93,9 +94,11 @@ def home(tmp_path, monkeypatch) -> Path:
     sandbox.reset_backend()
 
 
-def _run_agent(home: Path, tier: str, control: Path, forged: str) -> dict:
+def _run_agent(
+    home: Path, tier: str, control: Path, forged: str, *, store: Path | None = None
+) -> dict:
     """Run the agent's side under the real *tier* sandbox; return what it saw."""
-    store = pso.store_path(home)
+    store = store or pso.store_path(home)
     argv = [sys.executable, "-c", _CHILD, str(store), str(control), forged]
     env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
     proc = subprocess.run(
@@ -160,3 +163,24 @@ def test_a_sandbox_started_before_the_first_reorder_cannot_plant_one(home, tier)
     # And the gateway's own first write still lands in the directory the spawn made.
     pso.save(store, ["slot-a"])
     assert pso.load_stored(store) == (["slot-a"], True)
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_sandboxed_agent_cannot_change_a_gateway_floor(home, tier):
+    from kiro_crew.chat_sandbox_floor import floor_path, read_floor, save_floor
+
+    key = "dashboard:floor-sandbox"
+    save_floor(key, "strict")
+    store = floor_path(key)
+    saved = store.read_bytes()
+    control = home / "floor-control" / store.name
+    control.parent.mkdir()
+    forged = json.dumps({"session_key": "dashboard_floor-sandbox", "floor": "standard"})
+
+    report = _run_agent(home, tier, control, forged, store=store)
+
+    assert report["listing"] == {"ok": True, "value": []}, report
+    assert report["read"] == {"ok": False, "errno": "ENOENT"}, report
+    assert store.read_bytes() == saved
+    assert sorted(p.name for p in store.parent.iterdir()) == [store.name]
+    assert read_floor(key) == "strict"

@@ -1709,8 +1709,7 @@ learn-cron-dashboard):
 - `metadata_codec.py` -- every slot field the metadata line carries, in one
   field-by-purpose table (`FIELDS`): how the full save and the empty-window merge
   write each key (`encode`, in the `LINE_ORDER` / `MERGE_ORDER` key order the
-  bytes follow, kept in `history_schema` as `SLOT_LINE_KEY_ORDER` /
-  `SLOT_MERGE_KEY_ORDER` beside `SLOT_OWNED_META_KEYS`), and which reads take it back -- `RESTORE` (the open-tab restore
+  bytes follow), and which reads take it back -- `RESTORE` (the open-tab restore
   and a targeted rehydrate, `_rehydrate_slot_from_history`), `RECENT`
   (`_apply_recent_session`) and `RESUME` (`chat_api/resume.py`'s
   `_hydrate_slot_from_history`, shared by History resume and the transfer
@@ -1763,7 +1762,7 @@ learn-cron-dashboard):
   (`restore_inputs.is_task_review_link`), when its line names no app, so that chat stays
   listed after a reopen; a review tab whose line names an app keeps the mark
   (`test_task_review_tab_channel_origin.py`). New slot-owned metadata fields (a row, its key in
-  `history_schema`'s two key orders, and in `SLOT_OWNED_META_KEYS` when absence must
+  `LINE_ORDER` / `MERGE_ORDER`, and in `SLOT_OWNED_META_KEYS` when absence must
   clear it) and new validation of a persisted slot field.
 - `metadata_line.py` -- what a save folds against the line on disk before it
   encodes: the full-save line (`build_full_line`), the empty-window merge
@@ -2865,16 +2864,13 @@ no longer destroy older turns.
     append that lands between the pre-lock window snapshot and the lock — a known,
     narrow residual window (the dropped tail is handled by the rewrite's
     archive-diff, not the foreign scan).
-- **The metadata line is a fold, with monotonic fields**
+- **The metadata line is a fold, and three of its fields only move one way**
   (`metadata_line.py`, encoding through `metadata_codec.py`). A full save rebuilds
   the slot-owned fields from slot state
   and carries every key another layer owns (`carry_unowned_metadata`); a forced
   or closing save of a message-less slot merges instead, writing clearable fields
   even when empty because a merge cannot delete a key, and only into a line that
-  exists. Both forms write `sandbox_floor` as the stricter of the live slot's floor
-  and the saved floor read under the transcript lock, so a concurrent save cannot undo
-  a committed raise before its in-memory publication. The periodic pass
-  (`DashboardPersistenceCoordinator.flush_slot_now`)
+  exists. The periodic pass (`DashboardPersistenceCoordinator.flush_slot_now`)
   forces this merge for a dirty message-less slot, so a `session_create` newborn's
   sidebar color or title edit reaches its birth line while a plain empty tab still
   gets no file. Only that pass passes `refuse_stale_empty_merge`: inside the

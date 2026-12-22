@@ -1,2 +1,2 @@
 #55519
-The chat slots' open takes sandbox, a floor raising every session of the chat to a stricter tier than the gateway's, never a looser one; status reads sandbox_floor and sandbox_level back.
+The chat slots' open takes sandbox, a durable raise-only floor at least as strict as the gateway. Status reports sandbox_floor and sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).

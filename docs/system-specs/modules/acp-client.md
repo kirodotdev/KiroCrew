@@ -49,6 +49,12 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/harness/{antigravity,claude,opencode,mimocode,goose,pi,deepseek,copilot,strands}.py` | one `ProcessAdapter` per host the client starts one process per session for (`process_adapter_for`): its binary resolution and caches, argv and labels, credential mask, gate sealing and routing read-back, and its additions to the child's environment. The client keeps the instance for the life of the process (`_process_adapter`, dropped by `_reset_state`), reads what its read-back found through `_harness_read_back` (a `HarnessReadBack`, empty when no adapter is kept), and asks it for the host's own `session/new` / `session/load` entries through `session_mcp_servers` (`_adapter_session_mcp_servers`) |
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
 
+The read-only `sandbox_level` on client, runtime and provider reads the launch's
+`_sandbox_wrapped_by_crew` and `_spawn_sandbox_tier` through
+`mcp_gateway.runtime_confinement.applied_sandbox_level`. It reports a Crew-wrapped
+live process's tier, or `off` for an off launch. No process, an exited process or
+unmeasured harness delegation reports `""`; current config never supplies the answer.
+
 The shared launch tail also passes a centrally installed policy ceiling to ACP
 harnesses that boot their own platform context, including KAS managed MCP
 children. It sets `KIROCREW_POLICY_CACHE_ONLY=1` and the effective cache age

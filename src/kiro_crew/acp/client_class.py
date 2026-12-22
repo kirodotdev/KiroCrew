@@ -1357,6 +1357,13 @@ class AcpClient:
         return self._shared_scratch or self._scratch_dir
 
     @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        from kiro_crew.mcp_gateway.runtime_confinement import applied_sandbox_level
+
+        return applied_sandbox_level(self)
+
+    @property
     def sandbox_mode(self) -> str:
         """The ``agent.sandbox`` tier this client spawns its process under."""
         return self._sandbox_mode

@@ -61,7 +61,6 @@ import weakref
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.chat_sandbox_floor import restore_slot_floor
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
     configured_folder_name,
@@ -527,8 +526,10 @@ def surface_channel_session(
     if not stem or not is_channel_session_key(stem):
         return None
 
-    # Derived from the channel session key, so it records where the conversation started:
-    # the sidebar reads it, and every restore keeps it, the key being the slot's identity.
+    # The slot key is derived from the channel session key, deterministically and
+    # idempotently, so it IS the record of where the conversation started — the
+    # sidebar reads provenance straight off it, and every restore path preserves
+    # it for free because the key is the slot's identity.
     slot_name = channel_slot_name(stem)
     if slot_name in state._slots:
         # Covers the same-pass creation race ONLY. The reconciler never re-passes an
@@ -562,8 +563,6 @@ def surface_channel_session(
     # observed rather than claimed. This is the record a later rebind trusts; the
     # persisted marker above cannot serve, being writable by whoever holds the file.
     slot._channel_runtime_origin = True
-    # An unbound channel slot runs under a dashboard key, not this transcript's key.
-    restore_slot_floor(slot, meta)
 
     raw_title = session_info.get("title") or meta.get("title") or ""
     slot.title = _redact_assistant(raw_title) if raw_title else channel_label(stem)

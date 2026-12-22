@@ -54,7 +54,6 @@ working when they move, and the place the identity checks live.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import importlib
 import logging
 from contextlib import asynccontextmanager
@@ -337,23 +336,13 @@ class ChatSlotSDK:
             self._audit_denial(operation, getattr(slot, "key", ""), reason)
             raise
 
-    def _saved_meta(self, state: Any, key: str, *, refuse_unread: bool = False) -> dict[str, Any]:
-        """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking.
-
-        *refuse_unread* raises :class:`OSError` for a line that is there and cannot be
-        read, damaged or not, which reads as ``{}`` otherwise.
-        """
+    def _saved_meta(self, state: Any, key: str) -> dict[str, Any]:
+        """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking."""
         log = getattr(state, "conversation_log", None)
         if log is None:
             return {}
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
-        if refuse_unread:
-            meta, readable = log.get_metadata_status(history_key)
-            if not readable:
-                reason = _host("kiro_crew.execution_context", "_unreadable_record_reason")
-                raise OSError(f"cannot open {key!r}: {reason(log, history_key)}")
-        else:
-            meta = log.get_metadata(history_key)
+        meta = log.get_metadata(history_key)
         return meta if isinstance(meta, dict) else {}
 
     def _saved_owner(self, state: Any, key: str) -> str:
@@ -397,8 +386,8 @@ class ChatSlotSDK:
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
         entry or a callback. Seam level 105 adds ``sandbox_floor``, the floor :meth:`open`
-        stamped (``""`` for none), and ``sandbox_level``, the tier a new launch would
-        be confined at: ``"off"`` when unconfined, ``""`` when not known yet or refused
+        requested (``""`` for none), and ``sandbox_level``, the live process's
+        recorded tier: ``"off"`` for an off launch, ``""`` when not known or not running
         (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
         """
         slot = self.get(state, key)
@@ -516,15 +505,10 @@ class ChatSlotSDK:
         ``chat_sandbox_floor.SandboxFloorRefused``, a :class:`ValueError` carrying a
         ``code``, and creates nothing. Unlike the fields above it reaches an existing
         slot too: its floor is raised to *sandbox*, never lowered, and a live session
-        spawned looser is replaced at its next turn. A newborn takes its floor without
-        yielding or writing an extra line; codec-based first writes persist it. An
-        existing line is raised before success; a failed write raises :class:`OSError`
-        without publishing the raise. A cold open restores the saved floor before any
-        write, retaining it even if that write fails; a saved line that cannot be read,
-        damaged or not, raises :class:`OSError` and creates nothing. ``""`` or ``None``
-        adds no floor.
-        Every open of a slot with a floor resolves the host verdict off the event loop;
-        :meth:`status` reports the confinement the host can apply, not just the request.
+        spawned looser is replaced at its next turn. The gateway writes the floor
+        outside the transcript, before creating a slot or publishing its floor.
+        A missing record means no saved floor; an unreadable or malformed record,
+        or a failed write, raises :class:`OSError`. ``""`` or ``None`` adds no floor.
         """
         self.check_key(key)
         for name, value in (
@@ -536,14 +520,14 @@ class ChatSlotSDK:
         ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
+        key = _host("kiro_crew.dashboard.state_parts.slot_directory", "_normalize_slot_key")(key)
         birth_memory_mode = _birth_memory_mode(memory_mode)
         floor = await self._judged_floor(sandbox)
         existing = state.get_slot(key)
-        meta: dict[str, Any] = {}
         birth_project = ""
         birth_workspace = ""
         if existing is None:
-            meta = await asyncio.to_thread(self._saved_meta, state, key, refuse_unread=True)
+            meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
@@ -553,10 +537,6 @@ class ChatSlotSDK:
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
-            saved_floor = _host("kiro_crew.chat_sandbox_floor", "restored")(
-                meta.get("sandbox_floor")
-            )
-            floor = _host("kiro_crew.chat_sandbox_floor", "strictest")(floor, saved_floor)
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):
@@ -569,12 +549,39 @@ class ChatSlotSDK:
             if agent:
                 birth_workspace = await self._judged_agent(key, agent, birth_project)
             existing = state.get_slot(key)
+        from kiro_crew import chat_sandbox_floor as floors
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        own_key = f"dashboard:{key}"
+        session_key = effective_session_key(existing) if existing is not None else own_key
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
-            await self._read_floor(existing)
-            await self._stamp_floor(state, existing, floor)
-            await self._resolve_level(state, existing, sandbox)
+        keys = floors._sources(session_key) | {own_key}
+        log = state.conversation_log
+        if log is not None and any(log.delete_in_flight(k) for k in keys):
+            raise ChatSlotRefused("this session is being deleted; try again")
+        with floors.opening(state, keys):
+            await asyncio.to_thread(floors.save_floor, session_key, floor, keys)
+            if hidden and existing is None:
+                if not await asyncio.to_thread(may_hide, self._app):
+                    raise ChatSlotRefused(f"{self._app!r} may not hide its chats")
+        if state.get_slot(key) is not existing or (
+            existing is not None and effective_session_key(existing) != session_key
+        ):
+            return await self.open(
+                state,
+                key,
+                hidden=hidden,
+                project=project,
+                model=model,
+                agent=agent,
+                workspace=workspace,
+                memory_mode=memory_mode,
+                sandbox=sandbox,
+            )
+        if existing is not None:
+            self._require_own(existing)
             return existing, False
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
@@ -599,66 +606,14 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
-        _host("kiro_crew.chat_sandbox_floor", "restore_slot_floor")(slot, meta)
-        if not meta:
-            _host("kiro_crew.chat_sandbox_floor", "stamp_newborn")(slot, floor)
-        else:
-            await self._stamp_floor(state, slot, floor)
-        await self._resolve_level(state, slot, sandbox)
         return slot, True
 
     async def _judged_floor(self, sandbox: str | None) -> str:
-        """*sandbox* judged against the gateway's own tier, which is read off the loop."""
+        """*sandbox* judged against the gateway's own tier, read off the loop."""
         if not sandbox:
             return ""
         gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
         return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
-
-    async def _resolve_level(self, state: Any, slot: Any, sandbox: str | None) -> None:
-        """Resolve, off the loop, the host verdict :meth:`status` reads for *slot*.
-
-        The tier comes from the same reader as status, including the selected harness
-        floor and a live process's spawn tier. Last in an open, since a mint can load
-        governance state, which makes a verdict resolved before it stale. A slot with
-        no floor whose open named no
-        *sandbox* costs nothing. A probe that fails leaves ``sandbox_level`` unknown and
-        never fails the open.
-        """
-        floor = _host("kiro_crew.chat_sandbox_floor", "slot_floor")(slot)
-        if not sandbox and not floor:
-            return
-
-        def resolve() -> None:
-            session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
-            tier = _host("kiro_crew.chat_sandbox_floor", "slot_requested_tier")(
-                state, slot, session_key(slot)
-            )
-            if tier:
-                _host("kiro_crew.sandbox", "applied_sandbox_state")(tier)
-
-        try:
-            await asyncio.to_thread(resolve)
-        except Exception:
-            logger.debug("Sandbox display verdict unavailable", exc_info=True)
-
-    async def _read_floor(self, slot: Any) -> None:
-        """Note the saved floor of a slot another route reopened, for :meth:`status`.
-
-        The session start reads it too and decides there, so an unreadable line is no
-        reason to fail the open of a live slot.
-        """
-        session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
-        restore = _host("kiro_crew.chat_sandbox_floor", "restore_saved_floor")
-        with contextlib.suppress(ValueError):
-            await restore(session_key(slot))
-
-    async def _stamp_floor(self, state: Any, slot: Any, floor: str) -> None:
-        """Save *slot*'s raised floor before publishing it for the session its turns run on."""
-        if floor:
-            session_key = _host("kiro_crew.dashboard.chat_utils_slots", "effective_session_key")
-            await _host("kiro_crew.chat_sandbox_floor", "stamp_slot")(
-                state, slot, floor, session_key(slot)
-            )
 
     async def _judged_project(self, project: str) -> str:
         """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""

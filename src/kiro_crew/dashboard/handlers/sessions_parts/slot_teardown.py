@@ -286,11 +286,16 @@ async def _remove_slot_for_history_key(
                 key,
                 ", ".join(released),
             )
-    # The process-local floor belongs to this conversation too. Check and retire
-    # without an await, so cleanup cannot clear a replacement slot's floor.
-    from kiro_crew.chat_sandbox_floor import forget_unowned_floor
+    from kiro_crew.chat_sandbox_floor import retire_floors
 
-    forget_unowned_floor(state, claim.session_key or key)
+    await retire_floors(
+        state,
+        (
+            key,
+            claim.session_key or "",
+            f"dashboard:{claim.registry_key}" if claim.registry_key else "",
+        ),
+    )
 
     # A deleted conversation keeps no MCP resource subscription (RFC §4.7); a key a
     # live slot or runtime still owns keeps them, as its cron jobs are kept above.

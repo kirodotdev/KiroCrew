@@ -76,8 +76,8 @@ class _Log:
                 return {"app": app}
         return {}
 
-    def get_metadata_status(self, key: str) -> tuple[dict[str, Any], bool]:
-        return self.get_metadata(key), True
+    def delete_in_flight(self, key: str) -> bool:
+        return False
 
 
 class _State:

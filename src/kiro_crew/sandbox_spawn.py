@@ -38,8 +38,6 @@ from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
-    _IN_SANDBOX_LEVEL_VAR,
-    _IN_SANDBOX_MARKER,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
     _TIER_ORDINALS,
@@ -219,37 +217,6 @@ def credential_mask_applies(mode: str) -> bool:
     return False
 
 
-#: Last fully resolved display verdict per requested mode, invalidated by in-process inputs.
-_APPLIED_STATE_CACHE: dict[str, tuple[tuple, str, dict[str, object], object]] = {}
-
-
-def cached_applied_sandbox_state(configured: str) -> dict[str, object] | None:
-    """Read a known display verdict without probing or loading config/profiles.
-
-    Cold/transient backend, changed inputs or no resolved verdict means unknown. The
-    ordinary off-loop :func:`applied_sandbox_state` reader publishes these snapshots;
-    this accessor neither refreshes them nor changes any spawn decision.
-    """
-    from kiro_crew.sandbox_wrap import _backend
-
-    entry = _APPLIED_STATE_CACHE.get("off" if configured == "off" else _mode_to_level(configured))
-    if _backend is None or entry is None:
-        return None
-    from kiro_crew.config.live import snapshot
-    from kiro_crew.config.validation import _CONFIG_CACHE
-    from kiro_crew.platform.context import active_scope
-    from kiro_crew.platform.governance_profiles import governance_answer_generation
-
-    token = (
-        _CONFIG_CACHE.generation(),
-        governance_answer_generation(),
-        active_scope(),
-        os.environ.get(_IN_SANDBOX_MARKER),
-        os.environ.get(_IN_SANDBOX_LEVEL_VAR),
-    )
-    return dict(entry[2]) if entry[:2] == (token, _backend) and entry[3] is snapshot() else None
-
-
 def applied_sandbox_state(configured: str) -> dict[str, object]:
     """What :func:`wrap_argv` does to a process spawned at *configured*, for a status display.
 
@@ -278,20 +245,6 @@ def applied_sandbox_state(configured: str) -> dict[str, object]:
     Blocking on a cold or transient probe (:func:`detect_backend` forks): call it off
     the event loop.
     """
-    from kiro_crew import sandbox_wrap
-    from kiro_crew.config.live import snapshot
-    from kiro_crew.config.validation import _CONFIG_CACHE
-    from kiro_crew.platform.context import active_scope
-    from kiro_crew.platform.governance_profiles import governance_answer_generation
-
-    token = (
-        _CONFIG_CACHE.generation(),
-        governance_answer_generation(),
-        active_scope(),
-        os.environ.get(_IN_SANDBOX_MARKER),
-        os.environ.get(_IN_SANDBOX_LEVEL_VAR),
-    )
-    published = snapshot()
     floor = _governance_sandbox_floor()
     mode = _clamp_sandbox_mode_to_floor(configured, floor)
     raised = mode != _clamp_sandbox_mode_to_floor(configured, None)
@@ -310,18 +263,7 @@ def applied_sandbox_state(configured: str) -> dict[str, object]:
         state = "unenforced"
     else:
         state = "refused"
-    result: dict[str, object] = {"state": state, "tier": tier, "raised_by_policy": raised}
-    current = (
-        _CONFIG_CACHE.generation(),
-        governance_answer_generation(),
-        active_scope(),
-        os.environ.get(_IN_SANDBOX_MARKER),
-        os.environ.get(_IN_SANDBOX_LEVEL_VAR),
-    )
-    if token == current and published is snapshot() and sandbox_wrap._backend is not None:
-        cache_mode = "off" if configured == "off" else _mode_to_level(configured)
-        _APPLIED_STATE_CACHE[cache_mode] = (token, sandbox_wrap._backend, dict(result), published)
-    return result
+    return {"state": state, "tier": tier, "raised_by_policy": raised}
 
 
 def spawn_delegates_masking() -> bool:

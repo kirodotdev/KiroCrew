@@ -669,6 +669,9 @@ def restore_open_slots(state: DashboardState) -> int:
     Blocking: restores every tab without yielding. Startup on the event loop must
     use :func:`restore_open_slots_async` instead — see the note there.
     """
+    from kiro_crew.chat_sandbox_floor import warm_saved_floors
+
+    warm_saved_floors()
     restored = 0
     # Same condition the async driver spells out, read off the generator's own
     # lifecycle: a ``for`` over a generator only falls through when the generator
@@ -711,6 +714,9 @@ async def restore_open_slots_async(state: DashboardState) -> int:
     ``restoring_open_slots`` is held throughout so the 5s periodic flush cannot
     snapshot a half-restored slot set over open_slots.json.
     """
+    from kiro_crew.chat_sandbox_floor import warm_saved_floors
+
+    await asyncio.to_thread(warm_saved_floors)
     restored = 0
     state.restoring_open_slots = True
     # Whether this restore reached the END of the seed, which is the only thing that

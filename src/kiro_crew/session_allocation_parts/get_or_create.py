@@ -581,6 +581,8 @@ async def _get_or_create_impl(
     scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
+    # Before live-session reuse and every cold-start allocation decision.
+    await restore_saved_floor(key)
     execution = await asyncio.to_thread(read_session_execution, key)
     member_context = execution is not None and execution.member_id is not None
     memory_mode = execution.memory_mode if execution is not None else "persistent"
@@ -828,9 +830,6 @@ async def _get_or_create_impl(
     # So would a prefetch of a sid whose load already replayed no turn (recorded below).
     if speculative and resume_sid and self.state.refused_resume_sids.get(key) == resume_sid:
         raise SpeculativeResumeRefused(key)
-
-    # Before the pool, shared-backend and factory decisions below, which all read it.
-    await restore_saved_floor(key)
 
     from kiro_crew.session_capabilities import prepare_runtime
 

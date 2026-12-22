@@ -1270,6 +1270,13 @@ class AcpRuntime:
         return self._engine_is_child
 
     @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        from kiro_crew.mcp_gateway.runtime_confinement import applied_sandbox_level
+
+        return applied_sandbox_level(self)
+
+    @property
     def sandbox_mode(self) -> str:
         """The sandbox tier this runtime's child was spawned under."""
         return self._sandbox_mode

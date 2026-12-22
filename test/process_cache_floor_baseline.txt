@@ -620,6 +620,7 @@ sandbox_slice.py::_SLICE_THROTTLE_PROBE_SEEN
 sandbox_spawn.py::_NAMESPACE_LAUNCHERS
 sandbox_tiers.py::_READONLY_LAYER_CACHE
 sandbox_workspace.py::_voice_runtime_paths_cache
+sandbox_wrap.py::_backend
 sandbox_wrap.py::_warm_thread
 security/argv_floor_hosts.py::_HOSTS_FILE_CACHE
 security/argv_floor_hosts.py::_HOST_VERDICT_CACHE

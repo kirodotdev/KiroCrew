@@ -84,8 +84,8 @@ class _Log:
     def get_metadata(self, key: str) -> dict[str, Any]:
         return {"app": self.owners[key]} if key in self.owners else {}
 
-    def get_metadata_status(self, key: str) -> tuple[dict[str, Any], bool]:
-        return self.get_metadata(key), True
+    def delete_in_flight(self, key: str) -> bool:
+        return False
 
 
 class _State:

@@ -801,7 +801,6 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "backend": ("value", "''"),
     "trigger_skills": ("value", "None"),
     "context_withheld": ("value", "frozenset()"),
-    "sandbox_floor": ("value", "''"),
     "app_agent_owner": ("value", "''"),
     "reply_language": ("value", "''"),
     "session_title_notice": ("value", "None"),

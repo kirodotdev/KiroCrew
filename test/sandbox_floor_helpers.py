@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
-from kiro_crew import chat_sandbox_floor
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
 
@@ -27,7 +26,7 @@ def session_manager(tier: str = "auto") -> SessionManager:
         provider.is_alive.return_value = provider.is_process_alive.return_value = True
         provider.has_active_turn.return_value = False
         provider.runtime_abort_target.return_value = None
-        provider.sandbox_mode = chat_sandbox_floor.session_tier(manager._cfg.agent.sandbox, key)
+        provider.sandbox_mode = manager._cfg.create_provider_factory()(session_key=key).sandbox_mode
         return provider
 
     manager = SessionManager(cfg, provider_factory=factory)
@@ -43,3 +42,23 @@ async def started_tier(key: str) -> str:
         return provider.sandbox_mode
     finally:
         await manager.close_all()
+
+
+async def delete_chat(state, key):
+    """The delete routes' window, unlink and awaited slot cleanup."""
+    import asyncio
+
+    from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
+        _capture_history_delete_claim,
+    )
+    from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import (
+        _remove_slot_for_history_key,
+    )
+
+    log = state.conversation_log
+    with log.delete_in_flight_window(key):
+        claim = _capture_history_delete_claim(state, key)
+        deleted = await asyncio.to_thread(log.delete_session, key)
+        if deleted:
+            await _remove_slot_for_history_key(state, key, delete_claim=claim)
+        return deleted

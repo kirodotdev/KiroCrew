@@ -39,6 +39,9 @@ ends, which removes pi's session file and pi-acp's map entry, or the session fro
 goose's own session store. Persistent sessions keep their records.
 
 The ordinary host sandbox and backend capability checks apply independently.
+`sandbox_mode` remains the requested spawn tier. The read-only `sandbox_level` on the
+ACP client, runtime and providers reports the live launch's recorded tier, or `""`
+when absent, ended or unmeasured. A shared session reads its runtime's record.
 Member memory requires no extra OS filesystem view, HMAC capability or platform
 isolation admission. See [the memory contract](memory-skills-hooks.md).
 

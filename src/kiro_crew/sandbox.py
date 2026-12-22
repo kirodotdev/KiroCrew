@@ -705,7 +705,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         scope_unit_name,
     )
     from kiro_crew.sandbox_spawn import (  # noqa: F401
-        _APPLIED_STATE_CACHE,
         _AWS_KEY_ENV_NAMES,
         _CGROUP_SCOPE_BUS_ENV_KEYS,
         _NAMESPACE_LAUNCHERS,
@@ -717,7 +716,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _namespace_launcher_child_is_confined,
         agent_env_scrub_prefixes,
         applied_sandbox_state,
-        cached_applied_sandbox_state,
         cgroup_scope_bus_env,
         corroborate_launcher_refusal,
         credential_mask_applies,

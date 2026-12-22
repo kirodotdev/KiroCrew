@@ -71,7 +71,6 @@ class _ChatSlot:
         "backend",
         "trigger_skills",
         "context_withheld",
-        "sandbox_floor",
         "app_agent_owner",
         "reply_language",
         "session_title_notice",
@@ -497,7 +496,6 @@ class _ChatSlot:
     backend: str
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
-    sandbox_floor: str
     app_agent_owner: str
     reply_language: str
     session_title_notice: dict[str, str] | None

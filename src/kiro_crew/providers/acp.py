@@ -390,6 +390,11 @@ class AcpProvider(LLMProvider):
         return self._client.work_scratch_dir
 
     @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded sandbox tier; empty when not known or not running."""
+        return self._client.sandbox_level
+
+    @property
     def sandbox_mode(self) -> str | None:
         """The tier this session's process was spawned under (H14), read like ``work_scratch_dir``."""
         return self._client.sandbox_mode
