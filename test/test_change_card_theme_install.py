@@ -104,6 +104,9 @@ def test_preview_shape_labels_an_existing_destination_as_update():
     rows = {row["label"]: row["after"] for row in preview["changes"]}
     assert rows["Action"] == "Update installed theme"
     assert "May run script" not in rows
+    # The dashboard words the title, the action row and the button from these.
+    by_field = {row["field"]: row for row in preview["changes"]}
+    assert (by_field["theme"]["name"], by_field["action"]["action"]) == ("LCARS", "update")
     assert preview["risk"] == "normal"
     assert (
         catalog.result_summary(
@@ -579,6 +582,28 @@ def test_legacy_custom_pack_is_previewed_and_pressed_as_its_update(tmp_path, mon
         assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
 
     _run(state, go, monkeypatch, tmp_path)
+
+
+def test_preview_refuses_when_the_proposer_may_not_read_the_legacy_manifest(tmp_path, monkeypatch):
+    # The legacy-slot test reads the installed pack's own manifest, so the
+    # proposer's read check is asked of it too, and a refusal is no card at all.
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    _legacy_pack(themes / "custom")
+    installed = str(themes / "custom" / "theme.json")
+    asked: list[str] = []
+
+    def read_allowed(path: str) -> bool:
+        asked.append(path)
+        return not path.startswith(str(themes))
+
+    preview = theme_handlers.preview_theme_install(_source(pack), read_allowed)
+
+    assert preview == {"error": "invalid theme manifest"}
+    assert installed in asked
+    # With the read allowed, the same pack previews as the legacy slot's update.
+    allowed = theme_handlers.preview_theme_install(_source(pack), _any_read)
+    assert (allowed["destination_slug"], allowed["action"]) == ("custom", "update")
 
 
 def test_press_refuses_when_the_legacy_destination_appeared_after_preview(tmp_path, monkeypatch):

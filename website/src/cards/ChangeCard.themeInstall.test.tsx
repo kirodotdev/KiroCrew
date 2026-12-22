@@ -7,6 +7,7 @@ import { Provider } from 'react-redux'
 import { type ReactNode } from 'react'
 import { store as reduxStore } from '../store'
 import type { Card } from '../api/cards'
+import { i18next } from '../i18n/all'
 
 const themeApi = vi.hoisted(() => ({
   loadCustomThemes: vi.fn(() => Promise.resolve(true)),
@@ -32,8 +33,8 @@ const card = (): Card => ({
   risk: 'code_exec',
   title: 'Update theme “LCARS”',
   changes: [
-    { field: 'theme', label: 'Theme', after: 'LCARS (lcars)' },
-    { field: 'action', label: 'Action', after: 'Update installed theme' },
+    { field: 'theme', label: 'Theme', after: 'LCARS (lcars)', name: 'LCARS' },
+    { field: 'action', label: 'Action', after: 'Update installed theme', action: 'update' },
     { field: 'level', label: 'Level', after: 'L2' },
     { field: 'variables', label: 'Variables', after: 'Checked by Settings during install' },
     { field: 'code', label: 'May run script', after: 'Level 2' },
@@ -82,6 +83,36 @@ describe('theme.install card', () => {
     expect(screen.getByText('May run script')).toBeInTheDocument()
     expect(screen.queryByText('Level 2 contents')).not.toBeInTheDocument()
     expect(screen.queryByText('Size')).not.toBeInTheDocument()
+  })
+
+  it('says install or update in the reader\'s language: title, action row and button', async () => {
+    await i18next.changeLanguage('de')
+    try {
+      const update = mount(card())
+      expect(screen.getByText('Theme „LCARS“ aktualisieren')).toBeInTheDocument()
+      expect(screen.getByText('Installiertes Theme aktualisieren')).toBeInTheDocument()
+      expect(screen.getByTestId('change-card-apply')).toHaveTextContent('Theme aktualisieren')
+      update.unmount()
+      const install = card()
+      install.title = 'Install theme “LCARS”'
+      install.changes = install.changes.map(c => c.field === 'action'
+        ? { ...c, after: 'Install new theme', action: 'install' }
+        : c)
+      mount(install)
+      expect(screen.getByText('Theme „LCARS“ installieren')).toBeInTheDocument()
+      expect(screen.getByText('Neues Theme installieren')).toBeInTheDocument()
+      expect(screen.getByTestId('change-card-apply')).toHaveTextContent('Theme installieren')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('keeps the gateway wording for a card without the structured rows', () => {
+    const old = card()
+    old.changes = old.changes.map(({ name: _n, action: _a, ...row }) => row)
+    mount(old)
+    expect(screen.getByText('Update theme “LCARS”')).toBeInTheDocument()
+    expect(screen.getByText('Update installed theme')).toBeInTheDocument()
   })
 
   it('refreshes the catalog after every successful press', async () => {

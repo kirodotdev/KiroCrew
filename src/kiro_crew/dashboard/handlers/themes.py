@@ -399,8 +399,22 @@ def _read_theme_card_manifest(
     identity = _theme_identity_source(manifest)
     slug = _slugify_theme_name(identity)
     # The same destination rule the install applies, so the card names the slot
-    # the press will write and labels install vs update from that slot.
-    destination = _THEME_LEGACY_SLUG if _continues_legacy_pack(slug, identity, root) else slug
+    # the press will write and labels install vs update from that slot. The rule
+    # compares the installed legacy pack's manifest: the proposer's read check is
+    # asked of it too, and a refusal refuses the preview instead of reading as
+    # "a different pack" (which would say whether the two match).
+    refused: list[str] = []
+
+    def legacy_read_allowed(path: str) -> bool:
+        if read_allowed(path):
+            return True
+        refused.append(path)
+        return False
+
+    continues = _continues_legacy_pack(slug, identity, root, legacy_read_allowed)
+    if refused:
+        return None, "invalid theme manifest"
+    destination = _THEME_LEGACY_SLUG if continues else slug
     if (_themes_dir() / f"{destination}.json").exists():
         # The press refuses this slot under its lock, so a card for it could never apply.
         return None, _THEME_EDITOR_SLUG_TAKEN
@@ -710,8 +724,14 @@ def _installed_theme_revision(slug: str) -> str | None:
     return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
 
 
-def _installed_theme_identity(slug: str) -> str | None:
+def _installed_theme_identity(
+    slug: str, read_allowed: Callable[[str], bool] | None = None
+) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
+
+    *read_allowed* is a theme card proposer's read check (the preview passes it;
+    the install does not): asked of the manifest path before the open and of the
+    opened file, and a refusal reads as no identity.
 
     TOTAL by construction — every way the read can fail means "no identity",
     never an exception and never a wrong match. A missing directory, a missing
@@ -736,11 +756,15 @@ def _installed_theme_identity(slug: str) -> str | None:
     whatever a swapped-in symlink points at.
     """
     base = _installed_theme_dir(slug)
+    manifest = str(base / _THEME_MANIFEST_NAME)
+    if read_allowed is not None and not read_allowed(manifest):
+        return None
     try:
         raw = safe_read_file_bytes_nolink(
-            str(base / _THEME_MANIFEST_NAME),
+            manifest,
             within_root=str(base),
             max_bytes=_THEME_FILE_CAPS["manifest"],
+            opened_path_allowed=read_allowed,
         )
     except (FileTooLargeError, OSError, ValueError):
         return None
@@ -768,19 +792,22 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _continues_legacy_pack(slug: str, identity: Any, src: Path) -> bool:
+def _continues_legacy_pack(
+    slug: str, identity: Any, src: Path, read_allowed: Callable[[str], bool] | None = None
+) -> bool:
     """True when installing ``identity`` from ``src`` keeps addressing ``custom``.
 
     An installed pack whose name filters to nothing sits at the constant slug
     ``custom``; a reinstall of it would otherwise derive ``custom-<hash>``. The
     install calls this under ``_theme_install_lock(_THEME_LEGACY_SLUG)``; the
-    card preview calls it too, so both name the same destination.
+    card preview calls it too, so both name the same destination, and passes the
+    proposer's *read_allowed* for the installed manifest it compares.
     """
     return (
         slug != _THEME_LEGACY_SLUG
         and not _theme_slug_ascii_part(identity)
         # The installed pack is this pack (total read; see helper).
-        and _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
+        and _installed_theme_identity(_THEME_LEGACY_SLUG, read_allowed) == identity
         # An editor-created `custom.json` owns the slug — never clobber it, and
         # never leave a record plus a dir.
         and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()

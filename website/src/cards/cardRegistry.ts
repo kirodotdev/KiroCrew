@@ -200,7 +200,9 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   },
   'theme.install': {
     icon: Palette, label: () => i18nT('components.changeCards.kind_theme_install'),
-    primary: () => i18nT('components.changeCards.primary_theme_install'),
+    primary: card => i18nT(card && themeAction(card) === 'update'
+      ? 'components.changeCards.primary_theme_update'
+      : 'components.changeCards.primary_theme_install'),
     riskNote: () => i18nT('components.changeCards.risk_theme_install'),
     Body: NoBody,
   },
@@ -284,6 +286,22 @@ function mcpServerTitle(params: Card['params']): string | null {
   return null
 }
 
+/** A `theme.install` card's action from its `action` row, or null for an older card. */
+function themeAction(card: Pick<Card, 'changes'>): 'install' | 'update' | null {
+  const action = card.changes.find(c => c.field === 'action')?.action
+  return action === 'install' || action === 'update' ? action : null
+}
+
+/** A `theme.install` card's title in the reader's language, or null without its structured rows. */
+function themeTitle(card: Pick<Card, 'changes'>): string | null {
+  const action = themeAction(card)
+  const name = card.changes.find(c => c.field === 'theme')?.name
+  if (!action || typeof name !== 'string' || !name) return null
+  return i18nT(action === 'update'
+    ? 'components.changeCards.title_theme_update'
+    : 'components.changeCards.title_theme_install', { name })
+}
+
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
   // The gateway's title is English; the import's is rebuilt in the reader's language.
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
@@ -305,6 +323,8 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
+  const theme = card.kind === 'theme.install' ? themeTitle(card) : null
+  if (theme) return theme
   const list = listOp(card)
   if (!list) return card.title
   if (list.wording) return list.wording[list.op](list.item)
@@ -359,6 +379,16 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  // A theme card's install-or-update row, which is what the owner approves, in the reader's language.
+  if (card.kind === 'theme.install' && themeAction(card)) {
+    return card.changes.map(c => c.field !== 'action' ? c : {
+      ...c,
+      label: i18nT('components.changeCards.theme_action_label'),
+      after: i18nT(c.action === 'update'
+        ? 'components.changeCards.theme_action_update'
+        : 'components.changeCards.theme_action_install'),
+    })
+  }
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

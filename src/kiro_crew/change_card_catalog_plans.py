@@ -970,11 +970,19 @@ def build_preview(
         verb = "Update" if action == "update" else "Install"
         out["title"] = f"{verb} theme “{_short(name, 80)}”"
         out["changes"] = [
-            {"field": "theme", "label": "Theme", "after": f"{name} ({slug})"},
+            # `name` and `action` let the dashboard word the title, the action row
+            # and the button in the reader's language; `label`/`after` stay English.
+            {
+                "field": "theme",
+                "label": "Theme",
+                "after": f"{name} ({slug})",
+                "name": _short(name, 80),
+            },
             {
                 "field": "action",
                 "label": "Action",
                 "after": "Update installed theme" if action == "update" else "Install new theme",
+                "action": action,
             },
             {
                 "field": "source",
