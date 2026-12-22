@@ -112,7 +112,9 @@ async def test_an_event_a_dropped_stream_took_goes_to_the_next_stream_first(daem
         async with aiohttp.ClientSession() as http:
             dropped = await http.get(url, headers=headers)
             await async_wait_until(lambda: session.getter is not None)
-            (handler,) = [h for h in http_front._STATE["runner"].server.connections if h._current_request]
+            (handler,) = [
+                h for h in http_front._STATE["runner"].server.connections if h._current_request
+            ]
             dropped.close()
             await async_wait_until(lambda: handler.transport is None)
             session.events.put_nowait(first)
@@ -204,20 +206,35 @@ async def test_a_close_answers_a_question_whether_or_not_the_client_read_it(read
 
 
 async def test_the_daemon_hands_a_servers_cancel_to_the_stub_it_asked(monkeypatch):
+    delivered: list[tuple[str, Any]] = []
+    dropped: list[str] = []
+
     class _Backend:
-        pass
+        pid = 1
+        _pending_requests: dict[str, Any] = {}
+        _notification_owner = staticmethod(lambda msg: None)
+        _record_hazard = staticmethod(dropped.append)
+
+        async def _deliver_to_stub(self, stub: str, msg: Any) -> None:
+            delivered.append((stub, msg["params"]["requestId"]))
 
     backend: Any = _Backend()
     for n in range(connection_fabric._ASKS_KEPT + 1):
         connection_fabric.note_ask(backend, n, f"stub-{n}")
-    cancel = {"method": "notifications/cancelled", "params": {"requestId": 0}}
-    assert connection_fabric.asked_stub(backend, cancel) is None, "the oldest went first"
-    cancel["params"] = {"requestId": 1}
+
+    async def routed(request_id: int) -> None:
+        method = "notifications/cancelled"
+        msg = {"method": method, "params": {"requestId": request_id}}
+        await backend_routing._route_backend_message(backend, msg, msg_id=None, method=method)
+
+    await routed(0)
+    assert delivered == [] and len(dropped) == 1, "the oldest went first"
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    assert backend_routing._asked_stub(backend, cancel) is None, "off, main drops it"
+    await routed(1)
+    assert delivered == [] and len(dropped) == 2, "off, main drops it"
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    assert backend_routing._asked_stub(backend, cancel) == "stub-1"
-    assert backend_routing._asked_stub(backend, {"method": "notifications/message"}) is None
+    await routed(1)
+    assert delivered == [("stub-1", 1)] and len(dropped) == 2
 
 
 # -- a copy that starts again ---------------------------------------------------

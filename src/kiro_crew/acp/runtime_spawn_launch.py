@@ -1769,7 +1769,6 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
         mate_worker_projection,
         resolve_projected_spec,
     )
-
     from kiro_crew.required_harness import session_pick
 
     founder = getattr(self, "_founder_session_key", "")
