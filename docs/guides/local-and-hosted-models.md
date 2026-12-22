@@ -76,7 +76,11 @@ New chats start on the selected harness. Bot DM threads follow
 `agent.acp_backend`, but only onto a harness that can also carry the Bot's
 workers. Pi can (with KAS, Claude, and Codex it carries a Bot's worker kit), so
 with Pi selected, Bots run on Pi too. OpenCode and goose cannot, so with one of
-them selected, Bots run on KAS and the log says why. A stored
+them selected, Bots run on KAS and the log says why. Where a policy denies KAS,
+they run where a Bot pinned to that harness lands (the first of Claude, Codex
+and Pi that the policy allows) and the log names it; when no allowed harness can
+carry a Bot, they stay on the first allowed harness, which refuses their workers.
+A stored
 `agent.member_acp_backend` of `"opencode"` or `"goose"` gives the DM thread its
 dispatch tools, but the Bot's workers are refused on that harness, and a Bot
 with a saved agent spec is refused there.
@@ -511,7 +515,7 @@ command that installs it.
 | A turn on Ollama stalls or loops without using tools | The chosen Ollama model likely lacks tool/function-calling support. Pick a tool-capable model from [ollama.com/library](https://ollama.com/library). |
 | New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or, outside an LTS build, to the first remaining selectable harness in sorted order when a policy denies KAS. Outside an LTS build, a policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
 | The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, and on Windows so is npm's global folder (`%APPDATA%\npm`) for a harness installed with `npm i -g`, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
-| A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS. See section 1. |
+| A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS, or elsewhere where a policy denies KAS. See section 1. |
 
 For the authoritative backend reference, see the `agent.acp_backend` section of
 [configuration.md](../../src/kiro_crew/docs/configuration.md).

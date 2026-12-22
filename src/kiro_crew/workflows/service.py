@@ -1067,6 +1067,7 @@ class WorkflowService:
                     )
                 elif errors:
                     prompt += f"\n\nYour previous script was INVALID: {'; '.join(errors)}. Fix it."
+                from kiro_crew.dashboard.handlers.usage import turn_usage_row
                 from kiro_crew.messaging.identity import publish_turn_identity
 
                 await publish_turn_identity(self._sessions, key)
@@ -1087,12 +1088,16 @@ class WorkflowService:
                     include_memory=True,
                 )
                 stop_reasons.clear()
-                text = await stream_and_collect(
-                    provider,
-                    prompt,
-                    approval_policy=ToolApprovalPolicy.REJECT_ALL,
-                    on_complete=_record_stop,
-                )
+                async with turn_usage_row(
+                    key, provider, surface="workflow", trigger="workflow"
+                ) as billed:
+                    text = await stream_and_collect(
+                        provider,
+                        prompt,
+                        approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                        on_complete=_record_stop,
+                    )
+                    billed.delivered = bool(text)
                 await memory_scope.validate()
                 author_is_new = False
                 source = _strip_fence(text)

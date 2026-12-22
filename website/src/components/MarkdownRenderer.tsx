@@ -568,6 +568,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
         <FilePathMenu
           filePath={pathResolution.path}
           kind={pathMenuKind ?? undefined}
+          line={pathResolution.line}
           disabled={!pathMenuKind}
           onFileOpen={actions.onFileOpen && pathMenuKind ? () => activatePath(pathResolution.path, pathMenuKind, false, actions, reveal.onError, pathResolution.line, pathResolution.endLine) : undefined}
           onFolderOpen={actions.onFolderOpen}

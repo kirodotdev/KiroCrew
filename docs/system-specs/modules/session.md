@@ -310,8 +310,8 @@ is built (`warm_task_brief_checking.py`) from what the welcome is about to read:
 the non-zero counts of pull requests it will read on GitHub, its work items
 (open ones, plus any that closed while the owner was away) and running worker
 chats, then the goal, redacted and cut to 60 characters at a boundary the
-shared grapheme check accepts, and never right after a virama that joins two
-consonants (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
+shared grapheme check accepts, which also keeps the two consonants a virama
+joins together (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
 out) ("Checking 2 PRs on GitHub, 3 tasks for “…”."), or the goal alone when
 every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
@@ -852,7 +852,12 @@ slot's mode changes write the open persistent chats holding a mode to the signed
 chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
 All chats') also writes it before it is answered (`record_acknowledged`, which
 samples again when another change fenced its write out), so a crash right after
-the answer keeps the mode it acknowledged. Each entry holds its session key and whether it is kept: an owner's
+the answer keeps the mode it acknowledged. A card's Trust whose press
+settles the card is written before the press is answered (`mode_scope.record_or_notify`); a
+card's Reads takes effect and is written when the chat's turn takes the card's answer,
+after the press is answered. A refused write raises the not-saved notice and refuses
+nothing (refusing would also refuse the card's pending call), so a crash before that
+write starts the chat with less than the owner chose, never more. Each entry holds its session key and whether it is kept: an owner's
 own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
 crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
 (`_trust_card_scoped`) are not. Nothing is written before this process's boot has

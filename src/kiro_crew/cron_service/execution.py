@@ -370,10 +370,13 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
     target.limit_hold_until = run.limit_hold_until
-    # A Crew API schedule's last ``resp_`` id, which only its run path writes.
-    target.crew_api_response = run.crew_api_response
-    target.crew_api_run_at = run.crew_api_run_at
-    target.crew_api_status = run.crew_api_status
+    # A Crew API schedule's last ``resp_`` id, which only its run path writes. Never
+    # over a newer outcome: a record Cancel run or the reaper froze before its stopped
+    # run wrote one (``record_crew_api_stop_async``) carries the run before it.
+    if run.crew_api_run_at >= target.crew_api_run_at:
+        target.crew_api_response = run.crew_api_response
+        target.crew_api_run_at = run.crew_api_run_at
+        target.crew_api_status = run.crew_api_status
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
     # The servers the run's agent called (``mcp_check.after_agent_run``).

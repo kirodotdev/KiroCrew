@@ -95,7 +95,10 @@ def lesson_query(
     person_sent: bool,
     fresh: bool,
 ) -> str:
-    """The text a re-send after a compaction ranks preferences and lessons by on this turn.
+    """The text this turn ranks preferences and lessons by.
+
+    Read by a resume's re-send, a re-send after a compaction and the per-message read,
+    and by the session start on a turn that matches no skill.
 
     *text* on a turn that *matches_skills*; when a person also sent it, *request* (the
     person's request: the hook's output on a hook rewrite, otherwise what session start
