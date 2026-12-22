@@ -1628,13 +1628,22 @@ class TestInstallSlugHook:
         )
         assert _install_slug(None, "a/b", "a/b") == _slugify("a/b")
 
-    def test_the_skillsh_provider_is_unaffected(self):
-        # The regression that would matter most: the other built-in must not change.
+    def test_the_skillsh_provider_keys_distinct_ids_apart(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug, _slugify
         from kiro_crew.skill_providers.skillsh import SkillsShProvider
 
-        skill_id = "vercel/ai/react-perf"
-        assert _install_slug(SkillsShProvider(), skill_id, skill_id) == _slugify(skill_id)
+        provider = SkillsShProvider()
+        pairs = [
+            ("acme/tools-x/deploy", "acme-tools/x/deploy"),
+            ("Acme/Tools/deploy", "acme/tools/deploy"),
+            ("acme/" + "r" * 61 + "/alpha", "acme/" + "r" * 61 + "/beta"),
+        ]
+        for a, b in pairs:
+            assert _slugify(a) == _slugify(b) or len(_slugify(a)) >= 64
+            assert _install_slug(provider, a, a) != _install_slug(provider, b, b)
+        key = _install_slug(provider, "vercel/ai/react-perf", "vercel/ai/react-perf")
+        assert key.startswith("react-perf-")
+        assert key == provider.install_slug("vercel/ai/react-perf")  # stable
 
     def test_the_providers_key_is_used_when_it_supplies_one(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug
