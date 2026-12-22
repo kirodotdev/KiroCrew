@@ -492,6 +492,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_crew_log_opened_sid": ("value", "''"),
     "_crew_log_fresh": ("value", "False"),
     "_crew_log_fresh_answered": ("value", "False"),
+    "_recovery_notes": ("value", "None"),
     "_crew_log_pending_channel": ("value", "False"),
     "_crew_log_previous_from_mapping": ("value", "False"),
     "_crew_log_previous_sid": ("value", "''"),
