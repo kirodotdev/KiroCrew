@@ -266,7 +266,7 @@ async def api_skill_pending_approve(request: web.Request) -> web.Response:
 
     def _approve_app() -> str | None:
         # An app's skill is no auto-skill: no lifecycle bound applies to it.
-        with _SKILL_WRITE_LOCK:
+        with app_owned_skills.owner_review_lock(slug), _SKILL_WRITE_LOCK:
             return app_owned_skills.owner_approve(skills, slug, seen_sha)
 
     def _approve_and_bound() -> str | None:
@@ -410,7 +410,7 @@ async def api_skill_pending_dismiss(request: web.Request) -> web.Response:
     seen_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
 
     def _dismiss_app() -> bool:
-        with _SKILL_WRITE_LOCK:
+        with app_owned_skills.owner_review_lock(slug), _SKILL_WRITE_LOCK:
             return app_owned_skills.owner_dismiss(skills, slug, seen_sha)
 
     try:
@@ -489,7 +489,7 @@ def _dismiss_listed(skills: SkillsLoader, slugs: list[str]) -> int:
         if not app_owned_skills.is_pending_id(pid):
             continue
         try:
-            with _SKILL_WRITE_LOCK:
+            with app_owned_skills.owner_review_lock(pid), _SKILL_WRITE_LOCK:
                 if app_owned_skills.owner_dismiss(skills, pid, None):
                     count += 1
         except PendingDismissRefused:

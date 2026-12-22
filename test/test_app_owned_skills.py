@@ -100,7 +100,11 @@ def test_content_holding_a_credential_is_refused() -> None:
     assert err.value.code == "skill_content_has_credentials"
 
 
-@pytest.mark.parametrize("slug", ["", "A", "-x", "x-", "a/b", "..", "a" * 65, "a_b", "user~x"])
+@pytest.mark.parametrize(
+    "slug",
+    ["", "A", "-x", "x-", "a/b", "..", "a" * 65, "a_b", "user~x", "con", "com1"]
+    + ["site-packages"],
+)
 def test_a_slug_outside_the_pattern_is_refused(slug: str) -> None:
     with pytest.raises(store_mod.AppSkillError) as err:
         store_mod.validate_slug(slug)
@@ -335,6 +339,40 @@ def test_turning_off_over_the_owners_nested_skills_is_refused_and_touches_nothin
     assert not (loader._dir / APP / "user" / ".disabled" / "weekly").exists()
     entry = store.entry("weekly")
     assert entry is not None and entry["enabled"] is True
+
+
+def test_deleting_a_turned_off_skill_over_the_owners_nested_skills_is_refused(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.set_enabled("weekly", False)
+    parked = loader._dir / APP / "user" / ".disabled" / "weekly"
+    (parked / "mine").mkdir()
+    (parked / "mine" / "SKILL.md").write_text(_body("mine"), "utf-8")
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.delete("weekly")
+    assert err.value.code == "app_skill_has_nested"
+    assert (parked / "mine" / "SKILL.md").is_file() and (parked / "SKILL.md").is_file()
+
+
+def test_a_credential_the_owner_put_in_a_live_skill_never_reaches_the_app(
+    loader: SkillsLoader,
+) -> None:
+    from kiro_crew.testing.synthetic_credentials import github_classic  # noqa: PLC0415
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    token = github_classic()
+    live = loader._dir / APP / "user" / "weekly" / "SKILL.md"
+    live.write_text(
+        f"---\nname: weekly\ndescription: use {token}\ntriggers: {token}\n---\nbody\n", "utf-8"
+    )
+    [entry] = store.list()
+    assert entry["description"].startswith("use ")
+    assert token not in json.dumps(entry)
 
 
 def test_turning_on_never_replaces_a_skill_the_owner_made_meanwhile(
@@ -997,6 +1035,77 @@ async def test_the_owner_approves_an_apps_candidate_from_the_queue(
 
 
 @pytest.mark.asyncio
+async def test_an_update_the_live_body_already_matches_can_still_be_approved(
+    loader: SkillsLoader, owner: None
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    live = loader._dir / APP / "user" / "weekly" / "SKILL.md"
+    live.write_text(_body("weekly", "x"), "utf-8")  # the owner made the same edit by hand
+    pid = store_mod.pending_id(APP, "weekly")
+    detail = _payload(await H.api_skill_pending_detail(_Req(loader, match={"slug": pid})))
+    assert detail["diff"] == "" and detail["live_body"] == _body("weekly", "x")
+    resp = await H.api_skill_pending_approve(
+        _Req(loader, match={"slug": pid}, body={"content_sha256": detail["content_sha256"]})
+    )
+    assert resp.status == 200, resp.body
+
+
+def test_a_review_reads_the_live_body_once(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row, the digest and the diff come from one read, so they cannot disagree."""
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    reads: list[str] = []
+    real = store_mod.AppSkillStore._live
+
+    def spy(self: store_mod.AppSkillStore, slug: str) -> Any:
+        reads.append(slug)
+        return real(self, slug)
+
+    monkeypatch.setattr(store_mod.AppSkillStore, "_live", spy)
+    assert store.pending_detail("weekly") is not None
+    assert reads == ["weekly"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["approve", "dismiss", "dismiss_all"])
+async def test_the_owners_verdict_runs_under_the_apps_record_lock(
+    loader: SkillsLoader, owner: None, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """An uninstall holds this lock, so no verdict lands between its backup and commit."""
+    from kiro_crew.apps import manager_records
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    detail = store.pending_detail("weekly")
+    assert detail is not None
+    held: list[int] = []
+    method = "approve" if verdict == "approve" else "dismiss"
+    real = getattr(store_mod.AppSkillStore, method)
+
+    def spy(self: store_mod.AppSkillStore, *args: Any) -> Any:
+        held.append((getattr(manager_records._record_lock_state, "held", {}) or {}).get(APP, 0))
+        return real(self, *args)
+
+    monkeypatch.setattr(store_mod.AppSkillStore, method, spy)
+    pid = store_mod.pending_id(APP, "weekly")
+    if verdict == "dismiss_all":
+        resp = await H.api_skills_pending_dismiss_all(_Req(loader, body={"slugs": [pid]}))
+    else:
+        handler = getattr(H, f"api_skill_pending_{verdict}")
+        body = {"content_sha256": detail["content_sha256"]}
+        resp = await handler(_Req(loader, match={"slug": pid}, body=body))
+    assert resp.status == 200, resp.body
+    assert held == [1]
+
+
+@pytest.mark.asyncio
 async def test_a_stale_approval_from_the_queue_is_409(loader: SkillsLoader, owner: None) -> None:
     store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
     pid = store_mod.pending_id(APP, "weekly")
@@ -1303,6 +1412,21 @@ async def test_an_escaped_in_cap_body_is_not_refused_at_the_body_cap(client: Tes
     resp = await client.post(
         f"/api/apps/{APP}/skills",
         data=json.dumps({"slug": "weekly", "content": _body("weekly", text)}),
+        headers={**_as(APP), "Content-Type": "application/json"},
+    )
+    assert resp.status == 201, await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_an_html_escaped_in_cap_body_is_not_refused_at_the_body_cap(
+    client: TestClient,
+) -> None:
+    """An encoder that escapes ``<`` sends six bytes for one."""
+    text = "a " + "<" * (store_mod.MAX_CONTENT_BYTES - 200)
+    raw = json.dumps({"slug": "weekly", "content": _body("weekly", text)}).replace("<", "\\u003c")
+    resp = await client.post(
+        f"/api/apps/{APP}/skills",
+        data=raw,
         headers={**_as(APP), "Content-Type": "application/json"},
     )
     assert resp.status == 201, await resp.text()

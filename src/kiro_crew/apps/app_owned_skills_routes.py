@@ -44,10 +44,10 @@ _AUDIT_SLUG_KEY = "app_owned_skill_slug"
 #: The SEL operation prefix of every decision these routes record.
 OPERATION_PREFIX = "apps.skills"
 
-#: The largest request body accepted. ASCII-escaped JSON spells a 4-byte character as
-#: 12 bytes (a surrogate pair of ``\\uXXXX``), so an in-cap body may arrive three times
-#: its UTF-8 size; the content cap itself is :func:`store_mod.validate_content`'s.
-_MAX_BODY_BYTES = store_mod.MAX_CONTENT_BYTES * 3 + 4096
+#: The largest request body accepted. JSON may spell any one-byte character as the
+#: 6 bytes of ``\\uXXXX`` (an HTML-safe encoder does for ``<``, ``>`` and ``&``), so an
+#: in-cap body may arrive six times its UTF-8 size; the content cap itself is :func:`store_mod.validate_content`'s.
+_MAX_BODY_BYTES = store_mod.MAX_CONTENT_BYTES * 6 + 4096
 
 _GRANT_REFUSED_MESSAGE = 'This app needs permissions.skills: "own" and the owner\'s approval.'
 

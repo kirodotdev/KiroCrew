@@ -1074,7 +1074,7 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
           // while it flies -- and stays there when it fails. Either way what is
           // shown is not known to be the file Approve would promote.
           const detailUnconfirmed = detailFetchStatus !== 'idle' || !!detailReadError
-          const approveDisabled = !open || !detail || !detail.content_sha256 || detailUnconfirmed || (isUpdate && (!detail.diff || !!detail.stale_base))
+          const approveDisabled = !open || !detail || !detail.content_sha256 || detailUnconfirmed || (isUpdate && ((!detail.diff && detail.live_body == null) || !!detail.stale_base))
           const approve = (
             <Btn
               /* Non-primary while the candidate is flagged AND the button is
@@ -1319,6 +1319,11 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, approving = false, m
               </div>
               <DiffBlock code={detail.diff} complete />
             </>
+          ) : isUpdate && detail.live_body != null ? (
+            /* The live skill already reads as proposed (the owner edited it to match). */
+            <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
+              {i18nT('components.largeDiff.no_changes')}
+            </div>
           ) : isUpdate ? (
             <div className="text-[11px] p-2 rounded bg-bg-elevated border border-border text-muted">
               {i18nT('pages.overview.skillsTab.the_skill_this_update_targets_no_longer_exists_s')}

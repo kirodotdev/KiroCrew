@@ -44,6 +44,7 @@ every other ``SKILL.md`` writer takes. Rules: app-kit-platform.md section 5.3.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import errno
 import hashlib
@@ -53,13 +54,16 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.security import redact
+from kiro_crew.skills_discovery import _skippable_skill_dir
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
@@ -256,6 +260,10 @@ def validate_slug(slug: Any) -> str:
             400,
             "slug must be 1-64 lowercase letters, digits and inner hyphens",
         )
+    if slug in WINDOWS_DEVICE_STEMS or _skippable_skill_dir(slug):
+        # A folder of this name cannot be made on Windows, or is never walked for
+        # skills: an approval would answer live for a skill no agent can read.
+        raise AppSkillError("invalid_slug", 400, "slug is a reserved folder name; pick another")
     return slug
 
 
@@ -584,8 +592,10 @@ class AppSkillStore:
         return {
             "slug": slug,
             "name": self.live_name(slug),
-            "description": meta.get("description", ""),
-            "triggers": meta.get("triggers", ""),
+            # The owner may edit an approved body, so its text can hold a credential the
+            # app never wrote: the app sees it as the owner's queue shows it.
+            "description": _redacted(meta.get("description", "")),
+            "triggers": _redacted(meta.get("triggers", "")),
             "status": status,
             "live": live is not None,
             "enabled": bool(live.enabled) if live is not None else True,
@@ -702,21 +712,8 @@ class AppSkillStore:
                         "namespace_unavailable", 409, "the skill could not be turned on"
                     ) from None
             else:
-                from kiro_crew.skills import SkillHasNestedSkills
-
-                try:
-                    # Moving the folder would take the owner's nested skills with it.
-                    SkillHasNestedSkills.refuse_if_any(self.live_name(slug), live_dir)
-                except SkillHasNestedSkills:
-                    raise AppSkillError(
-                        "app_skill_has_nested",
-                        409,
-                        "the owner keeps other skills inside this skill's folder",
-                    ) from None
-                except OSError:
-                    raise AppSkillError(
-                        "namespace_unavailable", 409, "the skill could not be turned off"
-                    ) from None
+                # Moving the folder would take the owner's nested skills with it.
+                self._refuse_nested(slug, live_dir)
                 _make_dir(self.ns / _DISABLED_DIR)
                 try:
                     _move_dir(live_dir, parked)
@@ -756,6 +753,24 @@ class AppSkillStore:
             invalidate_catalogs(self.root)
         return removed
 
+    def _refuse_nested(self, slug: str, folder: Path) -> None:
+        """Refuse when the owner keeps skills of their own inside *slug*'s *folder*."""
+        from kiro_crew.skills import SkillHasNestedSkills
+
+        try:
+            SkillHasNestedSkills.refuse_if_any(self.live_name(slug), folder)
+        except SkillHasNestedSkills:
+            raise AppSkillError(
+                "app_skill_has_nested",
+                409,
+                "the owner keeps other skills inside this skill's folder",
+            ) from None
+        except OSError:
+            # A folder that cannot be read may hold such a skill.
+            raise AppSkillError(
+                "namespace_unavailable", 409, "the skill's folder could not be read"
+            ) from None
+
     def _remove_parked(self, slug: str) -> bool:
         """Remove the turned-off folder ``.disabled/<slug>/``; a link there is unlinked."""
         parked = self.ns / _DISABLED_DIR / slug
@@ -765,6 +780,7 @@ class AppSkillStore:
             return True
         if not _is_real_dir(parked):
             return False
+        self._refuse_nested(slug, parked)
         shutil.rmtree(parked)
         return True
 
@@ -788,11 +804,14 @@ class AppSkillStore:
     def pending_row(self, slug: str) -> dict[str, Any] | None:
         """The owner's pending-queue row for *slug*'s candidate, redacted."""
         pending = self._pending(slug)
-        if pending is None:
-            return None
+        return None if pending is None else self._row(slug, pending, self._live(slug))
+
+    def _row(
+        self, slug: str, pending: tuple[str, dict[str, Any]], live: _Live | None
+    ) -> dict[str, Any]:
+        """The queue row for one read of the candidate and the live body."""
         text, record = pending
         meta = self.loader._parse_frontmatter_text(text)
-        live = self._live(slug)
         kind = "update" if live is not None else "new"
         return {
             "slug": pending_id(self.app, slug),
@@ -813,10 +832,12 @@ class AppSkillStore:
 
     def pending_detail(self, slug: str) -> dict[str, Any] | None:
         """The candidate as the owner reviews it: the body and, for an update, the diff."""
-        row = self.pending_row(slug)
         pending = self._pending(slug)
-        if row is None or pending is None:
+        if pending is None:
             return None
+        # One read of each body: the row, the digest and the diff name the same bytes.
+        live = self._live(slug)
+        row = self._row(slug, pending, live)
         text = pending[0]
         shown = _redacted(text)
         detail: dict[str, Any] = {
@@ -824,11 +845,10 @@ class AppSkillStore:
             "content": shown,
             "scripts": [],
             "meta": {"kind": row["kind"], "target": row["target"], "app": self.app},
-            "content_sha256": self._review_digest(text, self._live(slug)),
+            "content_sha256": self._review_digest(text, live),
         }
-        if row["kind"] == "update":
-            live = self._live(slug)
-            live_body = _redacted(live.content) if live is not None else ""
+        if live is not None:
+            live_body = _redacted(live.content)
             diff = "".join(
                 difflib.unified_diff(
                     live_body.splitlines(keepends=True),
@@ -1021,10 +1041,30 @@ def owner_pending_detail(loader: SkillsLoader, value: str) -> dict[str, Any] | N
     return store.pending_detail(slug)
 
 
+@contextlib.contextmanager
+def owner_review_lock(value: str) -> Iterator[None]:
+    """Hold the record lock of the app a pending-queue id names, around an owner's verdict.
+
+    An uninstall holds the same lock from its backup to its commit, so a verdict lands
+    before the backup (and moves with it) or finds no install record, never between the
+    two, where it would leave a live skill of an app that is gone. Taken before the
+    skill write lock, the order the app's own routes use. An id that names no app holds
+    nothing: the verdict answers not found.
+    """
+    parsed = parse_pending_id(value)
+    if parsed is None or not _is_installed(parsed[0]):
+        yield
+        return
+    from kiro_crew.apps.manager import app_record_lock
+
+    with app_record_lock(parsed[0]):
+        yield
+
+
 def owner_approve(loader: SkillsLoader, value: str, seen_sha256: str) -> str:
     """Promote the candidate a pending-queue id names; raises ``PendingApprovalRefused``.
 
-    The caller holds the skill write lock.
+    The caller holds :func:`owner_review_lock`, then the skill write lock.
     """
     from kiro_crew.skills import PendingApprovalRefused
 
@@ -1038,7 +1078,7 @@ def owner_approve(loader: SkillsLoader, value: str, seen_sha256: str) -> str:
 def owner_dismiss(loader: SkillsLoader, value: str, seen_sha256: str | None) -> bool:
     """Dismiss the candidate a pending-queue id names; raises ``PendingDismissRefused``.
 
-    The caller holds the skill write lock.
+    The caller holds :func:`owner_review_lock`, then the skill write lock.
     """
     found = _owner_store(loader, value)
     if found is None:

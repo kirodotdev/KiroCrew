@@ -3628,7 +3628,7 @@ your own tree instead.
 
 ### Skills of your own (`/api/apps/{name}/skills`)
 
-Level 101. Skills your app writes for the person, such as a procedure they set up in your
+Level 105. Skills your app writes for the person, such as a procedure they set up in your
 UI, that their agents then follow. Declare [`permissions.skills`](manifest-reference.md)
 as `"own"`; the trust prompt shows it. Call the routes with your app token (the one your
 backend and pages already hold) and your own app name. Another app's token is refused
@@ -3648,7 +3648,8 @@ Without the declaration and the owner's enable you get `403`
 `content` is the whole `SKILL.md`: frontmatter with `name` equal to the slug,
 `description`, and optionally `triggers`, then the body; at most 100,000 bytes, no other
 frontmatter key, a Markdown body (not HTML), no scripts, and no credential (refused,
-since skill text reaches an agent). A slug is 1 to 64 lowercase letters, digits and inner hyphens. You may hold 100
+since skill text reaches an agent). A slug is 1 to 64 lowercase letters, digits and inner hyphens, and not a
+reserved folder name (`con`, `site-packages`). You may hold 100
 skills.
 
 Each answer is the skill as you see it:

@@ -2152,7 +2152,7 @@ Writer: `apps/bridges_skills.py::_register_skills`, `_deregister_skills`,
 clear, `skill_live_loaders.py` (each `SkillsLoader` tracks itself there). Shim:
 `platform_compat.symlink_or_junction` / `is_link_or_junction` / `unlink_link_or_junction`.
 
-### 5.3 An app writes skills of its own, held for the owner (seam level 101)
+### 5.3 An app writes skills of its own, held for the owner (seam level 105)
 
 An app whose manifest declares `permissions.skills: "own"` may create, update, turn
 off and delete text-only skills in one namespace of its own,
@@ -2216,10 +2216,11 @@ skills of their own inside the folder; nothing is removed) (409); `content_too_l
 (429). Every decision writes one SEL row, operation `apps.skills.<list|create|update|
 set_enabled|delete>`, caller `app:<name>`, the slug only when it is one (a create's
 from its body). The request body is read through `read_capped_body`
-(`dashboard/handlers/_shared_request_body.py`), bounded at three times the content
-cap plus 4 KiB (ASCII-escaped JSON spells a 4-byte character in 12 bytes).
+(`dashboard/handlers/_shared_request_body.py`), bounded at six times the content
+cap plus 4 KiB (JSON may spell a one-byte character as the 6 bytes of `\uXXXX`).
 
-**What an app may write.** A slug matches `[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?`; a
+**What an app may write.** A slug matches `[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?` and is neither a Windows
+device name nor a folder skill discovery skips (`site-packages`); a
 `SKILL.md` of at most 100,000 UTF-8 bytes, starting with frontmatter that carries
 `name` (equal to the slug), `description` and optionally `triggers`, nothing else (an
 `always` key would put it in every turn), and a Markdown body (one the loader would
@@ -2250,7 +2251,8 @@ queue (`dashboard/handlers/prompts_skill_pending.py`): `GET /api/skills/-/pendin
 each installed app's rows, `slug` `app~<app>~<slug>` (`~` is in no auto-skill slug or
 app name), `source: "app"`, `app`, `kind` `new` or `update`; the detail adds the
 redacted body and, for an update, the live body and a unified diff; approve and dismiss
-dispatch on the id under `_SKILL_WRITE_LOCK`, approve compares `content_sha256` with the
+dispatch on the id under the app's record lock (which an uninstall holds from its backup
+to its commit) and then `_SKILL_WRITE_LOCK`, approve compares `content_sha256` with the
 review digest (409 `pending_skill_changed`): the candidate's hash for a new skill, and for
 an update a hash binding the candidate and the live body its diff was drawn against, so an
 approval never replaces a live body the owner changed after reading the diff (dismiss
