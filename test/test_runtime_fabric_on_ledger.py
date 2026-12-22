@@ -196,6 +196,18 @@ def test_compare_fails_each_kind_of_mismatch(tmp_path, outcomes, ledger, field):
     assert "FAIL" in LANE.render(verdict)
 
 
+def test_the_summary_counts_only_tests_that_reached_an_outcome_as_run(tmp_path):
+    outcomes = {
+        HELD: "failed",
+        OTHER: "passed",
+        "test/test_alpha.py::test_skipped": "skipped",
+        "test/test_gone.py": "error",
+    }
+    verdict = LANE.compare(_report(tmp_path, outcomes, ON), _ledger(HELD), pytest_exit=1)
+    assert (verdict.ran, verdict.errored, verdict.skipped, verdict.reds) == (2, 1, 1, 2)
+    assert "2 tests passed or failed with the switch on; 1 more errored" in LANE.render(verdict)
+
+
 def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_path):
     (path,) = LANE.SETUP_REDS
     assert any(line.path == path for line in LANE.load_ledger())
