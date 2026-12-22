@@ -1,7 +1,9 @@
 """A small MCP client over Streamable HTTP, for the host's own calls to a channel server.
 
-Only what the events shim needs: ``initialize``, ``notifications/initialized``
-and ``tools/call``. The server is one this host started on loopback, so the URL
+Only what the events shim needs: ``initialize`` (advertising the SEP-3415 events
+extension and keeping the server's capabilities), ``notifications/initialized``,
+``tools/call`` and any other request through :meth:`McpHttpClient.request`
+(``events/list``, ``events/poll``). The server is one this host started on loopback, so the URL
 is ours, redirects are refused and no header leaves this machine. The port can
 still change hands when the server exits, so each new connection writes nothing
 until the server that accepted it is this OS user's, read from that connection's
@@ -27,6 +29,13 @@ if TYPE_CHECKING:
 #: A handshake revision the pinned server SDK accepts with plain ``initialize``.
 PROTOCOL_VERSION = "2025-06-18"
 _SESSION_HEADER = "Mcp-Session-Id"
+#: The SEP-3415 events extension, advertised in ``initialize`` (as the stdio client does).
+EVENTS_EXTENSION = "io.modelcontextprotocol/events"
+#: The revision whose stateless ``server/discover`` carries ``capabilities.extensions``;
+#: the pinned server SDK leaves extensions out of a 2025 ``initialize`` answer.
+MODERN_PROTOCOL_VERSION = "2026-07-28"
+_CLIENT_INFO = {"name": "kirocrew-channel-host", "version": "1"}
+_CLIENT_CAPS: dict[str, Any] = {"extensions": {EVENTS_EXTENSION: {}}}
 
 
 class ChannelServerError(Exception):
@@ -75,6 +84,8 @@ class McpHttpClient:
         }
         self._session: aiohttp.ClientSession | None = None
         self._id = 0
+        #: The server's ``initialize`` capabilities; empty until connected.
+        self.capabilities: dict[str, Any] = {}
 
     async def __aenter__(self) -> "McpHttpClient":
         self._session = aiohttp.ClientSession(connector=_ThisUsersConnector())
@@ -94,13 +105,17 @@ class McpHttpClient:
         if self._session is not None:
             await self._session.close()
 
-    async def _post(self, body: dict[str, Any], timeout: float) -> dict[str, Any] | None:
+    async def _post(
+        self, body: dict[str, Any], timeout: float, headers: dict[str, str] | None = None
+    ) -> dict[str, Any] | None:
+        """POST one message on this connection's session, or, with *headers*, as a
+        stateless request that neither sends nor adopts a session id."""
         assert self._session is not None
         try:
             async with self._session.post(
                 self.url,
                 json=body,
-                headers=self._headers,
+                headers=self._headers if headers is None else headers,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
@@ -108,7 +123,7 @@ class McpHttpClient:
                     return None
                 if resp.status != 200:
                     raise ChannelServerUnreachable(f"HTTP {resp.status}")
-                if _SESSION_HEADER in resp.headers:
+                if headers is None and _SESSION_HEADER in resp.headers:
                     self._headers[_SESSION_HEADER] = resp.headers[_SESSION_HEADER]
                 return await _read_jsonrpc_response(resp)
         except (aiohttp.ClientError, TimeoutError) as exc:
@@ -126,16 +141,58 @@ class McpHttpClient:
             raise ChannelServerError(str(err.get("message", "no result"))[:200])
         return dict(answer["result"])
 
+    async def request(
+        self, method: str, params: dict[str, Any], timeout: float = 30
+    ) -> dict[str, Any]:
+        """One JSON-RPC request; an error answer raises :class:`ChannelServerError`."""
+        return await self._request(method, params, timeout)
+
+    async def discover(self, timeout: float = 30) -> dict[str, Any]:
+        """The server's capabilities from a stateless ``server/discover`` (the MCP revision that adds it).
+
+        A request of its own beside this connection's 2025 session, which it leaves
+        untouched; the bearer is the connection's. A server of an older revision
+        answers an error, raised as :class:`ChannelServerError`.
+        """
+        self._id += 1
+        headers = {
+            k: v
+            for k, v in self._headers.items()
+            if k not in (_SESSION_HEADER, "MCP-Protocol-Version")
+        }
+        headers.update(
+            {"MCP-Protocol-Version": MODERN_PROTOCOL_VERSION, "Mcp-Method": "server/discover"}
+        )
+        envelope = {
+            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+            "io.modelcontextprotocol/clientCapabilities": _CLIENT_CAPS,
+            "io.modelcontextprotocol/clientInfo": _CLIENT_INFO,
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": self._id,
+            "method": "server/discover",
+            "params": {"_meta": envelope},
+        }
+        answer = await self._post(body, timeout, headers=headers)
+        result = (answer or {}).get("result")
+        if not answer or "error" in answer or not isinstance(result, dict):
+            raise ChannelServerError("server/discover: no result")
+        caps = result.get("capabilities")
+        return dict(caps) if isinstance(caps, dict) else {}
+
     async def _initialize(self) -> None:
-        await self._request(
+        result = await self._request(
             "initialize",
             {
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "kirocrew-channel-host", "version": "1"},
+                "capabilities": _CLIENT_CAPS,
+                "clientInfo": _CLIENT_INFO,
             },
             30,
         )
+        caps = result.get("capabilities")
+        self.capabilities = dict(caps) if isinstance(caps, dict) else {}
         self._headers["MCP-Protocol-Version"] = PROTOCOL_VERSION
         await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, 30)
 

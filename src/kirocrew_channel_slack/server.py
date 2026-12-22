@@ -74,6 +74,7 @@ from slack_sdk.http_retry.builtin_handlers import (
 )
 from slack_sdk.web import WebClient
 
+from kiro_crew.channel_host.events_extension import EventsExtension
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.guard import (
@@ -527,6 +528,58 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 if feed is not None:
                     feed.stop()
 
+    async def events_page(
+        headers: Mapping[str, str] | None,
+        name: str = "message.received",
+        cursor: str = "0",
+        timeoutMs: int = 30_000,
+        nonce: str = "",
+    ) -> dict[str, Any]:
+        # One page for the host's events shim, by the ``events_poll`` tool or the
+        # SEP-3415 ``events/poll`` method (``events_extension``): the same answer.
+        who = keys.lookup(headers)
+        if who is None or who[1] != AUDIENCE_HARNESS:
+            raise ToolError("events_poll is for Kiro Crew's events shim, not for the model")
+        if name == STOP_QUERY:
+            # The shim's side query while a message is held: Stop presses only, no
+            # ack, no wait, and the cursor it sent comes back unchanged.
+            evs = inbox.stops(who[0], int(cursor or 0))
+            # The cursor is the side query's own page position, never an ack.
+            last = evs[-1]["cursor"] if evs else str(cursor)
+            return {"events": evs, "cursor": last, "hasMore": len(evs) == PAGE, "nextPollMs": 0}
+        if name != "message.received":
+            raise ToolError(f"no event {name!r}")
+        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
+        page = await inbox.poll(who[0], int(cursor or 0), wait)
+        # The workspace is the organization, else the team, this token signed in to.
+        answer = {**page, "workspace": workspace}
+        if secret and _NONCE.fullmatch(nonce):
+            # The host believes ``live`` and ``workspace`` only with this: a MAC
+            # under the secret this process handed it, over the poll's own nonce
+            # and the whole answer, every event record included.
+            from kiro_crew.channel_host.shim import answer_mac
+
+            answer["mac"] = answer_mac(secret, nonce, answer)
+        return answer
+
+    async def events_listing(headers: Mapping[str, str] | None) -> list[dict[str, Any]]:
+        who = keys.lookup(headers)
+        if who is None or who[1] != AUDIENCE_HARNESS:
+            raise ToolError("events/list is for Kiro Crew's events shim, not for the model")
+        return [
+            {"name": "message.received", "delivery": ["poll"]},
+            {"name": STOP_QUERY, "delivery": ["poll"]},
+        ]
+
+    async def events_method_page(
+        headers: Mapping[str, str] | None, name: str, cursor: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        timeout_ms = arguments.get("timeoutMs", 30_000)
+        nonce = arguments.get("nonce", "")
+        if not isinstance(timeout_ms, int) or not isinstance(nonce, str):
+            raise ToolError("arguments.timeoutMs must be a number and arguments.nonce a string")
+        return await events_page(headers, name, cursor, timeout_ms, nonce)
+
     schemas: dict[str, tuple[str, frozenset[str]]] = {}
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-slack",
@@ -543,6 +596,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
+        extensions=[EventsExtension(events_listing, events_method_page)],
     )
 
     def bot_of(ctx: Context) -> str:
@@ -839,30 +893,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         timeoutMs: int = 30_000,
         nonce: str = "",
     ) -> dict[str, Any]:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_HARNESS:
-            raise ToolError("events_poll is for Kiro Crew's events shim, not for the model")
-        if name == STOP_QUERY:
-            # The shim's side query while a message is held: Stop presses only, no
-            # ack, no wait, and the cursor it sent comes back unchanged.
-            evs = inbox.stops(who[0], int(cursor or 0))
-            # The cursor is the side query's own page position, never an ack.
-            last = evs[-1]["cursor"] if evs else str(cursor)
-            return {"events": evs, "cursor": last, "hasMore": len(evs) == PAGE, "nextPollMs": 0}
-        if name != "message.received":
-            raise ToolError(f"no event {name!r}")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        page = await inbox.poll(who[0], int(cursor or 0), wait)
-        # The workspace is the organization, else the team, this token signed in to.
-        answer = {**page, "workspace": workspace}
-        if secret and _NONCE.fullmatch(nonce):
-            # The host believes ``live`` and ``workspace`` only with this: a MAC
-            # under the secret this process handed it, over the poll's own nonce
-            # and the whole answer, every event record included.
-            from kiro_crew.channel_host.shim import answer_mac
-
-            answer["mac"] = answer_mac(secret, nonce, answer)
-        return answer
+        return await events_page(ctx.headers, name, cursor, timeoutMs, nonce)
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

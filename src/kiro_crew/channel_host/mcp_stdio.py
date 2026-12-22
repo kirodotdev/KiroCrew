@@ -32,11 +32,10 @@ import types
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.channel_host.mcp_http import ChannelServerError
+from kiro_crew.channel_host.mcp_http import EVENTS_EXTENSION, ChannelServerError
 
 logger = logging.getLogger(__name__)
 
-EVENTS_EXTENSION = "io.modelcontextprotocol/events"
 MODERN_PROTOCOL = "2026-07-28"
 LEGACY_PROTOCOL = "2025-06-18"
 _CLIENT_INFO = {"name": "kirocrew-auto-events", "version": "1"}

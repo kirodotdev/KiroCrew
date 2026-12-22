@@ -746,3 +746,59 @@ def test_a_bot_with_an_80_character_id_has_a_home_channel(server: tuple[str, Pat
     )
     assert opened["conversation"] == "home-" + bot
     assert opened["channel"]["home_of"] == bot
+
+
+def test_the_sep_3415_events_poll_method_answers_as_the_tool_does(
+    server: tuple[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over real HTTP, with the channel host's own client and shim: the server
+    advertises the events extension in ``server/discover``, lists its names to the
+    events key only, and ``events/poll`` answers the page ``events_poll`` does."""
+    import asyncio
+
+    from kiro_crew import routing_core
+    from kiro_crew.channel_host import shim
+    from kiro_crew.channel_host.mcp_http import (
+        EVENTS_EXTENSION,
+        ChannelServerError,
+        McpHttpClient,
+    )
+    from kiro_crew.config.service_sections import RoutingConfig
+
+    url, state = server
+    C = "sep-3415"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo", poll_name="message.received")
+    ui.invoke("post_as_person", conversation=C, person="zezhen", text="hi @momo")
+    routing = RoutingConfig(core="on")
+    monkeypatch.setattr(routing_core, "routing_of", lambda _cfg: routing)
+
+    async def check() -> None:
+        async with McpHttpClient(url, "ev-momo") as client:
+            assert EVENTS_EXTENSION in (await client.discover()).get("extensions", {})
+            s = shim.EventsShim(
+                "bot-messaging",
+                "momo",
+                lambda: url,
+                "ev-momo",
+                shim.CursorStore(state / "sep-cursor.json"),
+                None,
+            )  # type: ignore[arg-type]
+            assert await s._method_names(client) == {"message.received", "message.stop"}
+            s._methods = await s._method_names(client)
+            by_method = await s._poll(
+                client, "message.received", momo.cursor, 0
+            )  # flake-ok: timeoutMs 0 asks for no long-poll; nothing waits
+            by_tool = (
+                await client.call_tool(  # flake-ok: the request's own bound, nothing waits on it
+                    "events_poll",
+                    {"name": "message.received", "cursor": momo.cursor, "timeoutMs": 0},
+                    timeout=30,  # flake-ok: the request bound
+                )
+            )
+            assert by_method == by_tool and by_tool["events"]
+        async with McpHttpClient(url, "act-momo") as model:
+            with pytest.raises(ChannelServerError):
+                await model.request("events/list", {})
+
+    asyncio.run(check())

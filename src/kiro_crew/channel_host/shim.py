@@ -5,6 +5,12 @@ server's ``events_poll`` tool (the SEP-3415 ``events/poll`` shape: ``{name,
 cursor, timeoutMs}`` in, ``{events, cursor, hasMore, nextPollMs}`` out) with the
 bot's events key, and hands each new event to ``deliver``. No model runs here.
 
+With ``routing.core`` on for ``channel_host``, a server that advertises the
+``io.modelcontextprotocol/events`` extension and lists a name in ``events/list``
+is polled for that name with the real ``events/poll`` method instead (decided
+once per connection, :meth:`EventsShim._method_names`); the tool stays the
+fallback for every other server and mode.
+
 Nothing is lost on a restart of either side:
 
 * the server keeps an event until this bot polls with a later cursor;
@@ -48,6 +54,8 @@ STOP_QUERY = "message.stop"
 #: Stop pages read per held poll; the rest wait for the next one.
 STOP_PAGES_MAX = 20
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
+#: The ``routing.core`` part whose ``on`` lets this shim poll the ``events/poll`` method.
+ROUTING_PART = "channel_host"
 
 #: What a ``Deliver`` returns for an event it took off the queue without delivering.
 DROPPED = "dropped"
@@ -156,6 +164,9 @@ class EventsShim:
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
+        #: The names this connection polls with the ``events/poll`` method; the
+        #: rest use the ``events_poll`` tool (see :meth:`_method_names`).
+        self._methods: frozenset[str] = frozenset()
 
     def _remember(self, event_id: str) -> None:
         self._seen[event_id] = None
@@ -307,8 +318,62 @@ class EventsShim:
         """The connection ``run`` polls on, as an async context manager."""
         return McpHttpClient(self.url(), self.key)
 
+    async def _method_names(self, client: Any) -> frozenset[str]:
+        """The names this connection polls with SEP-3415's ``events/poll`` method.
+
+        Only with ``routing.core`` on for ``channel_host``, and only names the server
+        lists as pollable in ``events/list`` after advertising the events extension
+        (in ``initialize``, else in ``server/discover``); none otherwise, so every
+        poll is the ``events_poll`` tool as before. A server whose discover or
+        ``events/list`` fails keeps the tool.
+        """
+        from kiro_crew import routing_core
+        from kiro_crew.channel_host.auto_detect import advertises_events, pollable_names
+
+        if routing_core.mode(ROUTING_PART) != "on":
+            return frozenset()
+        try:
+            caps = getattr(client, "capabilities", None)
+            discover = getattr(client, "discover", None)
+            if not advertises_events(caps) and callable(discover):
+                # The pinned server SDK advertises extensions only in the 2026
+                # ``server/discover``, never in a 2025 ``initialize`` answer.
+                caps = await discover()
+            if not advertises_events(caps):
+                return frozenset()
+            listed = await client.request("events/list", {}, timeout=30)
+        except ChannelServerError as exc:
+            logger.info(
+                "channel host: %s/%s has no events/poll (%s); polling the tool",
+                self.server,
+                self.bot,
+                exc,
+            )
+            return frozenset()
+        offered = set(pollable_names(listed))
+        return frozenset(n for n in (self.event_name, STOP_QUERY) if n in offered)
+
+    async def _poll_method(
+        self, client: Any, name: str, cursor: str, arguments: dict[str, Any], timeout_ms: int
+    ) -> dict[str, Any]:
+        """One SEP-3415 ``events/poll`` page. Crew's own inputs (``timeoutMs``,
+        ``nonce``) travel in ``arguments``; the answer is the tool's shape."""
+        out = await client.request(
+            "events/poll",
+            {"name": name, "arguments": arguments, "cursor": cursor},
+            timeout=timeout_ms / 1000 + 30,
+        )
+        # The envelope a server may stamp on any result is no part of the answer
+        # its MAC covers.
+        out.pop("_meta", None)
+        return out
+
     async def _poll(self, client: Any, name: str, cursor: str, timeout_ms: int) -> dict[str, Any]:
         """One ``events_poll`` page (the SEP-3415 ``events/poll`` shape, as a tool)."""
+        if name in self._methods:
+            return await self._poll_method(
+                client, name, cursor, {"timeoutMs": timeout_ms}, timeout_ms
+            )
         return await client.call_tool(
             "events_poll",
             {"name": name, "cursor": cursor, "timeoutMs": timeout_ms},
@@ -322,16 +387,25 @@ class EventsShim:
         this one, and the page comes back with ``vouched`` set (:meth:`_vouched`).
         """
         nonce = secrets.token_hex(16)
-        out = await client.call_tool(
-            "events_poll",
-            {
-                "name": self.event_name,
-                "cursor": self.cursor,
-                "timeoutMs": self.timeout_ms,
-                "nonce": nonce,
-            },
-            timeout=self.timeout_ms / 1000 + 30,
-        )
+        if self.event_name in self._methods:
+            out = await self._poll_method(
+                client,
+                self.event_name,
+                self.cursor,
+                {"timeoutMs": self.timeout_ms, "nonce": nonce},
+                self.timeout_ms,
+            )
+        else:
+            out = await client.call_tool(
+                "events_poll",
+                {
+                    "name": self.event_name,
+                    "cursor": self.cursor,
+                    "timeoutMs": self.timeout_ms,
+                    "nonce": nonce,
+                },
+                timeout=self.timeout_ms / 1000 + 30,
+            )
         out["vouched"] = self._vouched(out, start, secret, nonce)
         return out
 
@@ -345,6 +419,7 @@ class EventsShim:
         while True:
             try:
                 async with self._connect() as client:
+                    self._methods = await self._method_names(client)
                     while True:
                         # Read before the poll: the answer is checked against the
                         # start that was running when it was asked for.

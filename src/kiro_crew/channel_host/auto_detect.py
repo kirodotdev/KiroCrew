@@ -253,14 +253,7 @@ async def probe_server_events(
                     # The server's own list, so bounded: at most EVENT_NAMES_MAX names
                     # of at most EVENT_NAME_MAX_CHARS each are kept, the subscribed
                     # ones (*keep*) first, and what the bound leaves out is counted.
-                    pollable = [
-                        e["name"]
-                        for e in listed.get("events") or []
-                        if isinstance(e, dict)
-                        and isinstance(e.get("name"), str)
-                        and e["name"]
-                        and _pollable(e.get("delivery"))
-                    ]
+                    pollable = pollable_names(listed)
                     fit = [n for n in pollable if len(n) <= EVENT_NAME_MAX_CHARS]
                     ordered = [n for n in fit if n in keep] + [n for n in fit if n not in keep]
                     names = tuple(dict.fromkeys(ordered))[:EVENT_NAMES_MAX]
@@ -291,6 +284,20 @@ async def probe_server_events(
         ),
     )
     return found
+
+
+def pollable_names(listed: object) -> list[str]:
+    """The names an ``events/list`` answer offers by poll, in its order (untrusted
+    server output: anything that is not a named, pollable entry is left out)."""
+    events = listed.get("events") if isinstance(listed, dict) else None
+    return [
+        e["name"]
+        for e in (events if isinstance(events, list) else [])
+        if isinstance(e, dict)
+        and isinstance(e.get("name"), str)
+        and e["name"]
+        and _pollable(e.get("delivery"))
+    ]
 
 
 def _pollable(delivery: object) -> bool:

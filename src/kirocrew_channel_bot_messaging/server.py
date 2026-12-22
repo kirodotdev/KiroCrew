@@ -45,6 +45,7 @@ import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from kiro_crew.channel_host.events_extension import EventsExtension
 from kirocrew_channel_bot_messaging import ui_tools
 from kirocrew_channel_bot_messaging.common import (
     HISTORY_MAX,
@@ -53,7 +54,14 @@ from kirocrew_channel_bot_messaging.common import (
     checked_text,
 )
 from kirocrew_channel_bot_messaging.common import message_id as message_id_of
-from kirocrew_channel_bot_messaging.feed import MAX_TIMEOUT_MS, Feed, names_for
+from kirocrew_channel_bot_messaging.feed import (
+    LEGACY_NAME,
+    MAX_TIMEOUT_MS,
+    STOP_NAME,
+    TYPED_NAMES,
+    Feed,
+    names_for,
+)
 from kirocrew_channel_bot_messaging.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
@@ -127,11 +135,45 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         return await anyio.to_thread.run_sync(gate.conversation, conversation)
 
     posting = Posting(allowed if gate is not None else None)
+
+    def harness_bot(headers: Mapping[str, str] | None) -> str:
+        # ``Writer.caller`` for the harness audience, from the request's headers.
+        who = keys.lookup(headers)
+        if who is None or who[1] != AUDIENCE_HARNESS:
+            raise ToolError("this caller is not allowed to use this tool")
+        return who[0]
+
+    async def events_page(bot: str, name: str, cursor: str, timeoutMs: int) -> dict[str, Any]:
+        # One page for the host's events shim, by the ``events_poll`` tool or the
+        # SEP-3415 ``events/poll`` method (``events_extension``): the same answer.
+        if names_for(name) is None:
+            raise ToolError(f"no event {name!r}")
+        given = cursor or "0"
+        if not (given.isascii() and given.isdigit()) or len(cursor) > 18:
+            raise ToolError("cursor must be a number")
+        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
+        return await feed.poll(bot, name, int(cursor or 0), wait)
+
+    async def events_listing(headers: Mapping[str, str] | None) -> list[dict[str, Any]]:
+        harness_bot(headers)
+        listed = [LEGACY_NAME, *sorted(TYPED_NAMES), STOP_NAME]
+        return [{"name": n, "delivery": ["poll"]} for n in listed]
+
+    async def events_method_page(
+        headers: Mapping[str, str] | None, name: str, cursor: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        bot = harness_bot(headers)
+        timeout_ms = arguments.get("timeoutMs", 30_000)
+        if not isinstance(timeout_ms, int):
+            raise ToolError("arguments.timeoutMs must be a number")
+        return await events_page(bot, name, cursor, timeout_ms)
+
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-bot-messaging",
         version="0.1.0",
         instructions=INSTRUCTIONS,
         middleware=[Guard(keys, schemas, posting, store.home_of)],
+        extensions=[EventsExtension(events_listing, events_method_page)],
     )
 
     w = Writer(store, keys, feed.wake)
@@ -231,13 +273,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         ctx: Context, name: str = "message.received", cursor: str = "0", timeoutMs: int = 30_000
     ) -> dict[str, Any]:
         bot = w.caller(ctx, AUDIENCE_HARNESS)
-        if names_for(name) is None:
-            raise ToolError(f"no event {name!r}")
-        given = cursor or "0"
-        if not (given.isascii() and given.isdigit()) or len(cursor) > 18:
-            raise ToolError("cursor must be a number")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        return await feed.poll(bot, name, int(cursor or 0), wait)
+        return await events_page(bot, name, cursor, timeoutMs)
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

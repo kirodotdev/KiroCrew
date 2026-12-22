@@ -662,6 +662,26 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **SEP-3415 method.** `McpHttpClient` advertises `io.modelcontextprotocol/events`
+  in `initialize`, keeps the answer's `capabilities`, and has a public
+  `request(method, params, timeout)`. The pinned server SDK (`mcp==2.3.0`) leaves
+  `capabilities.extensions` out of a 2025 `initialize` answer, so the client can
+  also ask a stateless 2026-07-28 `server/discover` (`discover()`, with
+  `MCP-Protocol-Version` and `Mcp-Method` headers and the `_meta` envelope; it
+  sends no session id and adopts none). With `routing.core` on for
+  `channel_host` (`routing_core.mode`, read once per connection), the shim decides
+  per connection: a server that advertises the extension and lists a name as
+  pollable in `events/list` (`auto_detect.pollable_names`) is polled for that name
+  with `events/poll` `{name, arguments: {timeoutMs, nonce?}, cursor}`; the answer
+  keeps the tool's shape and every check in `_take`, and a stamped `_meta` is
+  dropped before the MAC check. Off, in shadow, under `routing.fallback`, for a
+  server that does not advertise it, a name it does not list, or a failing
+  discover or `events/list`, the poll is the `events_poll` tool byte for byte. The
+  Slack and bot messaging servers answer `events/list` and `events/poll` through
+  `channel_host/events_extension.py` (the SDK's SEP-2133 `Extension` seam), one
+  implementation with their tool: harness key only, numeric cursor, long-poll,
+  `mac`, `message.stop`. Both keep `events_poll` for third-party hosts and old
+  clients. `Mcp-Name` is not sent.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
