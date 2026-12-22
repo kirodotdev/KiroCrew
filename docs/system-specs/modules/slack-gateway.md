@@ -1461,16 +1461,19 @@ Not covered here:
 
 **The deadline line names the step.** Each step of `_shutdown()` and
 `_stop_services_and_sessions()` records its name in `_shutdown_step` before it
-starts, and a wait inside a step reads as that step. A deadline that comes
-during the AutoNudge drain names the drain, even after the cut teardown has
-started. When the 10s deadline cuts the stop, the one warning reads `Graceful
-shutdown timed out after 10.0s in step 'stopping the MCP broker' — force
-exiting`. When `_shutdown()` raises, it reads `Graceful shutdown failed after
-<s>s in step '<step>' — force exiting` and carries the traceback. A `TimeoutError`
-a step raises on its own, before the deadline, is such an error: the bound is an
-`asyncio.timeout` and only its `expired()` makes the line a timeout. A step that
-catches the deadline's cancel and returns (cron's stop absorbs its reaper's) still
-leaves the timed-out line: an expired bound is logged even when nothing raised.
+starts, and a wait inside a step reads as that step. The MCP broker stop runs
+beside the closes, so it is named at the last wait for it. The timeout line names
+the step the deadline came in, read as the deadline fires, so a step that absorbs
+the cut (cron's stop, the cut teardown after the AutoNudge drain) does not rename
+it, and a stop that returns after its deadline still writes the line. When the
+10s deadline cuts the stop, the one warning reads `Graceful shutdown timed out
+after 10.0s in step 'stopping the MCP broker' — force exiting` and carries the
+cut's traceback, down to the await the cut landed in. When `_shutdown()` raises,
+it reads `Graceful shutdown failed after <s>s in step '<step>' — force exiting`
+and carries that error's traceback. A `TimeoutError` a step raises on its own,
+before the deadline, is such an error: only the bound's `expired()` makes the line
+a timeout. An error raised around the cut (one a cut `finally` replaced, or one
+raised after an absorbed cut) rides on the timeout line's traceback.
 Either way the exit path then runs as in step 5.
 
 **Self-initiated exits carry a non-zero status.** `_shutdown_and_exit` composes

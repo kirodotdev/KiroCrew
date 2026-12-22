@@ -2,10 +2,10 @@
 
 ``CronService.stop()`` cancels the run; the run files a ``cancelled`` row with its
 interruption note and starts the interrupt notice as it unwinds. The gateway runs
-``stop()`` inside ``_shutdown``, which ``_shutdown_and_exit`` bounds with
-``asyncio.timeout(GRACEFUL_SHUTDOWN_SECS)``, and a planned restart bounds it with
-``_RESTART_STOP_SECS`` and then cancels it. Either cut lands while the runs
-``stop()`` cancelled still unwind.
+``stop()`` inside ``_shutdown``, which ``_shutdown_and_exit`` bounds with an
+``asyncio.timeout_at`` deadline ``GRACEFUL_SHUTDOWN_SECS`` away, and a planned
+restart bounds it with ``_RESTART_STOP_SECS`` and then cancels it. Either cut
+lands while the runs ``stop()`` cancelled still unwind.
 These tests cut ``stop()`` at the awaits of that unwind, or end the process there,
 and read what is left: the store, the history row, the notice and the next start.
 """

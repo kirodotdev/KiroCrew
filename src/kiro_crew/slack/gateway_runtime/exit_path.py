@@ -57,8 +57,8 @@ if TYPE_CHECKING:
 
 async def _shutdown(self: GatewayOrchestrator) -> None:
     """Graceful cleanup of all services."""
-    # ``_shutdown_and_exit`` runs this whole method under
-    # ``asyncio.timeout(GRACEFUL_SHUTDOWN_SECS)``, so this is that bound's deadline.
+    # ``_shutdown_and_exit`` runs this whole method under an ``asyncio.timeout_at``
+    # deadline GRACEFUL_SHUTDOWN_SECS away, so this is that bound's deadline.
     graceful_deadline = asyncio.get_running_loop().time() + GRACEFUL_SHUTDOWN_SECS
     # Before any service a task run uses is stopped (memory just below, then the
     # MCP broker and sessions): a step those stops break is the shutdown, not the
@@ -353,7 +353,6 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # owned task and does not await it, so a step that swallows that cut cannot
     # turn the bound into an unbounded wait. The exit path's orphan sweep still
     # reaps the kiro-cli children.
-    drain_step = self._shutdown_step
     teardown_task = asyncio.create_task(
         self._stop_services_and_sessions(eager_spawns=eager_spawns),
         name="gateway-shutdown-teardown",
@@ -368,9 +367,6 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
             "Gateway teardown after the AutoNudge drain reached the graceful "
             "shutdown deadline; the remaining steps were cut"
         )
-    # The cancellation came during the drain, so the deadline warning names the
-    # drain, not a step the teardown reached after it.
-    self._shutdown_step = drain_step
     raise asyncio.CancelledError()
 
 
@@ -914,39 +910,48 @@ async def _shutdown_and_exit(
     _env_stop = asyncio.create_task(_stop_session_environments())
     # ``_shutdown`` writes each step's name to ``_shutdown_step`` as the step
     # starts, so the warning below says which step the stop was in when its
-    # budget ran out or it raised.
+    # budget ran out or it raised. The deadline's step is read in the loop pass
+    # that cuts the stop, before the cut task resumes: a step that absorbs the
+    # cut can return, or let later steps rename ``_shutdown_step``.
     self._shutdown_step = "starting"
-    started = asyncio.get_running_loop().time()
-    graceful_bound = asyncio.timeout(GRACEFUL_SHUTDOWN_SECS)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + GRACEFUL_SHUTDOWN_SECS
+    deadline_step = self._shutdown_step
+
+    def _read_deadline_step() -> None:
+        nonlocal deadline_step
+        deadline_step = self._shutdown_step
+
+    deadline_read = loop.call_at(deadline, _read_deadline_step)
+    graceful_bound = asyncio.timeout_at(deadline)
+    error: Exception | None = None
     try:
         async with graceful_bound:
             await self._shutdown()
     except Exception as exc:
-        elapsed = asyncio.get_running_loop().time() - started
-        # Only the bound's own expiry is a timeout: a TimeoutError a step raised
-        # before it (a lock or pool wait giving up) is an error like any other.
-        if isinstance(exc, TimeoutError) and graceful_bound.expired():
-            logger.warning(
-                "Graceful shutdown timed out after %.1fs in step %r — force exiting",
-                elapsed,
-                self._shutdown_step,
-            )
-        else:
-            logger.warning(
-                "Graceful shutdown failed after %.1fs in step %r — force exiting",
-                elapsed,
-                self._shutdown_step,
-                exc_info=True,
-            )
-    else:
-        # A step can absorb the deadline's cancellation and return (cron's stop
-        # catches its reaper's CancelledError), so the bound expired with no raise.
-        if graceful_bound.expired():
-            logger.warning(
-                "Graceful shutdown timed out after %.1fs in step %r — force exiting",
-                asyncio.get_running_loop().time() - started,
-                self._shutdown_step,
-            )
+        error = exc
+    finally:
+        deadline_read.cancel()
+    elapsed = loop.time() - started
+    # Only the bound's own expiry is a timeout: a TimeoutError a step raised
+    # before it (a lock or pool wait giving up) is an error like any other.
+    if graceful_bound.expired():
+        logger.warning(
+            "Graceful shutdown timed out after %.1fs in step %r — force exiting",
+            elapsed,
+            deadline_step,
+            # A cut's chain ends at the await it landed in and holds an error it
+            # replaced; an error raised after an absorbed cut is logged as raised.
+            exc_info=error,
+        )
+    elif error is not None:
+        logger.warning(
+            "Graceful shutdown failed after %.1fs in step %r — force exiting",
+            elapsed,
+            self._shutdown_step,
+            exc_info=error,
+        )
     await _sign_in_drain
     await _env_stop
     # The app backends this gateway spawned. The dashboard's cleanup hook stops
