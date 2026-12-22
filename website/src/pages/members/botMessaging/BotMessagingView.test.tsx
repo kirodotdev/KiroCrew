@@ -374,14 +374,14 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Loading…')
     await act(async () => { answer({ me: 'owner', users: {} }) })
     await waitFor(() => { expect(screen.getByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('No bots yet.') })
-    expect(screen.getByTestId('bot-messaging-new-person-empty')).toHaveTextContent('No people yet.')
+    expect(screen.getByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Nobody else to add.')
   })
 
   it('with only the owner, the people picker shows the owner by name and says there is no one to add', async () => {
     vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({ me: 'owner', users: { owner: { name: '', kind: 'person' } } })
     await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
-    expect(await screen.findByTestId('bot-messaging-new-person-empty')).toHaveTextContent('No people yet.')
+    expect(await screen.findByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Nobody else to add.')
     // An empty name is the owner's on a machine-named host: its row still reads "You".
     expect(screen.getByRole('checkbox', { name: 'You' })).toBeDisabled()
   })
@@ -417,6 +417,15 @@ describe('Bot messaging channel pane', () => {
     expect(notice).toHaveTextContent('Could not load the bots and people.')
     expect(notice).toHaveTextContent('bot messaging is starting')
     expect(screen.queryByText('Add bots')).toBeNull()
+  })
+
+  it('with no Bot list loaded after a failure, Create stays off', async () => {
+    vi.spyOn(botMessagingApi, 'listUsers').mockRejectedValue(new Error('bot messaging is starting'))
+    await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
+    await act(async () => { botMessagingView.setNewOpen(true) })
+    await screen.findByTestId('bot-messaging-new-users-error')
+    fireEvent.change(screen.getByPlaceholderText('e.g. review'), { target: { value: 'ops' } })
+    expect(screen.getByTestId('bot-messaging-create')).toBeDisabled()
   })
 
   it('a channels policy refusal of the Bot list says bot messaging is off', async () => {

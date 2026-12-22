@@ -21113,7 +21113,7 @@
       "policy_off_body": "そのポリシーの管理者に相談してから、{{productName}} を再起動してください。",
       "new_loading": "読み込み中…",
       "new_no_bots": "Bot はまだいません。",
-      "new_no_people": "まだ誰もいません。",
+      "new_no_people": "ほかに追加できる人はいません。",
       "new_users_failed": "Bot とメンバーを読み込めませんでした。",
       "status_failed": "配信状況を読み込めませんでした。",
       "mark_read_failed": "このチャンネルを既読にできませんでした。",

@@ -45,6 +45,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  // A test that timed out skips its own clean-up: real timers come back here.
+  vi.useRealTimers()
   await act(async () => {
     botMessagingView.close()
     botMessagingView.setNewOpen(false)
@@ -116,39 +118,35 @@ describe('Bot messaging channel rows', () => {
 
   it('a policy refusal stays on screen across polls and is not re-asked every tick', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => {
-        const timer = window.setInterval(cb, 2000)
-        return () => { window.clearInterval(timer) }
-      })
-      // Each refusal takes a round trip, as on a real gateway: while a read is
-      // out, React Query has cleared its error.
-      const refuse = () => new Promise<never>((_, reject) => { setTimeout(() => reject(new Error(POLICY_REFUSED)), 300) })
-      const list = vi.spyOn(botMessagingApi, 'listConversations').mockImplementation(refuse)
-      vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(refuse)
-      // Two pollers on one client, as the roster and the switcher run: the re-check is shared.
-      await renderIn(<><ul><RosterChannelRows /></ul><SwitcherChannelRows onPicked={() => {}} /></>)
-      expect(await screen.findByTestId('bot-messaging-roster-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
-      /** Whether the notice is on screen, every 100 ms for *ms*: '1' shown, '0' not. */
-      const sample = async (ms: number) => {
-        let seen = ''
-        for (let t = 0; t < ms; t += 100) {
-          await act(async () => { await vi.advanceTimersByTimeAsync(100) })
-          seen += screen.queryByTestId('bot-messaging-roster-error') ? '1' : '0'
-        }
-        return seen
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => {
+      const timer = window.setInterval(cb, 2000)
+      return () => { window.clearInterval(timer) }
+    })
+    // Each refusal takes a round trip, as on a real gateway: while a read is
+    // out, React Query has cleared its error.
+    const refuse = () => new Promise<never>((_, reject) => { setTimeout(() => reject(new Error(POLICY_REFUSED)), 300) })
+    const list = vi.spyOn(botMessagingApi, 'listConversations').mockImplementation(refuse)
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(refuse)
+    // Two pollers on one client, as the roster and the switcher run: the re-check is shared.
+    await renderIn(<><ul><RosterChannelRows /></ul><SwitcherChannelRows onPicked={() => {}} /></>)
+    expect(await screen.findByTestId('bot-messaging-roster-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    /** Whether the notice is on screen, every 100 ms for *ms*: '1' shown, '0' not. */
+    const sample = async (ms: number) => {
+      let seen = ''
+      for (let t = 0; t < ms; t += 100) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        seen += screen.queryByTestId('bot-messaging-roster-error') ? '1' : '0'
       }
-      const asked = list.mock.calls.length
-      // Three poll ticks: no new read, and the notice never leaves.
-      expect(await sample(6000)).not.toContain('0')
-      expect(list.mock.calls.length).toBe(asked)
-      // The slow re-check does ask again, and the notice holds while it is out.
-      await act(async () => { await vi.advanceTimersByTimeAsync(BLOCKED_RECHECK_MS - 6000) })
-      expect(await sample(4000)).not.toContain('0')
-      expect(list.mock.calls.length).toBeGreaterThan(asked)
-    } finally {
-      vi.useRealTimers()
+      return seen
     }
+    const asked = list.mock.calls.length
+    // Three poll ticks: no new read, and the notice never leaves.
+    expect(await sample(6000)).not.toContain('0')
+    expect(list.mock.calls.length).toBe(asked)
+    // The slow re-check does ask again, and the notice holds while it is out.
+    await act(async () => { await vi.advanceTimersByTimeAsync(BLOCKED_RECHECK_MS - 6000) })
+    expect(await sample(4000)).not.toContain('0')
+    expect(list.mock.calls.length).toBeGreaterThan(asked)
   })
 
   it('a failed list that later reads fine clears its notice', async () => {
@@ -181,6 +179,34 @@ describe('Bot messaging channel rows', () => {
     expect(screen.getByTestId('bot-messaging-switcher-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
     expect(screen.getAllByTestId('bot-messaging-new-channel').every(b => b.getAttribute('aria-disabled') === 'true')).toBe(true)
     expect(list.mock.calls.length).toBe(asked)
+  })
+
+  it('a switcher opened while a policy re-check is out still shows the refusal', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
+    // The first reads are refused; the re-check's reads never answer, so it stays out.
+    const refuseThenHang = () => {
+      let calls = 0
+      return () => (++calls <= 1 ? Promise.reject(new Error(POLICY_REFUSED)) : new Promise<never>(() => {}))
+    }
+    const list = vi.spyOn(botMessagingApi, 'listConversations').mockImplementation(refuseThenHang())
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(refuseThenHang())
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = (switcher: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><ul><RosterChannelRows /></ul>{switcher && <SwitcherChannelRows onPicked={() => {}} />}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    let rerender: (n: React.ReactNode) => void = () => {}
+    await act(async () => { rerender = render(tree(false)).rerender })
+    await screen.findByTestId('bot-messaging-roster-error')
+    await act(async () => { poll() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(BLOCKED_RECHECK_MS); poll() })
+    expect(list).toHaveBeenCalledTimes(2)
+    await act(async () => { rerender(tree(true)) })
+    expect(screen.getByTestId('bot-messaging-switcher-error')).toHaveTextContent('Bot messaging is turned off by your channels policy.')
+    expect(screen.getAllByTestId('bot-messaging-new-channel').every(b => b.getAttribute('aria-disabled') === 'true')).toBe(true)
   })
 
   it('while the policy refuses, New channel says why and opens no dialog', async () => {

@@ -63,6 +63,10 @@ const KNOWN_FAILURE = { retryOnMount: false } as const
  *  nothing is refused. Kept per client so a re-check out on one poller, which
  *  clears the refusal from the cache while it runs, does not let another re-ask. */
 const recheckAt = new WeakMap<QueryClient, number>()
+/** The refusal each query client last read, until a channel list reads fine. A
+ *  control mounted while a re-check is out (the switcher opening) has seen no
+ *  error of its own yet, and reads this one instead. */
+const lastRefusal = new WeakMap<QueryClient, Error>()
 
 /** Any change the API reports refetches what is on screen; while the channels
  *  policy refuses, only every `BLOCKED_RECHECK_MS`. */
@@ -72,9 +76,11 @@ function useLive() {
   useEffect(() => {
     if (!on) return undefined
     return botMessagingApi.subscribe(() => {
-      const blocked = [keys.users, keys.conversations].some(k => isBotMessagingBlocked(qc.getQueryState(k)?.error))
+      const refused = [keys.users, keys.conversations].map(k => qc.getQueryState(k)?.error).find(isBotMessagingBlocked)
+      const blocked = refused !== undefined
       const now = Date.now()
-      if (!blocked && qc.getQueryState(keys.conversations)?.status === 'success') recheckAt.delete(qc)
+      if (refused instanceof Error) lastRefusal.set(qc, refused)
+      if (!blocked && qc.getQueryState(keys.conversations)?.status === 'success') { recheckAt.delete(qc); lastRefusal.delete(qc) }
       if (blocked && !recheckAt.has(qc)) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)
       if (now < (recheckAt.get(qc) ?? 0)) return
       if (blocked) recheckAt.set(qc, now + BLOCKED_RECHECK_MS)
@@ -128,6 +134,7 @@ export function useMessages(id: string) {
  *  or channel *id*'s messages, or null. Its message is the gateway's reason
  *  (turned off by the channels policy, a failed start), which the notices show. */
 export function useBotMessagingReadError(id: string | null): Error | null {
+  const qc = useQueryClient()
   const on = useBotMessagingOn()
   const users = useQuery({ ...KNOWN_FAILURE, queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const conversations = useQuery({ ...KNOWN_FAILURE, queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
@@ -137,7 +144,8 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   const usersError = useHeldReadError(users).error as Error | null
   const conversationsError = useHeldReadError(conversations).error as Error | null
   const messagesError = useHeldReadError(messages).error as Error | null
-  return usersError ?? conversationsError ?? (id ? messagesError : null) ?? null
+  const known = on && !conversations.isSuccess ? lastRefusal.get(qc) ?? null : null
+  return usersError ?? conversationsError ?? known ?? (id ? messagesError : null) ?? null
 }
 
 /** Whether the channels policy keeps bot messaging off: nothing it offers can work. */

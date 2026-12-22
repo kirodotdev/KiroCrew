@@ -775,7 +775,8 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
   const pickRow = (kind: 'bot' | 'person') => {
     const choices = Object.entries(users).filter(([, w]) => w.kind === kind)
     const empty = !loaded || !choices.some(([id]) => !fixed.includes(id))
-    const line = !loaded ? t('pages.botMessaging.new_loading') : kind === 'bot' ? t('pages.botMessaging.new_no_bots') : t('pages.botMessaging.new_no_people')
+    // "No bots yet." only when there are none; beside a member already in, "Nobody else to add."
+    const line = !loaded ? t('pages.botMessaging.new_loading') : kind === 'bot' && choices.length === 0 ? t('pages.botMessaging.new_no_bots') : t('pages.botMessaging.new_no_people')
     return (
       <div className="flex flex-wrap gap-1.5">
         {choices.map(([id]) => {
@@ -802,7 +803,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating || usersBlocked} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || usersBlocked || (!!usersError && !loaded)} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>

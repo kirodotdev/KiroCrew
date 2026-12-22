@@ -3871,7 +3871,7 @@
       "policy_off_body": "Ask whoever manages that policy, then restart {{productName}}.",
       "new_loading": "Loading…",
       "new_no_bots": "No bots yet.",
-      "new_no_people": "No people yet.",
+      "new_no_people": "Nobody else to add.",
       "new_users_failed": "Could not load the bots and people.",
       "status_failed": "Could not load the delivery status.",
       "mark_read_failed": "Could not mark this channel read.",
