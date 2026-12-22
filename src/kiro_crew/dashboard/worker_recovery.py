@@ -701,6 +701,7 @@ class _Recovery:
         from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY
         from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
         from kiro_crew.dashboard.chat_resume_all import _memory_preparation_settled
+        from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
         from kiro_crew.dashboard.state import load_window_off_loop
 
         if reason == transient_resume.REASON:
@@ -771,9 +772,10 @@ class _Recovery:
         if slot.running:
             return
         trace = f"{TRACE_PREFIX} {attempt}/{cap}: {why}"
-        if reason == "signed_out" and slot._queue:
+        if reason == "signed_out" and any(not is_held_queue_entry(e) for e in slot._queue):
             # The sign-in failure held the queue (``_last_turn_auth_required``); it
-            # holds the turn's own retry, so letting the queue go IS the resume.
+            # holds the turn's own retry, so letting the queue go IS the resume. A queue of
+            # restored cards alone waits for a person: the drain starts none of them.
             if not await self._trace(
                 session_key, conductor_key, item_id, trace, RESUME_WAKE_AT_SECS
             ):
@@ -1352,9 +1354,11 @@ async def resume_after_start(state: Any) -> None:
         )
         rec = recovery(state)
         for name, why in eligible.items():
+            if (slot := state._slots.get(name)) is None:
+                continue  # its chat closed during the reads
             if why == "signed_out":  # one of them tests the sign-in, as before the stop
                 rec.signed_out.add(name)
-                rec.stops_before.setdefault(name, session_stops(state, state._slots.get(name)))
+                rec.stops_before.setdefault(name, session_stops(state, slot))
                 rec._ensure_running()
                 continue
             rec.schedule(name, "restart", "", STARTUP_DELAY_SECS + random.uniform(0, 10))
