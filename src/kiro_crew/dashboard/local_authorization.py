@@ -130,7 +130,6 @@ ENTITLED_SCOPES: Mapping[str, str] = MappingProxyType(
         "workflows:run": "workflows.run",
         "memory:read": "memory.read",
         "knowledge:read": "knowledge.read",
-        "bots:create": "bots.create",
     }
 )
 #: The entitlement that lets the owner turn on a grant's Global memory switch
@@ -142,6 +141,8 @@ MEMORY_GLOBAL = crew_api_memory_terms.ENTITLEMENT
 #: it to no app yet.
 ENTITLEMENTS: tuple[str, ...] = (*ENTITLED_SCOPES.values(), MEMORY_GLOBAL)
 BOTS_CHAT = "bots:chat"
+#: Only an installed App's grant holds it (``apps.crew_api_grant.INSTALLED_ONLY_SCOPES``).
+BOTS_CREATE = "bots:create"
 CHATS_LIST = crew_api_chat_names.SCOPE
 #: Which meaning of ``bots:chat`` the owner gave it under: 2 is the meaning the Crew
 #: API RFC's ``bots:chat`` amendment gives it (the Bot uses its own tools and reads its memory as the
@@ -438,23 +439,38 @@ def _works_now(grant: Any, now: float) -> TypeGuard[dict[str, Any]]:
     return _live(grant) and min(grant["refresh_expires_at"], grant["expires_at"]) > now
 
 
-def _installed_bots(grant: Mapping[str, Any], now_is: Mapping[str, str | None] | None) -> list[str]:
-    """An installed App's Bots: the ones ticked on its page now, for a grant that holds a
-    Bot scope. *now_is* is :func:`bot_identities` of the config read now, ``None`` to
-    read it here. Anything that cannot be read gives none."""
-    if not {BOTS_CHAT, "bots:read"} & set(_effective_scopes(grant)):
-        return []
+def _installed_bots(
+    grant: Mapping[str, Any], now_is: Mapping[str, str | None] | None
+) -> tuple[list[str], list[str]]:
+    """An installed App's Bots, for a grant that holds a Bot scope: ``(ticked, made)``.
+
+    *ticked* are the ones ticked on its page now. *made* are the ones the App made
+    itself, ticked or not (:func:`kiro_crew.apps.crew_api_grant.own_bot_names`), for a grant that also
+    holds ``bots:create``. The grant may use both. *now_is* is :func:`bot_identities` of
+    the config read now, ``None`` to read it here. Anything that cannot be read gives
+    none."""
+    scopes = set(_effective_scopes(grant))
+    if not {BOTS_CHAT, "bots:read"} & scopes:
+        return [], []
     # Deferred: the apps package imports dashboard modules.
-    from kiro_crew.apps.crew_api_grant import ticked_bot_names
+    from kiro_crew.apps.crew_api_grant import own_bot_names, ticked_bot_names
 
+    app = str(grant.get("app", ""))
+    creates = BOTS_CREATE in scopes
     try:
-        if now_is is None:
-            from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader import KiroCrewConfig
 
-            now_is = bot_identities(KiroCrewConfig.load())
-        return ticked_bot_names(str(grant.get("app", "")), now_is)
+        config = KiroCrewConfig.load() if now_is is None or creates else None
+        if now_is is None:
+            now_is = bot_identities(config)
+        ticked = ticked_bot_names(app, now_is)
+        if config is None or not creates:
+            return ticked, []
+        # The Bots this App made from its own templates join its range (the Crew API
+        # RFC, "Bot range", ``app_created``), after the ticked ones.
+        return ticked, own_bot_names(app, config, now_is)
     except Exception:  # noqa: BLE001 - an unreadable page or roster gives no Bot
-        return []
+        return [], []
 
 
 def _pause_view(grant: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -565,10 +581,16 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
     return view
 
 
-def _grant_bots(ids: Any) -> dict[str, Any]:
-    """The Bots a grant may use, in the contract's ``GrantBots`` shape. A local grant's
-    range is always the Bots the owner picked."""
-    return {"mode": "selected", "ids": list(ids)}
+def _grant_bots(ids: Any, made: Any = ()) -> dict[str, Any]:
+    """The Bots a grant may use, in the contract's ``GrantBots`` shape. *ids* are the
+    ones the owner picked, a local grant's only kind; *made* the ones an installed App
+    made itself, shown as picked only when the owner picked them too."""
+    made = [name for name in made if name not in ids]
+    if not made:
+        return {"mode": "selected", "ids": list(ids)}
+    if not ids:
+        return {"mode": "app_created", "ids": list(made)}
+    return {"mode": "selected", "ids": list(ids), "app_created_ids": list(made)}
 
 
 def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
@@ -584,9 +606,13 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         # An installed App's: what it may use now, bounded by the live approval.
         "scopes": _effective_scopes(grant) if installed else list(grant["scopes"]),
         # A grant recorded without the key may use no Bot. An installed App's are the
-        # ones ticked on its page now.
+        # ones ticked on its page now and the ones it made.
         "bots": _grant_bots(
-            _installed_bots(grant, None) if installed else grant.get("bots", {}).get("ids", ())
+            *(
+                _installed_bots(grant, None)
+                if installed
+                else (grant.get("bots", {}).get("ids", ()),)
+            )
         ),
         # What the owner gave; a grant recorded without the key holds none.
         "entitlements": _entitlements(grant.get("entitlements")),
@@ -985,7 +1011,8 @@ class LocalAuthorization:
         if grant is None:
             return []
         if grant.get("kind") == KIND_INSTALLED:
-            return _installed_bots(grant, now_is)
+            ticked, made = _installed_bots(grant, now_is)
+            return ticked + [name for name in made if name not in ticked]
         given = grant.get("bot_member_ids")
         if not isinstance(given, dict):
             return []

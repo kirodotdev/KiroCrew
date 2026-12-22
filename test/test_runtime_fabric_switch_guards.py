@@ -706,9 +706,22 @@ def test_guard3s_cleanup_keeps_another_worktrees_entry(tmp_path: Path) -> None:
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
 
 
-def test_guard3s_checkout_is_removed_when_git_times_out(tmp_path: Path, monkeypatch) -> None:
-    """``git worktree remove`` that hangs once leaves no files and no entry behind."""
+@pytest.mark.parametrize("linked", [False, True], ids=["real_temp", "linked_temp"])
+def test_guard3s_checkout_is_removed_when_git_times_out(
+    tmp_path: Path, monkeypatch, linked: bool
+) -> None:
+    """``git worktree remove`` that hangs once leaves no files and no entry behind, also
+    where the temp dir is a link (``/tmp`` on macOS): git knows the entry by its real path."""
     repo = _small_checkout(tmp_path / "repo")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    if linked:
+        temp = tmp_path / "link"
+        try:
+            temp.symlink_to(tmp_path / "temp", target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create a symlink")
+    monkeypatch.setattr(g._g3.tempfile, "tempdir", str(temp))
     subprocess = g._g3.subprocess
     real, hung = subprocess.run, []
 

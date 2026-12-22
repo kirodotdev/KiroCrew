@@ -331,6 +331,7 @@ async def api_skills(request: web.Request) -> web.Response:
                 agent,
                 project_dir=project_dir,
                 provider_type=served_provider_label(served),
+                skills=skills,
             )
             if action == "read":
                 from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
