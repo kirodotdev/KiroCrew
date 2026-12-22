@@ -237,12 +237,17 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
 
 
 @pytest.mark.asyncio
-async def test_a_live_incognito_chat_adds_nothing_with_the_switch_on(monkeypatch):
-    """A chat the dashboard tracks as incognito keeps nothing, also when its
-    execution record names no bot and the owner turned the switch on."""
+@pytest.mark.parametrize(
+    ("member", "status", "code"),
+    [("member-a", 403, "restricted_session"), (None, 200, None)],
+    ids=["bot", "plain-chat"],
+)
+async def test_a_live_incognito_chat_with_the_switch_on(monkeypatch, member, status, code):
+    """A bot chat the dashboard tracks as incognito adds nothing, also when its
+    execution record does not say so. A plain chat is under the switch alone."""
 
     async def scope_of(_request):
-        return _member_scope("dashboard:x", True)
+        return _member_scope("dashboard:x", True, member)
 
     monkeypatch.setattr(
         kh.KiroCrewConfig,
@@ -261,8 +266,8 @@ async def test_a_live_incognito_chat_adds_nothing_with_the_switch_on(monkeypatch
             headers={"X-Session-Key": "dashboard:x"},
         )
         body = await resp.json()
-    assert (resp.status, body["code"]) == (403, "restricted_session")
-    add_doc.assert_not_awaited()
+    assert (resp.status, body.get("code")) == (status, code)
+    assert add_doc.await_count == (0 if code else 1)
 
 
 @pytest.mark.asyncio

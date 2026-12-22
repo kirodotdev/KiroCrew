@@ -747,6 +747,11 @@ def test_the_bot_and_its_worker_keep_lasting_text_in_the_bots_knowledge(key: str
         assert kind in words, kind
     assert "Before you research or write something again" in words
     assert "learn_add" in words
+    # The uri is the document's identity: a date alone made one day's retros
+    # replace each other.
+    assert "`retro/<date>-<topic>`" in words
+    assert "`retro/<date>`" not in words
+    assert "only to revise that same document" in words
 
 
 def test_the_knowledge_tools_carry_the_bots_exception() -> None:

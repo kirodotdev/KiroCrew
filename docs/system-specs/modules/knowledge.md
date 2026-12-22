@@ -352,7 +352,7 @@ library to what the owner asked it to hold; a bot's document goes to that bot's 
 row (§ Audience) whatever the switch says, since only that bot, its workers and the
 owner read it, as with the bot's own memory (`add_agent_document_route` asks
 `knowledge_writer` first, so a session it cannot vouch for gets 409
-`member_identity_unavailable` before the switch is read; then refuses an incognito
+`member_identity_unavailable` before the switch is read; then refuses a bot's incognito
 or temporary session, a worker or child it started included, with 403
 `restricted_session`, read from the attested execution's `memory_mode` and the live
 `_is_restricted_session` test; then the switch only for a caller that is no bot).

@@ -98,7 +98,8 @@ def schemas() -> list[dict[str, Any]]:
                 "`source_uri` (the path or URL you read it from, or for a bot's own "
                 "text a stable handle such as `sop/<topic>`): that is what tells "
                 'two documents apart, so a second "README" does not silently '
-                "replace the first. Adding the same document twice is harmless: "
+                "replace the first. Reuse a `source_uri` only to revise that same "
+                "document. Adding the same document twice is harmless: "
                 "identical content is refused, not duplicated.\n\n"
                 "Do NOT add: source code, agent instruction files (AGENTS.md, "
                 "SKILL.md), generated or machine-readable files, chat transcripts, "
