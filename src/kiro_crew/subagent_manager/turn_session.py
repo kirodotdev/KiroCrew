@@ -702,24 +702,32 @@ async def _start_session(
             _resumed = False
             is_cc = False
         if use_session_sharing:
-            # The parent can be marked to restart on the current sign-in while this start
-            # waits, and its next turn then replaces it: a session opened on the planned
-            # process is ended and opened again while the parent is marked or moved off it.
-            retiring = getattr(self._manager._sessions, "is_retiring", None)
-            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
-                if (
-                    callable(retiring) and retiring(info.parent_session_key) is True
-                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
-                    await client.shutdown()
-                    client = await self._manager._create_shared_session(info, session_key, agent)
-            # A shared session's batch is built during its session/new; a
-            # PreToolUse hook added meanwhile is not in it, and nothing else
-            # re-checks a session this run owns outright. Replaced if stale.
-            client = await _sa.replace_stale_shared_session(
-                client,
-                agent,
-                lambda: self._manager._create_shared_session(info, session_key, agent),
-            )
+
+            async def _recheck_shared_start(client: Any, planned_own: Any) -> Any:
+                # The parent can be marked to restart on the current sign-in while this start
+                # waits, and its next turn then replaces it: a session opened on the planned
+                # process is ended and opened again while the parent is marked or moved off it.
+                retiring = getattr(self._manager._sessions, "is_retiring", None)
+                if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                    if (
+                        callable(retiring) and retiring(info.parent_session_key) is True
+                    ) or self._manager._get_parent_runtime(
+                        info.parent_session_key
+                    ) is not planned_own:
+                        await client.shutdown()
+                        client = await self._manager._create_shared_session(
+                            info, session_key, agent
+                        )
+                # A shared session's batch is built during its session/new; a
+                # PreToolUse hook added meanwhile is not in it, and nothing else
+                # re-checks a session this run owns outright. Replaced if stale.
+                return await _sa.replace_stale_shared_session(
+                    client,
+                    agent,
+                    lambda: self._manager._create_shared_session(info, session_key, agent),
+                )
+
+            client = await _recheck_shared_start(client, planned_own)
             # A shared plan carries an effort only when the run's own process would
             # drop it; the factory that logs such a drop never ran for this session.
             if extra_kwargs.get("reasoning_effort_override"):
@@ -786,7 +794,9 @@ async def _start_session(
             break
         if use_session_sharing:
             await client.shutdown()
+            planned_own = self._manager._get_parent_runtime(info.parent_session_key)
             client = await self._manager._create_shared_session(info, session_key, agent)
+            client = await _recheck_shared_start(client, planned_own)
         else:
             self._manager._sessions.release(session_key)
             client, is_new, _resumed = await _sa.reproject_claimed_session(

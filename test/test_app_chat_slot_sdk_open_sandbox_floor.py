@@ -117,7 +117,11 @@ async def test_bad_floor_record_refuses_start_and_open(tmp_path, monkeypatch, da
     factory = Mock(side_effect=AssertionError("factory must not be reached"))
     monkeypatch.setattr(manager, "_provider_factory", factory)
     try:
-        with pytest.raises(ValueError, match="sandbox floor"):
+        with pytest.raises(
+            ValueError,
+            match=r"^(Cannot read the sandbox floor|Invalid sandbox floor record).*"
+            r"; the session was not started$",
+        ):
             await manager.get_or_create(SESSION)
         factory.assert_not_called()
         with pytest.raises(OSError, match="sandbox floor"):

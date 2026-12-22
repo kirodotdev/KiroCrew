@@ -248,7 +248,7 @@ async def restore_saved_floor(session_key: str) -> None:
     """Refresh the chat's cache from disk and persist a stricter bound source on its key."""
     if not session_key or session_key.startswith("subagent:"):
         return
-    from kiro_crew.execution_context import _unavailable
+    from kiro_crew.memory_stores import UnknownMemoryStore
 
     sources = _sources(session_key)
 
@@ -263,7 +263,7 @@ async def restore_saved_floor(session_key: str) -> None:
         try:
             await asyncio.to_thread(restore)
         except OSError as exc:
-            raise _unavailable(str(exc)) from exc
+            raise UnknownMemoryStore(f"{exc}; the session was not started") from exc
         current = _sources(session_key)
         if current.issubset(sources):
             return

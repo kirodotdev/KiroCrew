@@ -15256,7 +15256,7 @@ Closing and archiving retain floors. An unfloored birth clears an absent record'
 unowned stale cache on the loop only after rescanning sources, without yielding
 before publication; an unfloored reopen after retirement uses the gateway tier.
 
-The floor does not confine peer sessions, cron jobs or workflows the chat's agent
+The floor does not confine peer sessions, cron jobs, task runs or workflows the chat's agent
 creates. They run at the gateway's tier. An app that needs that confinement withholds
 those tools from its agent. The SDK has no call that removes an established floor; only deleting
 the chat removes it. An app open that loses its key to a person's new chat during the

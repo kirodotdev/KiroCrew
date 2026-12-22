@@ -30,6 +30,11 @@ INTERNAL = "session layer itself"
 _POSITIONS: dict[tuple[str, str, str], str] = {
     # Delegated sessions: judged where they are obtained.
     ("subagent_manager/turn_session.py", "_start_session", "_create_shared_session"): CHECKED,
+    (
+        "subagent_manager/turn_session.py",
+        "_start_session._recheck_shared_start",
+        "_create_shared_session",
+    ): CHECKED,
     ("subagent_manager/turn_session.py", "_start_session._claim", "get_or_create"): CHECKED,
     ("subagent_manager/turn_session.py", "_start_session._fallback_claim", "get_or_create"): (
         CHECKED

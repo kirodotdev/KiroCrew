@@ -395,6 +395,79 @@ async def test_shared_start_rechecks_the_parent_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["hook", "retiring"])
+async def test_floor_replacement_rechecks_shared_start(monkeypatch, changed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager import turn_session
+
+    parent, child = "dashboard:replacement-parent", "subagent:a1b2c3d4"
+    manager = _sub_agents(monkeypatch)
+    sessions = manager._sessions
+    sessions._pool_cwd = ""
+    sessions.is_retiring.return_value = False
+    own = SimpleNamespace(sandbox_mode="auto", acp_backend="", create_session=AsyncMock())
+    raised = SimpleNamespace(sandbox_mode="strict", acp_backend="", create_session=AsyncMock())
+    companion = SimpleNamespace(sandbox_mode="strict", acp_backend="", create_session=AsyncMock())
+    sessions.get_subagent_runtime = AsyncMock(return_value=companion)
+    monkeypatch.setattr(manager, "_get_parent_runtime", lambda key: own)
+    monkeypatch.setattr(guards, "check_start", AsyncMock())
+    monkeypatch.setattr(guards, "planned_host_backend", lambda *args: "")
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_default_model.serve_kiro_cli_default_model", AsyncMock()
+    )
+    providers, ready = [], []
+
+    async def create(**kwargs):
+        sessions.is_retiring.return_value = changed == "retiring"
+
+    raised.create_session.side_effect = create
+
+    async def bind(info, key, runtime, handle):
+        provider = SimpleNamespace(_runtime=runtime, shutdown=AsyncMock())
+        providers.append(provider)
+        return provider
+
+    async def mcp(client, *args, **kwargs):
+        nonlocal own
+        ready.append(client)
+        if client is providers[0]:
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "strict")
+            own = raised
+
+    monkeypatch.setattr(manager, "_bind_shared_handle", bind)
+    monkeypatch.setattr(turn_session, "wait_for_declared_mcp", mcp)
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.spec_hooks.hook_projection_stale",
+        AsyncMock(
+            side_effect=lambda provider, agent: changed == "hook"
+            and len(providers) > 1
+            and provider is providers[1]
+        ),
+    )
+    info = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=parent)
+    client, *_ = await turn_session._start_session(
+        manager._run_events,
+        info,
+        child,
+        "",
+        parent_policy="",
+        extra_kwargs={},
+        use_session_sharing=True,
+    )
+    providers[0].shutdown.assert_awaited_once()
+    providers[1].shutdown.assert_awaited_once()
+    assert len(providers) == 3
+    assert client is providers[2]
+    assert client._runtime.sandbox_mode == chat_sandbox_floor.floor_for(child) == "strict"
+    assert ready == [providers[0], client]
+    client.shutdown.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("waiting_at", ["create", "mcp"])
 async def test_companion_start_rechecks_a_floor_raised_while_waiting(
