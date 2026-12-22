@@ -526,6 +526,11 @@ lands at the end: a tail row streaming, and the host's chrome below the rows
 (`TranscriptScrollShell` wraps `belowRows` in one block the resize observer
 watches, so the working footer mounting under a reply that went quiet carries a
 followed reader down to it instead of leaving them its height short of the end).
+Chrome above the rows (the earlier-messages bar) that mounts or resizes re-pins a
+followed reader too. Its height is measured per session: a session that opens is
+never compared with the one before it, which would release follow in the commit
+that opens it, before its landing pin arms the entry fill, and leave a long idle
+chat a row short of its end.
 
 **A nested pane that tails appended text follows on its own latch.** The expanded
 reasoning trace (`ThinkingBlock`, capped at 360px) and a subagent card's output pane
