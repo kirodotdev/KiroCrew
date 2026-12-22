@@ -784,7 +784,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
         # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
-        # On, a sign-in's end without success also closes that engine to new chats
+        # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
     }
