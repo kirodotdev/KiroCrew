@@ -138,6 +138,7 @@ _SAVERS = frozenset({"save_slot_off_loop", "_save_slot_to_history", "save_all_sl
 _OWNER_ALIASES = {
     "_metadata_codec": "kiro_crew.dashboard.slot_persistence.metadata_codec",
     "_metadata_line": "kiro_crew.dashboard.slot_persistence.metadata_line",
+    "_rotated_edit": "kiro_crew.dashboard.rotated_edit",
     "_transcript_merge": "kiro_crew.dashboard.slot_persistence.transcript_merge",
     "_window_tail": "kiro_crew.dashboard.slot_window_tail",
     "_write_guards": "kiro_crew.dashboard.slot_persistence.write_guards",
@@ -171,6 +172,7 @@ _BASE_IMPORTS = frozenset("""
     _rehydrate_slot_title _rehydrate_title_low_signal _rehydrate_title_origin
     _rehydrate_title_refresh_mark _rehydrated_refresh_mark _restore_dismissed_source_links
     _restore_model_fields _restored_agent_name _restored_mode _sanitize_open_slot_key
+    _rotated_edit
     _stable_durable_queue _sync_dashboard_slots _tighten_carried_execution _transcript_merge
     _validate_autocompact_pct _validate_turn_timeout_secs _window_holds_row _window_tail _write_guards
     agent_model_map annotations apply_pending_slot_memory_mode asyncio atomic_write

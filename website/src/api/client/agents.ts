@@ -85,6 +85,8 @@ export interface BotChannelConnection {
   restart_needed: boolean
   has_bot_token?: boolean
   has_app_token?: boolean
+  /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
+  needs_tokens?: boolean
   /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
   senders?: BotChannelSender[]
 }
@@ -104,6 +106,8 @@ export interface BotChannelsRead {
   preview: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
+  /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
+  slack_transport?: 'relay' | 'socket'
   /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
   saved_owner_id?: string
 }
