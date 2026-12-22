@@ -735,8 +735,13 @@ suppressed=…`, so a slow route can be told apart as a full pool or slow work. 
 is read from attributes, never `repr`, so no argument value reaches the log; an
 `asyncio.to_thread` call is named by the function it runs, not `Context.run`. At most
 one line per pool per 60 s is written; `suppressed` counts the slow calls since the
-previous line. A call that never returns writes nothing; the loop-stall dump names its
-thread.
+previous line. A call that never returns writes nothing here. The line names the call that
+waited, not the ones that made it wait: `describe_running()` names those from the pool's
+record of each busy worker's call, each with its innermost four Kiro Crew frames as
+`<file>:<line> <function>`, outermost first, joined with ` > `, or `?` when the call
+ended during the read. The watchdog logs it for the
+default executor (`default executor busy: …`, *Default-executor liveness* in
+`modules/slack-gateway.md`).
 
 At interpreter exit every such pool's work is joined as the stdlib joins its own
 pools', so queued and running work (an update apply, a crew-log or memory store write)
