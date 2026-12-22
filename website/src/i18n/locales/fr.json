@@ -6011,6 +6011,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Plus bas",
+      "resize_section_list": "Redimensionner la liste des sections",
       "update_available": "mise à jour disponible"
     },
     "sideSheet": {

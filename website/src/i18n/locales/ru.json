@@ -6121,6 +6121,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Ниже ещё",
+      "resize_section_list": "Изменить размер списка разделов",
       "update_available": "доступно обновление"
     },
     "sideSheet": {

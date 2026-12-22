@@ -5791,6 +5791,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下方还有",
+      "resize_section_list": "调整分区列表大小",
       "update_available": "有可用更新"
     },
     "sideSheet": {
