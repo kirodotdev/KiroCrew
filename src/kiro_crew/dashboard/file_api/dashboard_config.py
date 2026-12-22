@@ -803,9 +803,20 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
 
         try:
             async with _get_config_lock():
+                durable = "default_approval_mode" in updates
                 await asyncio.to_thread(
-                    lambda: update_config_locked(mutate=_apply_dashboard_updates)
+                    update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
                 )
+                if durable:
+                    from kiro_crew.atomic_write import fsync_dir
+                    from kiro_crew.config.loader_document import _lock_target
+                    from kiro_crew.config.loader_locations import config_path
+
+                    try:
+                        await asyncio.to_thread(lambda: fsync_dir(_lock_target(config_path()).parent))
+                    except OSError:
+                        logger.warning("Could not sync the new-chat default's directory", exc_info=True)
+                        raise
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
