@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.acp import child_spawn_record
 from kiro_crew.acp import claude_strict_fabric as strict_fabric
 from kiro_crew.acp.joined_session_folder import _join_crew_folder
+from kiro_crew.agent import _mcp_registry_mode
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HTTP_CREW_MCP
+from kiro_crew.fabric_session_verdict import SessionFacts, http_replace_scope
 from kiro_crew.mcp_gateway import http_listener, http_rule
 from kiro_crew.mcp_gateway.crew_placement import (
     crew_spec_side_of,
@@ -78,15 +80,25 @@ async def served_over_http(
 
     KAS speaks Streamable HTTP MCP, so a shared server needs no stub process; without
     a grant the stubs stay. Linux and macOS only: the front's socket is handed to
-    gatewayd by descriptor passing. A chat the organization's sandbox rule handed back
-    to the engine on this process keeps every server that is not Kiro Crew's as
-    main's entry, so the engine starts it inside its sandbox (``http_rule``).
+    gatewayd by descriptor passing. Which entries may be replaced is the session
+    verdict's answer (``fabric_session_verdict.http_replace_scope``), asked at every
+    assembly: none under a declared MCP registry, and only Kiro Crew's own for a chat
+    whose other servers went back to the engine (``http_rule``).
     """
     socket, pid = runtime._mcp_gateway_socket, runtime.pid
     if runtime.acp_backend not in ACP_BACKENDS_HTTP_CREW_MCP or not http_listener.SUPPORTED:
         return entries
     if not socket or not pid:  # the caller sent a claim only with both
         return entries
+    facts = SessionFacts(
+        registry_declared=await asyncio.to_thread(_mcp_registry_mode),
+        org_rule_start=http_rule.start_rule(session_key),
+    )
+    scope = http_replace_scope(facts)
+    if scope == "none":
+        return entries
+    if scope == "control_plane":
+        http_rule.note_handed_back_start(runtime, token, session_key)
     return await serve_over_http(
         socket,
         pid,
@@ -94,7 +106,7 @@ async def served_over_http(
         token,
         entries,
         _per_chat_launch(runtime, session_key, work_dir or ""),
-        confined=session_confined(runtime) or http_rule.handed_back(runtime, session_key),
+        confined=session_confined(runtime) or scope == "control_plane",
         work_dir=str(work_dir or ""),
     )
 

@@ -4023,9 +4023,9 @@ that stub's `timeout`: 120 s for a Crew server, else the `timeout` (or
 else the block default, so the
 connect is not held to 60 s while the server waits in the daemon's spawn gate (KAS
 0.66.117 reads `_meta.kiro.timeout` on an `http` element through the same entry
-schema; `test_kas_front_element_timeout_pin.py`). It carries the stub's
-`waitForReady` under the same rule, which `http_element` also carries over; a Crew
-server's element does not. Any
+schema; `test_kas_front_element_timeout_pin.py`). A stub that declares
+`waitForReady` is never replaced
+([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front)). Any
 other caller entry, non-managed or command-less, keeps the host defaults (a moved
 user server carries its own, above), and the agent-block path carries no pin.
 
@@ -4893,7 +4893,8 @@ running). The reader loop keeps their latest value per session (`note_sandbox_fr
 With the runtime fabric on it also hands both to the HTTP front's rule
 (`mcp_gateway.http_rule.note_frame`), and the turn boundary
 (`apply_pending_mcp_reinjection`) first asks `http_rule.hand_back_at_turn` whether the
-session's third-party servers go back to the engine as main's entries
+session's third-party servers go back to the engine as main's entries, which they do
+whenever the sandbox is asked for, running or not
 ([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front)).
 
 When the readiness barrier fails, `_wait_managed_mcp` asks `sandbox_rule_refused`: the
