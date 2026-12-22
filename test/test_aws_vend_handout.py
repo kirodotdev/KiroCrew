@@ -721,47 +721,67 @@ async def test_a_modes_confirm_serves_no_process_with_an_agent_that_follows_no_m
     fake_aws, audit, monkeypatch, kind
 ):
     """A sub-agent or a workflow's step that a Dashboard card's turn started takes nothing
-    the chat's Trust confirmed. A person's yes still covers it."""
+    the chat's Trust confirmed. A person's yes still covers it. The gateway has no Slack, so
+    what each follows is read from the dashboard state the listener was started with."""
     from kiro_crew import runtime_ownership
-    from kiro_crew.dashboard import deny_override, workflow_step_mode
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunch, RunLaunches
+    from kiro_crew.slack import handler as slack_handler
 
+    monkeypatch.setattr(slack_handler, "get_dashboard_state", lambda: None)
     runtime = _runtime("sid-a")
     state.register_bearer(BEARER, runtime, "/made-up/config")
     state.confirm(KEY, "dashboard:chat-1", "trust")
     state.note_session(runtime, "dashboard:chat-1")
-    child = "subagent:made-up-run" if kind == "sub-agent" else "wf:made-up-run:step-1"
+    child = "subagent:made-up-run" if kind == "sub-agent" else "wf:made-up-run:0"
     bound = {"dashboard:chat-1", child}
-    follows = {"now": True}
     monkeypatch.setattr(
         runtime_ownership, "session_keys_bound_to_pid", lambda pid: bound if pid == HERE else set()
     )
+    run = _Thing(id="made-up-run", done=False, root_session_key="dashboard:chat-1")
+    dashboard = _Thing(subagents=_Thing(_agents={"made-up-run": run}))
+    launches = RunLaunches(dashboard)
+    dashboard.workflow_service = _Thing(_session_port=_Thing(launches=launches))
+    kept = []
 
-    def _run(_state, key):
-        assert key == child
-        return _Thing(
-            id="made-up-run",
-            root_session_key="dashboard:chat-1",
-            _deny_follows_chat_mode=follows["now"],
-        )
+    async def _hand_out(follows: bool) -> dict:
+        run._deny_follows_chat_mode = follows
+        kept.append(RunLaunch(dashboard, "dashboard:chat-1", follows))
+        launches.bind("made-up-run", kept[-1], None)
+        return await handout.hand_out(BEARER, "", HERE, dashboard=dashboard)
 
-    def _launch(key, _state=None):
-        if not key.startswith("wf:"):
-            return None
-        return workflow_step_mode.RunLaunch(None, "dashboard:chat-1", follows["now"])
-
-    monkeypatch.setattr(deny_override, "live_run_on", _run)
-    monkeypatch.setattr(workflow_step_mode, "step_launch", _launch)
-
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
-    follows["now"] = False
-    answer = await handout.hand_out(BEARER, "", HERE)
+    assert (await _hand_out(True))["ok"] is True
+    answer = await _hand_out(False)
     assert answer == {"ok": False, "error": handout.MIXED_PROCESS}
     assert audit.log_api_access.call_args.kwargs["error"] == "mixed_process"
     bound.discard(child)  # its turn ended
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    assert (await _hand_out(False))["ok"] is True
     bound.add(child)
     state.confirm(KEY, "dashboard:chat-2")
-    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    assert (await _hand_out(False))["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_listener_hands_over_the_state_it_was_started_with(short_dir, monkeypatch):
+    path = os.path.join(short_dir, "h.sock")
+    monkeypatch.setattr(listener, "socket_path", lambda port: __import__("pathlib").Path(path))
+    seen = []
+
+    async def _answer(*_args, dashboard):
+        seen.append(dashboard)
+        return {"ok": False, "error": "made up"}
+
+    monkeypatch.setattr(handout, "hand_out", _answer)
+    dashboard = object()
+    assert await listener.start(4242, dashboard) is not None
+    try:
+        reader, writer = await asyncio.open_unix_connection(path)
+        writer.write(b'{"bearer": "made-up", "profile": ""}\n')
+        await writer.drain()
+        await reader.readline()
+        writer.close()
+    finally:
+        await listener.stop()
+    assert seen == [dashboard]
 
 
 @pytest.mark.asyncio
@@ -1008,7 +1028,7 @@ async def test_a_request_that_fails_gets_one_fixed_line_and_the_listener_keeps_s
 ):
     """An exception's text could carry what a provider printed: only its type is logged."""
 
-    async def boom(*_args):
+    async def boom(*_args, **_kwargs):
         raise RuntimeError(SECRET_TEXTS[0])
 
     monkeypatch.setattr(handout, "hand_out", boom)

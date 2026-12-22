@@ -22,47 +22,74 @@ if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
 
 
-def row_is_outside(row: Any) -> bool:
-    """Whether the last run of transcript *row* took no chat mode: it says so
-    (:func:`note_row`), or a messaging channel's own mark on it does."""
+def _said(row: Any) -> bool | None:
+    """What *row* says of its last run: it took no chat mode (:func:`note_row`, or a
+    messaging channel's own mark), it took one, or nothing."""
     meta = row.get("meta") if isinstance(row, dict) else None
-    return isinstance(meta, dict) and (
-        meta.get(OUTSIDE_TEXT_META_KEY) is True or meta.get(CHANNEL_ORIGIN_META_KEY) is True
-    )
+    if not isinstance(meta, dict):
+        return None
+    if meta.get(CHANNEL_ORIGIN_META_KEY) is True:
+        return True
+    mark = meta.get(OUTSIDE_TEXT_META_KEY)
+    return mark if isinstance(mark, bool) else None
+
+
+def row_is_outside(row: Any) -> bool:
+    """Whether the last run of transcript *row* took no chat mode."""
+    return _said(row) is True
 
 
 def note_row(turn: Any, row: Any) -> None:
-    """Record on *row*, the text *turn* runs, whether this run takes no chat mode."""
+    """Record on *row*, the text *turn* runs, whether this run takes no chat mode.
+
+    A user row says it only when it takes none. A row the crew wrote (a loop's, a cron
+    delivery's, a sub-agent's completion) says it either way, so a Continue of that turn
+    does not read the user row above it.
+    """
     if not isinstance(row, dict):
         return
     held = row.get("meta")
     meta: dict[str, Any] = held if isinstance(held, dict) else {}
-    if opener_is_outside(turn):
-        if meta.get(OUTSIDE_TEXT_META_KEY) is True:
+    said = opener_is_outside(turn)
+    if said or row.get("role") != "user":
+        if meta.get(OUTSIDE_TEXT_META_KEY) is said:
             return
         row["meta"] = meta
-        meta[OUTSIDE_TEXT_META_KEY] = True
+        meta[OUTSIDE_TEXT_META_KEY] = said
     elif meta.pop(OUTSIDE_TEXT_META_KEY, None) is None:
         return
     turn.slot._dirty = True
 
 
-def request_is_outside(rows: list[dict[str, Any]]) -> bool:
+def _another_persons_row(row: Any, owner_id: str) -> bool:
+    """Whether the server stamped a person who is not the owner as *row*'s author. For a
+    row with no mark: one saved before rows had it, or put back after a crash."""
+    from kiro_crew.shared_crew.attribution import is_person, message_author
+    from kiro_crew.shared_crew.owner import owner_principal_ids
+
+    author = message_author(row.get("meta"))
+    return is_person(author) and author.id not in owner_principal_ids(owner_id)
+
+
+def request_is_outside(rows: list[dict[str, Any]], owner_id: str = "") -> bool:
     """Whether a Continue of the chat whose window is *rows* continues a turn that took no
     chat mode.
 
-    True when the newest user row says so (:func:`row_is_outside`), or a row after it does:
-    an app's message, or a steer that ended the running turn's mode.
+    The newest row that says so answers, else the newest user row's author. A steer is part
+    of the turn above it, so it answers only when it ended that turn's mode.
     """
     for row in reversed(rows):
-        if row_is_outside(row):
-            return True
-        if row.get("role") == "user":
-            return False
+        said = _said(row)
+        if said is not None:
+            return said
+        if row.get("role") == "user" and not (row.get("meta") or {}).get("steer"):
+            return _another_persons_row(row, owner_id)
     return False
 
 
-def older_request_is_outside(conv_log: ConversationLog, key: str, before: int) -> bool:
+def older_request_is_outside(
+    conv_log: ConversationLog, key: str, before: int, owner_id: str = ""
+) -> bool:
     """:func:`request_is_outside` for a window a long turn has pushed its request out of:
     the newest request among *key*'s saved rows ``[0, before)``. BLOCKING."""
     from kiro_crew.dashboard.prompt_above import (
@@ -71,7 +98,7 @@ def older_request_is_outside(conv_log: ConversationLog, key: str, before: int) -
     )
 
     found = newest_durable_prompt_before(conv_log, key, before, budget=PROMPT_ABOVE_SCAN_ROWS)
-    return found is not None and row_is_outside(found[1])
+    return found is not None and request_is_outside([found[1]], owner_id)
 
 
 def asked_by_owner(request: Any) -> bool | None:
@@ -110,18 +137,37 @@ def note_queue_edit(slot: Any, queue_id: str, *, by_app: bool) -> None:
             item["meta"].pop(OUTSIDE_TEXT_META_KEY, None)
 
 
+def _conversation_is_outside(session_key: str) -> bool:
+    """Whether *session_key* is a messaging channel's conversation the owner's crew does not
+    write in: every one but the owner's own turn in a direct message chat, on a channel whose
+    transport vouches for the person (``OWNER_DM_CONDUCTOR_SURFACES``)."""
+    from kiro_crew.dashboard.session_control_parts.target_authorization import (
+        OWNER_DM_CONDUCTOR_SURFACES,
+    )
+    from kiro_crew.messaging import owner_grants
+    from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
+
+    if not is_channel_session_key(session_key):
+        return False
+    return channel_namespace_of(session_key) not in OWNER_DM_CONDUCTOR_SURFACES or (
+        owner_grants.turn_withheld(session_key)
+    )
+
+
 def sender_is_outside(state: Any, session_key: str) -> bool:
     """Whether text the session *session_key* sends another one now is not the crew's.
 
     It is as much the crew's as the turn that sends it: text from a turn that takes no chat
     mode (a card's, an app's, a channel's, another person's, or one such text was steered
     into) takes none in the target either. A sub-agent or a workflow's step sends as the
-    session it follows does. A scheduled job is the crew's, and so is a chat with no turn
-    running, unless it is a messaging channel's conversation.
+    session it follows does. So is a scheduled job's, but not what a Slack reply under its
+    post sends, and what a chat with no turn running sends. An owner's own direct message
+    chat sends as the crew, and no other messaging channel's conversation does.
 
     Read it as soon as the sender is known: a turn that ends while the send waits cannot
     then lend the next turn's answer.
     """
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import answering_mode
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.deny_override import (
@@ -132,7 +178,6 @@ def sender_is_outside(state: Any, session_key: str) -> bool:
     )
     from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
     from kiro_crew.dashboard.workflow_step_mode import step_launch
-    from kiro_crew.messaging.link import is_channel_session_key
 
     launch = step_launch(session_key, state)
     if launch is not None:
@@ -142,10 +187,13 @@ def sender_is_outside(state: Any, session_key: str) -> bool:
         if run is None:
             return False
         root = answering_mode.followed_session(run, state)
-        return is_channel_session_key(root or "") or not answering_mode.run_takes_mode(run, root)
+        return _conversation_is_outside(root or "") or not answering_mode.run_takes_mode(run, root)
     sender = state._slots.get(caller_slot_key(state, session_key))
     if sender is None or not sender.running:
-        return is_channel_session_key(effective_session_key(sender) if sender else session_key)
+        key = effective_session_key(sender) if sender else session_key
+        if key.startswith("cron:"):
+            return not run_mode.own_turn(key)
+        return _conversation_is_outside(key)
     if slot_is_apps(sender) or getattr(sender, "_turn_run_from_channel", False) is True:
         return True
     if turn_follows_chat_mode(sender):

@@ -24,6 +24,7 @@ from kiro_crew.dashboard.grant_answers import (
     answered_by_a_mode,
     override_answered_by,
     swept_by_yolo,
+    takes_answers,
     turn_grant,
 )
 from kiro_crew.dashboard.slack_reconnect_wait import (
@@ -259,6 +260,7 @@ async def _on_permission_prompt(
     # the decision to the host, the way the timeout and no-budget
     # declines already do.
     _host_cancelled = False
+    _by_session = False
     perm_meta = {
         "request_id": str(event.request_id),
         "tool_call_id": event.tool_call_id or "",
@@ -665,10 +667,10 @@ async def _on_permission_prompt(
                 mcp_identity_trusted=event.mcp_identity_trusted,
                 slot_key=slot.key,
                 future=fut,
-                # No other grant's button beside a yes that covers the session.
-                channel_trust=(_approval_thread is None or _thread_trust)
-                and not turn._session_kinds,
+                channel_trust=_approval_thread is None or _thread_trust,
                 thread_trust=_thread_trust,
+                # No other grant's button beside a yes that covers the session.
+                offer_trust=not turn._session_kinds,
                 # The shared user whose message alone opened this turn may answer
                 # its own call too. A code channel's own session stays the owner's,
                 # and so does a child's call: a background child can outlive the
@@ -916,16 +918,17 @@ async def _on_permission_prompt(
             from kiro_crew.dashboard import crew_api_chat_events
 
             crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
-            # A yes to the same kinds on a sub-agent's card answers this one. An override
-            # card's yes is judged again, so it waits for its own.
-            _shared = turn._session_kinds if _override_offer is None else ()
-            with session_approvals.answered_with(
-                slot,
-                _shared,
-                lambda: state.resolve_slot_approval(
-                    slot, str(event.request_id), True, expected_future=fut
-                ),
-            ):
+
+            def _answer_by_session() -> None:
+                nonlocal _by_session
+                _by_session = state.resolve_slot_approval(
+                    slot, str(event.request_id), True, expected_future=fut, by_session=True
+                )
+
+            # A yes to the same kinds on a sub-agent's card answers this one, on a turn an
+            # earlier yes may answer.
+            _shared = turn._session_kinds if takes_answers(slot, turn) else ()
+            with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
@@ -1017,8 +1020,10 @@ async def _on_permission_prompt(
         # Turning YOLO on answered this card (``grant_answers``): no person did,
         # so the approval below pins nothing and is audited as YOLO's.
         _swept_by_yolo = swept_by_yolo(permission_row)
+        # The grant that answered it with no press on this card.
+        _granted_by = "yolo" if _swept_by_yolo else ANSWERED_BY_SESSION if _by_session else ""
         # Turning a mode on, or a card's own Trust press, answered it: not this card's yes.
-        _swept_by_mode = _swept_by_yolo or answered_by_a_mode(permission_row)
+        _swept_by_mode = bool(_granted_by) or answered_by_a_mode(permission_row)
         _session_yes = session_approvals.is_session_yes(fut)
         if _override_offer is not None:
             # Only the owner's own override click approves this card; every
@@ -1352,7 +1357,7 @@ async def _on_permission_prompt(
             # a durable grant from an approval that was never about
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
-            if event.is_shell and cmd and not _swept_by_yolo:
+            if event.is_shell and cmd and not _granted_by:
                 await asyncio.to_thread(
                     pin_human_approval,
                     cmd,
@@ -1395,16 +1400,16 @@ async def _on_permission_prompt(
                 source="dashboard",
                 tool_name=_approved_title,
                 tool_kind=event.tool_kind,
-                outcome="auto_approved" if _swept_by_yolo else "approved",
+                outcome="auto_approved" if _granted_by else "approved",
                 request_id=event.request_id,
                 metadata=(
-                    {"reason": "yolo" if _swept_by_yolo else "interactive"}
+                    {"reason": _granted_by or "interactive"}
                     if _override_offer is None
                     else {
                         "reason": "deny_override",
                         "scope": _override_offer.scope,
                         "rule": _redact_display_text(_override_offer.key),
-                        **({"answered_by": "yolo"} if _swept_by_yolo else {}),
+                        **({"answered_by": _granted_by} if _granted_by else {}),
                     }
                 ),
             )

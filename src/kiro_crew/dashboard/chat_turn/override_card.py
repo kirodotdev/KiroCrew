@@ -89,9 +89,9 @@ async def _note_held_kinds(turn: _ChatTurn, event: Any, held: list[str], term: s
     """Set the kinds a person's yes to *event* covers for the session (``turn._session_kinds``).
 
     Only under Trust, for the held Bot limits *held* and, when *term* is the soft-confirm
-    term, each cloud service the command runs a dangerous operation of. None for a call an organisation's web ``ask`` holds, on a
-    turn that does not follow the chat's mode, or on one a shared Slack user opened,
-    whose own yes answers one call.
+    term, each cloud service the command runs a dangerous operation of. None for a call an
+    organisation's web ``ask`` holds, on a turn that does not follow the chat's mode, or on
+    one a shared Slack user opened, whose own yes answers one call.
     """
     # Imported here, as below: this body runs on the chat runner module's globals.
     from kiro_crew.dashboard import session_approvals

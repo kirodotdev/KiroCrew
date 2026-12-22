@@ -705,7 +705,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot: 'Any', approval_id: 'str', approved: 'bool', *, "
         "rejected_once: 'bool' = False, expected_future: "
-        "'asyncio.Future[str] | None' = None) -> 'bool'",
+        "'asyncio.Future[str] | None' = None, by_session: 'bool' = False) -> 'bool'",
     ),
     "resolve_state_approval": (
         "function",

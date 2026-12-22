@@ -136,7 +136,9 @@ outright.
 
 **What a turn sends takes no more of the target's Trust or YOLO than the turn itself
 does.** A turn that follows no chat mode (a Dashboard card's, an app's, a messaging
-channel's, another dashboard user's, or one such text was steered into) hands that on:
+channel's, another dashboard user's, or one such text was steered into) hands that on,
+and so does a Slack reply's turn on a scheduled job's session; the owner's own turn in a
+Discord or Telegram direct message does not:
 the turn its message starts, or steers, in the target follows none either
 (`dashboard/outside_text.sender_is_outside`, carried as `session_deliver.Origin.outside_text`).
 `send_to_target` reads it once, before its first await, and `broadcast_to_targets` once for

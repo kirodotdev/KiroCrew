@@ -81,6 +81,7 @@ from kiro_crew.safety_override import safety_override
 from kiro_crew.security import soft_confirm
 from kiro_crew.slack import gateway as gw
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_backend_guards import BackendGuardHold
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.tool_permission import Ask, Settled, settle
 
@@ -392,6 +393,39 @@ async def test_a_session_yes_answers_the_same_question_that_already_waits(
 
 
 @pytest.mark.asyncio
+async def test_a_session_yes_starts_no_sub_agent_held_for_a_backend_guard(run_under, monkeypatch):
+    """Two starts wait on one Bot limit, and one would also lose a guard: that one needs its
+    own yes, as it does under YOLO."""
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
+    pending, holds = run.state._pending_approvals, [_LIMIT]
+    monkeypatch.setattr(mate_held_rules, "current_held", lambda: tuple(holds))
+    plain = asyncio.ensure_future(run.call(shell(1, "ls", **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 1, describe=lambda: "no card was drawn")
+    holds.append(BackendGuardHold("worker", "kas", ("its preToolUse hook",)))
+    guarded = asyncio.ensure_future(run.call(shell(2, "ls", **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 2, describe=lambda: "no second card")
+    first, second = pending
+    run.answer(first, FOR_THE_SESSION)
+    assert (await await_until(plain, what="the call being settled")).approved
+    assert second in pending and not guarded.done()
+    run.answer(second, "rejected")
+    assert not (await await_until(guarded, what="the call being settled")).approved
+
+
+@pytest.mark.parametrize("held", ["deny_rule", "limit"])
+@pytest.mark.asyncio
+async def test_a_kept_yes_answers_no_sub_agent_of_a_chat_back_on_normal(
+    run_under, monkeypatch, held
+):
+    limits = [_LIMIT] if held == "limit" else []
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: limits)
+    run = run_under(CHAT, "normal")
+    run.slot._session_approvals = {"deny:permissions", f"limit:{_LIMIT}"}
+    settled = await run.call(shell(1, CHMOD if held == "deny_rule" else "ls", **_ROUTED))
+    assert not settled.approved and len(run.cards) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_plain_yes_leaves_the_same_question_waiting(run_under):
     run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow())
     pending = run.state._pending_approvals
@@ -633,6 +667,16 @@ async def test_a_child_request_with_no_context_is_approved_under_both(run_under,
 
 
 # ── A sub-agent under a cron job: nobody can answer ──
+
+
+@pytest.mark.parametrize("in_step", [False, True], ids=["sub_agent", "sub_agent_of_a_step"])
+@pytest.mark.asyncio
+async def test_a_slack_replys_work_under_a_job_passes_no_denied_command(run_under, in_step):
+    """A shared Slack user's reply under the job's post runs on the job's session too: what
+    it starts gets from YOLO what it gets in any other Slack thread."""
+    run = run_under(CRON, "yolo", follows=False, in_step=in_step)
+    settled = await run.call(shell(1, CHMOD, **_ROUTED))
+    assert not settled.approved and settled.rung == "hook_deny"
 
 
 @both_modes

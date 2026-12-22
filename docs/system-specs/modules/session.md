@@ -5916,7 +5916,8 @@ so absence clears it.
   (`outside_text.request_is_outside`, over the older saved rows when the window no longer
   holds the request): a continuation of such a request takes no mode whoever presses it, one
   another person or an app presses takes none either, and one no person pressed (a usage limit
-  that reset, Resume all, `kirocrew resume`) follows as the request did. A Regenerate is its
+  that reset, Resume all, `kirocrew resume`) follows as the request did while the Shared Crew
+  preview is off, and follows no mode with it on. A Regenerate is its
   presser's: another person's follows no mode, the owner's does unless the row is still an
   app's text or a card a restart handed back.
 - **Provenance does NOT survive the restart, and that is a security property.**

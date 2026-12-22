@@ -102,6 +102,8 @@ _LIMIT_A, _LIMIT_B = "its rule to ask before a shell command", "its rule to ask 
 #: The answer of a card's button that names what a yes covers for the session. A plain
 #: ``approved`` is any other yes.
 FOR_THE_SESSION = "for the session"
+#: Leaves the card for something else to answer.
+NOBODY = "nobody"
 Answer = str | Callable[[], str]
 Answers = Answer | tuple[Answer, ...]
 
@@ -280,7 +282,7 @@ class Chat:
             )
             settled = futures[request]
             said = answer() if callable(answer) else answer
-            if settled.done():
+            if settled.done() or said == NOBODY:
                 continue
             if said == FOR_THE_SESSION:
                 session_approvals.note_session_yes(settled)
@@ -464,16 +466,55 @@ async def test_a_plain_yes_to_a_cloud_command_covers_that_one_call(chat_of):
     assert kinds_of(chat.slot) == frozenset()
 
 
+@pytest.mark.parametrize("while_drawn", [False, True], ids=["waiting", "being_drawn"])
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [(EC2_ONE, "cloud:aws ec2"), (CHMOD, "deny:permissions")],
+    ids=["cloud", "deny_rule"],
+)
 @pytest.mark.asyncio
-async def test_a_yes_on_another_card_answers_the_same_question_in_the_chat(chat_of):
-    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+async def test_a_yes_on_another_card_answers_the_same_question_in_the_chat(
+    chat_of, monkeypatch, command, kind, while_drawn
+):
+    """It is no press on this card: the record says the session answered, and no program
+    is kept as one a person approved."""
+    from kiro_crew.dashboard import chat_runner, crew_api_chat_events
 
-    def _a_sub_agents_card_is_answered() -> str:
-        session_approvals.remember(chat.slot, ["cloud:aws ec2"])
+    chat = chat_of(OWNER_CHAT, "trust")
+    pins = MagicMock()
+    monkeypatch.setattr(chat_runner, "pin_human_approval", pins)
+
+    def _a_sub_agents_card_is_answered(*_card: Any) -> str:
+        session_approvals.remember(chat.slot, [kind])
         return "rejected"  # Too late: the card is settled.
 
-    await chat.turn(shell(1, EC2_ONE), answers={"req-1": _a_sub_agents_card_is_answered})
-    assert chat.approved == ["req-1"]
+    answers: dict[str, Any] = {"req-1": NOBODY}
+    if while_drawn:
+        monkeypatch.setattr(crew_api_chat_events, "approval_raised", _a_sub_agents_card_is_answered)
+    else:
+        answers["req-1"] = _a_sub_agents_card_is_answered
+    # Only the cloud command's own rule is off: its card is the soft-confirm one.
+    if command == EC2_ONE:
+        chat.state.context_builder = _context_builder()
+    await chat.turn(shell(1, command), answers=answers)
+    assert len(chat.drawn) == 1 and chat.approved == ["req-1"]
+    pins.assert_not_called()
+    row = [row for row in chat.audit if row.get("request_id") == "req-1"][-1]
+    assert row["outcome"] == "auto_approved"
+    said = row["metadata"]
+    assert "session" in (said.get("reason"), said.get("answered_by"))
+
+
+@pytest.mark.parametrize("held", ["deny_rule", "limit"])
+@pytest.mark.asyncio
+async def test_a_chat_back_on_normal_asks_again_for_what_a_yes_covered(chat_of, monkeypatch, held):
+    if held == "limit":
+        _hold_limits(monkeypatch)
+    chat = chat_of(OWNER_CHAT, NORMAL, deny_rules=held == "deny_rule")
+    chat.slot._session_approvals = {"deny:permissions", f"limit:{_LIMIT_A}"}
+    chat.slot._trust_reads = True  # An ordinary read draws no card, so the limit is why.
+    await chat.turn(shell(1, CHMOD if held == "deny_rule" else "ls"))
+    assert list(chat.cards) == ["req-1"] and chat.approved == []
 
 
 @pytest.mark.asyncio

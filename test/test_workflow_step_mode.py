@@ -30,6 +30,7 @@ from test_trust_yolo_rule_table import CHMOD, CHMOD_ETC, EC2_ONE, MKFS, MKFS_KEY
 from kiro_crew import mate_held_rules, workflow_memory
 from kiro_crew.aws_vend import hold
 from kiro_crew.aws_vend import state as aws_state
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import card_send, chat_yolo, deny_override
 from kiro_crew.dashboard.handlers import workflows as workflow_routes
 from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
@@ -381,20 +382,25 @@ async def test_a_run_a_cards_turn_started_follows_nothing(host):
 
 
 @pytest.mark.parametrize(
-    ("key", "answered"),
+    ("key", "own", "answered"),
     [
-        (CRON, True),
-        (PAGE, True),
-        ("", True),
-        ("slack:made-up-thread", False),
-        ("dashboard:closed-chat", False),
-        ("wf-pool:wf_none:0", False),
+        (CRON, True, True),
+        # A Slack reply under the job's post runs on the job's session too.
+        (CRON, False, False),
+        (PAGE, False, True),
+        ("", False, True),
+        ("slack:made-up-thread", False, False),
+        ("dashboard:closed-chat", False, False),
+        ("wf-pool:wf_none:0", False, False),
     ],
 )
 @pytest.mark.asyncio
-async def test_a_run_no_chats_turn_started_takes_the_gateways_yolo_alone(host, key, answered):
+async def test_a_run_no_chats_turn_started_takes_the_gateways_yolo_alone(
+    host, monkeypatch, key, own, answered
+):
     """A cron job's run and the Workflows page's; never a channel conversation's, nor one
     whose starter this gateway cannot name. The chat's own modes reach none of them."""
+    monkeypatch.setattr(run_mode, "own_turn", lambda session: own and session == CRON)
     host.mode("trust")
     host.slot._session_approvals = {"deny:permissions"}
     assert (await host.run(*_calls(CHMOD), key=key)).approved == {}
@@ -421,7 +427,8 @@ async def test_an_apps_run_takes_no_mode(host):
     [
         (CHAT, True, "chat_yolo", True),
         (CHAT, False, "yolo", False),
-        (CRON, False, "yolo", True),
+        (CRON, True, "yolo", True),
+        (CRON, False, "yolo", False),
         ("slack:made-up-thread", False, "yolo", False),
     ],
 )

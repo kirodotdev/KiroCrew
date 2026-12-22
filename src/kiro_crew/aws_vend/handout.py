@@ -91,18 +91,18 @@ MIXED_PROCESS = (
 )
 
 
-def _follows_no_mode(host: Any) -> bool:
-    """Whether an agent that no mode may answer for has a turn on *host*'s process now.
+def _follows_no_mode(host: Any, dashboard: Any) -> bool:
+    """Whether an agent that no mode may answer for has a turn on *host*'s process now, by
+    what the gateway's *dashboard* state records of it.
 
     A sub-agent or a workflow's step that a Dashboard card's, an app's, a channel's or
     a teammate's turn started (``answering_mode.run_takes_mode``, ``RunLaunch.lender``).
     """
     from kiro_crew.dashboard import answering_mode
-    from kiro_crew.dashboard.deny_override import live_dashboard_state, live_run_on
+    from kiro_crew.dashboard.deny_override import live_run_on
     from kiro_crew.dashboard.workflow_step_mode import step_launch
     from kiro_crew.runtime_ownership import session_keys_bound_to_pid
 
-    dashboard = live_dashboard_state()
     for key in session_keys_bound_to_pid(host._process.pid):
         run = live_run_on(dashboard, key) if key.startswith("subagent:") else None
         if run is not None:
@@ -150,7 +150,9 @@ def peer_in_tree(peer_pid: Any, host: Any) -> bool:
     return False
 
 
-async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str, Any]:
+async def hand_out(
+    bearer: Any, profile: Any, peer_pid: Any = None, *, dashboard: Any = None
+) -> dict[str, Any]:
     """Answer one helper request. Returns ``{"ok": True, "credentials": {...}}`` or a refusal.
 
     *peer_pid* is the kernel's word for which process is on the other end of the
@@ -180,7 +182,7 @@ async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str,
     resources = f"{identity_resources(key, profile)} confirmed_in={confirmed_in}"
     if mode := state.confirmed_by(key, *sessions):
         resources += f" confirmed_by={mode}"
-        if _follows_no_mode(host):
+        if _follows_no_mode(host, dashboard):
             return _refuse(caller, resources, MIXED_PROCESS, "mixed_process")
     try:
         granted = await resolve.credentials(profile)

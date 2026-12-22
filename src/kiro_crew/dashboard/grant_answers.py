@@ -90,13 +90,15 @@ def _mode_of(state: Any, slot: Any, turn: Any) -> str:
 
 
 def on_trust(slot: Any) -> bool:
-    """Whether *slot*'s chat is on Trust: its own, or a hub conductor's carried to it.
+    """Whether *slot*'s chat is on Trust: its own, a hub conductor's carried to it, or a
+    scheduled job's on the turn that hands the job a result (``run_mode.lends_tab``).
 
     Never an app's expiring grant (``_trust_scope``), which approves ordinary calls alone.
     """
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard.approval_posture import REMOTE_TRUST_SCOPE_PREFIX
 
-    if getattr(slot, "_trust", False) is True:
+    if getattr(slot, "_trust", False) is True or run_mode.lends_tab(slot):
         return True
     return str(getattr(slot, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX)
 
@@ -167,9 +169,9 @@ def override_answered_by(
 
     The rule's scope *stop* (``deny_scope.rule_stop``) decides: a mode at or
     below the stop shows the card; a mode above it answers, a sub-agent's call and a
-    background turn's too (Approve for me only the agent's own). At or below the stop an
-    earlier yes to the same kind of rule in the session answers
-    (``session_approvals``), and never for a rule held for a person. ``""`` while the
+    background turn's too (Approve for me only the agent's own). At or below the stop,
+    while Trust or YOLO is on, an earlier yes to the same kind of rule in the session
+    answers (``session_approvals``), and never for a rule held for a person. ``""`` while the
     call is also one only a person may approve (``_no_auto_approve``): one card then
     asks for both. A missing *stop* reads as YOLO, so no mode answers.
     """
@@ -180,7 +182,8 @@ def override_answered_by(
         if mode == ANSWERED_BY_APPROVE_FOR_ME and not call_is_agents_own(event):
             return ""
         return mode
-    if session_approvals.covers(slot, session_approvals.deny_kind(key)):
+    kept = mode in (ANSWERED_BY_YOLO, ANSWERED_BY_TRUST)
+    if kept and session_approvals.covers(slot, session_approvals.deny_kind(key)):
         return ANSWERED_BY_SESSION
     return ""
 

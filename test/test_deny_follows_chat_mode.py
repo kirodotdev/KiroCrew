@@ -402,13 +402,16 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         self._state(monkeypatch, slot, yolo=True)
         assert self._waivers() == {_CHMOD_777}
 
-    def test_an_earlier_yes_to_the_kind_passes_it_without_yolo(self, monkeypatch):
-        """The owner said yes to this rule's family in the chat (``session_approvals``)."""
+    def test_an_earlier_yes_to_the_kind_passes_it_under_trust(self, monkeypatch):
+        """The owner said yes to this rule's family in the chat (``session_approvals``). On
+        Normal it asks again."""
         from kiro_crew.dashboard import session_approvals
 
         slot = _make_slot()
         self._state(monkeypatch, slot, yolo=False)
         session_approvals.remember(slot, [session_approvals.deny_kind(_CHMOD_777)])
+        assert self._waivers() == frozenset()
+        slot._trust = True
         assert self._waivers() == {_CHMOD_777}
         # Another family, and a rule held for a person, still ask.
         assert self._waivers(reason=f"{DENY_REASON_PREFIX}sql-drop-table") == frozenset()

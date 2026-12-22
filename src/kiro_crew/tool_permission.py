@@ -673,12 +673,17 @@ def _mode_of(policy: Policy) -> str:
     return policy.mode() if policy.mode is not None else ""
 
 
-def _allowed_services(policy: Policy) -> frozenset[str]:
-    """The cloud services the followed chat's session allows (:attr:`Policy.session_kinds`):
-    none while no mode answers, where each such command asks and says why."""
+def _kept_kinds(policy: Policy) -> frozenset[str]:
+    """What the owner already said yes to in the followed chat's session
+    (:attr:`Policy.session_kinds`): nothing while no mode answers."""
     if policy.session_kinds is None or not _mode_of(policy):
         return frozenset()
-    kinds = policy.session_kinds()
+    return policy.session_kinds()
+
+
+def _allowed_services(policy: Policy) -> frozenset[str]:
+    """The cloud services among :func:`_kept_kinds`."""
+    kinds = _kept_kinds(policy)
     return frozenset(k.partition(":")[2] for k in kinds if k.startswith("cloud:"))
 
 
@@ -692,7 +697,7 @@ async def _limits_on(ask: Ask, policy: Policy, mode: str) -> list[str]:
     )
     if mode == "yolo":
         return mate_held_rules.past_yolo(limits)
-    kinds = policy.session_kinds() if policy.session_kinds is not None else frozenset()
+    kinds = _kept_kinds(policy)
     return [limit for limit in limits if limit_kind(limit) not in kinds]
 
 

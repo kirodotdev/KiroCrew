@@ -288,7 +288,7 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
-    # A retry follows the chat's mode exactly as the turn it repeats did. Said either way:
+    # A retry follows no mode when the turn it repeats followed none. Said either way:
     # a crew's steer takes the owner mark off this entry, and its text is still the crew's.
     _recovery_meta[OUTSIDE_TEXT_META_KEY] = not turn_follows_chat_mode(slot)
     if turn._sound_automation is not None:

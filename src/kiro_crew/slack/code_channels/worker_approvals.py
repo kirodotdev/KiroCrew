@@ -326,7 +326,9 @@ def _blocks(
         tool_name=tool_name,
         mcp_identity_trusted=mcp_identity_trusted,
     )
-    blocks = _build_approval_blocks(event, is_dm=False, channel_trust=trust)  # type: ignore[arg-type]
+    blocks = _build_approval_blocks(
+        event, is_dm=False, channel_trust=True, offer_trust=trust  # type: ignore[arg-type]
+    )
     remap = {
         "approve_tool": APPROVE_ACTION_ID,
         "reject_tool": REJECT_ACTION_ID,

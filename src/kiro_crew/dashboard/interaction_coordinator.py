@@ -496,8 +496,13 @@ class ApprovalCoordinator:
         rejected_once: bool,
         permission_marker: Callable[[list[dict], str, str], bool],
         expected_future: asyncio.Future[str] | None = None,
+        by_session: bool = False,
     ) -> bool:
         """Resolve *approval_id* on *slot*'s own future only; never a state-level one.
+
+        *by_session*: the owner's yes to the same question on another card answers this one
+        (``session_approvals.answered_with``), a security-rule override card by its Allow
+        once: the call is judged again, and the kept yes passes the rule.
 
         With *expected_future*, resolve only while the slot still holds THAT
         future under the id: request ids recur within one slot, so a caller that
@@ -508,20 +513,25 @@ class ApprovalCoordinator:
             return False
         if expected_future is not None and future is not expected_future:
             return False
+        decision = answer = _slot_decision(approved, rejected_once)
         if approved:
-            from kiro_crew.dashboard.deny_override import is_deny_override_card
+            from kiro_crew.dashboard.deny_override import (
+                DENY_OVERRIDE_ONCE,
+                is_deny_override_card,
+            )
 
             if is_deny_override_card(slot.messages, approval_id):
+                answer = DENY_OVERRIDE_ONCE
+            if answer == DENY_OVERRIDE_ONCE and not by_session:
                 # Only the owner's own override click on the slot route answers
                 # a security-rule override card; a plain approve from any other
                 # route would be recorded as approved and then refused, so it
                 # settles nothing and the card stays open.
                 return False
-        decision = _slot_decision(approved, rejected_once)
         # Read before the result lands: the row's mid is reported only while
         # its request is pending.
         mid = slot.approval_instance(approval_id) or ""
-        future.set_result(decision)
+        future.set_result(answer)
         if permission_marker(slot.messages, approval_id, decision):
             # The periodic flush skips clean slots; the resolved marker
             # must become durable before its future disappears.

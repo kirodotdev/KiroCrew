@@ -203,6 +203,9 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
       via ``is_scope_active`` — so the grant lapsing is what revokes trust, with no
       cooperation required from whatever armed it.
 
+    A scheduled job's tab also has the job's Trust, on the turn that hands the job a
+    sub-agent's result (``run_mode.lends_tab``).
+
     Strictly additive: the scope is consulted only when the slot carries a key.
     A job's wake that takes no grant (``background_tasks.running_wake_takes_no_grant``)
     reads it as off; *granted* asks whether the grant is on anyway, for a check that
@@ -216,7 +219,11 @@ def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
     if getattr(slot, "_trust", False):
         return granted or not _bg().running_wake_takes_no_grant(slot)
     scope = str(getattr(slot, "_trust_scope", "") or "")
-    if not scope or (not granted and _bg().running_wake_takes_no_grant(slot)):
+    if not scope:
+        from kiro_crew.cron_service import run_mode
+
+        return run_mode.lends_tab(slot)
+    if not granted and _bg().running_wake_takes_no_grant(slot):
         return False
     from kiro_crew.dashboard.approval_posture import remote_scope_denied
 
@@ -699,18 +706,17 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
     # that does not follow the chat's mode.
-    _recall = takes_answers(slot, turn)
-    _mode = turn._grant if _recall else ""
+    _mode = turn._grant if takes_answers(slot, turn) else ""
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
     # a call it covers is never approved without a person, so it takes the same path as
-    # a card's turn and reaches the approval card. YOLO answers it, and so does an
+    # a card's turn and reaches the approval card. YOLO answers it, and under Trust an
     # earlier yes to the same limit.
     _held = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
     if _mode == "yolo":
         _held = []
-    elif _recall:
+    elif _mode:
         _held = [
             limit
             for limit in _held

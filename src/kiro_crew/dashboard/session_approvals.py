@@ -26,6 +26,7 @@ reads the chat its spawn tree started from.
 
 from __future__ import annotations
 
+import asyncio
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -211,6 +212,11 @@ class _Waiting:
 _WAITING: list[_Waiting] = []  # process-cache-ok: each entry leaves with its own wait
 
 
+def _settle(card: _Waiting) -> None:
+    if card in _WAITING:
+        card.settle()
+
+
 @contextmanager
 def answered_with(slot: Any, kinds: Iterable[str], settle: Callable[[], Any]) -> Iterator[None]:
     """Within it, a yes on another card that leaves every one of *kinds* allowed in *slot*'s
@@ -218,6 +224,9 @@ def answered_with(slot: Any, kinds: Iterable[str], settle: Callable[[], Any]) ->
     at once. Never a card that names no kind."""
     card = _Waiting(slot, frozenset(kinds), settle)
     _WAITING.append(card)
+    if card.kinds and card.kinds <= kinds_of(slot):
+        # That yes landed while this card was being drawn. Once its wait has begun.
+        asyncio.get_running_loop().call_soon(_settle, card)
     try:
         yield
     finally:
@@ -231,4 +240,4 @@ def remember(slot: Any, kinds: Iterable[str]) -> None:
     allowed = kinds_of(slot)
     for card in list(_WAITING):
         if card.slot is slot and card.kinds and card.kinds <= allowed:
-            card.settle()
+            _settle(card)

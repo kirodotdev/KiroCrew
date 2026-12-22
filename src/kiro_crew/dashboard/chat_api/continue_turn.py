@@ -261,7 +261,8 @@ async def continue_slot_turn(
     synchronous stretch (before_dispatch, containment snapshot, insert).
     ``directive_owner_origin`` says whether the machine owner's own request asked for
     this, and ``None`` that no person's did (a usage limit that reset, Resume all): the
-    turn then takes the chat's Trust or YOLO as the continued request did. Another
+    turn then takes the chat's Trust or YOLO as the continued request did, while no
+    teammate exists (``deny_override.turn_opens_in_chat_mode``). Another
     person's or an app's Continue takes neither, and nor does anyone's of a request that
     took neither (``dashboard/outside_text.py``).
     ``directive_channel_origin`` stamps the recovery entry as channel text, so a
@@ -344,6 +345,7 @@ async def continue_slot_turn(
         # last await.
         older_card: bool | None = None
         older_outside = False
+        _owner_id = str(getattr(state, "owner_id", "") or "")
         older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
         older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
@@ -357,7 +359,7 @@ async def continue_slot_turn(
             try:
                 older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
                 older_outside = await asyncio.to_thread(
-                    outside_text.older_request_is_outside, *older
+                    outside_text.older_request_is_outside, *older, _owner_id
                 )
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
@@ -496,7 +498,7 @@ async def continue_slot_turn(
             _outside = (
                 directive_owner_origin is False
                 or older_outside
-                or outside_text.request_is_outside(slot.messages)
+                or outside_text.request_is_outside(slot.messages, _owner_id)
             )
             _resume_meta = {
                 **containment_meta(state, slot),

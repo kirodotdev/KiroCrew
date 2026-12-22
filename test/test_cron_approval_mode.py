@@ -618,8 +618,10 @@ class TestCronSubagentInjection:
         )
         assert gw._cron_injecting == {}
 
-    def test_the_report_turn_is_the_jobs_own(self) -> None:
-        """So the job's Trust answers it, after the run that started the sub-agent ended."""
+    @pytest.mark.parametrize("own", [True, False], ids=["the_jobs_run", "a_slack_reply"])
+    def test_the_report_turn_is_the_jobs_own_when_its_run_started_the_sub_agent(self, own) -> None:
+        """So the job's Trust answers it, after the run that started the sub-agent ended. A
+        Slack reply under the job's post starts sub-agents on the job's session too."""
         from kiro_crew.cron_service import run_mode
         from kiro_crew.subagent import SubagentInfo
 
@@ -627,6 +629,7 @@ class TestCronSubagentInjection:
         gw = self._build_gw()
         done_cb = self._init_and_get_done_cb(gw)
         info = SubagentInfo(id="s1", task="t", result="found 3", parent_session_key=key)
+        info._deny_follows_chat_mode = own
         during: list[bool] = []
 
         async def _turn(*_args, **_kwargs) -> str:
@@ -638,7 +641,7 @@ class TestCronSubagentInjection:
             stream.side_effect = _turn
             asyncio.run(done_cb(info))
 
-        assert during == [True] and run_mode.own_turn(key) is False
+        assert during == [own] and run_mode.own_turn(key) is False
 
     def test_cron_injection_defers_reset_when_others_running(self) -> None:
         """Session is NOT reset when other subagents are still running."""

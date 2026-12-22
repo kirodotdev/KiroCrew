@@ -376,7 +376,7 @@ The router answers a claimed step request in this order:
 9. A held request waits on a card, at most 64 at once; past that it is rejected. A
    command the router cannot read is held too, and no mode answers it.
 
-A request of a Shared Crew teammate's that says what a run does next (a step reply, a
+A request of a Shared Crew teammate's, or one through a relayed remote-crew pane, that says what a run does next (a step reply, a
 question's answer, resume, `retry`, `restart`, `grant`, ending a step) makes the run
 `OUTSIDE` from then on and drops each "Always" given in its steps
 (`router_gate._note_outside`), once the router's own checks pass and before Kiro Agent gets

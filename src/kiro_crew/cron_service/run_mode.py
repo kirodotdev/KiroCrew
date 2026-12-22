@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew import cron_turn_agents
 from kiro_crew.cron_service import approval_modes
 
 logger = logging.getLogger("kiro_crew.cron")
@@ -95,10 +96,19 @@ def forget(job_id: str) -> None:
 
 def own_turn(session_key: str) -> bool:
     """Whether the job's own turn holds *session_key* now: its run, or the turn that hands
-    it a sub-agent's result (which ``background_settle`` admits as it does the run)."""
-    from kiro_crew.agent_sdk.background_settle import admitted
+    it a sub-agent's result (``cron_turn_agents``)."""
+    return session_key in _RUNS or cron_turn_agents.own_turn_runs(session_key)
 
-    return session_key in _RUNS or (session_key.startswith("cron:") and admitted(session_key))
+
+def lends_tab(slot: Any) -> bool:
+    """Whether the job behind the tab *slot* is on Trust and *slot*'s running turn hands it a
+    sub-agent's result. The tab's own mode is for a turn a person starts there, or puts
+    words in (``cron_turn_agents.end_report_note``)."""
+    if not cron_turn_agents.report_runs(getattr(slot, "key", "")):
+        return False
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return trusts(effective_session_key(slot))
 
 
 def trusts(session_key: str) -> bool:

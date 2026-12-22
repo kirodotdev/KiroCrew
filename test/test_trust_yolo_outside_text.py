@@ -34,6 +34,7 @@ from test_trust_yolo_rule_table import (
     shell,
 )
 
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import chat_delivery, outside_text, session_deliver
 from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
 from kiro_crew.dashboard.chat_turn.steer_queue import _requeue_unconsumed_steers
@@ -46,6 +47,9 @@ from kiro_crew.dashboard.deny_override import (
     turn_follows_chat_mode,
 )
 from kiro_crew.dashboard.session_approvals import CARD_META_KEY
+from kiro_crew.messaging import owner_grants
+from kiro_crew.shared_crew.attribution import author_stamp
+from kiro_crew.shared_crew.contracts import Principal, PrincipalKind
 from kiro_crew.testing.wait import finished
 
 __all__ = ["chat_of"]
@@ -318,6 +322,19 @@ async def test_a_request_keeps_whether_its_last_run_took_the_mode(chat_of, opene
     assert outside_text.request_is_outside([row]) is False
 
 
+_THEIRS = {"role": "user", "meta": {OUTSIDE_TEXT_META_KEY: True}}
+_TEAMMATE = author_stamp(Principal(id="p_made_up", kind=PrincipalKind.HUMAN))
+
+
+@pytest.mark.asyncio
+async def test_a_loops_turn_says_it_took_the_mode_on_its_own_row(chat_of):
+    """Else a Continue of it reads the user row above, which may be another person's."""
+    chat = chat_of(_PLAIN, "yolo")
+    row = chat.slot.append("nudge", "go on", "msg msg-n")
+    await chat.turn(shell(1, "ls"), _current_message=row, _directive_self_wake=True)
+    assert outside_text.request_is_outside([_THEIRS, row]) is False
+
+
 @pytest.mark.parametrize(
     ("rows", "outside"),
     [
@@ -325,9 +342,26 @@ async def test_a_request_keeps_whether_its_last_run_took_the_mode(chat_of, opene
         ([{"role": "user"}, {"role": "inject", "meta": {OUTSIDE_TEXT_META_KEY: True}}], True),
         ([{"role": "user", "meta": {"channelOrigin": True}}], True),
         ([{"role": "user", "meta": {OUTSIDE_TEXT_META_KEY: True}}, {"role": "user"}], False),
+        # A loop's or a cron delivery's turn after their message is the crew's own.
+        ([_THEIRS, {"role": "nudge", "meta": {OUTSIDE_TEXT_META_KEY: False}}], False),
+        ([_THEIRS, {"role": "subagent"}], True),
+        # The owner's steer into their turn does not make the turn the owner's.
+        ([_THEIRS, {"role": "user", "meta": {"steer": True}}], True),
+        # A row saved before rows had the mark, by the author the server stamped on it.
+        ([{"role": "user", "meta": {"author": _TEAMMATE}}], True),
         ([], False),
     ],
-    ids=["their_message", "an_apps_message_after", "a_channels", "a_newer_message", "empty"],
+    ids=[
+        "their_message",
+        "an_apps_message_after",
+        "a_channels",
+        "a_newer_message",
+        "a_loops_turn_after",
+        "a_note_after",
+        "the_owners_steer_into_it",
+        "an_unmarked_teammates",
+        "empty",
+    ],
 )
 def test_a_continue_reads_the_newest_request(rows, outside):
     assert outside_text.request_is_outside(rows) is outside
@@ -383,13 +417,33 @@ def test_text_from_a_turn_outside_words_reached_is_outside(tmp_path, monkeypatch
 
 @pytest.mark.parametrize(
     ("key", "outside"),
-    [("dashboard:chat-9", False), ("cron:nightly", False), ("slack:1700000000.000100", True)],
-    ids=["an_idle_chat", "a_scheduled_job", "a_channel_conversation"],
+    [
+        ("dashboard:chat-9", False),
+        ("slack:1700000000.000100", True),
+        ("telegram:direct:42", False),
+    ],
+    ids=["an_idle_chat", "a_channel_conversation", "the_owners_direct_message"],
 )
 def test_a_session_with_no_turn_here_is_the_crews_unless_it_is_a_channels(tmp_path, key, outside):
     state, _client = _make_state(tmp_path)
     state._slots["chat-9"] = _make_slot("chat-9")
     assert outside_text.sender_is_outside(state, key) is outside
+
+
+def test_a_direct_message_from_someone_else_is_outside(tmp_path):
+    """Their turn gets none of the owner's grants, so neither does what it sends."""
+    state, _client = _make_state(tmp_path)
+    with owner_grants.withheld_turn("telegram:direct:42", False):
+        assert outside_text.sender_is_outside(state, "telegram:direct:42") is True
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["the_run", "a_slack_reply_under_its_post"])
+def test_a_jobs_session_sends_as_the_crew_while_the_jobs_own_turn_holds_it(tmp_path, own):
+    state, _client = _make_state(tmp_path)
+    mode = lambda: ""  # noqa: E731
+    if own:
+        run_mode.begin("cron:nightly", mode)
+    assert outside_text.sender_is_outside(state, "cron:nightly") is not own
 
 
 @pytest.mark.parametrize("follows", [True, False], ids=["owners", "another_persons"])

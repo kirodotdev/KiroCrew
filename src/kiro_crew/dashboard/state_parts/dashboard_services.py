@@ -687,11 +687,13 @@ def resolve_slot_approval(
     *,
     rejected_once: bool = False,
     expected_future: asyncio.Future[str] | None = None,
+    by_session: bool = False,
 ) -> bool:
     """Resolve one approval on *slot*'s own future, skipping state-level approvals.
 
     *expected_future* pins the one request the caller judged: the call fails
-    when the slot now holds a different future under the same id.
+    when the slot now holds a different future under the same id. *by_session*: the
+    owner's yes on another card answers this one.
     """
     return _approvals_for(self).resolve_on_slot(
         self,
@@ -701,6 +703,7 @@ def resolve_slot_approval(
         rejected_once=rejected_once,
         permission_marker=_permission_marker(),
         expected_future=expected_future,
+        by_session=by_session,
     )
 
 

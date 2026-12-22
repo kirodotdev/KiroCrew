@@ -150,8 +150,9 @@ always refused, with no card.
 **What a yes covers under Trust.** The card's button names it: for example **Allow
 for this session: file permission changes** on a denied command, **Allow for this
 session: all aws ec2 commands** on a cloud command. When one call needs a yes for two
-things, the button names both. The yes covers that chat and the sub-agents it starts,
-whatever mode the chat is on later, until the chat ends or Kiro Crew restarts. To
+things, the button names both. The yes covers that chat and the sub-agents it starts
+while the chat is on Trust, until the chat ends or Kiro Crew restarts. In Normal the
+card asks again. To
 allow less, open **Always allow** on a cloud command's card and pick the exact
 command: the rest of that service still asks. A conductor's worker is a session of its
 own, so it asks for itself. A rule held for you offers **Allow once** only.

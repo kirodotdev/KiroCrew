@@ -21,7 +21,7 @@ from test_browser_ops_route import _install, _no_stream, _Supervisor
 from test_trust_yolo_rule_table_children import _an_owner_alone, fire  # noqa: F401 - fixtures
 
 from kiro_crew import browser_host_trust as bht
-from kiro_crew.agent_sdk import background_settle
+from kiro_crew import cron_turn_agents
 from kiro_crew.browser_harness import live_hub as hub_mod
 from kiro_crew.cron_service import run_mode
 from kiro_crew.cron_service.removed_runs import end_removed_runs
@@ -189,13 +189,10 @@ async def test_the_turn_that_reads_a_sub_agents_result_has_the_jobs_trust(ran):
     """It runs on the kept session after the run ended, and holds it as the run did."""
     scheduler = _Scheduler()
     scheduler.ran()
-    background_settle.admit(_KEY)
-    try:
+    with cron_turn_agents.cron_turn_agent(_KEY, ""):
         assert (await _call(_KEY, "js", _JS, _State()))["ok"] is True
         scheduler.edit("trust_reads")
         assert (await _call(_KEY, "js", _JS, _State()))["code"] == "needs_person"
-    finally:
-        background_settle.release(_KEY)
 
 
 @pytest.mark.asyncio

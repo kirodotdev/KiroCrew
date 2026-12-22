@@ -38,7 +38,9 @@ SESSION = "session"
 
 @dataclass(frozen=True)
 class Answer:
-    """The *mode* that answers a session's calls now (``"yolo"``, ``"trust"`` or ``""``)."""
+    """The *mode* that answers a session's calls now (``"yolo"``, ``"trust"`` or ``""``).
+
+    With no mode an earlier yes of the owner's counts for nothing either."""
 
     mode: str = ""
     #: The chat whose session keeps the kinds the owner allowed; ``None`` with no chat.
@@ -52,9 +54,9 @@ class Answer:
         keystone."""
         from kiro_crew.dashboard.deny_override import deny_override_enabled
 
-        if not key or not self.passes_rules or not deny_override_enabled():
+        if not key or not self.mode or not self.passes_rules or not deny_override_enabled():
             return ""
-        if self.mode and not deny_scope.applies_in(deny_scope.rule_stop(key), self.mode):
+        if not deny_scope.applies_in(deny_scope.rule_stop(key), self.mode):
             return self.mode
         kind = session_approvals.deny_kind(key)
         return SESSION if session_approvals.covers(self.chat, kind) else ""
@@ -88,6 +90,8 @@ class Answer:
 
         if self.mode == YOLO:
             return mate_held_rules.past_yolo(held)
+        if not self.mode:
+            return held
         return [
             limit
             for limit in held
@@ -204,13 +208,14 @@ def of_session(
             return NOTHING
         return of_session(state, launch.lender, started=launch.follows)
     channel = is_channel_session_key(session_key)
+    crews = not channel
+    if session_key.startswith("cron:"):
+        crews = run_mode.own_turn(session_key) if started is None else started
+        auto = auto or (crews and run_mode.trusts(session_key))
     # ``gateway --approval yolo``'s grant is not a channel conversation's.
     if _gateway_yolo(state) and not (channel and safety_override().is_cli_launch is True):
-        return Answer(YOLO, passes_rules=not channel)
-    if not auto and session_key.startswith("cron:"):
-        own = run_mode.own_turn(session_key) if started is None else started
-        auto = own and run_mode.trusts(session_key)
-    return Answer(TRUST if auto else "", passes_rules=not channel)
+        return Answer(YOLO, passes_rules=crews)
+    return Answer(TRUST if auto else "", passes_rules=crews)
 
 
 def followed_session(info: Any, state: Any = None) -> str | None:

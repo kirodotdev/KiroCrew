@@ -134,7 +134,7 @@ def _project_dir(raw: Any, *, server_held: str = "") -> str | None:
 
 def _keeps_its_mode(request: web.Request) -> bool:
     """Whether a run this caller starts or directs takes its chat's mode: the machine
-    owner's own request does, a Shared Crew teammate's does not
+    owner's own request does, a Shared Crew teammate's or a relayed pane's does not
     (``deny_override.steer_keeps_following``)."""
     from kiro_crew.dashboard.deny_override import steer_keeps_following
 

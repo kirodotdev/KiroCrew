@@ -736,9 +736,11 @@ def _answer_for(
         return answering_mode.NOTHING
     if app and not asked.startswith("cron:"):
         return answering_mode.NOTHING
-    if launch is None and not asked.startswith("cron:"):
+    if launch is not None:
+        return answering_mode.of_session(launch.state, asked, started=launch.follows)
+    if not asked.startswith("cron:"):
         asked = ""  # no chat's own turn runs here, so a chat's key lends none of its Trust
-    return answering_mode.of_session(None if launch is None else launch.state, asked)
+    return answering_mode.of_session(None, asked)
 
 
 async def _resolve_permission(

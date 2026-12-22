@@ -358,9 +358,12 @@ def _interactive_approval(
 
         def _answered_with() -> Any:
             # A yes to the same kinds on another card of the chat answers this one.
+            # Never a start held for a backend guard too, which only its own yes answers.
             _dash: Any = self.dashboard_state
             return session_approvals.answered_with(
-                _mode_slot, _kinds, lambda: _dash.resolve_approval(approval_id, True)
+                _mode_slot,
+                () if _guard_held else _kinds,
+                lambda: _dash.resolve_approval(approval_id, True),
             )
 
         from kiro_crew.subagent_backend_guards import guard_hold_in
