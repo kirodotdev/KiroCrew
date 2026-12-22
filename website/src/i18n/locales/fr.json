@@ -14682,6 +14682,16 @@
         "extraction_effort_label": "Effort d'extraction",
         "effort_hint": "Par défaut, l'effort est High jusqu'à ce que tu choisisses un niveau.",
         "effort_model_unknown_hint": "Le modèle est choisi à l'exécution, donc l'effort ne s'applique que si le modèle résolu le prend en charge. Par défaut, l'effort est High."
+      },
+      "audience": {
+        "all_sources": "Toutes les sources",
+        "global": "Global (tous les Bots)",
+        "global_only": "Global uniquement",
+        "show_documents_for": "Bot",
+        "bots_failed": "Impossible de charger les Bots.",
+        "for_bot": "Uniquement pour le Bot {{name}}",
+        "removed_bot": "un Bot supprimé",
+        "add_for": "Disponible pour"
       }
     },
     "localStorageDebug": {
@@ -20378,6 +20388,8 @@
       },
       "remoteControlCard": {
         "title": "Contrôle à distance",
+        "endpoint_id": "ID du point de terminaison",
+        "copy_endpoint_id": "Copier l’ID du point de terminaison",
         "on": "Le contrôle à distance est activé. Ton compte Kiro peut accéder à {{productName}} depuis tes autres appareils.",
         "not_connected": "Le Contrôle à distance est activé mais pas connecté. Si tu l’as configuré depuis le dernier démarrage de {{productName}}, redémarre {{productName}}. Si la tuile Tunnel de l’Aperçu affiche une erreur, cette erreur en donne la raison. Si le Contrôle à distance utilise la connexion Kiro de cette Crew, il lui faut une connexion SSO d’entreprise valide. Connecte-toi avec le SSO de ton entreprise dans Réglages → Compte Kiro.",
         "connecting": "Le contrôle à distance est activé et se connecte. Aucun redémarrage n’est nécessaire.",
@@ -22995,7 +23007,9 @@
     "copy_reason_provider_active": "Arrêtée : un fournisseur de mémoire remplace la mémoire de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} a été supprimé. Pour annuler ceci, crée un bot avec sa mémoire.",
     "copy_reason_restored": "Arrêtée : la mémoire de {{store}} a été restaurée depuis une sauvegarde. Copie à nouveau pour continuer.",
-    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer."
+    "copy_reason_repeated_error": "Arrêtée : échec 3 fois de suite. Copie à nouveau pour continuer.",
+    "knowledge_docs_failed": "Impossible de lire les sources Knowledge de ce Bot.",
+    "knowledge_docs": "Connaissances de ce Bot : {{formatted}}"
   },
   "uiLocations": {
     "description": {

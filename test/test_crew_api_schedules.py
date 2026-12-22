@@ -29,7 +29,8 @@ from jsonschema import Draft202012Validator
 from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
 
-from kiro_crew.cron import CronService, CronStoreBusy
+from kiro_crew.cron import _TIMER_POLL_SECS, CronService, CronStoreBusy
+from kiro_crew.cron_service import schedule
 from kiro_crew.cron_service.execution import apply_run_record, run_parks_one_shot
 from kiro_crew.cron_service.model import CronJob, CronSchedule
 from kiro_crew.cron_service.store import _KNOWN_JOB_KEYS, _job_from_record, job_record
@@ -43,6 +44,7 @@ from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, ROUTES
 from kiro_crew.dashboard.local_authorization import LocalCredential
 from kiro_crew.dashboard.routes import crew_api
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 from kiro_crew.validation import MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
@@ -1044,11 +1046,44 @@ async def test_a_one_shot_retried_on_a_busy_conversation_writes_one_history_row(
 
 
 @pytest.mark.asyncio
+async def test_an_overdue_one_shot_kept_on_a_busy_conversation_lists_its_next_attempt(
+    client, monkeypatch
+) -> None:
+    # Due while its conversation is busy, the one-shot is refused and stays enabled,
+    # so the list names the timer's next attempt rather than no next run.
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    crons = client.state.crons
+    job = await crons.add_job_async(
+        ASK["name"],
+        ASK["message"],
+        at_ts=time.time() - 3600,
+        created_by=runs.owner_tag(GRANT),
+        agent_id=BOT,
+        persistent_session=False,
+        hide_in_chat=True,
+        crew_api_conversation=conversation["id"],
+    )
+    conversations = client.state._crew_api_schedule_runs.conversations
+    assert conversations.claim(conversation["id"])  # another turn runs in it
+    try:
+        await crons._run_claimed_manual(job.id, crons._claim_run(job.id, "scheduled"))
+    finally:
+        conversations.release(conversation["id"])
+    attempted = crons.get_job(job.id)
+    assert attempted.enabled and attempted.last_run_ts is not None
+    ManualClock(start=attempted.last_run_ts + 1).install(monkeypatch, schedule)
+    response, body = await _call(client, "GET", schedules.PATH)
+    assert response.status == 200, body
+    row = next(row for row in body["data"] if row["id"] == schedules.ID_PREFIX + job.id)
+    assert row["next_run_at"] == int(attempted.last_run_ts + _TIMER_POLL_SECS)
+
+
+@pytest.mark.asyncio
 async def test_a_removed_schedules_refusal_is_not_kept(client) -> None:
     # The refusal memory holds only live schedules: one deleted while it waited never
     # fires again to clear its own entry, so the next write drops it.
     schedule_runs = runs.runs_of(client.state)
-    schedule_runs.refused["gone0000"] = ("failed: busy", True)
+    schedule_runs.refused["gone0000"] = ("failed: busy", True, None, None)
     _, conversation = await _call(client, "POST", "/v1/conversations", {})
     at = {"at": int(time.time()) + 3600}
     _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})
@@ -1723,8 +1758,8 @@ async def test_a_run_the_cron_service_cancels_mid_turn_keeps_its_id_as_failed(cl
             await running
     finally:
         crons._claims.pop(job.id, None)
-    # A stopped run does not write the outcome: last_run still names the run before.
-    assert job.crew_api_response == "resp_previous"
+    # No teardown took the claim, so the run's own merge carries this outcome.
+    assert (job.crew_api_response, job.crew_api_status) == (response_id, "error")
     response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
     assert response.status == 200, kept
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
@@ -1767,8 +1802,7 @@ async def test_a_run_cancelled_during_conversation_create_releases_the_claim(
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_run_keeps_its_failed_response_and_last_run_unchanged(client) -> None:
-    # Pins today's behaviour: a stopped run is only shown by its own Response.
+async def test_a_cancelled_run_keeps_its_failed_response_and_is_the_last_run(client) -> None:
     _, created = await _create(client)
     job_id = created["id"].removeprefix("sch_")
     crons = client.state.crons
@@ -1790,7 +1824,9 @@ async def test_a_cancelled_run_keeps_its_failed_response_and_last_run_unchanged(
     response, kept = await _call(client, "GET", f"/v1/responses/{second['response']}")
     assert response.status == 200, kept
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
-    assert (await _settled(client, created["id"]))["last_run"] == previous
+    last_run = (await _settled(client, created["id"]))["last_run"]
+    assert (last_run["status"], last_run["response"]) == ("error", second["response"])
+    assert last_run["at"] >= previous["at"]
 
 
 @pytest.mark.asyncio
@@ -1824,8 +1860,7 @@ async def test_a_run_cancelled_while_keeping_its_turn_remains_readable(
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(running, timeout=default_timeout())
         assert response_id not in run_store.store.live
-        # A stopped run does not write the outcome.
-        assert job.crew_api_response == ""
+        assert (job.crew_api_response, job.crew_api_status) == (response_id, "error")
         response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
         assert response.status == 200, kept
         assert (kept["id"], kept["status"]) == (response_id, "completed")

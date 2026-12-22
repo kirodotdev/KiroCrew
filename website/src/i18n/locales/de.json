@@ -14329,6 +14329,16 @@
         "extraction_effort_label": "Extraktions-Aufwand",
         "effort_hint": "Standard läuft mit High-Aufwand, bis du einen Level wählst.",
         "effort_model_unknown_hint": "Das Modell wird zur Laufzeit gewählt, daher gilt der Aufwand nur, wenn das aufgelöste Modell ihn unterstützt. Standard läuft mit High-Aufwand."
+      },
+      "audience": {
+        "all_sources": "Alle Quellen",
+        "global": "Global (alle Bots)",
+        "global_only": "Nur global",
+        "show_documents_for": "Bot",
+        "bots_failed": "Die Bots konnten nicht geladen werden.",
+        "for_bot": "Nur für Bot {{name}}",
+        "removed_bot": "einen entfernten Bot",
+        "add_for": "Verfügbar für"
       }
     },
     "localStorageDebug": {
@@ -19909,6 +19919,8 @@
       },
       "remoteControlCard": {
         "title": "Fernsteuerung",
+        "endpoint_id": "Endpoint-ID",
+        "copy_endpoint_id": "Endpoint-ID kopieren",
         "on": "Die Fernsteuerung ist an. Dein Kiro-Konto kann {{productName}} von deinen anderen Geräten aus erreichen.",
         "not_connected": "Fernsteuerung ist an, aber nicht verbunden. Wenn du sie seit dem letzten Start von {{productName}} eingerichtet hast, starte {{productName}} neu. Wenn die Tunnel-Kachel in der Übersicht einen Fehler zeigt, nennt dieser Fehler den Grund. Wenn die Fernsteuerung die Kiro-Anmeldung dieser Crew nutzt, braucht sie eine aktuelle Firmen-SSO-Anmeldung. Melde dich unter Einstellungen → Kiro-Konto mit deinem Firmen-SSO an.",
         "connecting": "Die Fernsteuerung ist an und verbindet sich. Ein Neustart ist nicht nötig.",
@@ -22470,6 +22482,8 @@
     "copy_reason_bot_deleted": "{{target}} wurde gelöscht. Um das rückgängig zu machen, erstelle einen Bot mit seinem Speicher.",
     "copy_reason_restored": "Angehalten: Der Speicher von {{store}} wurde aus einer Sicherung wiederhergestellt. Kopiere erneut, um weiterzumachen.",
     "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen.",
+    "knowledge_docs_failed": "Die Knowledge-Quellen dieses Bots konnten nicht gelesen werden.",
+    "knowledge_docs": "Wissen für diesen Bot: {{formatted}}",
     "undecodable_files_title": "Nicht im Speicher: kein gültiges UTF-8",
     "undecodable_files_fix": "Speichere jede Datei im Speicherordner als UTF-8-Text: {{files}}",
     "undecodable_files_more": "+{{more}} weitere"

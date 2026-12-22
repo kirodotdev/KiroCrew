@@ -9460,6 +9460,8 @@
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
     "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "knowledge_docs_failed": "Bu Bot'un Knowledge kaynakları okunamadı.",
+    "knowledge_docs": "Bu botun bilgisi: {{formatted}}",
     "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
     "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
     "undecodable_files_more": "+{{more}} tane daha"
@@ -15126,6 +15128,16 @@
         "word_count_approx_other": "~{{n}} sözcük",
         "word_count_one": "{{n}} sözcük",
         "word_count_other": "{{n}} sözcük"
+      },
+      "audience": {
+        "all_sources": "Tüm kaynaklar",
+        "global": "Genel (tüm Bot'lar)",
+        "global_only": "Yalnızca genel",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot'lar yüklenemedi.",
+        "for_bot": "Yalnızca Bot {{name}} için",
+        "removed_bot": "kaldırılmış bir bot",
+        "add_for": "Kimin için"
       }
     },
     "layoutEditorHarness": {
@@ -19987,6 +19999,8 @@
         "whats_new_in": "{{version}} sürümündeki yenilikler"
       },
       "remoteControlCard": {
+        "copy_endpoint_id": "Uç nokta kimliğini kopyala",
+        "endpoint_id": "Uç nokta kimliği",
         "cannot_host_yet": "Uzaktan Kontrol, uzaktan erişime izin veren bir şirket SSO oturumunun açılmasını bekliyor (Ayarlar → Kiro hesabı). O zamana kadar bu ekibe hiçbir şey ulaşamaz.",
         "connecting": "Uzaktan Kontrol açık ve bağlanıyor. Yeniden başlatma gerekmez.",
         "load_failed": "Uzaktan Kontrol ayarı okunamadı",

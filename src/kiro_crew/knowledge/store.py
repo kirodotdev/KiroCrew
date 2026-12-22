@@ -43,12 +43,15 @@ from .store_parts.bundle_ownership import _sql_param_chunks  # noqa: F401
 from .store_parts.bundle_transfer import _MAX_ITEM_GROUP_MEMBERS  # noqa: F401
 from .store_parts.bundle_transfer import _MAX_ITEM_ID_CHARS  # noqa: F401
 from .store_parts.bundle_transfer import BUNDLE_STATE_KEY_COL  # noqa: F401
+from .store_parts.bundle_transfer import NOT_IN_BUNDLE  # noqa: F401
 from .store_parts.bundle_transfer import KnowledgeBundleError  # noqa: F401
 from .store_parts.bundle_transfer import _bundle_item_group  # noqa: F401
 from .store_parts.bundle_transfer import _validated_aliases  # noqa: F401
 from .store_parts.bundle_transfer import _validated_embedding_sig  # noqa: F401
 from .store_parts.bundle_transfer import _validated_json_column  # noqa: F401
 from .store_parts.bundle_transfer import _validated_properties  # noqa: F401
+from .store_parts.bundle_transfer import join_bot_sources  # noqa: F401
+from .store_parts.bundle_transfer import split_bot_sources  # noqa: F401
 from .store_parts.content_stats import ContentStats  # noqa: F401
 from .store_parts.content_stats import SourceContentStats  # noqa: F401
 from .store_parts.entity_graph import MAX_ENTITY_ALIAS_LEN  # noqa: F401
