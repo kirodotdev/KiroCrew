@@ -136,6 +136,22 @@ class _TerminalSession:
     # that chat to a session environment retires the shell, so input typed into
     # it cannot keep reaching the gateway after the chat moved.
     chat_slot: str = ""
+    # Run in terminal opens a fresh tab and types one command into it. The PTY
+    # output offset at the first submitted line marks where that command's output
+    # starts, ``run_output_next`` the offset at the next submitted line (where it
+    # must end), and ``run_output_claimed`` that a watch already reads it
+    # (``dashboard.terminal_run_output``).
+    run_output_from: int | None = None
+    run_output_next: int | None = None
+    run_output_claimed: bool = False
+    # Whether the line editor has taken that command: its bracketed-paste "off"
+    # mark was seen in the output after it, checked as each read is recorded so
+    # a fast command's output cannot push the mark out of the scrollback first.
+    # ``run_editor_reading``: its last mark since is "on", a prompt reading a new
+    # line. ``run_accept_probe`` keeps the bytes a mark split across two reads needs.
+    run_output_accepted: bool = False
+    run_editor_reading: bool = False
+    run_accept_probe: bytes = b""
     # Serializes concurrent WS writes (reader loop + title poller + pong);
     # aiohttp's WebSocket writer is not safe for concurrent sends.
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -158,6 +174,13 @@ class _TerminalSession:
     # must confirm ownership while holding this lock. It also keeps a frame
     # contiguous when ``_write_all`` needs several ``os.write`` calls.
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+#: The line editor's bracketed-paste "off" mark (bash 5.1+, zsh 5.1+): written once
+#: the submitted line is accepted, so the command starts after it.
+PASTE_OFF = b"\x1b[?2004l"
+#: Its "on" mark, written as it starts reading a line at a prompt.
+PASTE_ON = b"\x1b[?2004h"
 
 
 def _get_registry(request: web.Request) -> dict[str, _TerminalSession | None]:
