@@ -20,6 +20,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -108,16 +109,13 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _place(src: Path, dest: Path) -> None:
-    """*dest* as *src*: a symlink as a symlink, a file as a hard link (a copy across
-    filesystems)."""
+    """*dest* as *src*: a symlink as a symlink, a file as a copy. Never a hard link: it
+    raises the link count of *src*, and the fenced spec readers refuse a file with two."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_symlink():
         os.symlink(os.readlink(src), dest)
         return
-    try:
-        os.link(src, dest)
-    except OSError:
-        shutil.copy2(src, dest)
+    shutil.copy2(src, dest)
 
 
 @contextlib.contextmanager
@@ -129,8 +127,8 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
     while it exists (a scan of ``test/``, a second suite). So it is written here: a
     detached git worktree at *repo*'s HEAD, with *repo*'s index, holding the tracked and
     untracked files of *repo* as they stand, and :data:`LINKED_IGNORED` linked. Each file
-    is a hard link where one filesystem holds both, else a copy, so the tree sits in the
-    temp dir or, on another filesystem, beside *repo*. Main's copy is a new file of the
+    is a copy, and the tree sits in the temp dir only where that is *repo*'s filesystem,
+    else beside *repo*: a small in-memory temp dir could not hold it. Main's copy is a new file of the
     tree: no file of *repo* is written."""
     parent = Path(tempfile.gettempdir())
     if os.stat(parent).st_dev != os.stat(repo).st_dev:
@@ -156,15 +154,23 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
                 os.symlink(repo / rel, tree / rel)
         yield tree
     finally:
-        for args in (("worktree", "remove", "--force", str(tree)), ("worktree", "prune")):
-            subprocess.run(
-                ["git", "-C", str(repo), *args],
-                env=_git_env(),
-                capture_output=True,
-                check=False,
-                timeout=300,
-            )
+        left = _remove_worktree(repo, tree)
         shutil.rmtree(holder, ignore_errors=True)
+        if left and (left := _remove_worktree(repo, tree)):  # the entry alone, no files
+            print(f"guard3: the git worktree entry of {tree} is left: {left}", file=sys.stderr)
+
+
+def _remove_worktree(repo: Path, tree: Path) -> str:
+    """Remove *tree*, its files and its git worktree entry; why it failed, or empty.
+    Only *tree*: ``git worktree prune`` would also drop the entry of any other worktree
+    whose folder is out of reach now (an unmounted volume)."""
+    try:
+        _git(repo, "worktree", "remove", "--force", str(tree))
+    except subprocess.CalledProcessError as exc:
+        return exc.stderr.strip() or f"git exit {exc.returncode}"
+    except subprocess.TimeoutExpired:
+        return "git worktree remove timed out"
+    return ""
 
 
 def main_copy_name(rel: str) -> str:
@@ -399,10 +405,20 @@ def exit_on_sigterm() -> Iterator[None]:
 
 
 def artifact_dir(root: Path, main: str, now: datetime | None = None) -> Path:
-    """Where one run leaves its evidence: ``build/rf-guard3/<UTC time>-<main>/`` (``build``
-    is ignored by git), so a later run does not overwrite an earlier one."""
+    """A new folder for one run's evidence: ``build/rf-guard3/<UTC time>-<main>/`` (``build``
+    is ignored by git), with ``-2``, ``-3`` after it while another run made that name in
+    the same second. Made here, so no two runs write to one folder."""
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
-    return root / "build" / "rf-guard3" / f"{stamp}-{main[:12]}"
+    parent = root / "build" / "rf-guard3"
+    parent.mkdir(parents=True, exist_ok=True)
+    out, n = parent / f"{stamp}-{main[:12]}", 1
+    while True:
+        try:
+            out.mkdir()
+            return out
+        except FileExistsError:
+            n += 1
+            out = parent / f"{stamp}-{main[:12]}-{n}"
 
 
 def shown(path: Path, root: Path) -> str:

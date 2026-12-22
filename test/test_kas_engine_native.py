@@ -47,9 +47,9 @@ _LISTS = {"toolsSettings": {"subagent": {"availableAgents": ["target"]}}}
 
 
 @pytest.fixture(autouse=True)
-def agents(monkeypatch):
+def agents(_floor_monkeypatch):
     """The agents folder; the list of files from before the opt-in rule is recorded empty."""
-    monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+    _floor_monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
     folder = paths_mod.kiro_agents_dir()
     folder.mkdir(parents=True, exist_ok=True)
     kas_mcp_json_legacy._record(folder, kas_mcp_json_legacy.list_path())

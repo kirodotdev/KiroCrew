@@ -463,31 +463,8 @@ async def _create(request: web.Request) -> web.StreamResponse:
         return await _refused(request, op, 400, "invalid_request", str(bad), param=bad.param)
     if (refusal := await _model_refusal(request, who, model)) is not None:
         return refusal
-    if conversation is not None:
-        store = request.app.get(CONVERSATIONS_KEY)
-        try:
-            record = (
-                None
-                if store is None
-                else await asyncio.to_thread(store.load, conversation, Caller(who.grant_id))
-            )
-        except OSError:
-            return await _unavailable(request, op)
-        if record is None:
-            # An unknown conversation and another caller's answer alike.
-            return await _refused(
-                request, op, 400, "invalid_request", "no such conversation", param="conversation"
-            )
-        if WORKSPACE_FIELD in record:
-            # A scheduled run does not bind the conversation's working directory.
-            return await _refused(
-                request,
-                op,
-                400,
-                "invalid_request",
-                "a conversation made with crew cannot run on a schedule",
-                param="conversation",
-            )
+    # The conversation is looked up in ``_create_now``, for a create about to run, so a
+    # keyed retry of an accepted create replays even after the conversation is deleted.
     fields = {
         "name": name,
         "model": model,
@@ -522,6 +499,31 @@ async def _create_now(
     conversation: str,
 ) -> web.Response:
     op = CREATE_OPERATION
+    if conversation:
+        store = request.app.get(CONVERSATIONS_KEY)
+        try:
+            record = (
+                None
+                if store is None
+                else await asyncio.to_thread(store.load, conversation, Caller(who.grant_id))
+            )
+        except OSError:
+            return await _unavailable(request, op)
+        if record is None:
+            # An unknown conversation and another caller's answer alike.
+            return await _refused(
+                request, op, 400, "invalid_request", "no such conversation", param="conversation"
+            )
+        if WORKSPACE_FIELD in record:
+            # A scheduled run does not bind the conversation's working directory.
+            return await _refused(
+                request,
+                op,
+                400,
+                "invalid_request",
+                "a conversation made with crew cannot run on a schedule",
+                param="conversation",
+            )
     runs = runs_of(request.app["state"])
     if runs is None:
         return await _unavailable(request, op)

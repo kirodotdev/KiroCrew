@@ -457,6 +457,13 @@ async def _spawn_after_memory_read(
     if not isinstance(first, MemoryReadPoint):
         return first
     reading = await _host_memory_reading_off_loop(first.min_gb)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        # The re-entry asks the agent budget whether the floor is lifted.
+        from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+        await AGENT_BUDGET.fresh_reading()
     if proceed is not None and not proceed():
         return None
     return self.spawn(**{**first.params, **reentry}, _memory_reading=reading)

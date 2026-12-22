@@ -1,8 +1,7 @@
 """What the loopback MCP front asks and opens at a grant, before any request reaches it.
 
 Whether a server's backend is already up, whether gatewayd keeps it one copy per
-chat, and the sessions opened ahead for KAS's first ``initialize``, with taking and
-discarding them.
+chat, and the sessions opened ahead for KAS's first ``initialize``, with taking them.
 
 Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
 (``http_front._open_ahead``) and owns the grants, the state and the session class
@@ -69,36 +68,23 @@ async def _open_one_ahead(
 
 
 async def _take_ahead(grant: _Grant, server: str) -> Optional[_VirtualSession]:
-    """The session :func:`_open_ahead` opened for *server*, once; ``None`` if none is usable."""
+    """The session :func:`_open_ahead` opened for *server*, once; ``None`` if none is usable.
+
+    Taken by the one ``initialize`` that finds it. The session stays the grant's
+    (``_Grant.opening``) until that request keeps it, so a grant that ends meanwhile ends
+    the wait here, and the server's spawn lock with it.
+    """
     future = grant.ahead.pop(server, None)
     if future is None:
         return None
-    session = await future
+    try:
+        session = await future
+    except asyncio.CancelledError:
+        # The request hung up: nobody else takes this one, opened or still opening.
+        if future.done() and not future.cancelled() and (opened := future.result()) is not None:
+            opened.close()
+        raise
     return session if session is not None and not session.closed else None
-
-
-def _discard_ahead(grant: _Grant) -> None:
-    """Close at once every session opened ahead that no ``initialize`` took.
-
-    One still opening is cancelled, which hangs up (``_VirtualSession.open``) and so
-    frees its handler, as for a stub that hangs up mid-acquire: it may wait at the spawn
-    gate holding the server's spawn lock, and a stub of another chat for that server
-    would wait behind it with no frame until the gate admits it or its budget ends.
-    """
-    from kiro_crew.mcp_gateway import http_front as front
-
-    for future in grant.ahead.values():
-        if future.done():
-            front._close_unclaimed(future)
-        else:
-            future.cancel()
-    grant.ahead.clear()
-
-
-def _close_unclaimed(future: asyncio.Future[Optional[_VirtualSession]]) -> None:
-    session = None if future.cancelled() or future.exception() else future.result()
-    if session is not None:
-        session.close()
 
 
 def _kept_per_chat(register: dict[str, Any]) -> bool:

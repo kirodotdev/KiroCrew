@@ -111,12 +111,12 @@ class _Verbs:
         self.hold_create.set()
         self.on_create: Any = None
         monkeypatch.setattr(
-            fabric, "batch_item_unstarted", lambda key, item_id: item_id not in self.bound
+            fabric, "batch_item_unstarted", lambda key, item_id, **_k: item_id not in self.bound
         )
         monkeypatch.setattr(fabric, "batch_note_start", lambda key, item_id: True)
         monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
         monkeypatch.setattr(sc, "create_session", self.create)
-        monkeypatch.setattr(sc, "send_to_target", self.send)
+        monkeypatch.setattr(fabric, "send_seed", self.seed)
         monkeypatch.setattr(sc, "close_target", self.close)
         monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
 
@@ -127,8 +127,9 @@ class _Verbs:
             self.on_create()
         return {"target": f"chat-{ledger_item_id}-w"}
 
-    async def send(self, state: Any, *, target: str, **_kw: Any) -> None:
-        self.sent.append(target)
+    async def seed(self, state: Any, key: str, item_id: str, worker: str, *_a: Any) -> bool:
+        self.sent.append(worker)
+        return True
 
     async def close(self, state: Any, *, caller_session_key: str, target: str) -> None:
         self.closed.append(target)

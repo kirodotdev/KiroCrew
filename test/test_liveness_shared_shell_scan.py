@@ -587,6 +587,26 @@ def test_a_reading_of_a_runtime_gone_a_minute_is_dropped():
     assert list(fabric_liveness_proc._last_scans) == [("/x", 2)]
 
 
+def test_what_finished_scans_keep_is_bounded_in_size_and_number():
+    """The command lines outlive the build; nothing drops the last ones until a new scan."""
+    clock = _Clock(_ASKED)
+
+    def ask(pid: int, rows: list[object]) -> list[object]:
+        return fabric_liveness_proc.shared_shell_scan(
+            "/x", pid, lambda: rows, since=_DISPATCHED, clock=clock
+        )
+
+    big = ["c" * (fabric_liveness_proc._LAST_SCAN_MAX_CHARS + 1)]
+    assert ask(1, ["a"]) == ["a"]
+    clock.t += fabric_liveness_proc.SHELL_SCAN_SHARE_SECS + 1.0
+    assert ask(1, big) == big  # answered whole, and the older reading does not stay
+    assert fabric_liveness_proc._last_scans == {}
+    for pid in range(2, 4 + fabric_liveness_proc._LAST_SCANS_MAX):
+        ask(pid, ["b"])
+    assert len(fabric_liveness_proc._last_scans) == fabric_liveness_proc._LAST_SCANS_MAX
+    assert ("/x", 2) not in fabric_liveness_proc._last_scans
+
+
 def test_a_scan_ending_on_another_thread_is_never_read_before_its_rows(monkeypatch):
     """Between storing a finished scan and setting its rows, a check on another
     thread must not take it: it reads for itself instead."""

@@ -643,6 +643,12 @@ class SpawnWindow:
     def add(self, entry: Entry) -> None:
         if not self.limit:
             return
+        if entry.data.get("withdrawn") is True:  # that create failed: it has no spawn
+            child = _spawned_child_slot(entry)
+            for held in (self._spare, self._bearing):
+                for gone in [e for e in held if _spawned_child_slot(e) == child]:
+                    held.remove(gone)
+            return
         spare = _spawned_child_slot(entry) in self.parented
         if len(self._spare) + len(self._bearing) >= self.limit:
             self.hit_cap = True

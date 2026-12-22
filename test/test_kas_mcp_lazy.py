@@ -243,9 +243,10 @@ def test_an_open_listen_stream_does_not_keep_the_process(shim_factory):
     assert shim.request("tools/call", {"name": "count"})["result"]["content"][0]["text"] == "1"
     events = shim.events()
     second = [e for e in events if e["pid"] != events[0]["pid"] and e["ev"] == "in"]
-    assert [e["method"] for e in second] == ["tools/call", "subscriptions/listen"] or [
-        e["method"] for e in second
-    ] == ["subscriptions/listen", "tools/call"]
+    # Then the list it answered is asked again, which may not have arrived yet.
+    methods = [e["method"] for e in second]
+    assert sorted(methods[:2]) == ["subscriptions/listen", "tools/call"]
+    assert methods[2:] in ([], ["tools/list"])
     assert shim.out.empty()
     assert shim.close() == 0
 

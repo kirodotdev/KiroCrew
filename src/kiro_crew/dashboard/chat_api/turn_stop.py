@@ -850,9 +850,18 @@ async def stop_slot_turn(
                         "code": "stop_not_saved",
                         "retryable": False,
                     }
-                if stopped:
-                    _info = "held retry dropped"  # a worker's throttle retry, held off the turn
+                if stopped:  # a worker's throttle retry, held off the turn: this Stop ended it
                     state.push_slots_update()
+                    sel().log_tool_invocation(
+                        session_key=_history_key_for(name),
+                        agent=getattr(slot, "agent", "") or "kirocrew",
+                        source="dashboard",
+                        tool_name="dashboard_stop",
+                        tool_kind="command",
+                        outcome="held_retry_dropped",
+                        metadata={"slot": name, "via": source},
+                    )
+                    return {"ok": True, "info": worker_recovery.RETRY_DROPPED}
         else:
             _info = "stop already in progress"
         _meta: dict[str, Any] = {"slot": name, "via": source, "reason": _info}

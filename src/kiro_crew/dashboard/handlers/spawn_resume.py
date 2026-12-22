@@ -245,9 +245,8 @@ async def api_spawn_adaptive(request: web.Request) -> web.Response:
 def _budget_report() -> dict[str, Any] | None:
     """The agent budget's one central report (``AgentBudget.report``): counts and ages only.
 
-    Read on the loop, so the budget's own reading may refresh here when it is past
-    its age (``limit``, at most once per ``LIMIT_TTL_SECS`` however many read it);
-    the report itself reads nothing. ``None`` if it cannot be built, and with the
+    The last reading's figures. One past its age has the next taken on a thread
+    (``limit``, one at a time however many ask), which a later poll shows. ``None`` if it cannot be built, and with the
     runtime fabric off, which has no budget.
     """
     from kiro_crew.edition_locks import runtime_fabric_on

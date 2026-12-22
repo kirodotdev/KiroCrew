@@ -17,7 +17,12 @@ from kiro_crew.testing.wait import await_until
 
 def _session() -> tuple[http_front._VirtualSession, asyncio.StreamReader, list]:
     grant = SimpleNamespace(
-        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+        caller=None,
+        pid=UNALLOCATABLE_PID,
+        stub_session_token="t",
+        pid_start_id=None,
+        sessions={},
+        opening=set(),
     )
     session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
     written: list = []

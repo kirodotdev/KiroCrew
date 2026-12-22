@@ -847,6 +847,25 @@ async def test_reserved_socket_guard_requires_bind_factory() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_reserved_socket_recovery_keeps_the_listen_depth() -> None:
+    """Starting a site listens again, so a recovered one must carry the old depth."""
+    from kiro_crew.dashboard.server import _bind_once
+
+    runner = web.AppRunner(web.Application())
+    await runner.setup()
+    site = web.SockSite(runner, _bind_once("127.0.0.1", 0), backlog=2048)
+    await site.start()
+    guard = ListenerGuard(runner, site, asyncio.Event(), interval=3600, bind_factory=_bind_once)
+    try:
+        assert await guard._recover("test") is True
+        assert guard.site is not site and guard.site._backlog == 2048
+    finally:
+        guard.stop()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_reserved_socket_recovery_rebinds_through_the_factory() -> None:
     """SockSite recovery rebinds via the factory and serves on the same port.
 

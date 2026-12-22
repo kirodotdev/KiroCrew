@@ -163,7 +163,7 @@ def test_a_chat_closed_while_the_miss_reads_its_item_ends_quietly(monkeypatch, s
         _trace_fails(monkeypatch)
     else:
         _raise_once(monkeypatch, cra, "_memory_preparation_settled", OSError("memory store down"))
-    rec.trace_misses["w"] = wr.MAX_TRIES - 1
+    wr.notes(rec.state._slots["w"]).trace_misses = wr.MAX_TRIES - 1
     real = wl.read_work_item
     calls = [0]
 
@@ -212,9 +212,9 @@ def test_a_start_the_recovery_took_is_forgotten_once_its_resume_runs(monkeypatch
     """A later client-less death that nothing took then rings its bell again."""
     _bound_item()
     rec, resumed, _filed = _counting_harness(monkeypatch)
-    rec.starts_taken.add("w")
+    wr.notes(rec.state._slots["w"]).start_taken = True
     asyncio.run(rec._resume("w", "start_failed", ""))
-    assert resumed and "w" not in rec.starts_taken
+    assert resumed and not wr.notes(rec.state._slots["w"]).start_taken
     turn = SimpleNamespace(
         state=rec.state,
         session_key=WORKER,
@@ -230,6 +230,7 @@ def test_a_chat_closed_before_a_failed_step_is_counted_ends_quietly(monkeypatch)
 
     _bound_item()
     rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = rec.state._slots["w"]
 
     async def closes_then_fails(_state: Any) -> None:
         rec.state._slots.pop("w", None)
@@ -237,7 +238,7 @@ def test_a_chat_closed_before_a_failed_step_is_counted_ends_quietly(monkeypatch)
 
     monkeypatch.setattr(cra, "_memory_preparation_settled", closes_then_fails)
     asyncio.run(rec._resume("w", "runtime_died", ""))
-    assert "w" not in rec.due and "w" not in rec.trace_misses
+    assert "w" not in rec.due and wr.notes(worker).trace_misses == 0
 
 
 def test_a_hold_whose_release_fails_is_held_again(monkeypatch) -> None:
@@ -275,7 +276,7 @@ def test_a_signed_out_release_resets_the_miss_count(monkeypatch) -> None:
     worker._last_turn_auth_required = True
     rec.state._slots["w"] = worker
     rec.state.push_slots_update = lambda: None
-    rec.trace_misses["w"] = wr.MAX_TRIES - 1
+    wr.notes(rec.state._slots["w"]).trace_misses = wr.MAX_TRIES - 1
     released: list[str] = []
 
     async def start_next(_state: Any, slot: Any, *, before_dispatch: Any = None) -> bool:
@@ -286,7 +287,7 @@ def test_a_signed_out_release_resets_the_miss_count(monkeypatch) -> None:
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", start_next)
     asyncio.run(rec._resume("w", "signed_out", ""))
-    assert released == [worker.key] and "w" not in rec.trace_misses
+    assert released == [worker.key] and wr.notes(worker).trace_misses == 0
 
 
 def test_an_unreadable_binding_on_the_resume_path_ends_in_a_later_try(monkeypatch) -> None:
@@ -337,14 +338,14 @@ def test_a_signed_out_release_that_starts_nothing_keeps_the_miss_count(monkeypat
     worker._last_turn_auth_required = True
     rec.state._slots["w"] = worker
     rec.state.push_slots_update = lambda: None
-    rec.trace_misses["w"] = wr.MAX_TRIES - 1
+    wr.notes(rec.state._slots["w"]).trace_misses = wr.MAX_TRIES - 1
 
     async def held(_state: Any, _slot: Any, **_kw: Any) -> bool:
         return False  # a crew pause or the memory barrier holds it
 
     monkeypatch.setattr(ch, "_start_next_queued_turn", held)
     asyncio.run(rec._resume("w", "signed_out", ""))
-    assert rec.trace_misses.get("w") == wr.MAX_TRIES - 1
+    assert wr.notes(worker).trace_misses == wr.MAX_TRIES - 1
 
 
 # -- a report the recovery files that wrote nothing ---------------------------------

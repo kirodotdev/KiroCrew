@@ -71,6 +71,7 @@ def keep(table: RuntimeOwnership, entry: _Entry) -> bool:
         or not _is_kas(entry.runtime)  # harness-ok: KAS keeps a spare; every other host none
         or _holds_folder(entry)
         or not table._alive(entry)
+        or table._drained_for_age(entry)  # past its age no chat is placed on it
         or len(_spares(table)) >= _spare_limit()
     ):
         return False
@@ -125,9 +126,12 @@ async def _kill(runtime: Any, reason: str) -> None:
 
 
 async def kill_spares(table: RuntimeOwnership) -> None:
-    """Kill the spare now, and keep none after (gateway shutdown)."""
+    """Kill the spare now, and keep none after (gateway shutdown).
+
+    All at once, so a shutdown's own bound is spent on one kill's time. Returns once the
+    kill of a spare whose timer already fired has ended too.
+    """
     _state["closing"] = True
-    for entry in list(_spares(table)):
-        runtime = _take(table, entry)
-        if runtime is not None:
-            await _kill(runtime, "graceful shutdown")
+    runtimes = [_take(table, entry) for entry in list(_spares(table))]
+    kills = [_kill(runtime, "graceful shutdown") for runtime in runtimes if runtime is not None]
+    await asyncio.gather(*kills, *table._spare_kills, return_exceptions=True)

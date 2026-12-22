@@ -692,6 +692,120 @@ class TestRoute:
                 resp = await client.get(f"/api/members/{MOMO}/channels?member=ghost")
                 assert resp.status == 404
 
+    @pytest.mark.asyncio
+    async def test_a_save_and_a_remove_apply_at_once_and_a_restart_names_one_server(self):
+        from kiro_crew.channel_host import boot
+        from kiro_crew.config.paths import data_home
+
+        applied: list[tuple[str, ...]] = []
+        up = {"listening": False}
+
+        async def apply(restart=()):
+            applied.append(tuple(restart))
+            servers = json.loads(config_path().read_text())["channel_servers"]["servers"]
+            # What a host that took the entries records; the key file only once
+            # the server listens.
+            boot.host_entries = {n: entry_fingerprint(raw) for n, raw in servers.items()}
+            if up["listening"] and servers:
+                _key_file(data_home() / boot.STATE_DIRNAME)
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                url = f"/api/members/{MOMO}/channels/restart"
+                body = {"member": MOMO, "server": "slack-momo"}
+                # A server that did not come back is not reported as restarted.
+                down = await client.post(url, json=body)
+                assert down.status == 502 and (await down.json())["code"] == "not_listening"
+                up["listening"] = True
+                restart = await client.post(url, json=body)
+                assert restart.status == 200
+                assert (await restart.json())["connections"][0]["restart_needed"] is False
+                other = await client.post(url, json={"member": MOMO, "server": "slack-scout"})
+                assert other.status == 404
+                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert gone.ok
+        assert applied == [(), ("slack-momo",), ("slack-momo",), ()]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["put", "delete"])
+    async def test_a_change_the_running_host_did_not_take_is_not_reported_as_done(self, method):
+        refusing = {"on": False}
+
+        async def apply(restart=()):
+            if refusing["on"]:
+                raise OSError("the config was not read whole; nothing was applied")
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                url = f"/api/members/{MOMO}/channels/slack"
+                add = {"member": MOMO, "create": True, **_request()}
+                if method == "delete":
+                    assert (await client.put(url, json=add)).ok
+                refusing["on"] = True
+                if method == "put":
+                    resp = await client.put(url, json=add)
+                else:
+                    resp = await client.delete(f"{url}?member={MOMO}")
+                assert resp.status == 500 and (await resp.json())["code"] == "not_applied"
+                # The write stands: the read shows what is saved, not what runs.
+                read = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert bool((await read.json())["connections"]) is (method == "put")
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_key_file_left_behind_reads_as_connected_after_a_restart(self):
+        # Pins a known limit: the key file is all the read goes by, so one the host
+        # could not remove (a read-only folder) reads as a server that listens. A
+        # fix for that limit changes this test with it.
+        from kiro_crew.channel_host import boot
+        from kiro_crew.config.paths import data_home
+
+        async def apply(restart=()):
+            servers = json.loads(config_path().read_text())["channel_servers"]["servers"]
+            boot.host_entries = {n: entry_fingerprint(raw) for n, raw in servers.items()}
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                # The old start's file, with no server behind it.
+                _key_file(data_home() / boot.STATE_DIRNAME)
+                restart = await client.post(
+                    f"/api/members/{MOMO}/channels/restart",
+                    json={"member": MOMO, "server": "slack-momo"},
+                )
+                assert restart.status == 200
+                assert (await restart.json())["connections"][0]["restart_needed"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_restart_is_gated_as_a_save_is(self):
+        url = f"/api/members/{MOMO}/channels/restart"
+        body = {"member": MOMO, "server": "slack-momo"}
+        with _Patched(local=False):
+            async with TestClient(TestServer(_app())) as client:
+                remote = await client.post(url, json=body)
+                assert remote.status == 403 and (await remote.json())["code"] == "local_only"
+        with _Patched(owner=False):
+            async with TestClient(TestServer(_app())) as client:
+                stranger = await client.post(url, json=body)
+                assert stranger.status == 403
+
+    @pytest.mark.asyncio
+    async def test_a_restart_with_no_host_running_says_so(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                resp = await client.post(
+                    f"/api/members/{MOMO}/channels/restart",
+                    json={"member": MOMO, "server": "slack-momo"},
+                )
+                assert resp.status == 409 and (await resp.json())["code"] == "host_not_running"
+
 
 class TestSenderViews:
     """Each listed sender as the dialog shows them: the reads a Bot turn makes."""

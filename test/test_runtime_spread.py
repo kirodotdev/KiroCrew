@@ -16,6 +16,7 @@ import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import runtime_spread
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -97,3 +98,25 @@ def test_place_founds_only_while_every_engine_is_full(monkeypatch):
     assert runtime_spread.place([full, full - 1], engines=2) == 1
     assert runtime_spread.place([full, full], engines=2) is None
     assert runtime_spread.place([full + 3, full, full], engines=3) == 1
+
+
+@pytest.mark.parametrize("prefix", ["wf-pool:wf_1:", "subagent:"])
+def test_at_the_memory_ceiling_a_step_joins_the_open_engine_with_the_fewest(
+    fresh, monkeypatch, prefix
+):
+    """Many cores and little memory: the spread asks for a third engine the ceiling does
+    not allow, while both engines have room and nothing is starting on them."""
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 2)
+    full = runtime_spread.busy_per_engine()
+    spawn = _spawner()
+
+    async def run():
+        out = []
+        for i in range(full * 2 + 2):
+            asked = ro.table().acquire("k", f"{prefix}{i}", spawn, cap=1_000_000)
+            acq = await finished(asked, f"step {i}")
+            ro.table().mark_started(acq.lease)
+            out.append(acq)
+        return out
+
+    assert _per_runtime(asyncio.run(run())) == [full + 1, full + 1]

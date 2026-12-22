@@ -134,10 +134,12 @@ _UNSHARED: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 
 
 def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
-    """A second permit, at main's width, for a cold start on *backend* where *sem*'s own
-    width is lifted because chats share; none for a start on the sharing backend (KAS,
-    ``SHARING_ON_BY_DEFAULT``) or where nothing is lifted, and none with the runtime
-    fabric off, where nothing is."""
+    """A second permit, at main's width, for a cold start that shares nothing while *sem*'s
+    own width is lifted. *sem* is built once and never shrinks, so its own limit says
+    whether it is; a start on the sharing backend (KAS, ``SHARING_ON_BY_DEFAULT``) shares
+    only while the setting is on. None where nothing is lifted, and with the runtime
+    fabric off nothing is. Taken before *sem*'s own, so a start queued here is
+    not one the identity sweep's ``sem.drain`` waits for."""
     if not runtime_fabric_on():
         return contextlib.nullcontext()
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
@@ -145,7 +147,9 @@ def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
     from kiro_crew.config import live
     from kiro_crew.session_allocation import new_cold_start_semaphore
 
-    if backend in SHARING_ON_BY_DEFAULT or not limits_off.shares_processes():
+    if sem.limit < limits_off.UNLIMITED:
+        return contextlib.nullcontext()
+    if backend in SHARING_ON_BY_DEFAULT and limits_off.shares_processes():
         return contextlib.nullcontext()
     if sem not in _UNSHARED:  # widened with *sem* (:func:`widen_unshared`)
         _UNSHARED[sem] = new_cold_start_semaphore(unshared_width(live.adopted().agent))

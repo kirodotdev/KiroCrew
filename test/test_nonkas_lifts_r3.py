@@ -378,11 +378,12 @@ def test_off_no_claim_is_main_priced(monkeypatch, backend):
 
 
 # The fuzz the check ran (r4), made deterministic: a fixed clock, a fixed 6-slot limit,
-# fixed seeds. BASE_* were measured by the same driver before this change, and
-# KAS_ONLY_TRACE is the digest of every step's count and holds on KAS-only sequences there.
+# fixed seeds. BASE_* were measured by the same driver with no main-priced claim, and
+# KAS_ONLY_TRACE is the digest of every step's count and holds on KAS-only sequences, with
+# a line whose walk goes on past a held waiter to a child its parent can carry.
 FUZZ_SEEDS, FUZZ_STEPS = 50, 300
 BASE_WORST_OVER, BASE_LONGEST_KAS_ROOT_WAIT = 5.0, 208
-KAS_ONLY_TRACE = "be411cd86ffda7e9"
+KAS_ONLY_TRACE = "5bb554d51f28dc5b"
 
 
 async def _fuzz(seed: int, kinds: list[str]) -> tuple[int, float, int, str]:
@@ -476,7 +477,7 @@ def test_the_budget_count_stays_honest_under_a_random_line(kas_sharing, monkeypa
     re-price, workflow claims never weighed whole) the count equals the holds and every
     priced claim weighs its price; the line stands over the limit by no more than the
     base's worst plus 4 a main-priced loan still held (the loan or its orphan);
-    no KAS root waits longer than on the base; and a KAS-only line is the base's, step for
+    no KAS root waits longer than on the base; and a KAS-only line is the pinned one, step for
     step."""
     import hashlib
 

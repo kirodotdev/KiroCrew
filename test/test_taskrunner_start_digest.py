@@ -43,7 +43,7 @@ class _Refused:
         return web.json_response({"error": "x", "code": "x"}, status=429)
 
 
-async def _capture(tmp_path, monkeypatch) -> dict[str, Any]:
+async def _capture(tmp_path, monkeypatch, request_body: Any = None) -> dict[str, Any]:
     seen: dict[str, Any] = {}
 
     async def _admit(request, **kwargs):
@@ -54,7 +54,9 @@ async def _capture(tmp_path, monkeypatch) -> dict[str, Any]:
         "kiro_crew.shared_crew.admission_entry.admit_background_run", _admit, raising=True
     )
     await api_taskrunner_start(
-        _request(_state(_runner(tmp_path)), json_body=dict(_REQUEST), session="chat-1")
+        _request(
+            _state(_runner(tmp_path)), json_body=dict(request_body or _REQUEST), session="chat-1"
+        )
     )
     return seen
 
@@ -73,3 +75,17 @@ async def test_the_on_task_start_body_carries_the_named_servers(
 ):
     seen = await _capture(tmp_path, monkeypatch)
     assert len(seen["body"]) == 9 and seen["body"][-1] == ["slack"]
+
+
+@pytest.mark.asyncio
+async def test_a_start_naming_no_servers_is_one_request_on_both_sides_of_the_switch(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
+    """A client retrying across a restart that turned the switch on gets its first run."""
+    plain = {k: v for k, v in _REQUEST.items() if k != "mcp_servers"}
+    seen = await _capture(tmp_path, monkeypatch, plain)
+    assert (
+        request_digest(seen["operation"].value, seen["session_key"], seen["body"]) == MAINS_DIGEST
+    )
+    none_named = await _capture(tmp_path, monkeypatch, {**plain, "mcp_servers": []})
+    assert none_named["body"][-1] == [] and len(none_named["body"]) == 9

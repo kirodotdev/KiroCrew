@@ -863,7 +863,9 @@ provider throttles it or answers a 5xx before any output. The driver does this o
 when its builder passes `still_due`, and `dispatch_recovery.turn_still_due`, the one
 builder ChannelTurns, the Slack transport and Telegram call, returns `None` while the
 runtime fabric is off (`edition_locks.runtime_fabric_on`): off, nothing is re-sent, as
-on main.
+on main. The wait asks on the event loop at least once a second, so its `/new` check
+reads a copy of the session map's rows, never the lock a worker thread's
+`batched_save` holds through its disk write.
 The re-send is for a person's message only:
 ChannelTurns passes `dispatch_recovery.turn_still_due` for an inbound message and not
 for a monitor wake, and the Slack transport and Telegram pass it. A throttled wake ends

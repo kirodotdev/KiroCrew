@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any, Awaitable, Callable, Coroutine, cast
+from typing import Any, Awaitable, Callable, cast
 
 from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
 from kiro_crew.messaging.dispatch_contract import ChannelTurn
@@ -268,22 +268,6 @@ def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
     from kiro_crew import cpu_lane
 
     return cpu_lane.person_turn()
-
-
-async def in_person_window(asker: Any, turn: "Coroutine[Any, Any, Any]") -> Any:
-    """Await *turn* inside :func:`person_window` for *asker* (a person's message starts in
-    the foreground), moved out of ``ChannelTurns._run_admitted`` (dispatch.py's line cap).
-    A *turn* the window never reached is closed, so it is never left un-awaited."""
-    awaited = False
-    try:
-        from kiro_crew.start_priority import StartPriority
-
-        with person_window(asker.start_priority is StartPriority.FOREGROUND):
-            awaited = True
-            return await turn
-    finally:
-        if not awaited:
-            turn.close()
 
 
 def person_turn_kwargs(asker: Any, replaying: bool, text_injected: bool) -> "dict[str, Any]":

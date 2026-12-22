@@ -15,7 +15,8 @@ A ``spawn_run`` sub-agent, on either kind of process, and a workflow step on its
 process use the folder of the chat that started them, and the sessions of one Task Runner
 run (planner, steps, reviewer, lesson) use the run's (:func:`follow_parent`). The name is a
 digest of the chat's or run's key, so a chat resumed on its recorded directory finds its
-files again.
+files again. A chat resumed on a directory it worked in before it had a folder there (the
+fabric was off) stays on that directory: a file at its folder's name says so from then on.
 A session with no key (the ``_bg`` runtime's one-liners, the knowledge pool's workers, a
 sign-in mint) stays on the process's directory, which they share as before.
 
@@ -85,12 +86,16 @@ def _folder(window: Path, owner: str) -> Path:
     return window / f"chat-{digest}"
 
 
-def open_folder(session_key: str, window: Path | None, backend: str) -> Path | None:
+def open_folder(
+    session_key: str, window: Path | None, backend: str, *, recorded: bool = False
+) -> Path | None:
     """*session_key*'s folder inside *window*, or None to stay on *window* itself.
 
     Only a Kiro engine session makes one, because only that engine takes a value per
     session. A session of another harness still uses the one its parent chat made. A child
-    whose parent has none stays on *window*, where the parent works too. Blocking.
+    whose parent has none stays on *window*, where the parent works too. *recorded*: a
+    process starts for the session on the *window* it was recorded in, so with no folder
+    there its files are in *window* itself, and it stays. Blocking.
     """
     if not isinstance(window, Path) or not session_key:
         return None
@@ -103,7 +108,10 @@ def open_folder(session_key: str, window: Path | None, backend: str) -> Path | N
         # name must fail the check below, never be followed, and a window that is gone must
         # not be built back.
         try:
-            os.mkdir(folder, 0o700)
+            if recorded and owner == session_key:
+                os.close(os.open(folder, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            else:
+                os.mkdir(folder, 0o700)
         except FileExistsError:
             pass
         except OSError:
@@ -138,15 +146,19 @@ def _roots(cwd: str) -> set[str]:
 async def with_session_scratch(
     runtime: Any, params: dict[str, Any], session_key: str
 ) -> dict[str, Any]:
-    """*params* of a ``session/new`` or ``session/load`` with the session's own scratch folder.
+    """*params* of a ``session/new`` or ``session/load`` with the session's scratch directory.
 
-    Unchanged for another harness, a session with no key yet, a session whose shell runs on
-    another machine, and one that gets no folder. The caller's dicts are not mutated.
+    Its own folder, or the process's directory where it stays on that: named too, because
+    the process's own environment holds the folder of the chat that started it. Unchanged
+    for another harness, a session with no key yet, a session whose shell runs on another
+    machine, and a process with no scratch directory. The caller's dicts are not mutated.
     """
     folder = None
     if runtime.acp_backend == ACP_BACKEND_KAS and not getattr(runtime, "_remote_workspace", None):
         window = getattr(runtime, "work_scratch_dir", None)
-        folder = await asyncio.to_thread(open_folder, session_key, window, ACP_BACKEND_KAS)
+        if session_key and isinstance(window, Path):
+            folder = await asyncio.to_thread(open_folder, session_key, window, ACP_BACKEND_KAS)
+            folder = folder or window
     if folder is None:
         return params
     meta = dict(params.get("_meta") or {})

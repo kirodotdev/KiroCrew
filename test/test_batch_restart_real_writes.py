@@ -113,7 +113,7 @@ class _Gateway:
         self.closed.append(target)
 
 
-def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True) -> list[str]:
+def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True, seed: str = "do") -> list[str]:
     """The conductor's batch call, made while its session is live; the stop starts none.
 
     With *stop* false the gateway keeps running and the batch's starts run.
@@ -142,7 +142,7 @@ def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True) -> list[str]:
                     "title": "w {{n}}",
                     "acceptance": {"kind": "human_approval"},
                     "agent": "kirocrew-worker",
-                    "seed": "do {{n}}",
+                    "seed": seed + " {{n}}",
                     "items": [{"n": str(i)} for i in range(n)],
                 },
             )
@@ -366,3 +366,238 @@ def test_a_decide_on_an_item_that_never_existed_is_answered_unknown(monkeypatch)
     body = {"action": "decide", "item_id": "it_00000000", "decision": "work_dispatch: x"}
     status, payload = asyncio.run(batch_fabric._batch_record(gateway.state, CONDUCTOR, body))
     assert payload.get("code") == wl.CODE_UNKNOWN_ITEM, (status, payload)
+
+
+def test_a_minted_id_already_taken_is_never_given_to_a_batch_item(monkeypatch) -> None:
+    """Two items on one id would start the second seed under the first one's title."""
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    taken = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="already here", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    minted = iter(["it_000000b0", taken, "it_00000001", "it_00000001", "it_00000002"])
+    monkeypatch.setattr(wl, "mint_item_id", lambda: next(minted))
+    assert set(_dispatch(gateway, 2)) == {taken, "it_00000001", "it_00000002"}
+    stored = batch.stored_specs(wl.conductor_dir(CONDUCTOR))
+    assert {i: spec["seed"] for i, (_s, spec) in stored.items()} == {
+        "it_00000001": "do 0",
+        "it_00000002": "do 1",
+    }
+
+
+def test_the_stored_batch_holds_no_credential(monkeypatch) -> None:
+    from kiro_crew.dashboard.chat_delivery import sanitize_outbound
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    token = github_classic()
+    assert token not in sanitize_outbound(f"use {token}")
+    gateway = _Gateway(monkeypatch)
+    _dispatch(gateway, 1, seed=f"use {token}")
+    (path,) = (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).glob("*.json")
+    text = path.read_text(encoding="utf-8")
+    assert token not in text and "use " in text and "acceptance" not in text
+
+
+@pytest.mark.parametrize("rebound", [False, True], ids=["free", "on a new item"])
+def test_a_settle_closes_only_a_worker_still_its_own(monkeypatch, rebound) -> None:
+    """The close landed and the worker took a new item before its chat was closed."""
+    import json
+
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+
+    def item() -> str:
+        made = wl.apply_conductor_action(
+            CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
+        )["item"].item_id
+        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=made, worker_session_key="chat-101-w")
+        return made
+
+    old = item()
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
+    if rebound:
+        item()
+    reply = web.json_response({"item": wl.read_work_item(CONDUCTOR, old).to_dict()})
+    resp = asyncio.run(batch_fabric._close_worker_chat(gateway.state, CONDUCTOR, old, reply))
+    assert json.loads(resp.text)["worker_closed"] == ("worker_rebound" if rebound else True)
+    assert gateway.closed == ([] if rebound else ["chat-101-w"])
+
+
+def _worker_item(worker: str = "chat-101-w") -> str:
+    made = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
+    )["item"].item_id
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=made, worker_session_key=worker)
+    return made
+
+
+@pytest.mark.parametrize("act", ["close", "seed"])
+def test_a_bind_waits_for_an_act_on_the_same_worker(monkeypatch, act) -> None:
+    """The binding is read inside the lock a bind takes, so none lands before the act."""
+    from kiro_crew.testing.wait import async_wait_until, finished
+
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    old = _worker_item()
+    order: list[str] = []
+
+    async def run() -> None:
+        acting, go = asyncio.Event(), asyncio.Event()
+
+        async def verb(state, *, target: str, **_kw) -> None:
+            acting.set()
+            await go.wait()
+            order.append(act)
+
+        monkeypatch.setattr(routes.session_control, "close_target", verb)
+        monkeypatch.setattr(routes.session_control, "send_to_target", verb)
+        if act == "close":
+            wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
+            reply = web.json_response({"item": wl.read_work_item(CONDUCTOR, old).to_dict()})
+            step = batch_fabric._close_worker_chat(gateway.state, CONDUCTOR, old, reply)
+        else:
+            step = batch_fabric.send_seed(
+                gateway.state, CONDUCTOR, old, "chat-101-w", "do it", None
+            )
+
+        async def bind() -> None:
+            guard = batch_fabric.bind_guard("chat-101-w", asyncio.Lock())
+            async with guard:
+                order.append("bind")
+
+        acted = asyncio.ensure_future(step)
+        await async_wait_until(acting.is_set)
+        bound = asyncio.ensure_future(bind())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        go.set()
+        await finished(asyncio.gather(acted, bound), "both")
+
+    asyncio.run(run())
+    assert order == [act, "bind"]
+
+
+@pytest.mark.parametrize("then", ["closed", "rebound"])
+def test_a_seed_is_not_sent_to_a_worker_its_item_no_longer_holds(monkeypatch, then) -> None:
+    gateway = _Gateway(monkeypatch)
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    old = _worker_item()
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=old, state="abandoned")
+    if then == "rebound":
+        _worker_item()
+    sent = asyncio.run(
+        batch_fabric.send_seed(gateway.state, CONDUCTOR, old, "chat-101-w", "do it", None)
+    )
+    assert sent is False and gateway.sent == []
+
+
+def test_a_batch_binds_only_a_worker_its_conductor_may_still_bind(monkeypatch) -> None:
+    """A handoff with ``bind=true`` moved the right after the batch opened the session."""
+    from kiro_crew.dashboard import session_managers
+
+    gateway = _Gateway(monkeypatch)
+    monkeypatch.setattr(session_managers, "bind_holder", lambda slot: "chat-other-lead")
+    (item_id,) = _dispatch(gateway, 1, stop=False)
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert not item.worker_session_key and gateway.sent == []
+    assert "right to bind" in item.decision
+
+
+def test_a_create_refused_for_a_taken_id_claims_no_other_batchs_item(monkeypatch) -> None:
+    """Another batch created the same id between this one's mint and its create."""
+    gateway = _Gateway(monkeypatch)
+    real = batch_fabric._mint_ids
+
+    def raced(key, board, count):
+        batch_id, ids = real(key, board, count)
+        previous = PRESET_ITEM_ID.get()
+        PRESET_ITEM_ID.set(ids[0])
+        try:
+            wl.apply_conductor_action(
+                key, "create", title="theirs", acceptance={"kind": "human_approval"}
+            )
+        finally:
+            PRESET_ITEM_ID.set(previous)
+        return batch_id, ids
+
+    monkeypatch.setattr(batch_fabric, "_mint_ids", raced)
+    (item_id,) = _dispatch(gateway, 1, stop=False)
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.title == "theirs" and not item.worker_session_key and gateway.sent == []
+
+
+def test_an_unreadable_ledger_is_a_retry_not_a_missing_ledger(monkeypatch) -> None:
+    gateway = _Gateway(monkeypatch)
+    real = wl.read_conductor
+
+    def read(key: str, *, strict: bool = False):
+        if strict:
+            raise OSError("eio")
+        return real(key)
+
+    app = web.Application()
+    app["state"] = gateway.state
+    path = "/api/work-ledger/dispatch"
+    request = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": CONDUCTOR})
+    request["internal_auth"] = True
+    request.json = AsyncMock(return_value={"items": [{}]})  # type: ignore[method-assign]
+    monkeypatch.setattr(wl, "read_conductor", read)
+    resp = asyncio.run(routes.api_work_dispatch_batch(request))
+    assert resp.status == 503 and "ledger_unreadable" in resp.text
+
+
+def test_a_start_cut_before_its_bind_binds_the_session_it_opened(monkeypatch) -> None:
+    """The gateway exits between the worker's birth and its bind: one item, one chat."""
+    gateway = _Gateway(monkeypatch)
+    real, armed = batch_fabric._batch_record, [True]
+
+    async def record(state, key, body, **kw):
+        if body.get("action") == "bind" and armed[0]:
+            armed[0] = False
+            raise _GatewayExit
+        return await real(state, key, body, **kw)
+
+    monkeypatch.setattr(batch_fabric, "_batch_record", record)
+    with pytest.raises(_GatewayExit):
+        _dispatch(gateway, 1, stop=False)
+    (item,) = wl.list_work_items(CONDUCTOR)
+    opened = [key for key in gateway.slots if key != CONDUCTOR]
+    assert len(opened) == 1 and not item.worker_session_key
+    monkeypatch.setattr(batch, "STARTS", batch._Starts())
+    batch._TASKS.clear()
+    monkeypatch.setattr("kiro_crew.dashboard.worker_recovery._never_seeded", lambda slot: True)
+
+    async def full(*_a: Any) -> bool:  # the session it opened holds the last seat
+        raise AssertionError("it waited for a seat to bind a session it already has")
+
+    monkeypatch.setattr(batch, "_wait_for_a_seat", full)
+    assert _restart(gateway) == 1
+    assert [key for key in gateway.slots if key != CONDUCTOR] == opened
+    assert wl.read_work_item(CONDUCTOR, item.item_id).worker_session_key == opened[0]
+    assert gateway.sent == opened
+
+
+def test_a_batch_of_an_unreadable_lineage_creates_nothing(monkeypatch) -> None:
+    """As the one-item dispatch: refused before any item, not at each session's create."""
+    gateway = _Gateway(monkeypatch)
+    sc = routes.session_control
+    monkeypatch.setattr(
+        routes, "_is_code_channel_worker", lambda state, sk: sk and sc.LINEAGE_UNAVAILABLE
+    )
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    app = web.Application()
+    app["state"] = gateway.state
+    path = "/api/work-ledger/dispatch"
+    request = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": CONDUCTOR})
+    request["internal_auth"] = True
+    body = {
+        "title": "w",
+        "acceptance": {"kind": "human_approval"},
+        "agent": "kirocrew-worker",
+        "seed": "go",
+        "items": [{}],
+    }
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    resp = asyncio.run(routes.api_work_dispatch_batch(request))
+    assert resp.status == 409 and "slack-code-channels.json" in resp.text
+    assert wl.list_work_items(CONDUCTOR) == []

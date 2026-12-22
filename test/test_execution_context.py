@@ -1573,3 +1573,16 @@ def test_a_run_or_step_key_reaches_only_its_own_jobs_store(members):
             assert _cron_execution_from_registry(state, key) == (True, owner), key
     # A run key of a job this gateway does not hold is refused, not routed.
     assert _cron_execution_from_registry(state, "cron:cccc3333:0a1b2c3d4e5f") == (False, None)
+
+
+def test_an_unconditional_withdrawal_reads_no_vouch(monkeypatch, runtime_fabric_on):
+    """It compares nothing, so it reads nothing: the caller can be on the event loop."""
+    from kiro_crew import _durable_vouch
+
+    key = "chat-withdrawn"
+    _durable_vouch.record_durable_vouch(key, {"mode": "x"})
+    monkeypatch.setattr(
+        _durable_vouch, "read_durable_vouch", lambda _key: pytest.fail("read the vouch")
+    )
+    _durable_vouch.forget_durable_vouch(key)
+    assert not _durable_vouch.durable_vouch_path(key).exists()

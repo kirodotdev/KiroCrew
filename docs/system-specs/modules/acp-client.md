@@ -3737,8 +3737,27 @@ recorded handshake replayed. A server stays from its first such request
 long as before; `session` is the launcher's one mode, and a `--mode shared` an engine
 started before the upgrade still declares runs as `session`. A server that exits on its own ends the
 launcher with its status, so KAS sees the same failure; only a stop the launcher
-chose is hidden. On Windows each run of the server lives in a job object of its own
-(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+chose is hidden.
+A launcher that ends in the middle of a stop (the engine's SIGTERM after it closed stdin,
+stdin closing during an idle stop) first ends that server's group, with SIGTERM and after
+`_END_GRACE_SECS` SIGKILL (`LazyServer.end_running`).
+A server that ends on its own has what it left in its group or job ended first, and its
+status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
+The client's requests and notifications are taken in order on a thread of their own, and
+its replies on the stdin reader, so a server that asks something while its handshake is
+replayed gets its answer (`LazyServer._relay_lines`). The lines held meanwhile share the
+write queue's 8 MiB bound, and a request past it is answered with an error; a client's
+reply is taken whatever is queued, since the server waits for it.
+A request either side cancels is owed no answer, so it does not keep the server running.
+A `subscriptions/listen` no server takes is answered with an error and not kept, and one
+the client cancels is not sent to the next server.
+Its own request that the server is never sent, or a list it asked again that stays
+unanswered for one recheck window, does not keep the server running. It keeps at most
+`MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
+(the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
+catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
+On Windows each run of the server lives in a job object of its own
+(`kas_mcp_lazy_windows_job._WindowsJob`, kill on close, its struct a pinned copy of
 `platform_compat_native`'s): the server is created suspended, put in the job and then
 resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
 parent has gone included, and the kernel ends it when the launcher ends, however that
@@ -3824,7 +3843,9 @@ made current at each KAS session start (`kas_mcp_list_ask.scoped_current`, calle
 `create_session` and `load_session`): a launcher whose server runs listens on
 `cache/mcp-lazy/live/<key16>.<pid>` (POSIX `AF_UNIX`, bound only while its server
 runs), and the start connects to up to 3 of them, newest first, each of which asks its
-server every list again and answers once the answers are in the file. Starts that
+server every list again and answers once the answers are in the file. A socket nobody
+listens on (its launcher was killed) is removed and does not count: the start looks again
+while it finds one. Starts that
 arrive while an ask is in flight share it, the whole wait is bounded at
 `ASK_WAIT_SECS` (2 s), the shared ask's connect and read to each launcher are each
 bounded by the launcher's own wait for its server plus one second
@@ -3839,7 +3860,8 @@ generation its scope owner was last declared with
 (`kas_mcp_session_scope.owner_generations`, recorded by the owner's own start), so it
 joins its parent's copy even when the parent's launcher recorded the lists after the
 parent declared `--gen 0`, and it stays with that copy when the lists change later,
-until the owner itself is declared again. A key its owner never declared, or a child
+until the owner itself is declared again (a reload composed and then not sent, because the
+session already runs that set, declares nothing). A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
 files under `cache/mcp-lazy/starts/<engine pid>.<n>` (a byte locked with
@@ -5895,7 +5917,11 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   `run_complete`, `AcpRuntime._note_workflow_step_end`, while a paused step and a
   run `run_complete` reports `paused` keep theirs), so the step's
   frames take the owned-child route below, with its governance: routed while the
-  parent's turn is active. Between its turns, on a backend in
+  parent's turn is active. All of that is for a runtime whose workflow sink took no
+  router: with one bound (`acp/workflow_sink.py`), the sink takes the workflow frames
+  first and its router owns the step's requests and activity, on and off
+  ([kas-workflows](kas-workflows.md)), so no step is recorded and each request has one
+  answerer. Between its turns, on a backend in
   `ACP_BACKENDS_REQUEST_STARTED_TURNS` (KAS) with the runtime fabric on
   (`edition_locks.runtime_fabric_on`; off, the session gets main's queue, a plain
   `SessionFrameQueue`, so the request is refused fail-closed and no turn opens, as on
@@ -5927,7 +5953,9 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   one seam; `fabric_session_handle_reshow`, installed at each turn's start, `_run_turn`)
   shows the queue to that hand-off again: a request still queued, that no cancelled
   turn left (`oldest()`), opens the next turn, after the old turn has unwound (an early set
-  waits for its last `_rearm_agent_turn`). An
+  waits for its last `_rearm_agent_turn`). A request queued behind the answer to a command
+  is held back while that answer is awaited, so the end of the last response wait shows
+  the queue too (`_rearm_agent_turn`, `show_queued_request`). An
   observed turn (`observe_turn`, whose drain carries `observe_idle`) shares the
   agent-started request id but never ends on that poll: it ends on its `turn_end`, or
   on the idle window with a synthetic completion, as on main. A
@@ -5947,15 +5975,15 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   answers a child step's request fail-closed at once, so here that answer comes
   later, and with no later turn it never comes. A turn that ends any other way
   records nothing.
-  Known limit, on every ending: a request of a turn that already ended, which
-  reaches the queue after that turn's terminal, is not recorded. It opens its own
-  turn and the approval mode decides it (YOLO and trust allow it, Normal shows the
-  card), where main rejects it. That holds after a tool stall (once the engine
-  answered the cancel or the grace ran out), a Stop the engine answered, an acked
-  stale probe, a turn timeout, and a Stop or a stall of a turn the agent started.
-  It also holds for a request left unread when a cancel went unanswered past its
-  grace, after a person's Stop or the stale probe: the turn ends before reading
-  it, and a later turn starts at it.
+  A request on the chat's own session opens a turn only behind that session's own
+  `turn_start` with no `turn_end` since (`_requested_start`). KAS sends that frame first
+  in every turn it starts by itself, with no `userMessageTag`; a prompt's carries one and
+  does not count (`starts_wake_turn`). So a request of a turn that already ended opens
+  none in any mode, whatever ended it (a Stop the engine answered or not, a stale probe,
+  a tool stall, a turn timeout), also behind its own late `tool_call`: it waits in the
+  queue and the next drain rejects it, as on main. A later turn starts behind it. A
+  request of an engine-started turn whose `turn_start` an earlier turn already read is
+  rejected the same way.
 - **A child announced ON a session routes to that session.** The runtime learns
   announced children only for a harness whose `client_capabilities` declares
   `subagents`: codex, from its `subagent_spawned` / `subagent_state_update`

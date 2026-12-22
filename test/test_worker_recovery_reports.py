@@ -548,7 +548,8 @@ def test_a_lone_worker_whose_traces_never_land_is_dropped_at_the_cap(monkeypatch
     rec.signed_out.add(name)
     _drive(rec, lambda: clock.mono - 1000 > 3600)
     assert sends == [60.0, 120.0, 180.0, 240.0, 300.0, 360.0]
-    assert name not in rec.signed_out and rec.trace_misses[name] == wr.max_tries()
+    assert name not in rec.signed_out
+    assert wr.notes(rec.state._slots[name]).trace_misses == wr.max_tries()
     assert rung == ["chat_stopped_error"]
 
 
@@ -571,7 +572,8 @@ def test_a_capped_canary_does_not_hold_the_other_worker(monkeypatch) -> None:
     rec.signed_out.update(names)
     _drive(rec, lambda: clock.mono - 1000 > 3600)
     assert resumed == {b: 420.0} and a not in rec.signed_out
-    assert rung == ["chat_stopped_error"] and rec.trace_misses[a] == wr.max_tries()
+    assert rung == ["chat_stopped_error"]
+    assert wr.notes(rec.state._slots[a]).trace_misses == wr.max_tries()
 
 
 def test_a_lift_send_that_raises_leaves_that_worker_parked(monkeypatch) -> None:

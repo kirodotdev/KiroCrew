@@ -170,6 +170,32 @@ def test_a_persons_throttled_retry_skips_the_cooldown_agents_share(monkeypatch):
     assert budget.throttle_held()
 
 
+def test_a_persons_retry_waits_out_the_providers_own_retry_after(monkeypatch):
+    """Sent earlier it is refused again, and the ladder's few tries are spent on it."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import chat_recovery_fabric
+    from kiro_crew.taskq import dependency
+    from kiro_crew.testing.clock import ManualClock
+
+    clock = ManualClock()
+    clock.install(monkeypatch, chat_recovery_fabric)
+    signal = SimpleNamespace(
+        terminal=False,
+        kind=dependency.KIND_RATE_LIMITED,
+        retry_at=chat_recovery_fabric.time.time() + 45,
+        dependency_scope="model:acct",
+    )
+    monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
+    budget = AgentBudget(read_free=lambda: 64, floor=0)
+    monkeypatch.setattr(agent_budget, "AGENT_BUDGET", budget)
+    budget._person_keys.add("dashboard:chat-1-1")
+    delay = chat_recovery_fabric.shared_dependency_delay(
+        RuntimeError("429"), 24.0, slot_key="dashboard:chat-1-1"
+    )
+    assert delay == pytest.approx(45)
+
+
 def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
     """The retry arm itself: the slot key is bare (``chat-1-1``), the budget knows the
     person by the session key, and the agents' shared cooldown is 60 s out."""

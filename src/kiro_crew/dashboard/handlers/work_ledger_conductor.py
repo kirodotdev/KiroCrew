@@ -593,7 +593,7 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     if runtime_fabric_on():
         from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
-        body, close_worker = fabric.pop_close_worker(body)
+        body, close_worker, judged_report_at = fabric.pop_settle_marks(body)
     # A dispatch's worker guidance and the agent it will open, which the create
     # judges (``worker_guidance``); like the mark, never seen by the schema.
     dispatch_extra = {k: body.get(k) for k in _DISPATCH_GUIDANCE_FIELDS if k in body}
@@ -610,6 +610,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
+    if runtime_fabric_on() and judged_report_at and cleaned.get("acceptance"):
+        from kiro_crew.ledger_writes_fabric import JudgedBar
+
+        cleaned["acceptance"] = JudgedBar(cleaned["acceptance"], judged_report_at)
     if dispatch and cleaned.get("action") == "create":
         grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
         if grefusal is not None:
@@ -650,6 +654,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         if action == "bind" or opens_ledger
         else contextlib.nullcontext()
     )
+    if runtime_fabric_on() and action == "bind":
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+
+        guard = fabric.bind_guard(cleaned.get("worker_session_key"), guard)
     async with guard:
         if action == "bind":
             worker = cleaned.get("worker_session_key")

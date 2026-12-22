@@ -10,6 +10,8 @@ gateway's answer (``limits_off.gateway_lifted``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import sys
 import threading
 from types import SimpleNamespace
@@ -357,6 +359,76 @@ def test_a_claude_cold_start_holds_a_permit_at_mains_width(kas_gateway, backend)
         return held, inside
 
     assert asyncio.run(_run()) == (main_width, main_width + 3)
+
+
+def test_a_start_keeps_mains_width_after_sharing_is_turned_off_live(kas_gateway, monkeypatch):
+    """The start gate built while chats shared stays lifted, so a KAS start that opens its
+    own process takes the main-width permit once the setting is off."""
+    from kiro_crew import cold_start_sizing
+    from kiro_crew.session_allocation import new_cold_start_semaphore
+    from kiro_crew.start_priority import StartPriority
+
+    def permit(sem):
+        return cold_start_sizing.unshared_permit(sem, ACP_BACKEND_KAS, StartPriority.BACKGROUND)
+
+    lifted = new_cold_start_semaphore(limits_off.UNLIMITED)
+    assert isinstance(permit(lifted), contextlib.nullcontext)
+    monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: False)
+    assert not isinstance(permit(lifted), contextlib.nullcontext)
+    assert cold_start_sizing._UNSHARED[lifted].limit < limits_off.UNLIMITED
+    # A gate built at main's width bounds every start by itself.
+    assert isinstance(permit(new_cold_start_semaphore(4)), contextlib.nullcontext)
+
+
+def test_a_start_queued_at_mains_width_does_not_hold_the_identity_sweep(kas_gateway):
+    """Only a start in flight holds ``_start_sem``: one still queued at main's width holds
+    nothing the sweep's ``drain`` waits for, so the sweep runs before it starts."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.session_allocation import SessionAllocationService, new_cold_start_semaphore
+    from kiro_crew.start_priority import StartPriority
+
+    with limits_off.arriving(ACP_BACKEND_CLAUDE):
+        from kiro_crew import cold_start_sizing
+
+        width = cold_start_sizing.cached_cold_start_concurrency(KiroCrewConfig().agent)
+    sem = new_cold_start_semaphore(limits_off.UNLIMITED)
+    service = SimpleNamespace(
+        _start_sem=sem, _deps=SimpleNamespace(logger=logging.getLogger(__name__))
+    )
+    order: list[str] = []
+
+    async def _run() -> None:
+        full, release = asyncio.Event(), asyncio.Event()
+
+        async def _start(n: int) -> None:
+            async with SessionAllocationService._held_start_permit(
+                service,
+                f"k{n}",
+                StartPriority.BACKGROUND,
+                on_queued=None,
+                on_acquired=None,
+                backend=ACP_BACKEND_CLAUDE,
+            ):
+                order.append("start")
+                if len(order) == width:
+                    full.set()
+                await release.wait()
+
+        async def _sweep() -> None:
+            async with sem.drain():
+                order.append("sweep")
+
+        starts = [asyncio.create_task(_start(n)) for n in range(width + 2)]
+        await await_until(full)
+        assert sem.held_count == width
+        sweep = asyncio.create_task(_sweep())
+        while sem._drain_held is None:
+            await asyncio.sleep(0)
+        release.set()
+        await await_until(asyncio.gather(sweep, *starts))
+
+    asyncio.run(_run())
+    assert order == ["start"] * width + ["sweep"] + ["start"] * 2
 
 
 def test_a_claude_claim_weighs_mains_cost_on_a_kas_gateway(kas_gateway, monkeypatch):

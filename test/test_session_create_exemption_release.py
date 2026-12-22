@@ -119,3 +119,14 @@ def test_a_release_names_only_what_its_own_create_took(tmp_path, monkeypatch, ru
     fab.release_ledger_exempt(state, key, "")
     assert pair in fab._LEDGER_EXEMPT_USED
     assert ("chat-1", "it_other") in fab._LEDGER_EXEMPT_USED
+
+
+def test_a_create_whose_room_comes_after_its_tool_call_is_refused_at_once(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
+    """The window frees in five minutes; the ``session_create`` call lives two."""
+    while create_rate_limit.allow_create(create_rate_limit.SESSION_CREATE, "chat-1"):
+        pass
+    response, exc, taken, _used = _post(tmp_path, monkeypatch, {"ledger_item_id": ""})
+    assert exc is None and taken in ([], [False])
+    assert (response.status, json.loads(response.text)["code"]) == (429, "create_rate_limited")

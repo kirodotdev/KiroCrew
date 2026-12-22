@@ -184,10 +184,7 @@
     "update_available_2": "güncelleme mevcut",
     "updates": "güncellemeler",
     "updates_count_one": "{{count}} güncelleme",
-    "updates_count_other": "{{count}} güncelleme",
-    "kiro_usage_window_short_five_hour": "5s",
-    "kiro_usage_window_short_weekly": "Hft",
-    "kiro_usage_window_short_monthly": "Ay"
+    "updates_count_other": "{{count}} güncelleme"
   },
   "appChatLaunch": {
     "cancelled": "Oturum değiştirdiğiniz için gönderme iptal edildi.",
@@ -4357,7 +4354,8 @@
       "summary": "Özet",
       "timeout": "Zaman aşımı",
       "timestamp": "Zaman damgası",
-      "trigger": "Tetikleyici"
+      "trigger": "Tetikleyici",
+      "held": "Kullanım sınırı"
     },
     "exportSessionItem": {
       "export_json": "İçe aktarma için dışa aktar (JSON)",
@@ -5394,15 +5392,12 @@
       "teammate_name_failed": "Bu ekipteki adınız yüklenemediği için hesap simgenizde baş harfler görünmüyor.",
       "usage_scope": "Bu hesabın sohbet, ajanlar, MCP ve alt ajanlardaki aylık Kiro kredi kullanımı.",
       "used_credits": "Kullanılan: {{used}} / {{total}}",
-      "usage_window_five_hour": "5 saatlik sınır",
-      "usage_window_weekly": "Haftalık sınır",
-      "usage_window_monthly": "Aylık sınır",
-      "usage_window_pack": "Ek paket",
       "usage_window_used": "{{percent}} kullanıldı",
       "user_id": "Kullanıcı kimliği",
       "copy_user_id": "Kullanıcı kimliğini kopyala",
       "user_id_copied": "Kopyalandı",
-      "user_id_copy_failed": "Kopyalanamadı"
+      "user_id_copy_failed": "Kopyalanamadı",
+      "usage_window_not_started": "Bir sonraki isteğinle başlar"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",
@@ -11474,9 +11469,6 @@
         "limit_continue_failed": "Otomatik devam etme ayarlanamadı. Yeniden deneyin.",
         "limit_continue_started": "Otomatik devam etme zaten başlamıştı. İptal edilmedi.",
         "limit_resets_at": "Sınırın sıfırlanacağı zaman: {{time}}.",
-        "limit_resets_at_five_hour": "5 saatlik sınırın sıfırlanacağı zaman: {{time}}.",
-        "limit_resets_at_weekly": "Haftalık sınırın sıfırlanacağı zaman: {{time}}.",
-        "limit_resets_at_monthly": "Aylık sınırın sıfırlanacağı zaman: {{time}}.",
         "open_capabilities": "Özelleştir'i aç",
         "open_crewmate": "Aç: {{name}}",
         "pick_model": "Bu oturum için bir model seç",
@@ -11781,7 +11773,9 @@
         "batch_restart_reason_held": "bu sohbetteki bir Bot kuralı işe başlamayı bir kişinin kararına bırakıyor",
         "batch_restart_reason_gate_error": "bir araç denetimi yanıt veremedi",
         "batch_restart_reason_close_only": "bu sohbet iş başlatamaz",
-        "batch_restart_reason_other": "bir başlatma denetimi reddetti"
+        "batch_restart_reason_other": "bir başlatma denetimi reddetti",
+        "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
+        "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -14269,10 +14263,6 @@
         "webhooks": "Webhooks",
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
-        "usage_limit_windows": "Kullanım sınırı süreleri",
-        "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir.",
-        "usage_limit_pause": "Kullanım sınırınız sıfırlanana kadar ajan çalışmasını duraklat",
-        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız.",
         "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
         "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
         "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
@@ -15481,6 +15471,11 @@
       "bot_channels_status_needs_tokens": "Socket Mode için bir bot token ve bir uygulama token gerekir",
       "bot_channels_status_denied": "Kuruluşunun kanal politikası tarafından kapatıldı",
       "bot_channels_status_hand": "config.json içinde ayarlandı",
+      "bot_channels_status_apply": "Kaydedilen ayarlar henüz çalışmıyor",
+      "bot_channels_live_caption": "Değişiklikler kaydettiğinizde uygulanır.",
+      "bot_channels_restart_connection": "{{channel}} bağlantısını yeniden başlat",
+      "bot_channels_restart_connection_error": "Bağlantı yeniden başlatılamadı.",
+      "bot_channels_remove_body_live": "{{name}} artık {{channel}} kanalını dinlemez. Kayıtlı belirteçleri {{settings}} > {{secrets}} altında kalır; oradan silebilirsiniz.",
       "bot_channels_load_error": "Bu Bot'un kanalları yüklenemedi.",
       "bot_channels_dialog_add": "{{name}} adlı Bot'u {{channel}} ile bağla",
       "bot_channels_dialog_edit": "{{channel}} bağlantısı",
@@ -16081,12 +16076,11 @@
       "profile_worker_auto": "Otomatik (daha ucuz model)",
       "profile_worker_auto_hint": "Çalışanlar, otomatik seçilen ve genellikle {{model}} modelinden daha ucuz olan bir modelde çalışır.",
       "profile_worker_cap": "Eşzamanlı çalışan",
-      "profile_worker_cap_conducting": "{{limit}} (“Çalışanlar şeflik yapabilir” açık)",
       "profile_worker_cap_hint": "{{name}} adlı botun aynı anda açık tutabileceği oturum sayısı: çalışanları ve onların altında açılan her oturum. Bir oturum, işi bitmiş olsa bile kapatılana kadar sayılır; sınıra ulaşıldığında biri kapanana kadar yenisi reddedilir. {{name}} ile kendi sohbetleriniz ve alt ajan çalıştırmaları sayılmaz. Bunu yalnızca siz değiştirebilirsiniz, {{name}} değiştiremez.",
       "profile_worker_cap_none": "Sınır yok",
       "profile_worker_conducts": "Çalışanlar şeflik yapabilir",
       "profile_worker_conducts_failed": "Bu ayar kaydedilemedi. Yeniden deneyin.",
-      "profile_worker_conducts_hint": "Açıkken: {{name}} adlı botun açtığı her çalışan, görevini izlenen öğelere bölebilir, bunlar için {{name}} adına başka çalışanlar açabilir, onları takip edebilir ve sonuçlarını denetleyebilir. Bu çalışanlar {{name}} ile aynı kimliği, belleği, izinleri ve sınırları korur ve Eşzamanlı çalışan sayısına dâhil edilir. Bu ayar açıkken Eşzamanlı çalışan için Sınır yok seçiliyse, {{name}} adlı botun aynı anda en fazla 4 çalışanı açık olur. Kapalıyken (varsayılan): çalışan, görevini kendisi yapar.",
+      "profile_worker_conducts_hint": "Açıkken: {{name}} adlı botun açtığı her çalışan, görevini izlenen öğelere bölebilir, bunlar için {{name}} adına başka çalışanlar açabilir, onları takip edebilir ve sonuçlarını denetleyebilir. Bu çalışanlar {{name}} ile aynı kimliği, belleği, izinleri ve sınırları korur ve Eşzamanlı çalışan sayısına dâhil edilir. Kapalıyken (varsayılan): çalışan, görevini kendisi yapar.",
       "profile_worker_conducts_switch": "{{name}} adlı botun çalışanları görevin bölümlerini başka çalışanlara devredebilsin",
       "profile_worker_effort": "Çalışan akıl yürütme düzeyi",
       "profile_worker_effort_default_hint": "Çalışanlar {{name}} için ayarlanan düzeyi{{effort}} değil, kendi varsayılanlarını kullanır.",
@@ -17971,7 +17965,8 @@
       "deny_rule_remove": "Kaldır",
       "deny_offer_allow_job": "Bu görev için {{rule}} kuralına her zaman izin ver",
       "host_sign_in_waits": "Oturum açma bekleniyor",
-      "host_sign_in_dont_wait": "Oturum açmayı asla bekleme"
+      "host_sign_in_dont_wait": "Oturum açmayı asla bekleme",
+      "usage_limit_wait": "Kullanım sınırın bekleniyor, {{time}} sonrasında çalışır"
     },
     "servicesTab": {
       "channels": "Mesajlaşma Kanalları",

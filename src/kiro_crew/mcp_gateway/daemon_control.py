@@ -402,6 +402,7 @@ def stop_daemon(
     socket_path: Optional[Path] = None,
     *,
     wait_secs: float = TOTAL_SHUTDOWN_BUDGET_SECS,
+    expect: tuple[int, str] | None = None,
 ) -> str:
     """SIGTERM the daemon on *socket_path* and wait for it to release the lock.
 
@@ -431,6 +432,8 @@ def stop_daemon(
             probe.outcome,
         )
         return "unreachable"
+    if expect is not None and expect != (info.pid, info.start_time):
+        return "absent"  # another daemon answers now than the (pid, start) the caller checked
     if not _is_daemon_process(info.pid):
         logger.warning(
             "mcp-gateway: the daemon on %s reports pid %d but that process is not "

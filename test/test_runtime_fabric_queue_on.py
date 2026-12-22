@@ -118,10 +118,47 @@ async def test_without_a_stored_floor_nothing_is_deferred(
     mgr = await _manager(monkeypatch, pump_off_loop=True)
     try:
         with patch.object(subagent_mod, "check_memory_available", short_above_the_line):
-            assert not AGENT_BUDGET.capacity.below_line(fresh=True)
+            await AGENT_BUDGET.fresh_reading()
+            assert not AGENT_BUDGET.below_danger_line()
             with patch.object(SubagentManager, "_run", new=AsyncMock()):
                 info = mgr.spawn("not held", parent_session_key=_PARENT)
         assert info.queued is False
+    finally:
+        _close(mgr)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize("low", [False, True])
+async def test_a_spawn_with_no_reading_yet_is_judged_on_one_taken_on_a_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, low: bool
+) -> None:
+    """The first spawn, or the first in over a minute: the gate stops, the host is read on
+    a worker, and the re-entry lifts the floor only above main's danger line."""
+    import threading
+
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    home = tmp_path / "bare-home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    (home / "config.json").write_text(json.dumps({"agent": {}}), encoding="utf-8")
+    _invalidate_config_cache()
+    threads: list[int] = []
+
+    def measured() -> tuple[int, int, bool]:
+        threads.append(threading.get_ident())
+        return 100, 50, low
+
+    monkeypatch.setattr(AGENT_BUDGET, "_measure", measured)
+    monkeypatch.setattr(subagent_mod, "check_memory_available", lambda *_a, **_k: (False, 2.5))
+    mgr = await _manager(monkeypatch, pump_off_loop=True)
+    try:
+        assert AGENT_BUDGET._limit is None, "fixture: no reading yet"
+        with patch.object(SubagentManager, "_run", new=AsyncMock()):
+            info = await mgr.spawn_async("first", parent_session_key=_PARENT)
+        assert info is not None and info.queued is low
+        assert threads and threading.get_ident() not in threads
     finally:
         _close(mgr)
 

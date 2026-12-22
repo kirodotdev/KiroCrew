@@ -103,6 +103,17 @@ def test_the_path_fence_still_runs_on_every_lookup(tmp_path, monkeypatch):
     assert len(fenced) == 3
 
 
+@pytest.mark.parametrize("length, kept", [(64, True), (65, False)])
+def test_a_name_too_long_for_an_agent_is_read_but_not_kept(tmp_path, monkeypatch, length, kept):
+    """The table bounds what each row holds: a spec may be megabytes of ``name``."""
+    monkeypatch.setattr(dir_revision, "_AGENTS_DIR_RACY_WINDOW_NS", 0)  # an old file
+    monkeypatch.setattr(dir_revision, "_PIN_EVERY_ENTRY_ON_BYTES", False)  # POSIX's rule
+    path = tmp_path / "a.json"
+    path.write_text(json.dumps({"name": "n" * length}))
+    assert agent_mod._scanned_name(path) == ("n" * length,)
+    assert bool(agent_mod._SCANNED_NAMES) is kept
+
+
 def test_the_table_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_mod, "_SCANNED_NAMES_MAX", 2)
     for i in range(5):

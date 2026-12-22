@@ -21,8 +21,9 @@ from kiro_crew.session import SessionManager
 _KEYS = ("dashboard:tab1", "dashboard:tab2", "dashboard:tab3")
 
 
-def _provider(shared: bool) -> AsyncMock:
+def _provider(shared: bool, runtime: object = None) -> AsyncMock:
     m = AsyncMock()
+    m._client._runtime = runtime
     m.context_usage_pct = lambda: 0.0
     m.has_active_turn = lambda: False
     m.session_activity_at = None
@@ -30,13 +31,13 @@ def _provider(shared: bool) -> AsyncMock:
     return m
 
 
-async def _sweep(shared: bool) -> SessionManager:
+async def _sweep(shared: bool, runtimes: tuple[object, ...] = ("engine-1",) * 3) -> SessionManager:
     providers: list[AsyncMock] = []
     cfg = KiroCrewConfig()
     cfg.session.timeout_secs = 2
 
     def factory(session_key=None, **kwargs):
-        providers.append(_provider(shared))
+        providers.append(_provider(shared, runtimes[len(providers)]))
         return providers[-1]
 
     mgr = SessionManager(cfg, provider_factory=factory)
@@ -73,4 +74,13 @@ async def test_a_session_of_its_own_still_reads_its_frames_live():
     mgr = await _sweep(shared=False)
     # The first one ends; the frames its end stamped on the others are their own.
     assert [k for k in _KEYS if k in mgr._sessions] == list(_KEYS[1:])
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_ended_elsewhere_leaves_another_process_frames_live(runtime_fabric_on):
+    """A frame on a second shared process is that session's own work (a native child, an
+    app request): ending a tenant of the first process did not cause it."""
+    mgr = await _sweep(shared=True, runtimes=("engine-1", "engine-1", "engine-2"))
+    assert [k for k in _KEYS if k in mgr._sessions] == [_KEYS[2]]
     await mgr.close_all()

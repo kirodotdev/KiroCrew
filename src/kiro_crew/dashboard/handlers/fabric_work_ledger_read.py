@@ -32,15 +32,26 @@ def summary_asked(options: dict[str, Any]) -> bool:
 def open_tails(
     key: str, shown: list[work_ledger.WorkItem]
 ) -> dict[str, list[work_ledger.WorkEvent]]:
-    """Each open shown item's event tail. BLOCKING.
+    """The newest steer or decision of each open shown item, from its whole kept log. BLOCKING.
 
-    Open items only: a steer on a closed item asks nothing of anyone.
+    What ``work_board_summary.steer_pending`` reads; a display tail would lose a steer
+    behind the reports filed after it. Open items only: a steer on a closed item asks
+    nothing of anyone.
     """
     return {
-        item.item_id: routes._tail_events(key, item.item_id, routes._MAX_EVENT_TAIL)
+        item.item_id: [
+            event
+            for event in work_ledger.read_events(key, item.item_id)
+            if event.kind in ("steer", "decision")
+        ][-1:]
         for item in shown
         if not item.is_terminal
     }
+
+
+def _has_queued(state: DashboardState, worker: str) -> bool:
+    """Whether a message waits on *worker*'s idle slot (a paused crew's seed)."""
+    return bool(getattr(routes._worker_slot(state, worker), "_queue", None))
 
 
 def summary_page(
@@ -62,6 +73,7 @@ def summary_page(
             and (
                 routes._slot_running(state, item.worker_session_key)
                 or routes._slot_pending(state, item.worker_session_key)
+                or _has_queued(state, item.worker_session_key)
             )
         )
         for item in shown
@@ -71,6 +83,15 @@ def summary_page(
     # Open, bound or not: a bound item's kept reason is a seed that was not delivered.
     open_ids = {i.item_id for i in items if not i.is_terminal}
     closed = frozenset(i.item_id for i in items if i.is_terminal)
+    # The compact row has no ``fails``, which a listed row carries, nor whose move is next.
+    rows = [
+        {
+            **row,
+            "fails": item.fails,
+            "handed_back": bool(item.status) and work_ledger._worker_owns_next_move(item),
+        }
+        for item, row in zip(shown, rows, strict=True)
+    ]
     return work_board_summary.build(
         rows,
         event_tails,

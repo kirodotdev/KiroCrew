@@ -69,6 +69,9 @@ SESSION_FIELDS: tuple[str, ...] = (
     "mcp_servers",
 )
 
+#: A retried item's session from an earlier start, beside its stored spec (:func:`last_made`).
+MADE_FIELD = "made"
+
 #: The stored template of each batch, under the conductor's board.
 BATCH_DIR = "dispatch"
 
@@ -88,8 +91,26 @@ def note_start(board: Path, item_id: str) -> None:
     append_line(board / BATCH_DIR / STARTS_FILE, item_id, fsync=True)
 
 
+def note_made(board: Path, item_id: str, worker: str) -> None:
+    """Record that a start of *item_id* opened session *worker*. BLOCKING.
+
+    ``<item> <worker>`` beside the starts, serialized as :func:`note_start` is. A gateway
+    that exits before the bind leaves the session open and the item unbound, and the next
+    start then binds that session instead of opening a second one.
+    """
+    from kiro_crew.atomic_write import append_line
+
+    append_line(board / BATCH_DIR / STARTS_FILE, f"{item_id} {worker}", fsync=True)
+
+
+def last_made(starts: Counter[str]) -> dict[str, str]:
+    """``{item: the session its last recorded start opened}`` of :func:`start_counts`."""
+    return {item: worker for item, _, worker in (k.partition(" ") for k in starts) if worker}
+
+
 def start_counts(board: Path) -> Counter[str]:
-    """How many starts *board*'s record holds per item. BLOCKING."""
+    """How many starts *board*'s record holds per item, in the order first recorded (a
+    :func:`note_made` line is a key of its own). BLOCKING."""
     try:
         text = (board / BATCH_DIR / STARTS_FILE).read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -377,21 +398,42 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
     return template, specs
 
 
+def redacted(specs: list[dict[str, Any] | str]) -> list[dict[str, Any] | str]:
+    """*specs* with the credentials and exfiltration URLs out of each text. BLOCKING.
+
+    The seed's own delivery chain (``sanitize_outbound``), applied before the specs are
+    stored, so the file and the transcript hold the same text.
+    """
+    from kiro_crew.dashboard.chat_delivery import sanitize_outbound
+
+    texts = ("title", "session_title", "seed")
+    return [
+        (
+            spec
+            if isinstance(spec, str)
+            else {**spec, **{k: sanitize_outbound(spec[k]) for k in texts if k in spec}}
+        )
+        for spec in specs
+    ]
+
+
 def store_specs(
     board: Path, batch_id: str, template: dict[str, Any], started: dict[str, Any]
 ) -> None:
-    """Keep the batch's session template and each item's seed. BLOCKING.
+    """Keep the batch's session template and each item's titles and seed. BLOCKING.
 
     Written before the items are created, under the ids they are then created with,
     and once more after them when some create was refused, to the ones that exist.
     Read again only by ``retry_unbound``: the queue is in memory, so after a gateway
     restart this file is where an unstarted item's seed still is. A seed no item
-    records is never started.
+    records is never started. The acceptance is not kept: the item holds it, and a
+    start reads none. *started* is :func:`redacted`'s.
     """
     directory = board / BATCH_DIR
     directory.mkdir(parents=True, exist_ok=True)
     session = {k: template[k] for k in SESSION_FIELDS if k in template}
-    payload = {"session": session, "items": started}
+    kept = {i: {k: v for k, v in s.items() if k != "acceptance"} for i, s in started.items()}
+    payload = {"session": session, "items": kept}
     path = directory / f"{batch_id}.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload), encoding="utf-8")
@@ -653,7 +695,9 @@ async def start_items(
             while True:
                 # Outside the lane: one conductor at its own cap must not hold every
                 # other conductor's starts.
-                seated = await _wait_for_a_seat(state, key)
+                # A start that binds the session an earlier one opened needs no new seat.
+                made = _unseeded_slot(state, str(spec.get(MADE_FIELD) or ""))
+                seated = not made and await _wait_for_a_seat(state, key)
                 async with STARTS.lane():
                     # Another start of this creator may have taken the seat while this
                     # one queued for the lane: a busy seat is waited for, not refused.
@@ -792,6 +836,15 @@ async def _wait_for_a_seat(state: Any, key: str) -> bool:
     return False
 
 
+def _unseeded_slot(state: Any, worker: str) -> bool:
+    """Whether *worker* is open here and holds no turn: a start may still bind it."""
+    from kiro_crew.dashboard import worker_recovery as wr
+
+    slots = getattr(state, "_slots", None)
+    slot = slots.get(worker) if worker and isinstance(slots, dict) else None
+    return slot is not None and wr._never_seeded(slot)
+
+
 async def _start_one(
     state: Any,
     key: str,
@@ -826,7 +879,14 @@ async def _start_one(
 
     # Under one_start, so a start of this item queued twice (the route's retry_unbound
     # beside the start pass) reads the first one's bind here and opens nothing.
-    if _stopping() or not await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id):
+    if _stopping():
+        return
+    try:
+        unstarted = await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id, strict=True)
+    except (fabric.WorkLedgerError, OSError) as exc:
+        await write("decide", _failed("item_read", _say(exc)))
+        return
+    if not unstarted:
         return
     # Before the create, so a start that takes the gateway down still counts.
     async with STARTS.record_lane():
@@ -836,26 +896,36 @@ async def _start_one(
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
+    worker = str(spec.get(MADE_FIELD) or "")
+    if worker and not await asyncio.to_thread(fabric.serves_none, worker):
+        worker = ""
+    if not _unseeded_slot(state, worker):
+        worker = ""
     try:  # filed in the caller's folder, as a one-item create is; a failed read files none
         folder = str(getattr(state.get_slot(sc.caller_slot_key(state, key)), "folder_id", "") or "")
     except Exception:  # noqa: BLE001
         folder = ""
     try:
-        created = await sc.create_session(
-            state,
-            caller_session_key=key,
-            title=str(spec.get("session_title") or spec.get("title") or ""),
-            agent=str(session.get("agent") or ""),
-            agent_kind=str(session.get("agent_kind") or ""),
-            folder_id=folder,
-            folder_inherited=bool(folder),
-            model=str(session.get("model") or ""),
-            reasoning_effort=session.get("reasoning_effort"),
-            trigger_skills=session.get("skills"),
-            mcp_servers=session.get("mcp_servers"),
-            caller_fenced=fence,
-            ledger_item_id=item_id,
-        )
+        if not worker:
+            created = await sc.create_session(
+                state,
+                caller_session_key=key,
+                title=str(spec.get("session_title") or spec.get("title") or ""),
+                agent=str(session.get("agent") or ""),
+                agent_kind=str(session.get("agent_kind") or ""),
+                folder_id=folder,
+                folder_inherited=bool(folder),
+                model=str(session.get("model") or ""),
+                reasoning_effort=session.get("reasoning_effort"),
+                trigger_skills=session.get("skills"),
+                mcp_servers=session.get("mcp_servers"),
+                caller_fenced=fence,
+                ledger_item_id=item_id,
+            )
+            worker = str(created.get("target") or "")
+            if worker:
+                async with STARTS.record_lane():
+                    await asyncio.to_thread(fabric.batch_note_made, key, item_id, worker)
     except Exception as exc:  # noqa: BLE001 - written on the item
         seat()
         release_ledger_exempt(state, key, item_id)
@@ -863,7 +933,6 @@ async def _start_one(
             await write("decide", _failed("session_create", _say(exc)))
         return
     seat()  # the session it made is counted from here
-    worker = str(created.get("target") or "")
     if not worker:
         await write("decide", _failed("session_create", "the reply named no session"))
         return
@@ -900,13 +969,9 @@ async def _start_one(
         await write("decide", _failed("bind", why))
         return
     try:
-        await sc.send_to_target(
-            state,
-            caller_session_key=key,
-            target=worker,
-            message=str(spec.get("seed") or ""),
-            caller_fenced=fence,
-        )
+        seed = str(spec.get("seed") or "")
+        if not await fabric.send_seed(state, key, item_id, worker, seed, fence):
+            logger.info("batch dispatch: item %r closed before its seed; not sent", item_id)
     except Exception as exc:  # noqa: BLE001 - the bound item carries it
         text = f"its seed was not delivered ({_say(exc)})"
         if not await record_setup_failure(state, worker, text):  # no report landed
@@ -1188,7 +1253,8 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     or came back holding no turn. The worker's session is restored from its history
     (the create recorded it before the bind). One that holds a turn is resumed as a
     restored worker is (``worker_recovery``'s ``restart`` resume, its own bound); one
-    with none is sent its stored seed again, behind :data:`RESEED_PREFACE`, as the
+    with none is sent its stored seed again, behind :data:`RESEED_PREFACE` (left out when
+    the two pass one message's limit: the seed goes whole), as the
     conductor, past the restart pass's session gate and fence and the conductor's tool
     gate's explicit rules (:data:`_RESEED_STOPS`), and recorded in ``starts.log``
     first, so at ``worker_recovery.max_tries()`` starts it is not sent again. It
@@ -1198,7 +1264,6 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     raises an ``Exception``.
     """
     from kiro_crew import session_ledger
-    from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard import worker_recovery as wr
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
@@ -1241,19 +1306,23 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
             why = _REFUSAL_WORDS.get(why, why)
         if why:
             return why
+        from kiro_crew.dashboard.session_control_parts.session_messaging import (
+            MAX_SEND_MESSAGE_CHARS,
+        )
+
+        seed = str(stored[1].get("seed") or "")
+        prefaced = RESEED_PREFACE + seed
         async with STARTS.lane():
             async with STARTS.record_lane():  # appended by one start at a time, as _start_one's
                 noted = await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id)
             if not noted:
                 return "its start could not be recorded on the board"
             try:
-                await sc.send_to_target(
-                    state,
-                    caller_session_key=conductor_key,
-                    target=worker,
-                    message=RESEED_PREFACE + str(stored[1].get("seed") or ""),
-                    caller_fenced=fence,
-                )
+                message = prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed
+                if not await fabric.send_seed(
+                    state, conductor_key, item_id, worker, message, fence
+                ):
+                    return ""  # closed meanwhile: nothing is owed on it
             except Exception as exc:  # noqa: BLE001 - named on the item's report
                 return f"its seed was not delivered ({_say(exc)})"
         routes._audit(conductor_key, "work_dispatch_batch", "ok", resources=f"reseed {item_id}")

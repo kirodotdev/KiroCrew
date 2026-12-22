@@ -1,11 +1,10 @@
 """A per-chat copy hands a server's own request only to the session it belongs to.
 
 The copy's sessions share one daemon connection, so the backend sees one stub and hands
-every server request to it; the copy then picks the session. A ``relatedRequestId`` the
-daemon named by the copy's own id says whose call it is (``test_http_per_chat_calls``).
-One it could not (``gw-<pid>-<n>``, the backend's id for a call) goes to the only live
-session, or to the one live session whose calls are every request in flight; otherwise
-the server gets -32601. While a
+every server request to it; the copy then picks the session. A ``relatedRequestId``,
+which the daemon gives in the copy's own id, says whose call it is, and one naming no
+live session's call has ended. A request naming none goes to the only live session;
+otherwise the server gets -32601. While a
 closed session's call may still run at the server, none is handed one: a closed
 session's calls are cancelled, and they count as running until the server answers the
 ping sent behind the cancels.
@@ -55,7 +54,8 @@ class _HeldVirtual:
     async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
         key = json.dumps(msg["id"], sort_keys=True)
         self._seq += 1
-        self.backend_id[msg["id"]] = f"gw-4242-{self._seq}"
+        # What the daemon names a call by to the copy: the copy's own id for it.
+        self.backend_id[msg["id"]] = msg["id"]
         self.waiters[key] = True
         try:
             method = msg["method"]
@@ -184,14 +184,14 @@ async def test_two_live_sessions_and_no_way_to_tell_refuse_the_server(
         )
         == 1
     )
-    # A related id while both sessions have calls in flight cannot be told either.
+    # One that names its call is told, whatever else is in flight.
     held_x = await _hold(x, virtual)
     held_y = await _hold(y, virtual)
     (inner,) = x.outstanding
     virtual.events.put_nowait(_server_request(virtual.backend_id[inner]))
     await await_until(virtual.outcome, what="the server request's outcome")
     virtual.outcome.clear()
-    assert x.events.empty() and y.events.empty()
+    assert x.events.qsize() == 1 and y.events.empty()
     virtual.release.set()
     await held_x
     await held_y
@@ -216,7 +216,7 @@ async def test_a_request_naming_no_call_is_refused_while_one_of_two_sessions_has
 
 
 @pytest.mark.asyncio
-async def test_a_call_no_live_session_made_still_in_flight_keeps_the_request_refused(
+async def test_a_request_naming_a_live_call_is_delivered_while_a_closed_ones_still_runs(
     record_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list = []
@@ -231,8 +231,7 @@ async def test_a_call_no_live_session_made_still_in_flight_keeps_the_request_ref
     (inner,) = x.outstanding
     virtual.events.put_nowait(_server_request(virtual.backend_id[inner]))
     await await_until(virtual.outcome, what="the server request's outcome")
-    assert x.events.empty() and y.events.empty()
-    assert len(_refusals(sent)) == 1
+    assert x.events.qsize() == 1 and y.events.empty() and _refusals(sent) == []
     virtual.release.set()
     await held_w
     await held_x
@@ -249,7 +248,7 @@ async def test_the_only_live_session_still_gets_a_server_request(
     virtual.events.put_nowait(_server_request())
     await await_until(virtual.outcome, what="the first request's outcome")
     virtual.outcome.clear()
-    virtual.events.put_nowait(dict(_server_request("gw-4242-999"), id="srv-2"))
+    virtual.events.put_nowait(dict(_server_request(), id="srv-2"))
     await await_until(virtual.outcome, what="the second request's outcome")
     assert [_server_id(copy, x.events.get_nowait()) for _ in range(2)] == ["srv-1", "srv-2"]
     assert sent == []
@@ -350,9 +349,9 @@ async def test_once_the_server_answers_the_ping_behind_the_cancel_the_only_live_
     record_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list = []
-    virtual, y, held, x_backend_id = await _closed_x_and_live_y(sent, monkeypatch)
+    virtual, y, held, _ = await _closed_x_and_live_y(sent, monkeypatch)
     _answer_the_ping(virtual, sent)
-    virtual.events.put_nowait(_server_request(x_backend_id))
+    virtual.events.put_nowait(_server_request())
     await await_until(virtual.outcome, what="the server request's outcome")
     given = y.events.get_nowait()
     assert given["method"] == "roots/list" and _refusals(sent) == []

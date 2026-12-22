@@ -311,6 +311,8 @@ COPY_SCOPE_UNIT_PREFIX = "kirocrew-pc-"
 
 def scope_unit_of(argv: list[str]) -> str | None:
     """The copy scope unit *argv* names (:func:`wrap_argv_for_copy`), or ``None``."""
+    if not argv or argv[0].replace("\\", "/").rpartition("/")[2] != "systemd-run":
+        return None  # no scope was added: what follows is the server's own launch
     end = argv.index("--") if "--" in argv else len(argv)
     for flag, value in zip(argv[:end], argv[1:end]):
         if flag == "--unit" and value.startswith(COPY_SCOPE_UNIT_PREFIX):
@@ -429,7 +431,7 @@ async def spawn_copy(
 
     from kiro_crew import platform_compat, sandbox
     from kiro_crew.mcp_gateway import backend as backend_mod
-    from kiro_crew.sandbox import create_subprocess_limited
+    from kiro_crew.sandbox import create_subprocess_limited, shielded_prepare_off_loop
 
     launch_command = command
     if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
@@ -442,13 +444,15 @@ async def spawn_copy(
         launch_command = await asyncio.to_thread(
             lambda: saved_command_casing(windows_child_command(command, env) or command)
         )
-    argv, cleanup = await asyncio.to_thread(
-        wrap_argv_for_copy,
-        launch,
-        launch_command,
-        args,
-        cgroup_scope_argv=sandbox.cgroup_scope_argv,
-    )
+
+    def prepare() -> tuple[list[str], dict[str, str], str | None]:
+        argv, cleanup = wrap_argv_for_copy(
+            launch, launch_command, args, cgroup_scope_argv=sandbox.cgroup_scope_argv
+        )
+        return argv, env, cleanup
+
+    # A start cancelled meanwhile waits for the wrap and removes its launcher or profile.
+    argv, _env, cleanup = await shielded_prepare_off_loop(prepare)
     unit = scope_unit_of(argv)
     try:
         if unit:

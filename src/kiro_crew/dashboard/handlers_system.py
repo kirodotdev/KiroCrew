@@ -1094,11 +1094,15 @@ def _collect_channel_governance() -> dict[str, object]:
     from kiro_crew.platform.governance_profiles import (
         GOVERNANCE_ERROR_REASON,
         HOST_SESSION_KEY,
-        governance_permits,
+        governance_permits_each,
     )
 
+    # One call for every channel: the profiles folder is read once per page read.
+    decisions = governance_permits_each(
+        "channels", _channel_members(), session_key=HOST_SESSION_KEY, fail_closed=True
+    )
     result: dict[str, object] = {}
-    for member in _channel_members():
+    for member, decision in decisions.items():
         # fail_closed=True so a genuine governance-evaluation ERROR denies (agrees
         # with the connect-time startup gate). But for the read-only DISPLAY we
         # must distinguish a real POLICY deny (``false`` → "Off by admin") from a
@@ -1111,9 +1115,6 @@ def _collect_channel_governance() -> dict[str, object]:
         # constant (not a hand-copied string) keeps this in lockstep with the reason
         # the evaluator emits. Byte-identical on the no-policy default build: every
         # member is a permitting Decision → ``true``.
-        decision = governance_permits(
-            "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
-        )
         permitted = bool(getattr(decision, "permitted", False))
         reason = str(getattr(decision, "reason", "") or "")
         if not permitted and GOVERNANCE_ERROR_REASON in reason:

@@ -342,6 +342,22 @@ async def test_an_engine_of_its_own_raises_every_held_shape_to_three_slots():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("own_engine", [True, False])
+async def test_a_top_up_that_fits_does_not_wait_for_the_slot_it_already_holds(own_engine):
+    """The budget has room for exactly the final weight beside the other holder."""
+    whole = OWN_ENGINE_WEIGHT if own_engine else 1.0
+    budget, _ = _budget()
+    lean = not own_engine
+    await finished(budget.acquire("subagent:t", priority=PRIORITY_CHILD, lean=lean), "its claim")
+    await finished(budget.acquire("other", priority=PRIORITY_CHILD), "the other holder")
+    budget._limit = budget._lean_limit = 1.0 + whole
+    # A bound no wait of this test outlasts: a top-up that joins the line never ends.
+    await finished(budget.weigh_whole("subagent:t", _no_pause, 3600.0, own_engine), "the top-up")
+    assert budget._held["subagent:t"].weight == whole and budget.in_use == 1.0 + whole
+    assert not budget._waiters
+
+
+@pytest.mark.asyncio
 async def test_an_engine_of_its_own_waits_in_line_for_its_three_slots():
     """The top-up waits for room for the engine's weight, not one slot's: a budget with
     room for one more whole slot but not three keeps the claim at its old weight until

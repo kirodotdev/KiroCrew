@@ -31,9 +31,11 @@ from acp_runtime_helpers import (
     _start_reader,
     _stop_reader,
 )
+from test_acp_observe_turn import _info
 from test_kas_workflow_step_routing import PARENT, STEP, _node_start, _step_permission
 
 from kiro_crew.acp import session_handle_dispatch
+from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, ToolCallState
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue
@@ -187,9 +189,7 @@ async def test_the_turn_a_request_opened_ends_on_a_quiet_poll(monkeypatch):
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
     rt, _reader, _proc, queue, handle, calls = _kas_parent(watched=True)
-    request = _step_permission(53)
-    request["params"]["sessionId"] = PARENT
-    queue.put_nowait(JsonRpcMessage.from_dict(request))
+    _start_engine_turn(queue, 53)
     await asyncio.sleep(0)
     assert calls == ["turn"]
     kinds: list[str] = []
@@ -387,11 +387,9 @@ async def test_a_request_left_by_an_ended_turn_never_heads_a_later_turn():
     assert stalled[-1].stop_reason == STOP_REASON_TOOL_STALL
     assert calls == [] and [m.id for m in queue._queue] == [61]  # type: ignore[attr-defined]
 
-    fresh = _step_permission(62)
-    fresh["params"]["sessionId"] = PARENT
-    queue.put_nowait(JsonRpcMessage.from_dict(fresh))
+    fresh = _start_engine_turn(queue, 62)
     await asyncio.sleep(0)
-    assert calls == ["turn"] and handle._agent_turn_start.id == 62
+    assert calls == ["turn"] and handle._agent_turn_start is fresh
 
     async def answered_prompt(*_args, **_kwargs) -> int:
         return 9
@@ -415,7 +413,33 @@ async def test_a_request_left_by_an_ended_turn_never_heads_a_later_turn():
 MODES = ["yolo", "slot_trust", "none"]
 
 
+def _own_call() -> JsonRpcMessage:
+    frame = _step_tool_call()
+    frame["params"]["sessionId"] = PARENT
+    return JsonRpcMessage.from_dict(frame)
+
+
+def _own_turn_start(**fields) -> JsonRpcMessage:
+    frame = _info(KIND_TURN_START, **fields)
+    frame["params"]["sessionId"] = PARENT
+    return JsonRpcMessage.from_dict(frame)
+
+
+def _start_engine_turn(queue, rid: int) -> JsonRpcMessage:
+    """Queue a turn KAS starts by itself, up to its request *rid*; its first frame."""
+    start = _own_turn_start()
+    queue.put_nowait(start)
+    queue.put_nowait(_parent_request(rid))
+    return start
+
+
+def _step_request(rid: int) -> JsonRpcMessage:
+    """A workflow step's request: it opens a turn by itself."""
+    return JsonRpcMessage.from_dict(_step_permission(rid))
+
+
 def _parent_request(rid: int) -> JsonRpcMessage:
+    """A request on the chat's own session: it opens a turn only behind a ``turn_start``."""
     frame = _step_permission(rid)
     frame["params"]["sessionId"] = PARENT
     return JsonRpcMessage.from_dict(frame)
@@ -543,11 +567,13 @@ async def test_a_request_landing_while_the_stall_s_terminal_is_held_opens_its_ow
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
     rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
-    fresh = _parent_request(62)
-    await _stall_leaving(
-        handle, queue, rt, _parent_request(61), on_terminal=lambda: queue.put_nowait(fresh)
-    )
-    assert calls == ["turn"] and handle._agent_turn_start is fresh
+    fresh: list[JsonRpcMessage] = []
+
+    def land() -> None:
+        fresh.append(_start_engine_turn(queue, 62))
+
+    await _stall_leaving(handle, queue, rt, _parent_request(61), on_terminal=land)
+    assert calls == ["turn"] and handle._agent_turn_start is fresh[0]
 
     asks = await _next_turns(rt, handle, calls, mode)
     assert asks == [62]
@@ -615,7 +641,7 @@ def test_a_frame_a_cancelled_turn_left_starts_no_turn_whatever_puts_it_back():
             queue.put_nowait(frame)
             await asyncio.sleep(0)
         assert calls == [] and not handle.agent_turn_pending()
-        fresh = _parent_request(62)
+        fresh = _step_request(62)
         queue.put_nowait(fresh)
         await asyncio.sleep(0)
         assert calls == ["turn"] and handle._agent_turn_start is fresh
@@ -710,8 +736,7 @@ async def test_a_request_after_the_left_one_was_answered_opens_its_own_turn(mode
     rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
     await _stall_leaving(handle, queue, rt, _parent_request(61))
     assert await _next_turns(rt, handle, calls, mode) == []
-    fresh = _parent_request(62)
-    queue.put_nowait(fresh)
+    fresh = _start_engine_turn(queue, 62)
     await asyncio.sleep(0)
     assert calls == ["turn"] and handle._agent_turn_start is fresh
     assert await _next_turns(rt, handle, calls, mode) == [62]
@@ -726,7 +751,7 @@ def test_with_nothing_left_the_oldest_frame_is_found_without_a_scan():
             raise AssertionError("oldest() scanned the queue")
 
     queue = AgentTurnQueue(requests_only=True)
-    frame = _parent_request(62)
+    frame = _step_request(62)
     queue.put_nowait(frame)
     queue._queue = _NoScan(queue._queue)  # type: ignore[attr-defined]
     assert queue.oldest() is frame
@@ -742,14 +767,15 @@ async def test_a_request_an_agent_started_turn_s_stall_left_is_rejected(mode, mo
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
     rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
-    queue.put_nowait(_parent_request(62))
+    _start_engine_turn(queue, 62)
     await asyncio.sleep(0)
 
     async def cancel() -> None:
         queue.put_nowait(_parent_request(66))
 
     async def stall(req_id, *_args, **_kwargs):
-        queue.get_nowait()  # the turn read 62
+        while queue.qsize():  # the turn read 62
+            queue.get_nowait()
         async for event in handle._end_stalled_tool(
             VERDICT_UNKNOWN, "no frame", 1.0, req_id=req_id
         ):
@@ -760,8 +786,7 @@ async def test_a_request_an_agent_started_turn_s_stall_left_is_rejected(mode, mo
     with patch.object(handle, "_dispatch_events", stall):
         ended = [e async for e in handle.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)]
     assert ended[-1].stop_reason == STOP_REASON_TOOL_STALL
-    fresh = _parent_request(67)
-    queue.put_nowait(fresh)
+    fresh = _start_engine_turn(queue, 67)
     await asyncio.sleep(0)
     assert handle._agent_turn_start is fresh
 
@@ -776,14 +801,11 @@ async def test_a_request_an_agent_started_turn_s_stall_left_is_rejected(mode, mo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late", ["after_the_cancel_answer", "after_the_grace"])
 @pytest.mark.parametrize("mode", MODES)
-async def test_known_limit_a_stalled_turn_s_late_request_is_decided_by_the_mode(
-    mode, late, monkeypatch
-):
-    """Known limit. The stalled turn's request 63 reaches the queue after the engine
-    answered the cancel, or after the cancel grace ran out with no answer. Nothing
-    marks it as that turn's, so it opens its own turn and the mode decides it: YOLO
-    and slot trust allow it, Normal shows a card. Main rejects 63 in every mode. A
-    fix for this limit flips this test."""
+async def test_a_stalled_turn_s_late_request_opens_no_turn_and_is_rejected(mode, late, monkeypatch):
+    """The stalled turn's request 63 reaches the queue after the engine answered the
+    cancel, or after the cancel grace ran out with no answer. No turn the engine started
+    is ahead of it, so it opens none, and the next drain rejects it in every mode, as on
+    main."""
     monkeypatch.setattr(
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
@@ -812,13 +834,11 @@ async def test_known_limit_a_stalled_turn_s_late_request_is_decided_by_the_mode(
     late_request = _parent_request(63)
     queue.put_nowait(late_request)
     await asyncio.sleep(0)
-    assert handle._agent_turn_start is late_request
+    assert calls == [] and not handle.agent_turn_pending()
 
-    asks = await _next_turns(rt, handle, calls, mode)
-    assert asks == [63]
+    assert await _next_turns(rt, handle, calls, mode) == []
     before = [(61, "reject_once")] if late == "after_the_grace" else []
-    after = [] if mode == "none" else [(63, "allow_once")]
-    assert _outcomes(proc) == before + after
+    assert _outcomes(proc) == before + [(63, "reject_once")]
 
 
 @pytest.mark.asyncio
@@ -883,15 +903,11 @@ async def test_a_request_of_a_prompt_its_reader_left_opens_no_turn(mode, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["stop", "stale_probe"])
 @pytest.mark.parametrize("mode", MODES)
-async def test_known_limit_a_request_left_unread_by_an_unanswered_cancel_is_decided_by_the_mode(
-    mode, probe, monkeypatch
-):
-    """Known limit, the same as a stalled turn's late request. A cancel (a person's
-    Stop, or the stale probe) goes unanswered past its grace, so the turn ends with
-    its request 64 still unread. Nothing marks 64 as that turn's, so the turn a new
-    request 65 opens starts at 64 and the mode decides both: YOLO and slot trust
-    allow them, Normal shows the cards. Main rejects 64 at the next prompt. A fix
-    for this limit flips this test."""
+async def test_a_request_left_unread_by_an_unanswered_cancel_is_rejected(mode, probe, monkeypatch):
+    """A cancel (a person's Stop, or the stale probe) goes unanswered past its grace, so
+    the turn ends with its request 64 still unread. It opens no turn, and the turn
+    the engine starts for request 65 starts behind it: 64 is rejected in every mode, as on
+    main, and the mode decides 65."""
     monkeypatch.setattr(
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
@@ -910,13 +926,14 @@ async def test_known_limit_a_request_left_unread_by_an_unanswered_cancel_is_deci
     turn = handle.prompt("work", timeout=FALLBACK_TIMEOUT_SECS)
     assert await _read_and_decide(rt, handle, turn, mode) == []
     assert [m.id for m in queue._queue] == [64]  # type: ignore[attr-defined]
-    queue.put_nowait(_parent_request(65))
+    assert calls == []
+    fresh = _start_engine_turn(queue, 65)
     await asyncio.sleep(0)
-    assert handle._agent_turn_start.id == 64
+    assert handle._agent_turn_start is fresh
 
-    assert await _next_turns(rt, handle, calls, mode) == [64, 65]
-    allowed = [(64, "allow_once"), (65, "allow_once")]
-    assert _outcomes(proc) == ([] if mode == "none" else allowed)
+    assert await _next_turns(rt, handle, calls, mode) == [65]
+    allowed = [] if mode == "none" else [(65, "allow_once")]
+    assert _outcomes(proc) == [(64, "reject_once"), *allowed]
 
 
 ENDINGS = ["answered_stop", "acked_stale_probe", "timeout", "agent_stop", "agent_stall"]
@@ -938,7 +955,7 @@ async def _end_a_turn(rt, handle, queue, calls, ending: str, mode: str) -> list[
         timeout = 0.0 if ending == "timeout" else FALLBACK_TIMEOUT_SECS
         events = handle.prompt("work", timeout=timeout)  # flake-ok: a passed deadline, no wait
         return await _read_and_decide(rt, handle, events, mode)
-    queue.put_nowait(_parent_request(62))
+    _start_engine_turn(queue, 62)
     await asyncio.sleep(0)
     assert calls == ["turn"]
     if ending == "agent_stop":
@@ -955,7 +972,8 @@ async def _end_a_turn(rt, handle, queue, calls, ending: str, mode: str) -> list[
         return None
 
     async def stall(req_id, *_args, **_kwargs):
-        queue.get_nowait()  # the turn read 62
+        while queue.qsize():  # the turn read 62
+            queue.get_nowait()
         async for event in handle._end_stalled_tool(
             VERDICT_UNKNOWN, "no frame", 1.0, req_id=req_id
         ):
@@ -970,33 +988,64 @@ async def _end_a_turn(rt, handle, queue, calls, ending: str, mode: str) -> list[
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("tail", ["alone", "behind_its_call", "behind_a_prompt_start"])
 @pytest.mark.parametrize("mode", MODES)
-async def test_known_limit_a_late_request_of_an_ended_turn_is_decided_by_the_mode(
-    mode, ending, monkeypatch
+async def test_a_late_request_of_an_ended_turn_is_rejected_in_every_mode(
+    mode, ending, tail, monkeypatch
 ):
-    """Known limit, the same class on every ending: a request 64 of a turn that ended
-    (a Stop the engine answered, an acked stale probe, a turn timeout, a Stop of a
-    turn the agent started, or that turn's stall) reaches the queue after the turn's
-    terminal. Nothing marks it as that turn's, so it opens its own turn and the mode
-    decides it: YOLO and slot trust allow it, Normal shows the card. Main rejects
-    64 in every mode. A fix for this limit flips this test."""
+    """A request 64 of a turn that ended (a Stop the engine answered, an acked stale
+    probe, a turn timeout, a Stop of a turn the agent started, or that turn's stall)
+    reaches the queue after the turn's terminal. Neither its own ``tool_call``, which the
+    engine sends first, nor a prompt's ``turn_start`` makes it a new turn's: it opens
+    none, and the next drain rejects it in every mode, as on main."""
     monkeypatch.setattr(
         session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
     )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
     rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
     first = await _end_a_turn(rt, handle, queue, calls, ending, mode)
     assert first == ([62] if ending == "agent_stop" else [])
-    late = _parent_request(64)
-    queue.put_nowait(late)
+    calls.clear()
+    if tail == "behind_its_call":
+        queue.put_nowait(_own_call())
+    elif tail == "behind_a_prompt_start":
+        queue.put_nowait(_own_turn_start(userMessageTag="prompt_1"))
+    queue.put_nowait(_parent_request(64))
     await asyncio.sleep(0)
-    assert handle._agent_turn_start is late
+    assert calls == [] and not handle.agent_turn_pending()
 
-    assert await _next_turns(rt, handle, calls, mode) == [64]
-    if mode == "none":
-        assert _outcomes(proc) == []
-    else:
-        ahead = [(62, "allow_once")] if ending == "agent_stop" else []
-        assert _outcomes(proc) == ahead + [(64, "allow_once")]
+    assert await _next_turns(rt, handle, calls, mode) == []
+    ahead = [(62, "allow_once")] if ending == "agent_stop" and mode != "none" else []
+    assert _outcomes(proc) == ahead + [(64, "reject_once")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [False, True], ids=["running", "ended"])
+async def test_a_turn_the_engine_starts_after_a_stop_opens_until_it_ends(ended, monkeypatch):
+    """KAS sends its own untagged ``turn_start`` first, so that turn's request opens it,
+    from that frame on; one arriving after that turn's ``turn_end`` is late again."""
+    monkeypatch.setattr(
+        session_handle_dispatch, "QUEUE_POLL_SECS", 0.05
+    )  # flake-ok: a poll interval shortened so the test runs fast; no assertion rides on it
+    rt, _reader, proc, queue, handle, calls = _kas_parent(watched=True)
+    await _end_a_turn(rt, handle, queue, calls, "answered_stop", "yolo")
+    queue.put_nowait(_parent_request(64))  # the stopped turn's, late
+    start = _own_turn_start()
+    queue.put_nowait(start)
+    queue.put_nowait(_own_call())
+    if ended:
+        end = _info(KIND_TURN_END, stopReason="end_turn")
+        end["params"]["sessionId"] = PARENT
+        queue.put_nowait(JsonRpcMessage.from_dict(end))
+    queue.put_nowait(_parent_request(65))
+    await asyncio.sleep(0)
+    assert calls == ([] if ended else ["turn"])
+    assert handle._agent_turn_start is (None if ended else start)
+
+    assert await _next_turns(rt, handle, calls, "yolo") == ([] if ended else [65])
+    assert _outcomes(proc) == [
+        (64, "reject_once"),
+        (65, "reject_once" if ended else "allow_once"),
+    ]
 
 
 #: An observed KAS turn (``observe_turn``) on the queue a KAS session gets: what main
@@ -1022,11 +1071,10 @@ _OBSERVE_BOUND_S = 20.0
 @pytest.mark.parametrize("case", list(_OBSERVED))
 async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, monkeypatch):
     from test_acp_observe_turn import _feed as _obs_feed
-    from test_acp_observe_turn import _info, _kas_runtime
+    from test_acp_observe_turn import _kas_runtime
     from test_acp_observe_turn import _stop as _obs_stop
     from test_acp_observe_turn import _text
 
-    from kiro_crew.acp.kas_wire import KIND_TURN_END, KIND_TURN_START
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 
     monkeypatch.setattr(
