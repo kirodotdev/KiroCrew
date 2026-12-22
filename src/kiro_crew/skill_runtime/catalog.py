@@ -1019,17 +1019,24 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
 def _prune_probe_path(roots: tuple[str, ...], path: str) -> str | None:
     """The path the metadata prune may stat for a stored row, or ``None`` to keep it.
 
-    The row must name a ``SKILL.md`` under *roots* (lexical, no syscall). It then
-    goes through ``validate_file_path``, the screen discovery uses, which refuses a
-    Windows UNC share or a link whose target leads to one before anything resolves
-    it, and the canonical path it returns is the one probed. A refused path keeps
-    its row.
+    The row must name a ``SKILL.md`` under *roots* with no ``..`` part (lexical, no
+    syscall), since ``_within_any`` compares text and ``root/../x`` would pass it.
+    It then goes through ``validate_file_path``, the screen discovery uses, which
+    refuses a Windows UNC share or a link whose target leads to one before
+    anything resolves it. The canonical path it returns is the one probed, and it
+    must itself sit under *roots*, so a link cannot carry the probe outside them.
+    A refused path keeps its row.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
-    if os.path.basename(path) != "SKILL.md" or not sk._within_any(path, roots):
+    if os.path.basename(path) != "SKILL.md" or ".." in Path(path).parts:
         return None
-    return sk.validate_file_path(path)
+    if not sk._within_any(path, roots):
+        return None
+    resolved = sk.validate_file_path(path)
+    if resolved is None or not sk._within_any(resolved, roots):
+        return None
+    return resolved
 
 
 def _land_invalidation_drop(loader: SkillsLoader, generation: int) -> None:

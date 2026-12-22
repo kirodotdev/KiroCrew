@@ -559,8 +559,10 @@ class SkillSearchIndex:
         ``NotADirectoryError``). Any other error keeps it, so a skill behind a
         permission or I/O failure stays cached.
 
-        Rows are read in batches of :data:`_PRUNE_BATCH_ROWS` by rowid. SQL skips a
-        row whose path or fingerprint is not text of at most
+        Each batch is a window of at most :data:`_PRUNE_BATCH_ROWS` rows by rowid,
+        cut before any field is checked, so a run of rejected rows cannot widen
+        it. Inside the window SQL returns no field for a row whose path or
+        fingerprint is not text of at most
         :data:`_MAX_PRUNE_FIELD_BYTES` bytes, measured on the stored bytes (a NUL
         does not end the count), and hands the rest back as bytes. Each row is then
         decoded on its own, and a row that is not valid UTF-8 or holds a NUL is
@@ -590,14 +592,18 @@ class SkillSearchIndex:
             if db is None:
                 return 0, None
             try:
+                # The window is cut by rowid BEFORE any field is checked, so one
+                # batch touches at most _PRUNE_BATCH_ROWS rows however many fail.
                 batch = db.execute(
-                    "SELECT rowid, CAST(path AS BLOB), CAST(fingerprint AS BLOB) "
-                    "FROM skill_metadata WHERE rowid > ? "
-                    "AND typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= ? "
+                    "SELECT rid, CASE WHEN ok THEN CAST(path AS BLOB) END, "
+                    "CASE WHEN ok THEN CAST(fingerprint AS BLOB) END FROM ("
+                    "SELECT rid, path, fingerprint, "
+                    "typeof(path) = 'text' AND length(CAST(path AS BLOB)) <= ? "
                     "AND typeof(fingerprint) = 'text' "
-                    "AND length(CAST(fingerprint AS BLOB)) <= ? "
-                    "ORDER BY rowid LIMIT ?",
-                    (after, _MAX_PRUNE_FIELD_BYTES, _MAX_PRUNE_FIELD_BYTES, _PRUNE_BATCH_ROWS),
+                    "AND length(CAST(fingerprint AS BLOB)) <= ? AS ok FROM ("
+                    "SELECT rowid AS rid, path, fingerprint FROM skill_metadata "
+                    "WHERE rowid > ? ORDER BY rowid LIMIT ?))",
+                    (_MAX_PRUNE_FIELD_BYTES, _MAX_PRUNE_FIELD_BYTES, after, _PRUNE_BATCH_ROWS),
                 ).fetchall()
             except (sqlite3.Error, OverflowError):
                 return 0, None

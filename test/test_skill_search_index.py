@@ -50,15 +50,13 @@ def _loader(tmp_path: Path, *, opened) -> SkillsLoader:
     return opened(SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False))
 
 
-def _wait_for_prune(loader: SkillsLoader) -> None:
-    """Block until *loader*'s worker has no metadata prune queued or running."""
+def _wait_until(done, what: str) -> None:
+    """Poll *done* until it is true, failing with *what* after 30 seconds."""
     import time
 
     deadline = time.monotonic() + 30.0
-    while getattr(loader, "_prune_job", None) is not None or getattr(
-        loader, "_metadata_pruning", False
-    ):
-        assert time.monotonic() < deadline, "the metadata prune never finished"
+    while not done():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.01)
 
 
@@ -425,8 +423,16 @@ class TestIndexUnit:
         # A path the screen refuses (a UNC share, a link to one) is not probed: its row is kept.
         assert catalog_module._prune_probe_path((root,), inside) is None
         assert calls == [inside]
-        monkeypatch.setattr(skills_module, "validate_file_path", lambda path: "/canonical/SKILL.md")
-        assert catalog_module._prune_probe_path((root,), inside) == "/canonical/SKILL.md"
+        # A `..` part passes the text prefix check, so it is refused before the screen.
+        climbing = root + "/../outside/SKILL.md"
+        assert catalog_module._prune_probe_path((root,), climbing) is None
+        assert calls == [inside]
+        # A canonical path outside the roots (a link out of them) is not probed either.
+        monkeypatch.setattr(skills_module, "validate_file_path", lambda path: "/elsewhere/SKILL.md")
+        assert catalog_module._prune_probe_path((root,), inside) is None
+        canonical = str(tmp_path / "skills" / "b" / "SKILL.md")
+        monkeypatch.setattr(skills_module, "validate_file_path", lambda path: canonical)
+        assert catalog_module._prune_probe_path((root,), inside) == canonical
 
     def test_catalog_rebuild_prunes_a_deleted_skills_metadata(self, tmp_path, opened):
         import shutil
@@ -444,15 +450,18 @@ class TestIndexUnit:
         second = _loader(tmp_path, opened=opened)
         done = second._request_catalog_refresh("")
         assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
-        _wait_for_prune(second)
+        index = second._search_index
+        # The prune runs after the waiter is released: wait for the row it deletes.
+        _wait_until(lambda: str(gone) not in index.metadata_snapshot(), "the prune's delete")
         # Read through the index's own connection: it may use another SQLite library.
-        db = second._search_index._db()
-        assert sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata")) == sorted(
-            [str(keep), foreign]
-        )
-        assert db.execute(
-            "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
-        ).fetchone() == (0,)
+        with index._lock:
+            db = index._db()
+            paths = sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata"))
+            (terms,) = db.execute(
+                "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
+            ).fetchone()
+        assert paths == sorted([str(keep), foreign])
+        assert terms == 0
 
     def test_prune_skips_a_nul_padded_or_wide_row_and_prunes_the_rows_after_it(
         self, tmp_path, opened
@@ -481,6 +490,21 @@ class TestIndexUnit:
         assert index.prune_missing_metadata(screen) == 1
         assert screened == [gone]
         assert set(index.metadata_snapshot()) == {padded, "/fp-wide/SKILL.md"}
+
+    def test_a_run_of_rejected_rows_does_not_widen_one_prune_batch(
+        self, tmp_path, monkeypatch, opened
+    ):
+        monkeypatch.setattr(skill_search_index_module, "_PRUNE_BATCH_ROWS", 2)
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        wide = "x" * (skill_search_index_module._MAX_PRUNE_FIELD_BYTES + 1)
+        rejected = [(f"/wide{i}/SKILL.md", wide, {"name": "w"}) for i in range(3)]
+        gone = str(tmp_path / "gone" / "SKILL.md")
+        assert index.store_metadata([*rejected, (gone, "fp", {"name": "g"})])
+
+        # The first window holds only the first two rows, both rejected.
+        assert index.prune_metadata_batch(lambda path: path, 0) == (0, 2)
+        assert index.prune_missing_metadata(lambda path: path) == 1
+        assert gone not in index.metadata_snapshot()
 
     def test_prune_skips_an_invalid_utf8_row_without_ending_the_sweep(self, tmp_path, opened):
         import sqlite3
@@ -531,8 +555,7 @@ class TestIndexUnit:
             assert index._conn is not None
         finally:
             release.set()
-        _wait_for_prune(loader)
-        assert index._conn is None
+        _wait_until(lambda: index._conn is None, "the prune batch to close the index")
 
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"
