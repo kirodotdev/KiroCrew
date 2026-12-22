@@ -264,7 +264,10 @@ def _ready(own: frozenset[str], built: Mapping[str, Optional[dict[str, Any]]]) -
     from kiro_crew.mcp_gateway import http_front as front
 
     names = [n for n, r in built.items() if r and (n in own or front._backend_up(r))]
-    return {"type": "http-ready", "ready": names if front.room_for_pairs(len(names)) else []}
+    return {
+        "type": "http-ready",
+        "ready": names if front.room_for_pairs(len(names), background=True) else [],
+    }
 
 
 def _backend_up(register: dict[str, Any]) -> bool:

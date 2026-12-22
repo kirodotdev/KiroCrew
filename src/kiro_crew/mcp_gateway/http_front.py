@@ -100,8 +100,10 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
     _connection_cap,
+    is_background,
     open_pair,
     room_for_pairs,
+    turn_away_late,
 )
 from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
@@ -549,7 +551,8 @@ def apply_grant(
             "http grant refused: %d live grants; the session keeps its stubs", len(_GRANTS)
         )
         return {"type": "http-refused", "reason": "full"}
-    if not rejoin and not room_for_pairs(len(registers) - len(per_chat)):
+    pairs = len(registers) - len(per_chat)
+    if not rejoin and not room_for_pairs(pairs, background=is_background(grant)):
         # Its first ``initialize`` would be refused; a stub holds one descriptor here.
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
@@ -1034,6 +1037,13 @@ def _refuse(request: Any, status: int, grant: Optional[_Grant] = None) -> Any:
 
 
 async def _authorized_or_held(request: Any) -> Optional[_Grant]:
+    """:func:`_live_or_held`'s grant; ends a connection past the share kept for people."""
+    grant = await _live_or_held(request)
+    turn_away_late(request, grant)
+    return grant
+
+
+async def _live_or_held(request: Any) -> Optional[_Grant]:
     """:func:`_authorized`, after a restarted daemon's re-grant window for this token.
 
     KAS drops a server for the session when its connect meets a ``401``, so a request

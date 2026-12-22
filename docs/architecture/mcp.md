@@ -3203,7 +3203,14 @@ that is answered `503`. Backends have their own ceiling (`host_budget`, 60% of t
 which this budget does not read, so a daemon full of both can still run out. A chat
 of N servers holds about 3N + 1.5 descriptors, so at 65,536 five eighths is about 1,437
 chats of 9 servers (5,461 of 2), and at 10,240 / 4,096 / 1,024 about 224 / 89 / 22 of 9.
-Where no limit can be read pairs have no bound. With the
+Where no limit can be read pairs have no bound. A share of each line is kept for the
+sessions a person waits on, theirs or their conductor's (the grant's `caller.origin`): a
+background session's first grant is refused from nine sixteenths, and keeps its stubs. A
+connection names its session only at its first request, so one accepted past seven eighths
+of the connections, or past eleven sixteenths of the limit in all, is noted, and closed at
+that request when the session is a background one, as one past the cap is
+(`http_front_budget.turn_away_late`, `test_mcp_http_front_person_share.py`). A connection
+is judged once, so a worker's open one is never cut for a person. With the
 switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
 at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
 keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
