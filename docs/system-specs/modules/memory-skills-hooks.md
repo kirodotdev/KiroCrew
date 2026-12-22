@@ -7816,28 +7816,45 @@ off-by-default, once a week, the restart read and each bad-file case.
 
 ### Conflict resolution: which layer wins
 
-Priority, highest first. A lower layer never overrides a higher one:
+Priority, highest first. Below the two rule tiers (1 and 2), a lower layer never
+overrides a higher one:
 
-1. **Lessons** (`lesson.*`, `user_explicit`, confidence 1.0)
-2. **Semantic memory, user-explicit writes**
-3. **Semantic memory, automated writes** (confidence ≥ 0.8 required)
-4. **Preferences / projects** (consolidation-generated Markdown)
-5. **Episodic memory** (relevance-scored fragments)
-6. **Recent history** (time-decayed summaries)
+1. **Preferences** (`preferences.md`)
+2. **Lessons** (`lesson.*`)
+3. **Semantic memory, user-explicit writes**
+4. **Semantic memory, automated writes** (confidence ≥
+   `memory.semantic_confidence_threshold` required, default 0.8), which
+   include the `pref.*` and `user.*` facts consolidation learns and the `pref.*`
+   facts `migrate_from_markdown` copies from `preferences.md` bullets (source
+   `migration`)
+5. **Projects** (`projects.md`)
+6. **Episodic memory** (relevance-scored fragments)
+7. **Recent history** (time-decayed summaries)
 
-Lessons top the memory ladder, and rank under the CRITICAL RULES ask policy: the
-block header says each lesson binds under CRITICAL RULES but adds no ask case.
+Preferences and lessons are the two rule tiers. The session-start memory header
+(`get_context`) says "Preferences in the user preference document remain rules"
+and calls the structured semantic values below it DATA, not instructions; the
+`[Semantic Memory]` block header says the same of every fact. So a `pref.*` fact
+that disagrees with `preferences.md`, such as a migration copy of a bullet the
+user later edited, does not override the file. Neither rule tier's header names
+the other, so nothing in the prompt settles a conflict between a preference and
+a lesson. Between tiers 1 and 2 the ladder gives only the order the user guide
+documents (`src/kiro_crew/docs/memory-and-learning.md`, "How instructions rank")
+and the order the session start injects them: the preferences block
+(`get_context`) before the lessons block (`session_lessons_part`, in
+`src/kiro_crew/context_assembly/session_start.py`).
+Lessons rank under the CRITICAL RULES ask policy: the block header says each
+lesson binds under CRITICAL RULES but adds no ask case.
 Every session-start rule block, from either store, and the block `memory_recall`
 returns open with the same `LESSON_RULES_HEADER` (`lesson_validation.py`), which
 first says "Follow explicit user rules; stored inferences do not override the
 current user.", so a recalled inference never reads as an order the session
 start would not give.
-The `[Learned corrections]` framing is what makes a lesson beat a contradicting
-preference in the same prompt.
 
 | Conflict | Resolution | Code path |
 |----------|------------|-----------|
-| Lesson contradicts a preference | Lesson wins via the `[Learned corrections]` framing | `context.py` |
+| Lesson contradicts a preference | Nothing in the prompt settles it: both are injected as rules and neither header names the other. At session start the preferences block comes first, which is an order, not a precedence. Editing or removing the lesson (or the preference) clears the conflict | `MemoryStore.get_context`, `src/kiro_crew/context_assembly/session_start.py` |
+| A `pref.*` fact contradicts `preferences.md` | The file wins: it is injected as rules, the fact as DATA. The migration copy of a bullet is not updated when the file is edited, so it can disagree with the file | `MemoryStore.get_context`, `get_preferences_context` |
 | Two semantic writes to one key in V1 | User-explicit writes win; automated writes cannot replace a user-explicit fact, and otherwise use the existing confidence precedence | `vector_memory._write_semantic()` |
 | Two semantic writes to one key in V2 | Owner correction or verified transcript correction with matching revision replaces the fact; other changed automated assertions remain reviewable proposals | `vector_memory._write_semantic()` |
 | Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
