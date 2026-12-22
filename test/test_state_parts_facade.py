@@ -467,6 +467,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_batch_rejected": ("value", "False"),
     "_batch_rejected_cause": ("value", "''"),
     "_background_waits": ("value", "0"),
+    "_billed_usage": ("value", "None"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),

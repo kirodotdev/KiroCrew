@@ -310,8 +310,8 @@ is built (`warm_task_brief_checking.py`) from what the welcome is about to read:
 the non-zero counts of pull requests it will read on GitHub, its work items
 (open ones, plus any that closed while the owner was away) and running worker
 chats, then the goal, redacted and cut to 60 characters at a boundary the
-shared grapheme check accepts, and never right after a virama that joins two
-consonants (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
+shared grapheme check accepts, which also keeps the two consonants a virama
+joins together (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
 out) ("Checking 2 PRs on GitHub, 3 tasks for “…”."), or the goal alone when
 every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
@@ -7554,7 +7554,10 @@ spelling, so the first condition also accepts an `argv[0]` that is exactly that:
 `/proc/1234/exe/x`, `/tmp/proc/1234/exe` and `/proc/1234/cwd` are refused, and the other
 four conditions are unchanged. The orphan-MCP sweep (`_is_orphan_mcp`) reads that
 `argv[0]` as the launcher's interpreter only beside the sandbox artifact prefix, so a
-launcher left behind by its gateway is still reached.
+launcher left behind by its gateway is still reached. Under a dynamic loader start the
+`<interpreter>` is that loader by `/proc/<gateway pid>/exe` with its options and the
+program (`supervised_tree.running_interpreter_prefix`), which the gate reads past
+(`session_pid._without_dynamic_loader`) before the first condition.
 
 The directory comparison is EXACT and lexical in both directions, and the normalization
 that makes that sound happens on the WRITER's side:

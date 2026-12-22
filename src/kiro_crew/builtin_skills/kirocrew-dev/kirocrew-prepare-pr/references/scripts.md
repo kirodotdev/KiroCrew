@@ -82,3 +82,15 @@ PID is gone, so a run under a `python3` that cannot import `kiro_crew` clears no
 A leftover no run clears waits for `git worktree unlock`. `push_guard.py --squash` runs
 the message hooks with `git hook run` from git 2.36 and starts them itself below that,
 except on Windows, where it refuses when such a hook exists.
+
+## SHA-pinned force-with-lease
+
+Moved verbatim from the `SKILL.md` core (Phase 3 step 1).
+
+Record `<lease_sha>` (`git rev-parse origin/<branch>`) at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, the remote has a maintainer commit local history lacks; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:<lease_sha> origin <branch>`.
+
+## Base moved
+
+Moved verbatim from the `SKILL.md` core (Phase 3 step 1).
+
+A base that moved on while the commit was reviewed is not a refusal: the guard checks the commit still merges into the fresh base, so push it as reviewed, with no rebase and no new review round; only a conflict refuses, or a git older than 2.38, which cannot run that check and names the rebase that clears it.
