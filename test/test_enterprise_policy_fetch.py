@@ -1259,8 +1259,20 @@ class TestOss:
 
 
 class TestBatchOneRevision:
-    def test_the_revision_names_the_embedding_source_translation(self):
-        assert epf.TRANSLATION_REVISION == "t7"
+    def test_the_revision_names_the_channel_deny_all_translation(self):
+        assert epf.TRANSLATION_REVISION == "t8"
+
+    def test_a_t7_cache_is_refetched_and_reads_the_channel_deny_all(self, enterprise, vault, cps):
+        """A ``t7`` copy wrote no channel as an empty allow-set; it is refetched."""
+        vault()
+        cps.reply = _envelope("rules:\n  - {capability: messaging_channel, effect: deny}\n")
+        fresh = epf.fetch(_request())
+        scope = fresh.etag.partition(":")[0]
+        t7_etag = f"{scope}:t7/{epf.cached_version(fresh.etag)}"
+        assert epf.cached_version(t7_etag) == ""
+        again = epf.fetch(_request(t7_etag))
+        assert not again.not_modified
+        assert json.loads(again.body)["channels"] == {"members": {"mode": "deny", "deny": ["*"]}}
 
     def test_a_t5_cache_is_refetched_and_reads_the_web_ask(self, enterprise, vault, cps):
         """A ``t5`` copy had no ``unattended_web_tools`` record; it is refetched."""
