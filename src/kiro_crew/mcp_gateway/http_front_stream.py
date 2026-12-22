@@ -82,6 +82,10 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
         await asyncio.wait(
             {get, ended}, timeout=front._SSE_KEEPALIVE_SECS, return_when=asyncio.FIRST_COMPLETED
         )
+    except asyncio.CancelledError:
+        if get.done() and not get.cancelled():  # taken off the queue, for no reader
+            session._refuse_dropped(get.result(), "its GET stream ended")
+        raise
     finally:
         ended.cancel()
         if not get.done():

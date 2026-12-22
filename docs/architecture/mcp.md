@@ -3276,9 +3276,13 @@ asked for after the last pong before a crash is not known, so that session is re
 without its updates. Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
-One no `initialize` took closes with the grant, at once: one still opening is
-cancelled and hangs up (`_discard_ahead`), so the per-key spawn lock and the gate
-place its handler waited in are freed for another chat's stub of that server.
+Every shared server's session belongs to its grant from the start of its open until a
+request keeps it or it closes (`_Grant.opening`), whoever waits for it: the first
+`initialize` that took one opened ahead, a request opening one of its own, or a rebuild.
+So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
+lock and the gate place its handler waited in are freed for another chat's stub of that
+server. The same holds for a frame taken off a session's queue: before the front waits
+for anything, a new frame is queued and each dropped server request's refusal is written.
 Responses return on the POST that asked; notifications
 and server requests go out on the session's GET event stream. `server/discover` is
 answered `-32601` so KAS initializes. KAS 0.66.117 keeps an http element's headers

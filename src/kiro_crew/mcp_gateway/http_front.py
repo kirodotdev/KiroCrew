@@ -103,8 +103,6 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
 from kiro_crew.mcp_gateway.http_front_events import EventQueue, OpenAsks, is_ask, sized
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
     _backend_up,
-    _close_unclaimed,
-    _discard_ahead,
     _kept_per_chat,
     _open_ahead,
     _open_one_ahead,
@@ -242,6 +240,10 @@ class _Grant:
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
         self.sessions: dict[str, Any] = {}
+        #: Its sessions no request keeps yet, from the start of :meth:`_VirtualSession.open`
+        #: to :func:`_keep` or their close, whoever waits for them: the grant's end closes
+        #: these as it closes ``sessions``. Set to ``None`` by that end: nothing opens after.
+        self.opening: Optional[set[_VirtualSession]] = set()
         #: One session per server opened when the grant was recorded, for KAS's
         #: first ``initialize`` of that server (:func:`_open_ahead`).
         self.ahead: dict[str, asyncio.Future[Optional[_VirtualSession]]] = {}
@@ -633,8 +635,21 @@ class _VirtualSession:
 
         The one place a session's backend is asked for, so the organization's rule is
         asked here (``http_rule.held_back``), before anything opens. ``ConnectionError``
-        or ``OSError`` when it does not open; then nothing of it stays open.
+        or ``OSError`` when it does not open; then nothing of it stays open. A shared
+        server's session is the grant's from here on (``_Grant.opening``); a per-chat one
+        is its copy's (``http_per_chat.PerChatCopy._starting``).
         """
+        if self.per_chat is None:
+            if self.grant.opening is None:
+                raise ConnectionError("the grant ended")
+            self.grant.opening.add(self)
+        try:
+            await self._open(serve)
+        except BaseException:
+            self.close()  # its descriptors go now, not with the garbage collector
+            raise
+
+    async def _open(self, serve: ServeVirtual) -> None:
         refusal = await http_rule.held_back(self.grant, self.server)
         if refusal is not None:
             raise ConnectionError(refusal)
@@ -655,6 +670,10 @@ class _VirtualSession:
             mine.close()
             raise
         self.writer, self.reader = writer, reader
+        if self.closed:  # while the ends were made: its close found no writer to end
+            daemon_writer.close()
+            writer.close()
+            raise ConnectionError("the MCP session is closed")
         identity = VirtualIdentity(
             self.grant.caller,
             self.grant.pid,
@@ -667,11 +686,7 @@ class _VirtualSession:
             serve(daemon_reader, daemon_writer, identity), name=f"mcp-http-{self.server}"
         )
         self.tasks.append(self.serve_task)
-        try:
-            await self._attach(reader)
-        except BaseException:
-            self.close()  # its descriptors go now, not with the garbage collector
-            raise
+        await self._attach(reader)
         self.tasks.append(asyncio.create_task(self._pump(reader), name="mcp-http-pump"))
 
     async def _attach(self, reader: asyncio.StreamReader) -> None:
@@ -746,10 +761,17 @@ class _VirtualSession:
                         )
                         continue
                 msg = sized(msg, len(line))
-                for evicted in self.events.make_room(msg):
-                    await self._refuse_evicted(evicted)
+                evicted = self.events.make_room(msg)
                 self._note_ask(msg)
                 self.events.put_nowait(msg)
+                # Every frame has its place before the wait below, which a close cancels:
+                # the new one is queued, and each dropped request's refusal is written.
+                for frame in evicted:
+                    self._refuse_dropped(frame, "the client's event queue was full")
+                if self.writer is not None and any(map(is_ask, evicted)):
+                    # A serve that stops reading stops the pump.
+                    with contextlib.suppress(ConnectionError, OSError):
+                        await self.writer.drain()
         finally:
             self.close()
 
@@ -762,22 +784,6 @@ class _VirtualSession:
         elif msg.get("method") == "notifications/cancelled" and isinstance(msg.get("params"), dict):
             self.asked.closed(_id_key(msg["params"].get("requestId")))
 
-    async def _refuse_evicted(self, evicted: dict[str, Any]) -> None:
-        """Answer a server request dropped from the full queue, so its server waits for nothing.
-
-        A dropped notification is owed nothing. A dropped request (``method`` and ``id``)
-        never reached the client, so no answer would come: it gets a JSON-RPC error.
-        Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
-        """
-        refusal = self._refusal(evicted, "the client's event queue was full")
-        writer = self.writer
-        if refusal is not None and writer is not None:
-            # Written now, not behind the write lock: a close cancels the pump while it waits.
-            _write_line(writer, refusal)
-            # Then wait for room, so a serve that stops reading stops the pump.
-            with contextlib.suppress(ConnectionError, OSError):
-                await writer.drain()
-
     def _refusal(self, frame: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """The JSON-RPC error for a server request dropped unread, ``None`` for any other frame."""
         if not is_ask(frame):
@@ -788,7 +794,11 @@ class _VirtualSession:
         return {"jsonrpc": "2.0", "id": frame["id"], "error": error}
 
     def _refuse_dropped(self, frame: dict[str, Any], why: str) -> None:
-        """Refuse *frame* to its server if it is a request, as ``PerChatSession``'s does."""
+        """Answer *frame* to its server if it is a request, so that waits for nothing.
+
+        Written now, not behind the write lock: a close cancels what waits. A dropped
+        notification is owed nothing. As ``PerChatSession``'s does.
+        """
         if (refusal := self._refusal(frame, why)) is not None and self.writer is not None:
             _write_line(self.writer, refusal)
 
@@ -861,6 +871,8 @@ class _VirtualSession:
             if not waiter.done():
                 waiter.set_exception(ConnectionError("the MCP session closed"))
         self.grant.sessions.pop(self.session_id, None)
+        if self.grant.opening is not None:
+            self.grant.opening.discard(self)
         self.asked.clear()  # no answer can come any more: a stopping front looks again
 
     def _end_writer(self, writer: asyncio.StreamWriter, half: bool = False) -> None:
@@ -1089,8 +1101,8 @@ async def _handle_post(request: Any) -> Any:
             session = await _take_ahead(grant, server)
         if session is None:
             session = await _open_virtual(grant, server)
-            if session is None:
-                return _refuse(request, 503)
+            if session is None:  # a grant that ended meanwhile is told so, not retried
+                return _refuse(request, 503 if grant in _GRANTS.values() else 401)
         if not _keep(grant, session):
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
@@ -1155,6 +1167,8 @@ def _keep(grant: _Grant, session: Any) -> bool:
         session.close()
         return False
     grant.sessions[session.session_id] = session
+    if grant.opening is not None:
+        grant.opening.discard(session)
     grant.opened = True
     while len(grant.sessions) > _session_cap(grant):
         grant.sessions.pop(next(iter(grant.sessions))).close()

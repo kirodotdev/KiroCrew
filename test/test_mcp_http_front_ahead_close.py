@@ -90,8 +90,18 @@ def _daemon(pool: BackendPool, gate: SpawnGate, in_lock: dict[str, asyncio.Event
     return serve
 
 
+async def _take(grant: Any) -> Any:
+    return await http_front._take_ahead(grant, "kirocrew-core")
+
+
+async def _open_own(grant: Any) -> Any:
+    grant.ahead.clear()
+    return await http_front._open_virtual(grant, "kirocrew-core")
+
+
 @pytest.mark.asyncio
-async def test_a_dropped_grant_frees_the_spawn_lock_its_ahead_session_waited_in(monkeypatch):
+@pytest.mark.parametrize("who", [None, _take, _open_own], ids=["nobody", "initialize", "own-open"])
+async def test_a_dropped_grant_frees_the_spawn_lock_its_opening_session_waited_in(monkeypatch, who):
     pool = BackendPool(8)
     gate = SpawnGate(1, floor=1, ceiling=1)
     busy = await gate.acquire(label="a backend still starting")
@@ -117,6 +127,9 @@ async def test_a_dropped_grant_frees_the_spawn_lock_its_ahead_session_waited_in(
     try:
         http_front.apply_grant(_grant_frame({"kirocrew-core": []}), os.getpid(), os.getpid())
         await finished(in_lock["ahead"].wait(), "the ahead-session waits at the gate")
+        (grant,) = http_front._GRANTS.values()
+        waiting = asyncio.ensure_future(who(grant)) if who is not None else None
+        await asyncio.sleep(0)
         http_front.apply_revoke({"token": TOKEN}, os.getpid(), os.getpid())
 
         mine, theirs = socket.socketpair()
@@ -134,7 +147,9 @@ async def test_a_dropped_grant_frees_the_spawn_lock_its_ahead_session_waited_in(
         await finished(in_lock["stub"].wait(), "the stub takes the spawn lock")
         frame = json.loads(await finished(reader.readline(), "the stub's first frame"))
         assert frame["type"] == "queued"
-        assert len(kept) == 1
+        assert all(session.closed for session in kept) and grant.opening is None
+        if waiting is not None:
+            assert await finished(waiting, "the request's own answer") is None
         writer.close()
     finally:
         for task in tasks:
@@ -210,3 +225,49 @@ async def test_an_open_cancelled_before_its_writer_closes_both_ends(monkeypatch)
     assert daemon_writer.is_closing()
     assert mine.fileno() == -1
     assert session.writer is None
+
+
+@pytest.mark.asyncio
+async def test_an_open_whose_grant_ends_while_its_ends_are_made_opens_nothing(monkeypatch):
+    real_open = asyncio.open_connection
+    second_call, go_on = asyncio.Event(), asyncio.Event()
+    pairs: list[Any] = []
+
+    async def opening(*, sock: Any, limit: int) -> Any:
+        if pairs:
+            second_call.set()
+            await go_on.wait()
+        pairs.append(await real_open(sock=sock, limit=limit))
+        return pairs[-1]
+
+    served: list[Any] = []
+    monkeypatch.setattr(asyncio, "open_connection", opening)
+    grant = http_front._Grant(None, 1, None, "", {})
+    grant.rule = "not_in_force"
+    session = http_front._VirtualSession(grant, "kirocrew-core")
+    task = asyncio.ensure_future(session.open(lambda *a: served.append(a)))
+    await finished(second_call.wait(), "the second end is being opened")
+    session.close()
+    go_on.set()
+    with pytest.raises(ConnectionError):
+        await finished(task, "the closed open")
+    assert served == [] and all(writer.is_closing() for _reader, writer in pairs)
+    grant.opening = None  # as the grant's end leaves it
+    with pytest.raises(ConnectionError, match="the grant ended"):
+        await http_front._VirtualSession(grant, "kirocrew-core").open(lambda *a: None)
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_hangs_up_as_its_ahead_session_opens_leaves_none_behind():
+    grant = http_front._Grant(None, 1, None, "", {})
+    session = http_front._VirtualSession(grant, "kirocrew-core")
+    opened: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    grant.ahead["kirocrew-core"] = opened
+    task = asyncio.ensure_future(_take(grant))
+    await asyncio.sleep(0)
+    assert await _take(grant) is None, "one request takes it"
+    opened.set_result(session)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert session.closed
