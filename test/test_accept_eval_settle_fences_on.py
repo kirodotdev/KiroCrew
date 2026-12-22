@@ -158,3 +158,22 @@ def test_a_write_that_cannot_be_confirmed_is_unknown_not_failed(monkeypatch, tmp
     assert "may have landed" in doc["write_unknown_why"]
     # Nothing says the item is still open: it may be closed.
     assert "write_failed" not in doc and doc["not_settled"] == [] and doc["settled"] == {}
+
+
+# -- a bar that leans on a working directory --
+
+
+@pytest.mark.parametrize("repo", [{}, {"repo": ""}, {"repo": None}])
+def test_a_pull_request_with_no_repo_is_refused_before_gh_runs(monkeypatch, repo):
+    script = mcp_work._skill_script("accept_eval")
+    monkeypatch.setattr(script, "_exec", lambda argv, cwd=None: pytest.fail(f"ran {argv}"))
+    bar = {"kind": "pr_checks", "pr": 7, **repo}
+    doc = json.loads(mcp_work._accept_eval({"items": [{"id": "it_1", "accept": bar}]}))
+    assert [(r["id"], r["verdict"]) for r in doc["results"]] == [("it_1", "refused")]
+    assert "repo" in doc["results"][0]["evidence"]
+
+
+def test_a_pull_request_that_names_its_repo_is_checked():
+    bar = {"kind": "pr_checks", "pr": 7, "repo": "o/n"}
+    item = {"id": "it_1", "accept": bar}
+    assert mcp_work._screen_file_item(item) == (item, None)

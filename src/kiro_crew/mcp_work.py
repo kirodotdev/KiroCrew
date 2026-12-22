@@ -472,6 +472,12 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     accept = item.get("accept") if isinstance(item, dict) else None
     if not isinstance(accept, dict):
         return item, None
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import refuse_pr_without_repo  # noqa: PLC0415 -- on only
+
+        unplaced = refuse_pr_without_repo(item, accept)
+        if unplaced is not None:
+            return None, unplaced
     kind = accept.get("kind")
     # A non-string kind (a list, say) is unhashable; it is the evaluator's own
     # per-item error, and must not abort the batch here.

@@ -384,6 +384,25 @@ def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | N
     return None
 
 
+def refuse_pr_without_repo(item: Any, accept: dict[str, Any]) -> dict[str, str] | None:
+    """A ``pr_checks`` bar with no ``repo``, refused before any probe, or ``None``.
+
+    ``gh`` would take the repository from this process's folder, the shared one
+    :func:`refuse_relative_path` names: a green PR of that number in whatever checkout
+    is there would pass the item. ``pr_merged`` needs no such check: the evaluator
+    itself requires its ``repo``.
+    """
+    if accept.get("kind") != "pr_checks" or accept.get("repo"):
+        return None
+    return {
+        "id": str(item.get("id", "")),
+        "verdict": "refused",
+        "evidence": "a pull request with no repo is not checked: gh would look in the tool "
+        'server\'s own folder, not yours; record the bar again with "repo": "owner/name" '
+        "(work_ledger_record action=accept)",
+    }
+
+
 def trim_skipped(
     document: dict[str, Any], text: str, render: Callable[[Any], str], budget: int
 ) -> str:
