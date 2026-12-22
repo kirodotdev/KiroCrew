@@ -30,7 +30,7 @@ def test_a_persons_due_chat_never_waits_for_the_paced_workers(monkeypatch, sourc
         now[0] += secs
 
     clock = SimpleNamespace(monotonic=lambda: now[0])
-    monkeypatch.setattr(wr, "time", clock)  # flake-ok: wr's own name, not the stdlib clock
+    monkeypatch.setattr(wr, "time", clock)
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
     monkeypatch.setattr(wr, "SIGN_IN_POLL_SECS", 0.0)
     rec = wr._Recovery(SimpleNamespace(_slots={}))
@@ -59,7 +59,7 @@ def test_a_persons_due_chat_never_waits_for_the_paced_workers(monkeypatch, sourc
     rec.chat_waits["person"] = tr.Wait(lambda: None, 1, 0, 0, True, True)
 
     async def main() -> None:
-        monkeypatch.setattr(wr.asyncio, "sleep", pace)
+        monkeypatch.setattr(wr.asyncio, "sleep", pace)  # flake-ok: the waits are under test
         await asyncio.wait_for(rec._run(), 30)
         await asyncio.gather(*list(rec.inflight))
 
