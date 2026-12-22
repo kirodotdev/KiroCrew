@@ -197,6 +197,21 @@ def _another_session_opened(created_by: object, key: object) -> bool:
     return created_by != key
 
 
+def _creator_claim(slot: Any) -> str:
+    """The key of the session that opened *slot*, for its label only.
+
+    A session reopened from history does not take its line's ``created_by`` back as
+    ownership; the line's claim stays on ``_saved_created_by``, which the Runtime Fabric
+    reads here, so the reopened session is labelled as its history row is.
+    """
+    created_by = str(getattr(slot, "_created_by", "") or "")
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if created_by or not runtime_fabric_on():
+        return created_by
+    return str(getattr(slot, "_saved_created_by", "") or "")
+
+
 def _owner_fallback_for_slot(slot: Any, value: SessionAttribution | None) -> bool:
     """Whether a legacy slot reads as the owner's.
 
@@ -208,7 +223,7 @@ def _owner_fallback_for_slot(slot: Any, value: SessionAttribution | None) -> boo
     """
     if value is None:
         return False
-    if _another_session_opened(getattr(slot, "_created_by", ""), getattr(slot, "key", "")):
+    if _another_session_opened(_creator_claim(slot), getattr(slot, "key", "")):
         return False
     return not (
         getattr(slot, "channel_origin", False) is True
@@ -239,7 +254,7 @@ def public_attribution_of_slot(slot: Any) -> dict[str, Any]:
     value = slot_attribution(slot)
     trigger = trigger_of(
         key=str(getattr(slot, "key", "") or ""),
-        created_by=str(getattr(slot, "_created_by", "") or ""),
+        created_by=_creator_claim(slot),
         origin=str(getattr(slot, "_origin", "") or ""),
     )
     return public_attribution(

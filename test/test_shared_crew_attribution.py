@@ -359,6 +359,42 @@ def test_rf_row_47_a_worker_is_not_shown_as_the_owners_after_a_restart(state, mo
         assert (public["creator"] == before) is fabric
 
 
+@pytest.mark.parametrize("creator", ["chat-conductor", "cron:abc12345"])
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_rf_row_47_a_worker_reopened_from_history_reads_as_its_history_row(
+    state, monkeypatch, fabric, creator
+):
+    """A reopen gives no ownership back (``_created_by`` stays empty), yet the label says
+    what the history row says, before and after the reopened session is saved again."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    slot = state.get_or_create_slot("attr-worker")
+    slot._created_by = creator
+    slot.append("user", "do the item", "msg msg-u")
+    assert _save_slot_to_history(state, slot, force=True)
+    line = _line_on_disk(state, slot)
+    stem = state.conversation_log._path(slot_history_key(slot)).stem
+
+    def history_row() -> dict:
+        rows = state.conversation_log.list_sessions()
+        return next(r for r in rows if r["key"] == stem)["attribution"]
+
+    listed = history_row()
+    del state._slots["attr-worker"]
+    reopened = state.get_or_create_slot("attr-worker")
+    codec.apply(state, reopened, line, codec.Resume(disk_meta_observed=True))
+    assert reopened._created_by == ""
+
+    public = attr.public_attribution_of_slot(reopened)
+    if fabric:
+        assert public == listed
+    assert (public["creator"]["id"] == owner_principal().id) is not fabric
+
+    reopened.append("user", "one more", "msg msg-u")
+    assert _save_slot_to_history(state, reopened, force=True)
+    assert _line_on_disk(state, reopened)["created_by"] == creator
+    assert history_row() == listed
+
+
 def test_rf_row_47_a_chat_the_owner_opened_before_sharing_still_reads_as_theirs(
     monkeypatch, runtime_fabric_on
 ):

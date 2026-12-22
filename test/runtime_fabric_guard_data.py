@@ -495,6 +495,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.context_assembly.turn_message", "build_message"),
         # A worker another session opened never reads as the owner's.
         ("kiro_crew.shared_crew.attribution", "_another_session_opened"),
+        # A worker reopened from history is labelled as its history row is.
+        ("kiro_crew.shared_crew.attribution", "_creator_claim"),
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),
