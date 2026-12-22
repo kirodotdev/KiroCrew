@@ -412,7 +412,9 @@ def steering_resources_part(
     OpenCode and Pi from their working directory, and Claude Code when
     *loads_project_memory* (the live provider's record that this session loads the
     project's memory files) holds and the project's ``CLAUDE.md`` imports or links to
-    it. *steering_off* holds the resolved paths this chat switched off; only a harness
+    it. Nor does Claude Code get a file its user tier loads
+    (:func:`~kiro_crew.context_assembly.agent_spec.harness_user_files`).
+    *steering_off* holds the resolved paths this chat switched off; only a harness
     whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
     them out, and a chat with none takes exactly the old call. *local_memory_held* is
@@ -452,6 +454,8 @@ def steering_resources_part(
         provider_type, project, loads_project_memory=loads_project_memory
     )
     extra: dict[str, Any] = {k: v for k, v in memory.items() if v}
+    if user_files := _agent_spec.harness_user_files(provider_type):
+        extra["read_by_harness"] = user_files
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
             project, steering_off, harness_reads_agents_md=reads_agents_md, **extra

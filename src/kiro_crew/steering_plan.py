@@ -21,7 +21,8 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
    does a Claude Code session that loads the project's memory files when its
    ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
-   there the load and the list leave it out.
+   there the load and the list leave it out. A file Claude Code's user tier loads
+   (:func:`claude_user_tier_files`) is left out of the load too: ``harness``.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -85,6 +86,8 @@ _CLAUDE_IMPORT_HOPS: Final = 5
 #: Import targets one walk judges, as many files as the steering listing lists; the
 #: text of a memory file cannot make the walk do more, and later imports are not followed.
 _CLAUDE_IMPORT_TARGETS: Final = 500
+#: Folders one walk of the user's Claude Code ``rules`` tree enters.
+_CLAUDE_RULE_FOLDERS: Final = 500
 #: An ``@path`` token at a line start or after whitespace; ``\ `` escapes a space.
 #: A backtick-quoted `` `@path` `` is not one: a backtick precedes its ``@``.
 _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
@@ -273,6 +276,71 @@ def _inside_tree(target: Path, entry: dict[str, Any], project: str | None) -> bo
         return False
 
 
+def _claude_config_dir() -> Path:
+    """The user's Claude config directory, resolved as the ``claude`` CLI resolves it.
+
+    ``acp.claude_settings_sources`` holds the same rule, which application code may
+    not import.
+    """
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override) if override else Path.home() / ".claude"
+
+
+def _claude_rule_files(rules: Path) -> Iterator[Path]:
+    """The ``.md`` files under *rules*, linked folders followed as Claude Code follows them.
+
+    Each folder is entered once, so a link cycle ends, and at most
+    :data:`_CLAUDE_RULE_FOLDERS` are read, so a link to a large tree cannot stall a turn.
+    """
+    entered: set[str] = set()
+    for folder, below, names in os.walk(rules, followlinks=True):
+        real = os.path.realpath(folder)
+        if real in entered:
+            below.clear()
+            continue
+        if len(entered) >= _CLAUDE_RULE_FOLDERS:
+            return
+        entered.add(real)
+        yield from (Path(folder) / name for name in names if name.endswith(".md"))
+
+
+def claude_user_tier_files() -> frozenset[Path]:
+    """Resolved files every Claude Code session loads with its user settings.
+
+    ``CLAUDE.md`` and ``rules/**/*.md`` in the user's Claude config directory, and the
+    files they import. Read from disk on every call. A file Claude Code may not load is
+    not counted, because its reader drops Crew's copy: a rule whose front matter has
+    ``paths`` (loaded only beside a matching file), a file that cannot be read, and
+    every file while the user's settings carry ``claudeMdExcludes``.
+    """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+    from kiro_crew.frontmatter import STEERING_LOADER, parse_frontmatter
+
+    def head(path: Path) -> str | None:
+        raw = safe_read_prefix(_share_as_drive(str(path)), _CLAUDE_MEMORY_READ_BYTES)
+        return None if raw is None else raw.decode("utf-8", errors="replace")
+
+    config = _claude_config_dir()
+    if '"claudeMdExcludes"' in (head(config / "settings.json") or ""):
+        return frozenset()
+    memory = config / "CLAUDE.md"
+    found: set[Path] = set()
+    held: list[Path] = []
+    for name in (memory, *_claude_rule_files(config / "rules")):
+        text = head(name)
+        if text is None:
+            continue
+        if name != memory and "paths" in parse_frontmatter(text, STEERING_LOADER):
+            continue
+        try:
+            found.add(strip_extended_length_prefix(name.resolve()))
+        except (OSError, RuntimeError):
+            continue
+        held.append(name)
+    _walk_claude_imports(held, found)
+    return frozenset(found)
+
+
 def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     """Resolved targets of the memory files Claude Code reads by itself.
 
@@ -284,10 +352,7 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     followed relative to the importing file, ``~/`` expanded, outside fenced code
     blocks, up to five hops and :data:`_CLAUDE_IMPORT_TARGETS` targets.
     """
-    # The resolution the ``claude`` CLI makes; ``acp.claude_settings_sources`` holds
-    # the same rule, which application code may not import.
-    override = os.environ.get("CLAUDE_CONFIG_DIR")
-    names: list[Path] = [(Path(override) if override else Path.home() / ".claude") / "CLAUDE.md"]
+    names: list[Path] = [_claude_config_dir() / "CLAUDE.md"]
     if project:
         try:
             start = Path(project).expanduser().resolve()
@@ -481,6 +546,7 @@ def chat_steering_plan(
     loader_documents: Sequence[tuple[str, Path, bool]] = (),
     folder_resolved: Mapping[str, str] | None = None,
     steering_off: Collection[str] = frozenset(),
+    read_by_harness: Collection[Path] = frozenset(),
 ) -> list[dict[str, str]]:
     """One row per steering file this chat may receive.
 
@@ -493,6 +559,9 @@ def chat_steering_plan(
     Crew's steering load admits. *folder_resolved* maps a folder document's display
     path to its resolved path, and *steering_off* holds the resolved paths this chat
     switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    *read_by_harness* is the set the caller gave that load to leave out
+    (:func:`kiro_crew.context_assembly.agent_spec.harness_user_files`): those rows
+    read ``harness``.
     """
     from kiro_crew import context as ctx
 
@@ -556,6 +625,8 @@ def chat_steering_plan(
                 loaded=loaded,
                 linked=bool(entry.get("linked")),
             )
+            if via_seam and loaded is None and target in read_by_harness:
+                reaches, reason = REACHES_HARNESS, REASON_HARNESS_NATIVE
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP

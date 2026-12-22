@@ -43,7 +43,12 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A hit is
+which a project that owns its `.claude/settings.local.json` turns off. Claude Code
+also loads your own `~/.claude/CLAUDE.md`, `~/.claude/rules/**/*.md` (under
+`CLAUDE_CONFIG_DIR` when set) and the files they import, so the gateway leaves out a
+steering file that is one of those, compared by resolved path. It keeps its copy of a
+rule with `paths` front matter, which Claude Code loads only beside a matching file,
+and of every file while your Claude Code `settings.json` sets `claudeMdExcludes`. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -136,8 +141,9 @@ row says where the file comes from, when it applies, and whether this chat
 receives it:
 
 - **Included in this chat**: Kiro Crew sends it.
-- **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
-  applies its own `inclusion` rules, so the list does not claim either way.
+- **Loaded by the agent harness**: kiro-cli, KAS or, for a file its user settings
+  load, Claude Code loads the file itself and applies its own rules, so the list
+  does not claim either way.
 - **Not included**, with the reason, for example: the harness loads no global
   or project steering; it only loads files that always apply (Claude Code,
   Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);

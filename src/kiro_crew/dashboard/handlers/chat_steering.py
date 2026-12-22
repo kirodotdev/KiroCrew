@@ -100,6 +100,7 @@ def _plan_blocking(
         crew_loads_claude_local_memory,
         crew_loads_claude_memory,
         harness_reads_agents_md,
+        harness_user_files,
         steering_resource_documents,
     )
     from kiro_crew.context_assembly.inclusion import (
@@ -163,6 +164,7 @@ def _plan_blocking(
             folder_resolved[display] = _resolved_str(path)
             kept = is_member or f"# {scrub(path)}\n" in section
             (folder if kept else folder_cut).append(display)
+    user_files = harness_user_files(provider_type)
     loader = [
         (_redact_meta(_display_path(path)), resolved, body is not None)
         for path, resolved, body in (
@@ -177,6 +179,7 @@ def _plan_blocking(
                 claude_local_memory=crew_loads_claude_local_memory(
                     provider_type, project, local_memory_held=local_memory_held
                 ),
+                read_by_harness=user_files,
             )
             if ctx.acp_driver.crew_loads_spec_steering(provider_type)
             else ()
@@ -189,6 +192,7 @@ def _plan_blocking(
         loader_documents=loader,
         folder_resolved=folder_resolved,
         steering_off=steering_off,
+        read_by_harness=user_files,
         provider_type=provider_type,
         native_steering=native_steering,
         project=project,

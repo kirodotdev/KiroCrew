@@ -891,6 +891,17 @@ def build_v2_essentials(
                 )
             sources[source] = body
         documents = list(sources.items())
+    # A guide Claude Code's user tier loads would reach the member twice. The core
+    # always stays, and a validation pass keeps every guide.
+    if profile_overrides is None and (user_files := _agent_spec.harness_user_files(provider_type)):
+        from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+        documents = [
+            (source, body)
+            for source, body in documents
+            if source in core_sources
+            or strip_extended_length_prefix(Path(source).resolve()) not in user_files
+        ]
     # Folder steering rides INSIDE the member's essentials envelope, after the
     # template/project documents (which keep precedence) and before the memory
     # files; the native envelope keeps their bodies (none is host-native). The

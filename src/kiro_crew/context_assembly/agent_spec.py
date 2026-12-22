@@ -182,6 +182,26 @@ def harness_reads_agents_md(
     return claude_memory_imports_agents_md(project)
 
 
+def harness_user_files(provider_type: str | None) -> frozenset[Path]:
+    """Resolved files the session's harness loads from the user's own config, or none.
+
+    Claude Code's user tier (:func:`kiro_crew.steering_plan.claude_user_tier_files`).
+    By label alone: every envelope Crew sends keeps the ``user`` setting source. A
+    failed read is an empty set, so Crew keeps its copy.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not ctx.is_claude_code(provider_type):
+        return frozenset()
+    from kiro_crew.steering_plan import claude_user_tier_files
+
+    try:
+        return claude_user_tier_files()
+    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("claude user tier not read: %s", type(exc).__name__)
+        return frozenset()
+
+
 def _parent_claude_memory(project_root: Path | None) -> list[str]:
     """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
     up to and including its repository root (the nearest folder with a ``.git`` entry).
@@ -300,6 +320,7 @@ def _load_steering_resources(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    read_by_harness: Collection[Path] = frozenset(),
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -318,6 +339,7 @@ def _load_steering_resources(
             claude_memory=claude_memory,
             claude_memory_only=claude_memory_only,
             claude_local_memory=claude_local_memory,
+            read_by_harness=read_by_harness,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -335,6 +357,7 @@ def steering_resource_documents(
     claude_memory: bool = False,
     claude_memory_only: bool = False,
     claude_local_memory: bool = False,
+    read_by_harness: Collection[Path] = frozenset(),
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -350,6 +373,8 @@ def steering_resource_documents(
     (:func:`harness_reads_agents_md`). The load then leaves that file out, whether the
     default or the spec's own entry names it, because the harness reads it
     whatever the spec lists, and a second copy only doubles its tokens.
+    *read_by_harness* holds the resolved paths of other files the harness loads itself
+    (:func:`harness_user_files`), left out the same way; *claude_memory_only* ignores it.
 
     *claude_memory* adds the project's ``CLAUDE.md`` files
     (:data:`_CLAUDE_MEMORY_RESOURCES`), for a Claude session that does not load them
@@ -434,17 +459,13 @@ def steering_resource_documents(
         # that reaches the same file another way is the same file. Folded like
         # every identity compare here, so a resolve that kept the ``\\?\``
         # prefix cannot admit a second copy of a document.
-        read_by_harness = (
-            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
-            if harness_reads_agents_md and project_root is not None
-            else set()
-        )
+        skipped = set(read_by_harness)
+        if harness_reads_agents_md and project_root is not None:
+            skipped.add(strip_extended_length_prefix((project_root / "AGENTS.md").resolve()))
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
-    return _admitted_documents(
-        resources, project_root, set(read_by_harness), linked_anywhere=frozenset(memory)
-    )
+    return _admitted_documents(resources, project_root, skipped, linked_anywhere=frozenset(memory))
 
 
 def _admitted_documents(
