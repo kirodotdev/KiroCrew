@@ -8398,6 +8398,7 @@
       "open_settings": "설정 열기"
     },
     "externalOpenFailed": {
+      "editor_title": "편집기를 열 수 없습니다",
       "title": "브라우저를 열 수 없습니다",
       "copy": "링크 복사",
       "copied": "복사했습니다"

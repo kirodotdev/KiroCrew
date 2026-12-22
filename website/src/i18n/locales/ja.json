@@ -8398,6 +8398,7 @@
       "open_settings": "設定を開く"
     },
     "externalOpenFailed": {
+      "editor_title": "エディタを開けませんでした",
       "title": "ブラウザーを開けませんでした",
       "copy": "リンクをコピー",
       "copied": "コピーしました"
