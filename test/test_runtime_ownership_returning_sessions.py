@@ -1,7 +1,8 @@
 """Where a session goes when it comes back to the shared engines, and what counts as starting.
 
 Pins runtime-ownership.md: a returning session goes back to its last engine only under
-that engine's start burst, and a background task's lease takes none of the burst.
+that engine's start burst; a background task's lease takes none of the burst; and a
+session whose ``session/close`` went unconfirmed goes back to the engine still holding it.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pytest
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import cpu_lane
+from kiro_crew.acp.session_provider_shared import close_after_unconfirmed_close
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -66,9 +68,13 @@ async def _settled(table, spawn, keys, *, pool="k"):
     return placed
 
 
-async def _leave(table, placed):
-    """Each lease goes back as ``shutdown_shared`` gives it."""
+async def _leave(table, placed, *, unconfirmed: bool):
+    """Each lease goes back as ``shutdown_shared`` gives it, its close confirmed or not."""
     for got in placed:
+        if unconfirmed:
+            key = table._by_lease[got.lease].leases[got.lease]
+            got.runtime._unconfirmed_teardowns.add(f"sid-{key}")
+            close_after_unconfirmed_close(got.runtime, key, f"sid-{key}")
         await table.release(got.lease, keep_spare=True)
 
 
@@ -76,7 +82,7 @@ def test_ten_returning_sessions_put_at_most_a_start_burst_on_their_engine(table,
     async def scenario():
         keys = [_key(i) for i in range(10)]
         anchor, *left = await _settled(table, spawn, [_key("anchor"), *keys])
-        await _leave(table, left)
+        await _leave(table, left, unconfirmed=False)
         back = await asyncio.gather(*(table.acquire("k", key, spawn, cap=64) for key in keys))
         return anchor.runtime, back
 
@@ -91,7 +97,7 @@ def test_a_session_returning_under_the_burst_takes_its_own_engine_again(table, s
         second = await _settled(table, spawn, [_key("b"), _key("c")])
         [entry] = [e for e in table._entries if e.runtime is first[0].runtime]
         entry.closed = False  # two open engines; first-fit would pick the older
-        await _leave(table, second[1:])
+        await _leave(table, second[1:], unconfirmed=False)
         return second[0].runtime, await table.acquire("k", _key("c"), spawn, cap=64)
 
     engine, back = asyncio.run(scenario())
@@ -115,3 +121,45 @@ def test_background_tasks_take_none_of_an_engines_start_burst(table, spawn):
     engine, free, cap, late = asyncio.run(scenario())
     assert free is True and cap == 64
     assert late.joined and late.runtime is engine
+
+
+def test_sessions_with_an_unconfirmed_close_all_go_back_to_their_engine(table, spawn):
+    """KAS refuses their prompts from any other engine while the old one may hold them, so
+    neither its close to joins, its start burst, its age nor its class sends them on; a
+    new chat still cannot join it."""
+
+    async def scenario():
+        keys = [_key(i) for i in range(10)]
+        anchor, *left = await _settled(table, spawn, [_key("anchor"), *keys])
+        await _leave(table, left, unconfirmed=True)
+        anchor.runtime.aged = True
+        cpu_lane.PERSON_PLACEMENT.set(True)  # the engine was founded for background work
+        new = await table.acquire("k", _key("new"), spawn, cap=64)
+        back = await asyncio.gather(*(table.acquire("k", key, spawn, cap=64) for key in keys))
+        return anchor.runtime, new, back
+
+    engine, new, back = asyncio.run(scenario())
+    assert new.runtime is not engine
+    assert [got.runtime is engine for got in back] == [True] * 10
+
+
+@pytest.mark.parametrize("case", ["died", "another_pool_key", "answered_later", "already_there"])
+def test_an_unconfirmed_session_places_normally_when_its_engine_cannot_take_it(table, spawn, case):
+    async def scenario():
+        _anchor, left = await _settled(table, spawn, [_key("anchor"), _key("a")])
+        engine = left.runtime
+        await _leave(table, [left], unconfirmed=True)
+        pool = "k"
+        if case == "died":
+            engine.alive = False
+        elif case == "another_pool_key":
+            pool = "k2"
+        elif case == "answered_later":  # it came back, and that close was answered
+            engine._unconfirmed_teardowns.clear()
+        else:  # a second start of one session never shares its process
+            first = await table.acquire(pool, _key("a"), spawn, cap=64)
+            assert first.runtime is engine
+        return engine, await table.acquire(pool, _key("a"), spawn, cap=64)
+
+    engine, back = asyncio.run(scenario())
+    assert back.runtime is not engine

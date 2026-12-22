@@ -202,6 +202,15 @@ class _Entry(_main._Entry):
     #: Founded for a person's start (``cpu_lane.PRIORITY`` FOREGROUND), so it takes
     #: only people's starts, and a background start never lands on it (:func:`_person_start`).
     person: bool = False
+    #: Session key -> the session id whose ``session/close`` went unconfirmed here
+    #: (:meth:`FabricRuntimeOwnership.note_unconfirmed_close`).
+    unconfirmed: dict[str, str] = field(default_factory=dict)
+
+    def holds_unconfirmed(self, session_key: str) -> bool:
+        """Whether this runtime may still hold *session_key*'s session: its close went
+        unconfirmed and no later one was answered (``_unconfirmed_teardowns``)."""
+        sid = self.unconfirmed.get(session_key)
+        return bool(sid) and sid in getattr(self.runtime, "_unconfirmed_teardowns", ())
 
     def starting(self, now: float) -> int:
         """How many leases here are still starting (at most the window old)."""
@@ -295,9 +304,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         alive, compatible and has room -- which keeps a restart on the process
         its history is on -- then the first compatible runtime with room,
         otherwise ``spawn()``. A start burst (:data:`START_BURST`) sends a returning
-        chat on as it does any other. Compatible means an equal *key*, room means fewer
-        than *cap* leases are held on it, and a runtime already serving a lease
-        for THIS session key is neither (:meth:`_Entry.admits`).
+        chat on as it does any other. A session whose close went unconfirmed goes back
+        to the runtime still holding it first (:meth:`_pick`). Compatible means an
+        equal *key*, room means fewer than *cap* leases are held on it, and a runtime
+        already serving a lease for THIS session key is neither (:meth:`_Entry.admits`).
 
         Every call mints its OWN lease, including a second call for a session key
         that already holds one. That is the point rather than an oversight: the
@@ -558,6 +568,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             self._wake_place_waiters()
         return closed
 
+    def note_unconfirmed_close(self, pid: int, session_key: str, session_id: str) -> None:
+        """*session_key*'s ``session/close`` of *session_id* on *pid* went unanswered: its
+        next start goes back there (:meth:`_pick`)."""
+        for entry in self._entries:
+            if session_key and _pid_of(entry.runtime) == pid and self._alive(entry):
+                entry.unconfirmed[session_key] = session_id
+
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
         for waiter in waiters:
@@ -769,6 +786,17 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         spread: bool = True,
     ) -> _Entry | None:
         """*spread* False: a step joins the engine with the fewest, as past the spread ceiling."""
+        for entry in self._entries:
+            # Still resident there, so KAS refuses its prompt from any other engine: back
+            # to it whatever closed it, its burst, its age or its class.
+            if (
+                entry.key == key
+                and entry.holds_unconfirmed(session_key)
+                and len(entry.leases) < cap
+                and session_key not in entry.leases.values()
+                and self._alive(entry)
+            ):
+                return entry
         now = _now()
         sticky = self._last_for_session.get(session_key)
         if (

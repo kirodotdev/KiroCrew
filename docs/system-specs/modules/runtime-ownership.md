@@ -113,6 +113,17 @@ waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). A KAS host is 
 subagent-arm rule: under load a close outlives that bound while KAS still ends the
 session, and the rule sent every later sub-agent to a process of its own.
 
+**A session whose close went unconfirmed goes back to its engine.** The engine may still
+hold it, and KAS refuses a prompt for a session another engine process holds ("loaded in
+another program"), so a wake placed elsewhere would fail every turn until the old engine's
+last lease went. `close_after_unconfirmed_close` records the session key and id on the
+engine's entry (`FabricRuntimeOwnership.note_unconfirmed_close`), and `_pick` sends that
+key's next start back there first, whatever closed the engine to joins, its start burst, its
+age or its class, a new conversation included. The cap and the pool key still hold, a second
+start of the session never shares its process, and the record lapses with the engine's end or
+a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
+other. No other chat joins that engine.
+
 **Long turns spread by count.** A session that runs one long turn, a workflow step (`wf-pool:`, `wf:`, `wf-unpooled:`) or a spawn_run sub-agent (`subagent:`), counts against its engine for as long as it holds its lease (`runtime_spread`): an engine takes `BUSY_PER_ENGINE` (2) of them before the next founds another, up to `cpus // 4` engines of a key, and past that each joins the engine holding the fewest. 100 workers dispatched one after another otherwise landed 64 to an engine, whose node thread then left the next workers' MCP servers unconnected past the 180-270 s readiness bound.
 
 **An engine ceiling by host memory.** The start burst founds an engine for every `START_BURST` starts in flight, but not past `engine_ceiling()` engines of one key and class, launches included: a quarter of host memory at `ENGINE_MIB` (200 MB) each, at least four (40 on 32 GiB, about 300 on 247 GiB). At the ceiling a person's start joins the engine, or the launch, holding the fewest sessions; any other start (a worker, a step, a pre-warm) waits for a place, never refused. The ceiling counts engines open to joins (`FabricRuntimeOwnership._engines`): an engine closed to joins (any of the drain cases above) drains outside it, and its close wakes the starts waiting for a place, so while draining engines keep their last leases the live total can be past the ceiling. A 32 GiB Linux host at 2000 chats had founded 115 engines (23.8 GB) and the agents slice's `MemoryMax` killed 33 of them.
