@@ -298,3 +298,18 @@ def test_compact_plain_watch_has_status_but_not_prompt_text():
             "next_check": 0,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("stored", "asked"),
+    [
+        ("pr:https://github.com/o/r/pull/12", "pr:o/r#12"),
+        ("pr:o/r#12", "pr:https://github.com/o/r/pull/12/"),
+        ("pr:o/r#12", "pr:o/r#12"),
+    ],
+)
+def test_a_pr_watch_is_named_by_either_spelling(stored: str, asked: str) -> None:
+    from kiro_crew.autonudge_watches import same_watch
+
+    assert same_watch(stored, asked)
+    assert not same_watch(stored, "pr:o/r#13")

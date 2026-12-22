@@ -35,6 +35,7 @@ the loser re-arms on its ordinary busy backoff.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import Counter
 from typing import TYPE_CHECKING, Any, Callable, Iterable
@@ -101,6 +102,24 @@ def monitor_watch_id(kind: str, target: str) -> str:
     if kind == _PR_KIND:
         return f"pr:{target}"
     return f"{kind}:{target}"
+
+
+_PR_URL = re.compile(r"^pr:https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)/?$", re.IGNORECASE)
+
+
+def canonical_watch_id(watch_id: str) -> str:
+    """*watch_id* with a GitHub PR URL written as ``pr:owner/repo#n``, the form the
+    tools advertise; any other id unchanged. Used only to compare ids."""
+    match = _PR_URL.match(str(watch_id or "").strip())
+    if match is None:
+        return str(watch_id or "").strip()
+    owner, repo, number = match.groups()
+    return f"pr:{owner}/{repo}#{number}"
+
+
+def same_watch(a: str, b: str) -> bool:
+    """Whether watch ids *a* and *b* name the same watch."""
+    return canonical_watch_id(a) == canonical_watch_id(b)
 
 
 def prompt_watch_id(watch: str, default_patrol: bool) -> str:
@@ -225,7 +244,7 @@ class WatchController:
 
     def find_watch(self, slot_key: str, watch_id: str) -> Any:
         for lp in self.find_all(slot_key):
-            if watch_identity(lp) == watch_id:
+            if same_watch(watch_identity(lp), watch_id):
                 return lp
         return None
 
@@ -263,7 +282,7 @@ def find_all(svc: Any, slot_key: str) -> list[Any]:
 
 def find_watch(svc: Any, slot_key: str, watch_id: str) -> Any:
     for lp in find_all(svc, slot_key):
-        if watch_identity(lp) == watch_id:
+        if same_watch(watch_identity(lp), watch_id):
             return lp
     return None
 
@@ -331,7 +350,7 @@ def resolve_target(
     ids = ", ".join(watch_identity(lp) for lp in rows)
     if watch_id:
         for lp in rows:
-            if watch_identity(lp) == watch_id or lp.id == watch_id:
+            if same_watch(watch_identity(lp), watch_id) or lp.id == watch_id:
                 return lp, ""
         if not rows:
             return None, ""
