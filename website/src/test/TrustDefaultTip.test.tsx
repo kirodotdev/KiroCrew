@@ -146,21 +146,12 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('a teammate sees it in a session, as the owner does', async () => {
+  it('a teammate never sees it, even in a session: only the owner\'s new chats take the default', async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     await switchThreeChats(true)
-    expect(await screen.findByText(TITLE)).toBeInTheDocument()
-  })
-
-  it("a teammate's failed access check says so with a retry", async () => {
-    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('gateway unreachable'))
-    await switchThreeChats(true)
-    expect(await screen.findByText(CHECK_FAILED)).toBeInTheDocument()
+    await waitFor(() => expect(queryClient.getQueryState(OWNER_KEY)?.status).toBe('success'))
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
-    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByText(TITLE)).toBeInTheDocument()
+    expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument()
   })
 
   it('a teammate never sees it outside a session', async () => {
@@ -180,16 +171,6 @@ describe('trust default tip on the picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
     expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument()
-  })
-
-  it("the owner's Retry reloads the setting even when the access check also failed", async () => {
-    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('gateway unreachable'))
-    vi.mocked(api.dashboardConfig).mockRejectedValue(new Error('gateway unreachable'))
-    await switchThreeChats(true)
-    expect(await screen.findByText(CHECK_FAILED, {}, { timeout: 10_000 })).toBeInTheDocument()
-    vi.mocked(api.dashboardConfig).mockResolvedValue({ default_approval_mode: 'normal' } as never)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByText(TITLE)).toBeInTheDocument()
   })
 
   it('a failed setting read says so with a retry', async () => {

@@ -6,7 +6,7 @@ import ErrorNotice from './ErrorNotice'
 import { useAppSelector } from '../store'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerClearsOwnerGate, useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { guideTrustRoot } from '../guide/trustRoot'
 import { i18nT } from '../i18n/t'
 import { activeElementIsEditable } from '../utils/editableTarget'
@@ -32,18 +32,13 @@ interface TrustDefaultTipProps {
  * keeps switching chats to Trust by hand: Trust can be the new-chat default.
  * It only opens the mode menu, whose Trust row's All chats pill sets it; it
  * changes no setting. Shown only to a
- * viewer the gateway confirms is the owner, or a teammate outside a Bot's chat,
+ * viewer the gateway confirms is the owner (a teammate cannot change the row),
  * and only while the default is not Trust and the policy offers Trust.
  */
 export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOpen }: TrustDefaultTipProps) {
   const due = useSyncExternalStore(subscribeTrustDefaultTip, trustDefaultTipDue, () => false)
   const ownerCheck = useViewerIsNotOwner(dashboardQueryClient)
-  // The owner, or a teammate outside a Bot's chat: they hold the All chats pill too.
-  const gateCheck = useViewerClearsOwnerGate(dashboardQueryClient)
-  const clearsOwnerGate = gateCheck.clears
-  // The server's own answer, per chat: a session, not a Bot's or a bound chat.
-  const teammateSession = useAppSelector(s => s.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
-  const owner = ownerCheck.owner || (clearsOwnerGate && teammateSession)
+  const { owner } = ownerCheck
   const focused = useAppSelector(s => s.chat.activeSlot) === slotKey
   const disabledModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
   const cfgQuery = useQuery<{ default_approval_mode?: string }>({
@@ -56,16 +51,9 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
     && cfg.default_approval_mode !== 'trust' && !(disabledModes ?? []).includes('trust')
   // A read the tip rests on failed while it is due: say so, with a retry,
   // rather than drop the tip without a word. The owner gate stays closed.
-  // The teammate's access check counts only where it decides the tip, and Retry
-  // reads again whichever of the three reads the notice is about.
-  const gateFailed = gateCheck.failed && teammateSession && !ownerCheck.owner
   const readFailed = due && focused && !remote && !busy && !hidden && !show
-    && (ownerCheck.failed || gateFailed || (owner && cfg === undefined && cfgQuery.isError))
-  const retry = () => {
-    if (ownerCheck.failed) void ownerCheck.retry()
-    else if (gateFailed) void gateCheck.retry()
-    else void cfgQuery.refetch()
-  }
+    && (ownerCheck.failed || (owner && cfg === undefined && cfgQuery.isError))
+  const retry = () => { if (ownerCheck.failed) void ownerCheck.retry(); else void cfgQuery.refetch() }
   const title = i18nT('components.approvalModePicker.trust_default_tip_title')
   return (
     <Popover open={show || readFailed}>
