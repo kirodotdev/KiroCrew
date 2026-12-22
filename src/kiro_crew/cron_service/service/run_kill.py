@@ -357,6 +357,10 @@ async def _reset_and_kill_once(
     if not self._sessions:
         return None, []
     handles = self._handles_of(pairs)
+    if runtime_fabric_on():
+        from kiro_crew.cron_service import run_kill_fabric
+
+        commands = await run_kill_fabric.read_commands(pairs, session_key)
     reset_kwargs, popped = teardown_capture(self._sessions, session_key)
     seen = [session for session, _handle in pairs]
     failure: str | None = None
@@ -403,6 +407,8 @@ async def _reset_and_kill_once(
             )
             failure = await self._sigkill_sessions(session_key, survivors, who=who, popped=popped)
         failure = join_failures(failure, missing)
+    if runtime_fabric_on():
+        failure = join_failures(failure, await run_kill_fabric.end_commands(commands))
     return failure, [session for session, _handle in popped]
 
 
