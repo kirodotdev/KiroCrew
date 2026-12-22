@@ -537,6 +537,12 @@ class GooseHarness(MembershipHarness):
                 "a goose Side Chat session needs a goose home of its own, which a "
                 "shared goose process cannot give it; it runs on a process of its own."
             )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.acp.goose_session_fabric import FabricGooseSession
+
+            return FabricGooseSession(session_key)
         return _GooseSession()
 
     def session_meta(

@@ -252,6 +252,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.fabric_texts", "text"),
         # Base reads no lane owns.
         ("kiro_crew.validation_parts.input_bounds", "max_broadcast_targets"),
+        # A shared goose session's state: off, main's marker.
+        ("kiro_crew.acp.harness.goose", "GooseHarness.prepare_session"),
+        # The dsh release a shared process runs, kept for its floor: off, not kept.
+        ("kiro_crew.acp.harness.deepseek", "DeepseekHarness.resolve_spawn"),
+        # A codex session's MCP launches made its own: off, the array as main sends it.
+        ("kiro_crew.acp.harness.codex", "CodexHarness.session_request"),
         # L1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.harness.kas", "KasHarness.session_extras"),
         ("kiro_crew.acp.harness.kas_projection", "project"),
