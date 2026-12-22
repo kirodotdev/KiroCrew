@@ -4115,6 +4115,10 @@ Consequences, and they are the point:
   value that loads, merged over `config.json`. `config set --file` and
   `config set --local --file` print it after the install through the same code,
   per top-level key of the old and new documents; a refused install prints none.
+  A `config edit` save prints it the same way, per top-level key of `config.json`
+  before the edit (empty when the file held no config object) and after it; an
+  edit that is not saved prints none. The helper compares a leaf's two values
+  with `==` and coerces neither, so a `1` replaced by `true` has not moved.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.
