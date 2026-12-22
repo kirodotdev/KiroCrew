@@ -440,8 +440,9 @@ def test_the_slack_brief_rides_on_top_of_the_essential_cap(env, monkeypatch):
     """A desk that fits the cap exactly still fits, guides and all, once Slack is granted."""
     from kiro_crew import context as ctx
     from kiro_crew import member_essential_context as mec
-    from kiro_crew.channel_host import boot
+    from kiro_crew.channel_host import boot, bot_grant
     from kiro_crew.channel_host.bot_grant import SLACK_BRIEF
+    from kiro_crew.context_assembly import member as member_assembly
     from kiro_crew.execution_context import resolve_member_execution
 
     real = mec.render_essentials
@@ -466,9 +467,29 @@ def test_the_slack_brief_rides_on_top_of_the_essential_cap(env, monkeypatch):
     monkeypatch.setattr(mec, "ESSENTIAL_MAX_CHARS", cap)
     monkeypatch.setattr(ctx, "ESSENTIAL_MAX_CHARS", cap)
     monkeypatch.setattr(boot, "host_grants", {"writer": {"slack": {}}})
+    # The allowance is the brief the identity build inserted, never a second grant
+    # lookup: that one would key by the member id, and the grants key by name.
+    asked: list[str] = []
+    real_brief = bot_grant.slack_chat_brief
+
+    def brief(bot: str) -> str:
+        asked.append(bot)
+        return real_brief(bot)
+
+    builds: list[str] = []
+    real_section = member_assembly.build_member_section
+
+    def section(member: str, **kwargs):
+        builds.append(member)
+        return real_section(member, **kwargs)
+
+    monkeypatch.setattr(bot_grant, "slack_chat_brief", brief)
+    monkeypatch.setattr(member_assembly, "build_member_section", section)
     prompt = build()
     assert SLACK_BRIEF in prompt
     assert "essential-context#omitted" not in prompt
+    assert asked and set(asked) == {"writer"}
+    assert len(asked) == len(builds)
 
 
 @pytest.mark.parametrize("entrypoint", ["message", "session"])
