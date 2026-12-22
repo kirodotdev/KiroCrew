@@ -92,7 +92,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Any, Optional
 
 from kiro_crew.mcp_caller import ORIGINS, CallerContext
-from kiro_crew.mcp_gateway import http_listener, http_rule
+from kiro_crew.mcp_gateway import http_front_carry, http_listener, http_rule
 from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _MIN_CONNECTIONS,
     _cap_connections,
@@ -256,6 +256,10 @@ class _Grant:
         #: The params of the last ``initialize`` the engine sent this daemon on this
         #: grant, for its process's rebuilt sessions (:func:`_engine_init`).
         self.init_params: Optional[dict[str, Any]] = None
+        #: What a re-grant says of the sessions of the daemon before, and when what this
+        #: grant would say last changed (:mod:`http_front_carry`).
+        self.carried: Optional[dict[str, list[Any]]] = None
+        self.changed = 0
         #: Old session id -> its rebuild, until the rebuild's handshake is answered.
         self.rebuilding: dict[str, asyncio.Future[Any]] = {}
         #: The session's verdict under the organization's sandbox rule, and its
@@ -410,19 +414,8 @@ def apply_grant(
         _wake_held()
         return {"type": "http-regrant-done"}
     if frame.get("handshakes") is True:
-        # Before a restart the gateway starts: each engine process's own handshake
-        # params, which the gateway sends back in that process's re-grants. Each
-        # distinct params object once, with the (pid, start id) of every engine that
-        # sent it: KAS sends one shape, so a thousand engines stay a small answer.
-        # An engine with no start id is left out: a reused pid could match it.
-        groups: dict[str, Any] = {}
-        for g in _GRANTS.values():
-            if g.init_params and g.pid_start_id is not None:
-                group = groups.setdefault(json.dumps(g.init_params, sort_keys=True), {})
-                group.setdefault("init_params", g.init_params)
-                group.setdefault("engines", {})[(g.pid, g.pid_start_id)] = None
-        handshakes = [dict(v, engines=list(v["engines"])) for v in groups.values()]
-        return {"type": "http-handshakes", "handshakes": handshakes}
+        # What a later daemon needs to rebuild these sessions; the re-grants bring it back.
+        return http_front_carry.answer(_GRANTS.values(), frame.get("since"))
     token = frame.get("token")
     pid = frame.get("pid")
     caller_raw = frame.get("caller")
@@ -526,6 +519,8 @@ def apply_grant(
     if rejoin and isinstance(frame.get("init_params"), dict):
         # Its engine's own handshake, as this daemon's predecessor took it, whole.
         grant.init_params = frame["init_params"]
+    if rejoin:
+        http_front_carry.take(grant, frame, _session_cap(grant))
     _GRANTS[digest] = grant
     # The session's folder, as its claim carries it, from the same owner a claim's
     # folder is taken from: a third-party call is scoped to it even when the claim
@@ -1100,8 +1095,10 @@ async def _handle_post(request: Any) -> Any:
             return _refuse(request, 401)
         if isinstance(msg.get("params"), dict):
             grant.init_params = _kept_init(msg["params"])
+            http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
+    http_front_carry.note_request(grant, session, msg)
     if "method" not in msg or "id" not in msg:
         try:
             await session.send(msg)
@@ -1179,13 +1176,16 @@ async def _rejoin(request: Any, grant: _Grant, server: str, session_id: str) -> 
     copy. Neither is handed capabilities the engine did not declare. A
     server request on it reaches only this session. Kiro Crew's own servers, which take
     nothing from it, need none seen. ``None`` when it does not qualify, no such
-    ``initialize`` was seen yet, or it takes no handshake: the caller answers as for
+    ``initialize`` was seen yet, it cannot be resumed as it was (:mod:`http_front_carry`),
+    or it takes no handshake: the caller answers as for
     any unknown id. One rebuild per id, which every request naming the id waits for:
     none is served on the session before its handshake is answered.
     """
     pending = grant.rebuilding.get(session_id)
     if pending is None:
-        init = _rejoin_init(request, grant, server)
+        init = None
+        if http_front_carry.may_rebuild(grant, server, session_id):
+            init = _rejoin_init(request, grant, server)
         if init is None:
             return None
         pending = asyncio.ensure_future(_rebuild(grant, server, session_id, init))
@@ -1236,6 +1236,8 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
         reply = await session.request(
             {"jsonrpc": "2.0", "id": "rejoin", "method": "initialize", "params": init}
         )
+        if "result" in reply and not http_front_carry.same_handshake(grant, session, reply):
+            reply = {}
         if "result" in reply:
             await session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     except ConnectionError:
@@ -1252,6 +1254,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     from aiohttp import web
 
     call = asyncio.ensure_future(_answer(session, msg))
+    if msg.get("method") == "initialize":
+        call.add_done_callback(functools.partial(http_front_carry.note_answered, grant, session))
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)

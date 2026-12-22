@@ -157,9 +157,9 @@ _STOP_GRACE_SECS = 2.0
 #: Bytes queued for one server's stdin (the line being written counts) past which a
 #: line is refused, as with stdin gone; one longer line is still taken alone.
 _WRITE_QUEUE_CAP = 8 << 20
-#: Client lines held while an earlier one waits for a restarted server's handshake. Past
-#: it stdin is read no further, so the engine's pipe holds the rest.
-_LINES_HELD = 1024
+#: What a held client line costs beside its own bytes, so a flood of short ones is
+#: bounded too (:class:`_Lines`).
+_LINE_COST = 256
 #: What a launcher keeps of its server's list answers, in memory and in its file: how
 #: many (KAS asks four lists; paging adds one per page), a key's length, and the JSON
 #: bytes of one answer and of all of them. The values of
@@ -237,6 +237,40 @@ def _new_job() -> Any:
         return module._WindowsJob.make()
     except Exception:
         return None
+
+
+class _Lines:
+    """The client's lines, held in order while an earlier one waits for a restarted server.
+
+    Bounded in bytes by the budget of the write queue they go to next, and refused past
+    it as there. The reader never waits for room: a reply behind the refused line may be
+    what the server's handshake waits for.
+    """
+
+    def __init__(self) -> None:
+        self._lines: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._held = 0
+
+    def put(self, line: bytes) -> bool:
+        """Hold *line*; False past the bound, unless nothing is held."""
+        cost = len(line) + _LINE_COST
+        with self._lock:
+            if self._held and self._held + cost > _WRITE_QUEUE_CAP:
+                return False
+            self._held += cost
+        self._lines.put(line)
+        return True
+
+    def close(self) -> None:
+        self._lines.put(None)
+
+    def get(self) -> bytes | None:
+        line = self._lines.get()
+        if line is not None:
+            with self._lock:
+                self._held -= len(line) + _LINE_COST
+        return line
 
 
 def _cancelled_id(msg: dict[str, Any]) -> str:
@@ -628,13 +662,16 @@ class _Backend:
         self.ready.set()
         self.release_slot()
 
-    def write(self, line: bytes, on_fail: Callable[[], None] | None = None) -> bool:
+    def write(
+        self, line: bytes, on_fail: Callable[[], None] | None = None, capped: bool = True
+    ) -> bool:
         """Queue *line* for stdin, in order; False once it cannot be written.
 
         The writer thread writes it, so a caller holding the relay lock never blocks
         on a full pipe while :meth:`LazyServer._pump` waits for that lock to drain the
         server's stdout. *on_fail* runs there if the line is then not written.
-        Refused past :data:`_WRITE_QUEUE_CAP`, unless nothing is queued.
+        Refused past :data:`_WRITE_QUEUE_CAP`, unless nothing is queued or it is not
+        *capped*.
         """
         if self.proc.stdin is None:
             return False
@@ -642,7 +679,7 @@ class _Backend:
             data = line if line.endswith(b"\n") else line + b"\n"
             if self.write_broken or self.stopping:
                 return False
-            if self._queued and self._queued + len(data) > _WRITE_QUEUE_CAP:
+            if capped and self._queued and self._queued + len(data) > _WRITE_QUEUE_CAP:
                 return False
             self._queued += len(data)
             if self._writer is None:
@@ -1198,7 +1235,9 @@ class LazyServer:
         if answered in self.asked:
             self.asked.discard(answered)
             if self.backend is not None:
-                self.backend.write(line)
+                # Past the cap: the server waits for it, nobody could be told it was
+                # refused, and there is one per question the server itself asked.
+                self.backend.write(line, capped=False)
 
     def _client_notification(self, method: str, line: bytes) -> None:
         if method == "notifications/initialized":
@@ -1416,7 +1455,16 @@ class LazyServer:
                 pass
             backend._signal_group(kill=True)
 
-    def _relay_lines(self, lines: queue.Queue[bytes | None]) -> None:
+    def _refuse_line(self, line: bytes) -> None:
+        """Answer a request there was no room to hold; a notification is owed nothing."""
+        try:
+            msg = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        if isinstance(msg, dict) and "id" in msg:
+            self._error(msg["id"], "the MCP server is not accepting requests")
+
+    def _relay_lines(self, lines: _Lines) -> None:
         """Take the client's requests and notifications in order, off the stdin reader.
 
         One that needs a restarted server waits here for its handshake. The server may
@@ -1436,7 +1484,7 @@ class LazyServer:
 
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()
-        lines: queue.Queue[bytes | None] = queue.Queue(_LINES_HELD)
+        lines = _Lines()
         relay = threading.Thread(target=self._relay_lines, args=(lines,), daemon=True)
         relay.start()
         for line in iter(stdin.readline, b""):
@@ -1446,13 +1494,10 @@ class LazyServer:
                 continue
             if _is_reply(line):
                 self.from_client(line)
-            else:
-                lines.put(line)
-        try:
-            lines.put(None, timeout=_STOP_GRACE_SECS)
-            relay.join(_STOP_GRACE_SECS)
-        except queue.Full:
-            pass  # it waits for a server, and stdin is closed: nobody waits for the rest
+            elif not lines.put(line):
+                self._refuse_line(line)
+        lines.close()
+        relay.join(_STOP_GRACE_SECS)  # one still waiting for a server is not waited for
         self.finish(0)
         self.end_running()
         return self.exit_code or 0

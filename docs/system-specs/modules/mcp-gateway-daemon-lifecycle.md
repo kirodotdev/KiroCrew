@@ -537,7 +537,7 @@ hung to the engine's idle limit (300 s for an http server, or the server's own
 daemon and for the session's re-grant like any request, and is answered on its own stream
 with that call's `-32603 the MCP connection was cut during this call, so it may or may not
 have executed` (`_answer_cut_call`). It needs the live grant and a server the grant
-serves, never the session: after a crash the session often cannot be rebuilt
+serves, never the session: after a crash the session may not be one that can be rebuilt
 (`http_front._rejoin`), and a `405` would leave the client waiting. Nothing is submitted
 again. A call cut before its stream opened ends at once in the engine as `fetch failed`,
 which does not say the call may have run; that is why a `tools/call` is streamed after

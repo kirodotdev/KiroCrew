@@ -768,7 +768,7 @@ def test_an_error_on_the_relay_thread_ends_the_launcher(relay: _Relay, monkeypat
 
     monkeypatch.setattr(relay.lazy, "from_client", _broken)
     monkeypatch.setattr(kas_mcp_lazy.sys, "excepthook", lambda *_a: None)
-    lines: queue.Queue[bytes | None] = queue.Queue()
+    lines = kas_mcp_lazy._Lines()
     lines.put(b"{}")
     with pytest.raises(SystemExit):
         relay.lazy._relay_lines(lines)

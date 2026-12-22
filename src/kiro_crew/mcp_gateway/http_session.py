@@ -37,6 +37,7 @@ from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
 from kiro_crew.mcp_gateway import http_listener, http_rule, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
+from kiro_crew.mcp_gateway.http_front_carry import SESSIONS_FIELD
 from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
@@ -191,6 +192,9 @@ def claim_may_wait(stub_session_token: str) -> bool:
     return granted is not None and granted.claim_may_wait
 
 
+#: socket path -> the daemon pid :func:`keep_handshakes` last heard from, and the number
+#: of the last change it named: the next ask is answered with what changed since.
+_HEARD: dict[str, tuple[int, int]] = {}
 #: socket path -> the daemon pid told its first re-grant pass is over.
 _PASS_TOLD: dict[str, int] = {}
 
@@ -383,6 +387,7 @@ async def serve_over_http(
             frame,
             servers={n: servers[n] for n in servers if n in names},
             per_chat_names=sorted(set(per_chat) & names),
+            **{SESSIONS_FIELD: {}},
         )
         record = _GRANTED[stub_session_token] = _Granted(socket_path, regrant, port, daemon_pid)
         minted = _START_GRANTS.get()
@@ -557,15 +562,21 @@ def _pass_rank(item: tuple[str, _Granted]) -> int:
 
 
 async def keep_handshakes(socket_path: str) -> None:
-    """Keep, on each grant record, the handshake its engine sent the daemon on *socket_path*.
+    """Keep, on each grant record, what the next daemon rebuilds its sessions from.
 
-    Asked before a restart the gateway starts, so the re-grant carries it back and a
-    session's MCP id can be rebuilt (``http_front._rejoin``). Bounded by the grant
-    timeout; any failure keeps nothing, and the restart goes on as before.
+    The handshake its engine sent the daemon on *socket_path*, and what each of its MCP
+    sessions was told and asked for (``http_front_carry``). Asked on each liveness pong
+    (:func:`regrant_after_restart`), so a crash loses at most one interval's, and before
+    a restart the gateway starts; the re-grant carries it back
+    (``http_front._rejoin``). Bounded by the grant timeout; any failure keeps nothing new.
     """
+    daemon = http_listener.serving_daemon(socket_path)
+    heard_from, seq = _HEARD.get(socket_path, (0, 0))
+    since = seq if heard_from == daemon else 0
     try:
         answer = await asyncio.wait_for(
-            _ask(socket_path, {"type": "http_grant", "handshakes": True}), _GRANT_TIMEOUT_SECS
+            _ask(socket_path, {"type": "http_grant", "handshakes": True, "since": since}),
+            _GRANT_TIMEOUT_SECS,
         )
     except (ValueError, asyncio.TimeoutError):  # before OSError: TimeoutError is one
         answer = None
@@ -592,6 +603,13 @@ async def keep_handshakes(socket_path: str) -> None:
         params = by_engine.get((record.frame.get("pid"), record.frame.get("pid_start_id")))
         if record.socket_path == socket_path and params is not None:
             record.frame = dict(record.frame, init_params=params)
+    sessions = answer.get(SESSIONS_FIELD) if isinstance(answer, dict) else None
+    for stub, known in sessions.items() if isinstance(sessions, dict) else ():
+        held = _GRANTED.get(stub)
+        if held is not None and held.socket_path == socket_path and isinstance(known, dict):
+            held.frame = dict(held.frame, **{SESSIONS_FIELD: known})
+    if isinstance(answer, dict) and type(answer.get("seq")) is int:
+        _HEARD[socket_path] = (daemon, answer["seq"])
 
 
 async def regrant_after_restart(
@@ -686,4 +704,6 @@ async def regrant_after_restart(
         _PASS_TOLD[socket_path] = daemon_pid
     if granted:
         logger.info("http MCP re-granted %d session(s) to restarted gatewayd", granted)
+    if any(record.socket_path == socket_path for record in _GRANTED.values()):
+        await keep_handshakes(socket_path)
     return granted

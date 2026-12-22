@@ -3247,8 +3247,11 @@ copy's table (another grant's live session there) is never rebuilt. A grant revo
 while a session of it opened, on this path or a first `initialize`, keeps nothing: the
 session is closed and the request answered `401`. A restart the gateway itself starts (a
 server added, edited or deleted: `mcp_broker._keep_mcp_handshakes` before
-`_stop_mcp_broker` when the broker starts again) first asks the old daemon, over the
-owner-checked control socket, for the `initialize` params each engine process sent it
+`_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
+liveness pong (30 s) asks the running one, so that a crash loses at most what one interval
+brought (`http_session.regrant_after_restart`). The ask goes over the
+owner-checked control socket, names the last change the gateway heard of (`since`, so an
+unchanged grant is not sent again), and is for the `initialize` params each engine process sent it
 (`http_grant` with `handshakes`; KAS 0.66.117 sends the same params from every MCP client of
 a process, so the answer names each distinct params object once with the pid and start id
 of every engine that sent it: about 23 bytes an engine, 46 KB at 2000, under the
@@ -3261,10 +3264,18 @@ check, so `_engine_init` finds them. The ask is bounded by `_GRANT_TIMEOUT_SECS`
 answer that is missing, late, past the read limit or malformed keeps nothing and the
 restart goes on; it logs one warning (`handshakes not carried`) when an answer came but
 could not be read or used, and only a debug line when no daemon answered at all or the
-daemon runs no HTTP front (`no listener`), where nothing could have been carried. Left
-over: after a crash, or when nothing was carried, until an engine process sends the
-restarted daemon one `initialize` (a new chat, a session load, or the first such reset),
-each of its sessions' first request per server still meets the `404` once.
+daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
+answer also names, per grant, each MCP session with a digest of the handshake result its
+client was given and whether it asked for a resource subscription
+(`http_front_carry.SESSIONS_FIELD`). As a stdio stub does on its reconnect
+(`stub_link._replay_initialize`, `stub_bridge.StubSession.has_live_subscriptions`), the
+new daemon resumes no session that asked for one, and none whose server now answers its
+handshake differently: the request meets the `404` and the engine opens the server again.
+So does a third-party session the gateway had not heard of. Known limit: a subscription
+asked for after the last pong before a crash is not known, so that session is resumed
+without its updates. Left over: when nothing was carried, until an engine process sends
+the restarted daemon one `initialize` (a new chat, a session load, or the first such
+reset), each of its sessions' first request per server still meets the `404` once.
 One no `initialize` took closes with the grant, at once: one still opening is
 cancelled and hangs up (`_discard_ahead`), so the per-key spawn lock and the gate
 place its handler waited in are freed for another chat's stub of that server.

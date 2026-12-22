@@ -3745,7 +3745,9 @@ A server that ends on its own has what it left in its group or job ended first, 
 status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
 The client's requests and notifications are taken in order on a thread of their own, and
 its replies on the stdin reader, so a server that asks something while its handshake is
-replayed gets its answer (`LazyServer._relay_lines`).
+replayed gets its answer (`LazyServer._relay_lines`). The lines held meanwhile share the
+write queue's 8 MiB bound, and a request past it is answered with an error; a client's
+reply is taken whatever is queued, since the server waits for it.
 A request either side cancels is owed no answer, so it does not keep the server running.
 A `subscriptions/listen` no server takes is answered with an error and not kept.
 Its own request that the server is never sent, or a list it asked again that stays

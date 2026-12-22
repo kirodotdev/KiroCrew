@@ -69,6 +69,7 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
+    ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
     ("kiro_crew.mcp_gateway.http_session", "_PASS_TOLD"),
     ("kiro_crew.mcp_gateway.http_session", "_UNREVOKED"),
     ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
