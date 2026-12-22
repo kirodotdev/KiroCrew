@@ -21,12 +21,20 @@ def routing_of(cfg: object) -> RoutingConfig | None:
 
 
 def mode(part: str, cfg: object = None) -> str:
-    """The mode *part* runs in under *cfg* (the live config when ``None``)."""
+    """The mode *part* runs in under *cfg* (the live config when ``None``).
+
+    A process with no config watcher (the stdio MCP servers) reads the config file,
+    so its tool list and write wrappers see the mode the gateway runs in.
+    """
     try:
         if cfg is None:
             from kiro_crew.config import live
 
             cfg = live.snapshot()
+            if cfg is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                cfg = KiroCrewConfig.load()
         routing = routing_of(cfg)
         answer = routing.mode(part) if routing is not None else "off"
     except Exception:

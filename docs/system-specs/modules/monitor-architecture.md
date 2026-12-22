@@ -2051,7 +2051,7 @@ lookup also accepts the service's own work-ledger predicate. Tests that pin toda
 refusal or displacement of a different watch run with the part off
 (`test/watches_part.py`); their `on` siblings are `test/test_watches_on_siblings.py`.
 A slot holds at most `MAX_WATCHES_PER_SLOT` (4) active rows; past that the arm is
-refused, including a re-arm of a stopped row. Retained stopped records do not consume
+refused, including a re-arm of a stopped row and a resume of a paused one (`refuse_resume_over_capacity`, under the service lock, 409). Retained stopped records do not consume
 capacity and remain as evidence. Under the service mutation lock, a retarget is refused
 if another watch on the slot already owns its derived identity, even if stopped.
 That is the create-only arm (`monitor_watch`, `monitor_start`, the patrol). An explicit

@@ -93,8 +93,8 @@ async def test_a_fallback_sends_cron_back_to_todays_path(monkeypatch) -> None:
     _set_mode(monkeypatch, "on", ("cron",))
     gw, job = _make_gw_for_llm(), _make_llm_job()
     await _fire(gw, job)
-    assert gw._cron_router.attempts() == []
-    assert gw._cron_router.shadow_stats.resolved == 0
+    # The part is off, so its router is never built.
+    assert gw._cron_router is None
 
 
 class _RaisingGuard:

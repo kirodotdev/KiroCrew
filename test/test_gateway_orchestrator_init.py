@@ -112,6 +112,7 @@ _DECLARED_FOR_OTHER_OWNERS = frozenset(
         "_member_reconcile_task",
         "_persistence_watchdog_task",
         "_cron_quarantine",
+        "_cron_router",
         "_force_exit_claimed",
         "_ctrl_c_marking",
         "_shutdown_step",

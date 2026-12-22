@@ -478,10 +478,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         on_cycle_end=_on_cycle_end,
     )
     clock = getattr(self, "deadline_clock", None)
-    if clock is not None:
+    fanout = getattr(self, "_due_fanout", None)
+    if clock is not None and fanout is not None:
         from kiro_crew.event_core import SkipWhenBusy
 
-        self.heartbeat_svc.attach_deadline_clock(clock, self._due_fanout, SkipWhenBusy())
+        self.heartbeat_svc.attach_deadline_clock(clock, fanout, SkipWhenBusy())
     await self.heartbeat_svc.start()
 
 

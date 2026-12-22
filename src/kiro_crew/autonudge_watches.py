@@ -435,6 +435,23 @@ def arm_existing(
     return None, watch_id
 
 
+def refuse_resume_over_capacity(svc: AutoNudgeService, loop: Any) -> None:
+    """Raise when resuming *loop* would push its slot past ``MAX_WATCHES_PER_SLOT``.
+
+    Only under ``on``; off, a slot holds one row and nothing changes. Called under the
+    service lock, before the row is touched, so a refused resume leaves it paused.
+    """
+    from kiro_crew.autonudge_service.model import MonitorUpdateConflict
+
+    if not watches_on(svc):
+        return
+    active_count = sum(bool(lp.active) for lp in find_all(svc, loop.slot_key) if lp is not loop)
+    if active_count >= MAX_WATCHES_PER_SLOT:
+        raise MonitorUpdateConflict(
+            f"session already holds {active_count} active watches (the limit); stop one first"
+        )
+
+
 def legacy_or_watch(
     svc: AutoNudgeService,
     slot_key: str,

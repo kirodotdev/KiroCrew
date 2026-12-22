@@ -56,7 +56,8 @@ def inbound_guards() -> tuple[Guard, ...]:
 def deadline_clock() -> tuple[DeadlineClock, DueFanout]:
     """The gateway's one shared clock (routing part ``scheduler``) and its due fan-out.
 
-    Built at boot and injected into the cron, heartbeat and AutoNudge services;
+    Built after readiness when the part is not off, and injected into the cron,
+    heartbeat and AutoNudge services as each starts;
     started before they start and stopped after they stop.
     """
     fanout = DueFanout()

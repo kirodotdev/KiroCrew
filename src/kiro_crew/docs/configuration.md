@@ -1311,8 +1311,8 @@ How scheduled runs, check-ins, monitors, MCP events, channel messages and webhoo
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `routing.core` | `off` keeps today's code. `shadow` keeps it and runs the event-routing core alongside, which only records what it would have done (in the log). `on` runs every part on the core. Read at each event, so a change needs no restart. | `off` |
-| `routing.fallback` | Parts that stay on today's code while `routing.core` is `shadow` or `on`: any of `cron`, `mcp_events`, `channel_host`, `webhooks`, `register_hook`, `watches`, `delivery`, `scheduler`, `automation`. An emergency switch for one part, set in `config.json` or with `kirocrew config set`. Unknown names are ignored. | `[]` |
+| `routing.core` | `off` keeps today's code. `shadow` keeps it and runs the event-routing core alongside, which only records what it would have done (in the log). `on` runs every part on the core. Most parts read it at each event; `watches` and `scheduler` apply at the next gateway start, and a channel server's poll at its next connection. | `"off"` |
+| `routing.fallback` | Parts that stay on today's code while `routing.core` is `shadow` or `on`: any of `cron`, `mcp_events`, `channel_host`, `webhooks`, `register_hook`, `watches`, `delivery`, `scheduler`, `automation`. An emergency switch for one part, set in `config.json` or with `kirocrew config set`. Unknown names are ignored. `watches` and `scheduler` change at the next gateway start. | `[]` |
 
 ### Cron history
 

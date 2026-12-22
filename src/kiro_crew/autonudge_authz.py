@@ -1049,6 +1049,8 @@ async def authorize_and_update_nudge(
         return None, STALE_GOAL_BASELINE_ERROR, 409
     except NudgeAdmissionRefused as exc:
         return _deny(str(exc), admission_refusal_status(exc))
+    except MonitorUpdateConflict as exc:
+        return _deny(str(exc), 409)
     except ValueError as exc:
         return _deny(str(exc), 400)
     except Exception as exc:  # noqa: BLE001 - audit the failure, then propagate

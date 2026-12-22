@@ -1506,8 +1506,14 @@ async def run(self: GatewayOrchestrator) -> None:
     # find it running when routing part ``scheduler`` is on; off, it never starts.
     from kiro_crew import routing_core
 
+    scheduler = routing_core.gateway_mode(self, "scheduler")
+    if scheduler != "off" and getattr(self, "deadline_clock", None) is None:
+        # Built here, past KIROCREW_READY (no-new-work-on-gateway-boot-path).
+        from kiro_crew.routing_boot import deadline_clock
+
+        self.deadline_clock, self._due_fanout = deadline_clock()
     clock = getattr(self, "deadline_clock", None)
-    if clock is not None and routing_core.gateway_mode(self, "scheduler") == "on":
+    if clock is not None and scheduler == "on":
         clock.start()
     await self._start_cron_after_memory_ready()
     await self._init_heartbeat()

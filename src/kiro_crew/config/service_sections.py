@@ -224,8 +224,9 @@ class RoutingConfig:
             "How schedules, check-ins, monitors, MCP events, channel messages and "
             "webhooks reach their handlers. 'off' (default) keeps today's code. "
             "'shadow' keeps it and runs the new core alongside, which only records "
-            "what it would have done. 'on' runs them all on the new core. Read at "
-            "each event, so a change needs no restart.",
+            "what it would have done. 'on' runs them all on the new core. Most "
+            "parts read it at each event; watches and scheduler apply at the next "
+            "gateway start, and a channel server's poll at its next connection.",
             # __post_init__ reads any other value as off.
             enum=list(ROUTING_MODES),
         ),
@@ -236,7 +237,8 @@ class RoutingConfig:
             "Event routing fallback",
             "Parts that stay on today's code while the core is shadow or on: any of "
             + ", ".join(ROUTING_PARTS)
-            + ". An emergency switch for one part; unknown names are ignored.",
+            + ". An emergency switch for one part; unknown names are ignored. "
+            "watches and scheduler change at the next gateway start.",
         ),
     )
 

@@ -456,3 +456,35 @@ def test_watch_id_is_advertised_only_while_watches_is_on(monkeypatch, core, fall
     for name in ("autonudge_stop", "monitor_stop", "monitor_update"):
         properties = by_name[name]["inputSchema"]["properties"]
         assert ("watch_id" in properties) is advertised, name
+
+
+@pytest.mark.asyncio
+async def test_resuming_a_paused_watch_meets_the_slot_capacity(svc, monkeypatch):
+    _mode(monkeypatch, "on")
+    await svc.start()
+    prompt = await svc.add(
+        slot_key=SLOT, message="check", idle_secs=1800, max_cycles=48, replace_existing=False
+    )
+    await svc.update(prompt.id, active=False, stopped_reason="manual")
+    for n in range(watches.MAX_WATCHES_PER_SLOT):
+        await _arm(svc, f"https://github.com/acme/widgets/pull/{n + 10}")
+    with pytest.raises(MonitorUpdateConflict):
+        await svc.update(prompt.id, active=True)
+    assert svc.get_by_id(prompt.id).active is False
+    assert sum(lp.active for lp in watches.find_all(svc, SLOT)) == watches.MAX_WATCHES_PER_SLOT
+
+
+def test_a_process_with_no_config_watcher_reads_the_mode_from_disk(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_tools.control_parts.schemas import schemas
+
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    disk = SimpleNamespace(routing=RoutingConfig(core="on", fallback=[]))
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: disk))
+    monkeypatch.setattr(routing_core, "routing_of", lambda cfg: cfg.routing)
+    assert routing_core.mode("watches") == "on"
+    by_name = {tool["name"]: tool for tool in schemas()}
+    assert "watch_id" in by_name["monitor_stop"]["inputSchema"]["properties"]

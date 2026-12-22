@@ -189,7 +189,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             runtime_ceiling = runtime_ceiling_secs()
         except Exception:
             logger.debug("monitor runtime descriptor unavailable; using default", exc_info=True)
-    watch_id_property = _watch_id_property()
+    watch_id_property = {} if names_only else _watch_id_property()
     return [
         {
             "name": "task_run",

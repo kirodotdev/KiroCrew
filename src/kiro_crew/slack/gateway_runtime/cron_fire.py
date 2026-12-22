@@ -150,16 +150,15 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         evt = cron_handlers.cron_event(job, _trigger(job))
         mode = routing_core.gateway_mode(self, cron_handlers.SOURCE)
         if mode == "on":
-            outcome = await _cron_router.dispatch(evt, trigger=evt.payload["trigger"])
+            outcome = await _router().dispatch(evt, trigger=evt.payload["trigger"])
             if outcome.is_refused:
                 _defer_cron_before_dispatch(job, outcome.reason)
                 return None
             return outcome.unwrap()
         binding = _cron_registry.resolve(evt)
         if mode == "shadow":
-            _cron_router.shadow_settle(
-                _cron_router.shadow_resolve(evt), binding.name if binding else ""
-            )
+            router = _router()
+            router.shadow_settle(router.shadow_resolve(evt), binding.name if binding else "")
         if binding is None:  # the registry ends in a catch-all; never reached
             return await _fire_automation(job)
         outcome = await binding.handler.handle(evt, _cron_runtime)
@@ -555,11 +554,20 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         automation=_fire_automation,
     )
     _cron_runtime = routing_boot.gateway_runtime(self)
-    _cron_router = EventRouter(
-        _cron_registry, runtime=_cron_runtime, guards=routing_boot.cron_guards()
-    )
-    # For inspection (attempts, shadow counts); the callback reads its own binding.
-    self._cron_router = _cron_router
+    # The router is built at its first on or shadow fire, not here on the boot path
+    # (no-new-work-on-gateway-boot-path); off never builds it.
+    self._cron_router = None
+
+    def _router() -> EventRouter:
+        router = self._cron_router
+        if router is None:
+            router = EventRouter(
+                _cron_registry, runtime=_cron_runtime, guards=routing_boot.cron_guards()
+            )
+            # For inspection (attempts, shadow counts).
+            self._cron_router = router
+        return router
+
     logger.info(
         "routing.core=%s: cron router bound %d handlers (%s)",
         routing_core.gateway_mode(self, cron_handlers.SOURCE),
@@ -1446,8 +1454,9 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
     if startup is not None and (startup.stopped or not startup.ready):
         raise RuntimeError("Cron scheduler cannot start before memory preparation completes")
     clock = getattr(self, "deadline_clock", None)
-    if clock is not None:
-        self.cron_svc.attach_deadline_clock(clock, self._due_fanout)
+    fanout = getattr(self, "_due_fanout", None)
+    if clock is not None and fanout is not None:
+        self.cron_svc.attach_deadline_clock(clock, fanout)
     await self.cron_svc.start()
     self._cron_armed = True
     # The stale-wake job exists in every build but LTS, so it is matched once here,

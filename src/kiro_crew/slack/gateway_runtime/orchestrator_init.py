@@ -164,12 +164,11 @@ def __init__(
     self._cron_armed = False
     self.heartbeat_svc = None
     # The one shared deadline clock (routing part ``scheduler``), injected into the
-    # cron, heartbeat and AutoNudge services as each is built. Built here, started
-    # in run() before they start and stopped after they stop; with the part off it
-    # never starts and the services keep their own timers.
-    from kiro_crew.routing_boot import deadline_clock
-
-    self.deadline_clock, self._due_fanout = deadline_clock()
+    # cron, heartbeat and AutoNudge services as each starts. Built and started after
+    # readiness, only when the part is not off (service_boot); off, it stays None and
+    # the services keep their own timers.
+    self.deadline_clock = None
+    self._due_fanout = None
     # Declared here, not just assigned in `_init_autonudge`: that method
     # returns early when `KIROCREW_AUTONUDGE=0`, BEFORE its only assignment,
     # so with the flag off the attribute never existed at all -- and the

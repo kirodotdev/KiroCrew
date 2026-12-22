@@ -805,6 +805,10 @@ async def _update_unserialized(
             not expect_fingerprint or loop.goal_token != expect_fingerprint
         ):
             raise AutoNudgeStaleBaseline(loop_id)
+        if active is True and not loop.active:
+            # Per-watch identity on: a resume is an inactive-to-active move, so it
+            # meets the same slot capacity an arm does, here under the same lock.
+            watches.refuse_resume_over_capacity(self, loop)
         # Keep typed nested values intact. ``asdict`` recursively converts
         # MonitorState to a plain dict, which is not a valid rollback value.
         previous = {item.name: getattr(loop, item.name) for item in fields(loop)}
