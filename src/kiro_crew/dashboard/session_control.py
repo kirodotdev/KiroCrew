@@ -351,6 +351,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         BROADCAST_TIMEOUT_CODE,
         BROADCAST_VIA,
         MAX_SEND_MESSAGE_CHARS,
+        _caller_while_held,
         _DeliveryProgress,
         _neutralize_send_provenance,
         _out_of_time_row,

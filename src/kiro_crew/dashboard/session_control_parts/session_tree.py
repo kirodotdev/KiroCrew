@@ -407,6 +407,13 @@ async def fork_session(
         note_worker_lineage(child.key, caller_key)
         child._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
         child._lineage_minted = True
+        # The fork carries the source's transcript, so it carries the source's wake
+        # mark too: text someone else wrote there reached the fork, and its
+        # creator's later sends must not vouch it clean (``creator_vouches``).
+        if getattr(source_slot, "_wake_foreign_wrote", True) is not False:
+            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+            mark_wake_foreign(child)
         from kiro_crew.dashboard.approval_posture import trust_carries
 
         # A fork that conducts takes the Bot's Profile posture once its record is

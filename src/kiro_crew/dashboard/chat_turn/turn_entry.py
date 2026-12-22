@@ -406,7 +406,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             _crew_log_actor,
             slot._turn_owner_sent,
             background=_kas_wake_turn,
-            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            creator_sent=creator_vouches(state, slot, turn._live_sender_key, restored_send=True),
         )
         if _kas_wake_turn and not wake_follows_chat_mode(slot):
             # A job's wake follows the chat's mode only where its approvals do (never

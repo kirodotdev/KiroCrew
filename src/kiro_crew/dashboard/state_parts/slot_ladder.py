@@ -472,6 +472,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # .mark_wake_foreign`), counted even when already marked: an owner's pick clears
     # the mark only if none came since the pick began. In memory only.
     self._wake_foreign_writes = 0
+    # Queue id -> the caller slot the gateway resolved for a peer's live send that
+    # queued it (`session_deliver.take_queued_sender`). In memory only: an entry
+    # read back from disk has none.
+    self._queued_sender_keys = {}
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

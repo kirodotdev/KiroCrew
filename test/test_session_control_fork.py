@@ -367,6 +367,22 @@ def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
     assert getattr(child, "_trust_card_scoped", False) is False
 
 
+@pytest.mark.parametrize("source_marked", [True, False], ids=["marked", "clean"])
+def test_a_fork_carries_its_sources_wake_mark(tmp_path, source_marked):
+    """The fork copies the source's transcript, so text someone else wrote there
+    keeps the fork's job wakes asking, whoever sends into it later."""
+    from kiro_crew.dashboard import background_tasks
+
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1")
+    caller._wake_foreign_wrote = source_marked
+
+    child = state.get_slot(_fork(state, caller)["target"])
+
+    assert child._wake_foreign_wrote is source_marked
+    assert background_tasks.wake_follows_chat_mode(child) is (not source_marked)
+
+
 # ── the core: naming another session ────────────────────────────────────────────
 
 

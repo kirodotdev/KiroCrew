@@ -606,6 +606,8 @@ async def stop_slot_turn(
         # when it was pressed, and a later send stays queued for the next turn.
         discarded = list(slot._queue)
         slot._queue.clear()
+        # Their callers go with them (``session_deliver._note_queued_sender``).
+        getattr(slot, "_queued_sender_keys", {}).clear()
         # A drop reported while the settle below suspends must find no take-back,
         # or Queue instead would queue text this kill already discarded.
         from kiro_crew.dashboard import steer_retract

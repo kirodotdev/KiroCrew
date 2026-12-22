@@ -1107,7 +1107,11 @@ def take_pending_subagent_deliveries(
 
 
 def queue_remove_by_id(self: _ChatSlot, queue_id: str) -> str | None:
-    return self._queue_repository.queue_remove_by_id(self, queue_id)
+    removed = self._queue_repository.queue_remove_by_id(self, queue_id)
+    if removed is not None:
+        # The entry's caller goes with it (``session_deliver._note_queued_sender``).
+        self._queued_sender_keys.pop(queue_id, None)
+    return removed
 
 
 def queue_edit_by_id(
@@ -1119,7 +1123,7 @@ def queue_edit_by_id(
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
 ) -> bool:
-    return self._queue_repository.queue_edit_by_id(
+    edited = self._queue_repository.queue_edit_by_id(
         self,
         queue_id,
         content,
@@ -1127,6 +1131,11 @@ def queue_edit_by_id(
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
     )
+    if edited:
+        # Edited text is the editor's, not the peer's who queued it: its drain
+        # vouches for nobody (``session_deliver.take_queued_sender``).
+        self._queued_sender_keys.pop(queue_id, None)
+    return edited
 
 
 def queue_promote_by_id(self: _ChatSlot, queue_id: str) -> bool:

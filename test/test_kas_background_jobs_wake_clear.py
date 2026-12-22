@@ -21,7 +21,7 @@ from chat_test_helpers import _make_state
 from kiro_crew import crew_mode
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
-from kiro_crew.dashboard.deny_override import mark_wake_foreign
+from kiro_crew.dashboard.deny_override import clear_wake_foreign, mark_wake_foreign
 from kiro_crew.dashboard.state import SlotOrigin
 
 
@@ -133,13 +133,36 @@ async def test_trust_this_worker_clears_its_mark_only_under_a_clean_creator(tmp_
         await _post(client, card, {"action": "trust", "request_id": "r1"})
         assert worker._trust is True and _wake_keeps_trust(worker) is False
         # A clean conductor's card clears it.
-        root._wake_foreign_wrote = False
+        clear_wake_foreign(root)  # the owner's own pick on the conductor
         _card(worker, "r2")
         await _post(client, card, {"action": "trust", "request_id": "r2"})
         assert _wake_keeps_trust(worker) is True
         # A third chat's write marks it again.
         mark_wake_foreign(worker)
         assert _wake_keeps_trust(worker) is False
+
+
+@pytest.mark.asyncio
+async def test_trust_this_worker_under_a_restored_conductor_keeps_the_mark(
+    tmp_path, _floor_monkeypatch
+):
+    """A restored conductor's send may leave a worker it minted clean, but its card
+    cannot clear a mark a third chat already set on that worker."""
+    from kiro_crew.dashboard import deny_override
+
+    async with _crew(tmp_path) as (client, root, worker):
+        # Marked only by the restore: no writer since the boot, on the owner's Trust.
+        _floor_monkeypatch.setattr(deny_override, "_FOREIGN_SINCE_BOOT", {"w"})
+        root._trust = True
+        root._trust_owner_set = True
+        assert dash_bt.creator_vouches(client.app["state"], worker, "root", restored_send=True)
+        _card(worker, "r1")
+        await _post(
+            client,
+            "/api/chat/slots/root/crew-workers/w/approve",
+            {"action": "trust", "request_id": "r1"},
+        )
+        assert worker._trust is True and _wake_keeps_trust(worker) is False
 
 
 @pytest.mark.asyncio
@@ -150,7 +173,7 @@ async def test_a_foreign_write_while_trust_this_worker_runs_keeps_the_mark(
 
     real = crew_workers._load_worker_window
     async with _crew(tmp_path) as (client, root, worker):
-        root._wake_foreign_wrote = False
+        clear_wake_foreign(root)  # the owner's own pick on the conductor
 
         async def _a_third_chat_steers_first(*args, **kwargs):
             mark_wake_foreign(worker)

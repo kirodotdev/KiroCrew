@@ -1262,7 +1262,7 @@ def wake_follows_chat_mode(slot: Any) -> bool:
         return False
 
 
-def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
+def creator_vouches(state: Any, slot: Any, sender_key: str, *, restored_send: bool = False) -> bool:
     """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
 
     *sender_key* is the caller slot key the gateway resolved for a live
@@ -1272,6 +1272,19 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     (``approval_inheritance._verified_child``), and the creator is live, the owner's
     (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
     and its own wake mark is clean: a creator someone else wrote in passes the mark on.
+    No creator vouches while a writer marked its key since the boot
+    (``deny_override.foreign_since_boot``), so a chat that later holds that key cannot
+    vouch for text a marked creator queued or sent.
+
+    A creator a restart brought back reads marked, since who wrote in it before is
+    unknown. It still vouches for a worker it minted in this process
+    (``_lineage_minted``, never read from a file) while no writer marked it since the
+    boot (``deny_override.foreign_since_boot``, kept across a close and resume) and it
+    runs on a mode the owner set
+    (:func:`_owner_mode`). Writes from before the restore never count as clean.
+    That exception covers only a delivery of the creator's text, whose callers pass
+    *restored_send*. Without it (a "Trust this worker" press, which clears a mark
+    already set) only a clean creator vouches.
     """
     if not sender_key or state is None:
         return False
@@ -1287,9 +1300,34 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
             return False
         if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
             return False
-        return getattr(creator, "_wake_foreign_wrote", True) is False
+        from kiro_crew.dashboard.deny_override import foreign_since_boot
+
+        # Read by key, so a chat that took a marked creator's key never vouches for it.
+        if foreign_since_boot(sender_key):
+            return False
+        if getattr(creator, "_wake_foreign_wrote", True) is False:
+            return True
+        return (
+            restored_send
+            and getattr(slot, "_lineage_minted", False) is True
+            and _owner_mode(state, creator)
+        )
     except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
+
+
+def _owner_mode(state: Any, slot: Any) -> bool:
+    """Whether *slot* runs on a mode the owner set: its own owner-set Trust, or the
+    gateway-wide YOLO grant reaching it. Never a Trust it inherited or an app set, and
+    never a chat's own YOLO: only a live gateway grant counts."""
+    if getattr(slot, "_trust", False) is True and getattr(slot, "_trust_owner_set", False) is True:
+        return True
+    from kiro_crew.safety_override import safety_override
+
+    override = safety_override()
+    # ``is_active`` first: it retires a lapsed grant, so ``has_grant`` after it reads a
+    # live one, and ``yolo_reaches`` then takes the gateway arm, never the chat's own.
+    return bool(override.is_active() and override.has_grant() and state.yolo_reaches(slot))
 
 
 class JobsAtClose:

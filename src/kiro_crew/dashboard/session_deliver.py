@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -90,9 +91,10 @@ class Origin:
     #: the queue, ahead of or behind anything, so no later drain starts it.
     start_only: bool = False
     #: The caller slot key the gateway resolved for this live send
-    #: (``refuse_caller_identity``). It reaches only the turn the send starts now or
-    #: the steer it makes, in memory, so the wake mark can tell the chat's verified
-    #: creator (``background_tasks.creator_vouches``); never a queue entry.
+    #: (``refuse_caller_identity``). It reaches the turn the send starts, the steer
+    #: it makes, or the drain of the entry it queues, in memory only, so the wake mark
+    #: can tell the chat's verified creator (``background_tasks.creator_vouches``);
+    #: never the saved queue entry.
     caller_key: str = ""
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
@@ -555,8 +557,8 @@ async def _deliver_peer(
                 _directive_owner_origin=True,
             )
         else:
-            # Only this run arm hands the sender on: a queued entry is drained without
-            # it, so a creator's queued send marks the chat as anyone's does.
+            # The run arm hands the sender on; a queued entry's drain reads it from
+            # memory (``take_queued_sender``), never from the saved entry.
             await _run_chat(
                 run_state,
                 run_slot,
@@ -589,9 +591,71 @@ async def _deliver_peer(
             at_head=origin.at_head,
             behind_waiting=not origin.start_only,
         )
+    if not started and origin.caller_key and not origin.untrusted:
+        from kiro_crew.dashboard.background_tasks import creator_vouches
+
+        # Kept only when the caller vouches as it queues: a later chat that takes a
+        # deleted caller's key cannot lend that caller's entry its own clean mark.
+        caller = state._slots.get(origin.caller_key)
+        if caller is not None and creator_vouches(
+            state, slot, origin.caller_key, restored_send=True
+        ):
+            _note_queued_sender(slot, ids_before, caller)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED
+
+
+def _note_queued_sender(slot: "_ChatSlot", ids_before: set[str], caller: Any) -> None:
+    """Keep a weak reference to the *caller* slot beside the entry this send just
+    queued, in memory only.
+
+    The slot object, not its key: a chat that later takes a deleted caller's key is
+    a different object, so the drain gives it nothing (:func:`take_queued_sender`).
+    Weak, so the entry never keeps a closed caller in memory: a caller gone by the
+    drain gives nothing either.
+
+    The queue's saved form never carries it, so an entry read back from disk drains
+    with no caller (:func:`take_queued_sender`). The map holds keys only for entries
+    still in the queue: a cancel (``queue_remove_by_id``), a hard stop and a rewind
+    drop the keys of the entries they remove, and this send and every drain prune
+    the rest, so it is never larger than the queue itself.
+
+    shortcut: a creator's steer that its turn ended before taking is queued back by
+    ``steer_queue._requeue_unconsumed_steers`` with no caller, and an entry a failed
+    start puts back loses its key the same way, so that drain marks the worker and
+    its job wakes ask. Carry the caller through the steer's lockstep maps and the
+    put-back if workers are seen asking after either.
+    """
+    queued_ids = {item["id"] for item in slot._queue}
+    keys = {qid: key for qid, key in slot._queued_sender_keys.items() if qid in queued_ids}
+    for qid in queued_ids - ids_before:
+        # Weak: a queued entry must not keep a closed caller's slot alive.
+        keys[qid] = weakref.ref(caller)
+    slot._queued_sender_keys = keys
+
+
+def take_queued_sender(slot: Any, consumed: list[dict], state: Any) -> str:
+    """The key of the caller that queued every one of *consumed*, else ``""``; their
+    entries in the map go.
+
+    A drain that merges entries vouches only when the same live caller queued each
+    of them (``background_tasks.creator_vouches``): a typed, restored or other
+    sender's entry among them gives none, and so does a caller whose key another
+    chat now holds. Entries of items out of the queue go too.
+    """
+    keys = getattr(slot, "_queued_sender_keys", None)
+    if not isinstance(keys, dict):
+        return ""
+    refs = [keys.pop(item.get("id"), None) for item in consumed]
+    callers = [ref() if callable(ref) else None for ref in refs]
+    queued_ids = {item.get("id") for item in getattr(slot, "_queue", ())}
+    for qid in [qid for qid in keys if qid not in queued_ids]:
+        del keys[qid]
+    if not callers or any(caller is None or caller is not callers[0] for caller in callers):
+        return ""
+    key = str(getattr(callers[0], "key", "") or "")
+    return key if key and state._slots.get(key) is callers[0] else ""
 
 
 async def drain_behind_waiting(

@@ -1078,6 +1078,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                # Their callers go with them (``session_deliver._note_queued_sender``).
+                for entry in removed_queue:
+                    slot._queued_sender_keys.pop(entry["id"], None)
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)

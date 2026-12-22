@@ -356,17 +356,69 @@ def note_turn_opener(
             mark_wake_foreign(slot)
 
 
+#: The keys of every chat a writer marked (:func:`mark_wake_foreign`) in this process.
+#: Keyed by the chat, not held on its slot, so closing and resuming a chat rebuilds
+#: its slot without forgetting it. In memory only, never read from a file: a chat a
+#: restart brought back is absent until a writer marks it again. A mark is never
+#: dropped: a deleted chat's transcript copy or a torn-down run's record can still be
+#: resumed, so forgetting would let it vouch again. The set is bounded instead by
+#: :data:`_FOREIGN_SINCE_BOOT_MAX`.
+_FOREIGN_SINCE_BOOT: set[str] = set()
+#: Past this many marked chats the set stops growing and every chat reads marked
+#: until the next restart (fail closed): no restored creator vouches, every wake asks.
+_FOREIGN_SINCE_BOOT_MAX = 20_000
+#: The entry that records the overflow. No chat key is empty, so it names no chat,
+#: and clearing the set clears the overflow with it.
+_FOREIGN_SINCE_BOOT_FULL = ""
+
+
+def foreign_since_boot(key: str) -> bool:
+    """Whether a writer marked the chat *key* in this process (:data:`_FOREIGN_SINCE_BOOT`),
+    or the set is full and every chat reads marked."""
+    return key in _FOREIGN_SINCE_BOOT or _FOREIGN_SINCE_BOOT_FULL in _FOREIGN_SINCE_BOOT
+
+
+def mark_if_not_own_history(slot: Any, history_key: str) -> None:
+    """Mark *slot* when it was opened from no history or another chat's (an import, or
+    a resume under another name). Such a transcript has no since-boot mark of its own
+    to carry, so it starts marked and never vouches (``background_tasks.creator_vouches``).
+
+    Every spelling of the slot's own history (its key, its ``dashboard_`` filename stem,
+    its ``dashboard:`` session key) folds to the slot key, so reopening it marks nothing.
+    """
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
+    if not history_key or _normalize_slot_key(history_key) != getattr(slot, "key", None):
+        mark_wake_foreign(slot)
+
+
 def mark_wake_foreign(slot: Any) -> None:
     """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
 
     Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
     read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
-    the next boot reads the chat marked. Never raises.
+    the next boot reads the chat marked. Also records the slot's key in
+    :data:`_FOREIGN_SINCE_BOOT`, which a restore never does: a restored chat is
+    marked without it (``background_tasks.creator_vouches``). Never raises.
     """
     slot._wake_mark_restored = False
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
+    key = str(getattr(slot, "key", "") or "")
+    if key:
+        if key in _FOREIGN_SINCE_BOOT or len(_FOREIGN_SINCE_BOOT) < _FOREIGN_SINCE_BOOT_MAX:
+            _FOREIGN_SINCE_BOOT.add(key)
+        elif _FOREIGN_SINCE_BOOT_FULL not in _FOREIGN_SINCE_BOOT:
+            _FOREIGN_SINCE_BOOT.add(_FOREIGN_SINCE_BOOT_FULL)
+            # Said once, when the set fills: from now on every wake ask is this limit's.
+            logger.warning(
+                "Wake marks: %d chats were written in by others since this gateway started,"
+                " the limit kept in memory. Until the next restart every chat reads marked:"
+                " a restored conductor no longer keeps its workers' background-job wakes on"
+                " its Trust or YOLO, so they ask for approval.",
+                _FOREIGN_SINCE_BOOT_MAX,
+            )
     if getattr(slot, "_wake_foreign_wrote", False) is True:
         return
     slot._wake_foreign_wrote = True
@@ -397,6 +449,8 @@ def clear_wake_foreign(slot: Any, *, since: int | None = None) -> None:
     if since is not None and wake_foreign_writes(slot) != since:
         return
     slot._wake_mark_restored = False
+    # The owner vouched for this chat, so its since-boot mark goes too.
+    _FOREIGN_SINCE_BOOT.discard(str(getattr(slot, "key", "") or ""))
     if getattr(slot, "_wake_foreign_wrote", False) is not True:
         return
     slot._wake_foreign_wrote = False

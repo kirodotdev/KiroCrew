@@ -274,8 +274,8 @@ def _materialise_slot_from_history(
     # raises, the except path releases the construction count and drops the
     # slot, so a failed materialisation never leaks a hidden-but-registered slot that
     # consumes capacity for the process lifetime. ``slot`` may be unbound if
-    # ``get_or_create_slot`` itself raised (e.g. the under-construction create
-    # guard), so the rollback is conditional on it existing.
+    # ``get_or_create_slot`` itself raised (the create guard), so the rollback is conditional.
+    from kiro_crew.dashboard import deny_override
     from kiro_crew.dashboard.relay_archive import mark_cron_run_read_only
     from kiro_crew.dashboard.slot_persistence import metadata_codec
 
@@ -336,6 +336,7 @@ def _materialise_slot_from_history(
         )
         read = disk_meta_observed and bool(meta or all_messages)
         mark_cron_run_read_only(slot, history_key=history_key, app=app, transcript_read=read)
+        deny_override.mark_if_not_own_history(slot, history_key)
     except BaseException:
         # ``slot`` is None if ``get_or_create_slot`` itself raised (nothing was
         # reserved). Otherwise release the construction count, drop the slot from

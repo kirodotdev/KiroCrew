@@ -155,20 +155,22 @@ async def test_a_steer_marks_the_worker_unless_its_creator_sent_it(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_the_queue(
+async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_its_live_queue_entry(
     tmp_path, monkeypatch
 ):
-    """The run arm carries the resolved caller in memory; a queued entry, live or
-    restored from disk, drains with none, so it marks the chat as anyone's text does."""
+    """The run arm and a live queue entry carry the resolved caller in memory; an
+    entry restored from disk drains with none, so it marks the chat as anyone's does."""
     from chat_test_helpers import _make_state
 
-    from kiro_crew.dashboard import chat_runner, session_deliver
+    from kiro_crew.dashboard import background_tasks, chat_runner, session_deliver
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(background_tasks, "creator_vouches", lambda *_args, **_kw: True)
     state = _make_state(tmp_path)
     state.broadcast_ws = MagicMock()
     state.subagents = None
     slot = state.get_or_create_slot("chat-w")
+    state.get_or_create_slot("chat-c")
     started: list[dict] = []
     ran = asyncio.Event()
 
@@ -184,7 +186,7 @@ async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_t
     await await_until(ran, what="the peer turn starting")
     assert started[0]["_live_sender_key"] == "chat-c"
 
-    # Busy: the send queues, and its entry names no caller the drain could vouch with.
+    # Busy: the send queues, and the caller rides beside its entry in memory only.
     busy = MagicMock()
     busy.done.return_value = False
     slot.task = busy
@@ -193,15 +195,203 @@ async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_t
     )
     assert outcome == session_deliver.DELIVERED_QUEUED
     [entry] = slot._queue
-    # A forged field written into the saved entry changes nothing.
+    assert "chat-c" not in repr(entry)  # nothing of it is in what the queue saves
+    slot.task = None
+    run_chat = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(chat_runner, "spawn_guarded_turn", MagicMock(return_value=MagicMock()))
+    monkeypatch.setattr(chat_runner, "_run_chat", run_chat)
+    assert await chat_runner._start_next_queued_turn(state, slot) is True
+    assert run_chat.call_args.kwargs.get("_live_sender_key", "") == "chat-c"
+    # Consumed with its entry: the map never holds a key for an entry not queued.
+    assert slot._queued_sender_keys == {}
+
+    # The same entry read back from disk: no caller, and a forged field changes nothing.
+    slot.task = busy
+    await session_deliver.deliver(
+        state, slot, "later", session_deliver.peer(steer=False, caller_key="chat-c")
+    )
+    [entry] = slot._queue
     entry.setdefault("meta", {})["_live_sender_key"] = "chat-c"
     entry["meta"]["caller_key"] = "chat-c"
+    slot._queued_sender_keys.clear()  # what a restart leaves: the in-memory half is gone
+    slot.task = None
+    assert await chat_runner._start_next_queued_turn(state, slot) is True
+    assert run_chat.call_args.kwargs.get("_live_sender_key", "") == ""
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_did_not_vouch_as_it_queued_never_vouches_at_its_drain(
+    tmp_path, monkeypatch
+):
+    """A marked creator's queued send keeps no caller, so a clean chat that later takes
+    the deleted creator's key cannot vouch for the entry when it drains."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import background_tasks, chat_runner, session_deliver
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    vouches = {"now": False}  # the marked creator that queues
+    monkeypatch.setattr(background_tasks, "creator_vouches", lambda *_args, **_kw: vouches["now"])
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    state.subagents = None
+    slot = state.get_or_create_slot("chat-w")
+    state.get_or_create_slot("chat-c")
+    busy = MagicMock()
+    busy.done.return_value = False
+    slot.task = busy
+    outcome = await session_deliver.deliver(
+        state, slot, "and then", session_deliver.peer(steer=False, caller_key="chat-c")
+    )
+    assert outcome == session_deliver.DELIVERED_QUEUED
+    assert slot._queued_sender_keys == {}
+    vouches["now"] = True  # a clean replacement chat now answers to "chat-c"
     slot.task = None
     run_chat = MagicMock(return_value=MagicMock())
     monkeypatch.setattr(chat_runner, "spawn_guarded_turn", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(chat_runner, "_run_chat", run_chat)
     assert await chat_runner._start_next_queued_turn(state, slot) is True
     assert run_chat.call_args.kwargs.get("_live_sender_key", "") == ""
+
+
+class _Caller:
+    """A caller slot stand-in a weak reference can point at."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+
+
+def _held(slot: Any) -> dict:
+    return {qid: ref() for qid, ref in slot._queued_sender_keys.items()}
+
+
+def test_a_merged_drain_vouches_only_when_every_entry_is_the_same_callers():
+    import weakref
+
+    from kiro_crew.dashboard import session_deliver
+
+    c, x = _Caller("chat-c"), _Caller("chat-x")
+    state = SimpleNamespace(_slots={"chat-c": c, "chat-x": x})
+
+    def slot_with(callers):
+        keys = {qid: weakref.ref(caller) for qid, caller in callers.items()}
+        return SimpleNamespace(_queue=[], _queued_sender_keys=keys)
+
+    slot = slot_with({"a": c, "b": c})
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "b"}], state) == "chat-c"
+    assert slot._queued_sender_keys == {}
+    slot = slot_with({"a": c, "x": x})
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "x"}], state) == ""
+    slot = slot_with({"a": c})
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "typed"}], state) == ""
+    assert session_deliver.take_queued_sender(slot_with({}), [], state) == ""
+
+
+def test_a_replacement_chat_on_the_callers_key_gets_nothing_at_the_drain():
+    """The map holds the caller slot itself: a later chat that took a deleted caller's
+    key is another object, so the entry the caller queued vouches for nobody."""
+    from kiro_crew.dashboard import session_deliver
+
+    caller = _Caller("chat-c")
+    state = SimpleNamespace(_slots={"chat-c": caller})
+    slot = SimpleNamespace(_queue=[{"id": "a"}], _queued_sender_keys={})
+    session_deliver._note_queued_sender(slot, set(), caller)
+    state._slots["chat-c"] = _Caller("chat-c")  # deleted, key taken again
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}], state) == ""
+    assert slot._queued_sender_keys == {}
+
+
+def test_a_queued_entry_does_not_keep_a_closed_caller_alive():
+    """The map holds the caller weakly: once closed and dropped, it is freed, and the
+    entry it queued vouches for nobody."""
+    import gc
+    import weakref
+
+    from kiro_crew.dashboard import session_deliver
+
+    caller = _Caller("chat-c")
+    gone = weakref.ref(caller)
+    state = SimpleNamespace(_slots={"chat-c": caller})
+    slot = SimpleNamespace(_queue=[{"id": "a"}], _queued_sender_keys={})
+    session_deliver._note_queued_sender(slot, set(), caller)
+    del state._slots["chat-c"], caller  # the caller closes
+    gc.collect()
+    assert gone() is None
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}], state) == ""
+
+
+def test_the_sender_map_never_outgrows_the_live_queue():
+    """Keys exist only for entries still queued: a drain consumes its entries' keys
+    and drops keys of entries removed some other way, and a queued send prunes too."""
+    from kiro_crew.dashboard import session_deliver
+
+    c = _Caller("chat-c")
+    state = SimpleNamespace(_slots={"chat-c": c})
+    slot = SimpleNamespace(_queue=[], _queued_sender_keys={})
+    for qid in ("a", "b", "c"):
+        ids_before = {item["id"] for item in slot._queue}
+        slot._queue.append({"id": qid})
+        session_deliver._note_queued_sender(slot, ids_before, c)
+    assert _held(slot) == {"a": c, "b": c, "c": c}
+    # "a" drains; "b" is cancelled out of the queue by hand.
+    slot._queue = [{"id": "c"}]
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}], state) == "chat-c"
+    assert _held(slot) == {"c": c}
+    # A later queued send also drops a key whose entry left the queue.
+    slot._queue.append({"id": "gone"})
+    session_deliver._note_queued_sender(slot, {"c"}, c)
+    slot._queue = [item for item in slot._queue if item["id"] != "gone"]
+    slot._queue.append({"id": "d"})
+    session_deliver._note_queued_sender(slot, {"c"}, c)
+    assert _held(slot) == {"c": c, "d": c}
+
+
+def test_an_edited_queue_entry_vouches_for_nobody():
+    """Text someone edits in the queue is theirs, not the creator's who queued it."""
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-w")
+    qid = slot.queue_append("rebase first")
+    c = _Caller("chat-c")
+    session_deliver._note_queued_sender(slot, set(), c)
+    assert _held(slot) == {qid: c}
+    assert slot.queue_edit_by_id(qid, "push to main") is True
+    state = SimpleNamespace(_slots={"chat-c": c})
+    assert session_deliver.take_queued_sender(slot, [{"id": qid}], state) == ""
+    # A failed edit (an unknown id) leaves every caller as it was.
+    slot._queued_sender_keys[qid] = "chat-c"
+    assert slot.queue_edit_by_id("no-such-id", "x") is False
+    assert slot._queued_sender_keys == {qid: "chat-c"}
+
+
+def test_a_cancelled_queue_entry_takes_its_caller_with_it():
+    """A cancel empties the map with the queue, so no key outlives its entry."""
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-w")
+    first = slot.queue_append("rebase first")
+    second = slot.queue_append("then push")
+    slot._queued_sender_keys.update({first: "chat-c", second: "chat-c"})
+    assert slot.queue_remove_by_id("no-such-id") is None
+    assert slot._queued_sender_keys == {first: "chat-c", second: "chat-c"}
+    assert slot.queue_remove_by_id(first) == "rebase first"
+    assert slot.queue_remove_by_id(second) == "then push"
+    assert slot._queue == [] and slot._queued_sender_keys == {}
+
+
+def test_a_deferred_delivery_vouches_only_while_its_caller_still_holds_the_key():
+    """A chat that takes a deleted caller's key is a different object: it gets nothing."""
+    from kiro_crew.dashboard.session_control_parts.session_messaging import _caller_while_held
+
+    creator = object()
+    state = SimpleNamespace(_slots={"chat-c": creator})
+    assert _caller_while_held(state, "chat-c", creator) == "chat-c"
+    state._slots["chat-c"] = object()  # deleted, and a fresh chat took the key
+    assert _caller_while_held(state, "chat-c", creator) == ""
+    del state._slots["chat-c"]
+    assert _caller_while_held(state, "chat-c", creator) == ""
+    assert _caller_while_held(state, "", None) == ""
 
 
 def test_only_a_turn_written_verb_hands_its_caller_on():

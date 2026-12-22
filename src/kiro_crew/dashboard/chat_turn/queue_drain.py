@@ -1853,6 +1853,13 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    # A peer's live send that queued these entries hands its resolved caller on from
+    # memory, as the run arm does (``session_deliver.take_queued_sender``).
+    from kiro_crew.dashboard.session_deliver import take_queued_sender
+
+    _queued_sender = take_queued_sender(slot, consumed, state)
+    if _queued_sender:
+        _run_kwargs["_live_sender_key"] = _queued_sender
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents
     from kiro_crew.tracing import workflows as trace_workflows
