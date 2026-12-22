@@ -638,7 +638,7 @@ kiro_crew.session_capabilities	prepare_runtime	8d425a36b9632a79	ungated	?	same-a
 kiro_crew.session_cleanup	SessionCleanup._expire_idle	e11b2fbb1bead951	main	L7b		kiro_crew.session_cleanup:SessionCleanup._expire_idle	e11b2fbb1bead951	e3b0c44298fc1c14
 kiro_crew.session_cleanup_spare	note_rss_measured	5f5528a1fc24a0eb	ungated	?	same-as-main (reason 4) (ungated-read-4.md)	kiro_crew.session_cleanup_spare:note_rss_measured	d18316368e73c2d8	ec22d8cb8853f07c
 kiro_crew.session_cleanup_spare	rss_limit_for	327ecdd9f4236490	ungated	?	same-as-main (reason 4) (ungated-read-4.md)	kiro_crew.session_cleanup_spare:rss_limit_for	b8ee2f5e5632b3e5	e948dd94ad7eb92f
-kiro_crew.session_idle_clock	hibernate_limit	7ddabce0ab1a1fa6	shaped	L1	no off reference			
+kiro_crew.session_idle_clock	hibernate_limit	272ed5658a9a0b95	shaped	L1	no off reference			
 kiro_crew.session_lifecycle_parts.fleet	close_all	c3235073f8c53ea5	main	L6b		kiro_crew.session_lifecycle_parts.fleet:close_all	c3235073f8c53ea5	e3b0c44298fc1c14
 kiro_crew.session_lifecycle_parts.identity_retirement	retire_kiro_identity_sessions	c2dbc829905c58e4	ungated	?	480e735e41e: main 00e753cb93f closes to joins through runtime_ownership.table(), which is RUNTIME_OWNERSHIP off (main's object, same call); on it is the fabric table	kiro_crew.session_lifecycle_parts.identity_retirement:retire_kiro_identity_sessions	f3b890ec67c32dd1	4c995009a9585c30
 kiro_crew.session_lifecycle_parts.parent_end	_cancel_parent_children	a9f6c3603212c242	main	L6b		kiro_crew.session_lifecycle_parts.parent_end:_cancel_parent_children	a9f6c3603212c242	e3b0c44298fc1c14
