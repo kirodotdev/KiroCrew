@@ -29,17 +29,43 @@ def no_person_waits(host: Any) -> bool:
     )
 
 
+#: How much likelier the kernel's OOM killer takes an engine no person waits on, and what it
+#: starts, than a person's: ``oom_score_adj`` points, thousandths of the memory being
+#: shared out. At 300 it goes before a person's engine up to 30% of that memory larger, and
+#: a command that has eaten more than that still goes before it.
+BACKGROUND_OOM_POINTS = 300
+
+#: Raises this process's own ``oom_score_adj``, then becomes the command. Relative, since a
+#: user service's children start above 0; silent where it cannot.
+_OOM_FIRST = (
+    "{ read -r n < /proc/self/oom_score_adj && n=$((n + $1)) && [ $n -le 1000 ] || n=1000;"
+    ' echo $n > /proc/self/oom_score_adj; } 2>/dev/null; shift; exec "$@"'
+)
+
+
+def ends_first(argv: list[str]) -> list[str]:
+    """*argv* (a ``cgroup_scope_argv`` result) with its command first in line for the OOM
+    killer, by :data:`BACKGROUND_OOM_POINTS`. As it is with no scope: such an engine starts
+    at the top score already, a person's too (``RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST``)."""
+    if "--" not in argv or "--scope" not in argv[: argv.index("--")]:
+        return argv
+    at = argv.index("--") + 1
+    prefix = ["/bin/sh", "-c", _OOM_FIRST, "sh", str(BACKGROUND_OOM_POINTS)]
+    return [*argv[:at], *prefix, *argv[at:]]
+
+
 def _background_scope(scope: Callable[[list[str]], list[str]]) -> Callable[[list[str]], list[str]]:
     from kiro_crew.sandbox import background_scope_argv
 
-    return lambda argv: background_scope_argv(scope(argv))
+    return lambda argv: ends_first(background_scope_argv(scope(argv)))
 
 
 async def scope_argv(
     host: Any, backend: str, scope: Callable[[list[str]], list[str]], argv: list[str]
 ) -> tuple[list[str], bool]:
     """*argv* in its cgroup scope, and whether no person waits on the engine. An engine
-    no person waits on takes the lower CPU weight: the same class its placement used
+    no person waits on takes the lower CPU weight and goes first when memory runs out
+    (:func:`ends_first`): the same class its placement used
     (``runtime_ownership._person_start``). The scope's memory ceiling judges this
     engine's own *backend*, and its session's join refusal when it has one
     (``chat_share_fabric.carry_refusal``): an engine of one session keeps main's."""

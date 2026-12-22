@@ -8,6 +8,7 @@ clean stop gives back is in ``test_agents_slice_sticky.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import itertools
 import json
 import shutil
@@ -25,7 +26,7 @@ from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import paths
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import default_timeout, finished
 
 fabric = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -106,6 +107,13 @@ def table(budget, monkeypatch, tmp_path):
     ro._reset_for_tests()
 
 
+def _as_class(person: bool, work) -> asyncio.Task:
+    """*work* in a context of its own, as a start for a person or for background work."""
+    context = contextvars.copy_context()
+    context.run(cpu_lane.PERSON_PLACEMENT.set, person)
+    return asyncio.get_running_loop().create_task(work, context=context)
+
+
 @pytest.fixture
 def start(table):
     """Place one chat that resumes *loads*, and open its session on the engine."""
@@ -115,14 +123,8 @@ def start(table):
         async def spawn():
             return _Runtime(next(offsets))
 
-        token = cpu_lane.PERSON_PLACEMENT.set(person)
-        try:
-            got = await finished(
-                table.acquire(key, f"dashboard:chat-{name}-1", spawn, cap=64, loads=loads),
-                "the start placed",
-            )
-        finally:
-            cpu_lane.PERSON_PLACEMENT.reset(token)
+        placed = table.acquire(key, f"dashboard:chat-{name}-1", spawn, cap=64, loads=loads)
+        got = await finished(_as_class(person, placed), "the start placed")
         got.runtime._session_queues[loads or f"sess_new-{name}"] = object()
         table.mark_started(got.lease)
         return got
@@ -422,3 +424,49 @@ def test_rf_row_60_the_line_is_mains_critical_line(monkeypatch, free_mb, short):
     capacity = EngineCapacity(lambda: free_mb, lambda: 2048.0)
     monkeypatch.setattr(agent_budget.AGENT_BUDGET, "capacity", capacity)
     assert _MEMORY_SHORT() is short
+
+
+# -- row 19: who the OOM killer takes first --
+
+
+_SCOPED = ["/usr/bin/systemd-run", "--user", "--scope", "-p", "CPUWeight=100", "--", "kas", "a b"]
+
+
+@pytest.mark.asyncio
+@fabric
+@pytest.mark.parametrize("person", [True, False])
+async def test_rf_row_19_only_a_background_engine_goes_first(person):
+    class _Host:
+        async def _to_thread_guarding_sandbox(self, call, *args):
+            return call(*args)
+
+    launch = launch_fabric.scope_argv(
+        _Host(), ACP_BACKEND_KAS, lambda argv: [*_SCOPED[:6], *argv], _SCOPED[6:]
+    )
+    argv, background = await _as_class(person, launch)
+    assert background is not person
+    assert ("oom_score_adj" in " ".join(argv)) is background
+    assert argv[-2:] == _SCOPED[6:]
+
+
+def test_rf_row_19_with_no_scope_the_launch_is_as_it_was():
+    """``session_host``'s unscoped profile already starts every engine at the top score."""
+    assert launch_fabric.ends_first(["kas", "acp"]) == ["kas", "acp"]
+    assert launch_fabric.ends_first(["kas", "--", "x"]) == ["kas", "--", "x"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="oom_score_adj is Linux's")
+def test_rf_row_19_the_score_is_raised_and_the_command_runs_as_given():
+    command = launch_fabric.ends_first(
+        ["run", "--scope", "--", shutil.which("cat") or "cat", "/proc/self/oom_score_adj"]
+    )[3:]
+    before = int(Path("/proc/self/oom_score_adj").read_text(encoding="utf-8"))
+    ran = subprocess.run(
+        command, capture_output=True, text=True, encoding="utf-8", timeout=default_timeout()
+    )
+    assert int(ran.stdout) == min(1000, before + launch_fabric.BACKGROUND_OOM_POINTS)
+    odd = launch_fabric.ends_first(["run", "--scope", "--", "printf", "%s|", "a b", "$x", ""])[3:]
+    ran = subprocess.run(
+        odd, capture_output=True, text=True, encoding="utf-8", timeout=default_timeout()
+    )
+    assert ran.stdout == "a b|$x||"
