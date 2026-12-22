@@ -1,4 +1,4 @@
-+143
++212
 The credential-mint floor reads a `python -` here-document body as Python when an
 escaped quote such as `'a\'b'` leaves a shell quote open. The shell reader then splits
 the whole text on whitespace, and a lone `*` from a Python string became a word that
@@ -13,3 +13,6 @@ before. The lines are the helpers with their reasons, the frame-attribute set, t
 check in the verb scan, and the facade names. A second here-document that both views
 keep ends the check, and the frame-attribute set carries the frame, code and traceback
 names of `FORBIDDEN_ATTRS` in `workflows/validate.py`.
+Every call in such a body must have a target known to handle data only
+(`_python_calls_resolve`, `_PYTHON_DATA_BUILTINS`, `_PYTHON_DATA_METHODS`); an
+unresolved call target keeps the refusal.

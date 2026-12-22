@@ -12,6 +12,7 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import re
 from contextvars import ContextVar
@@ -312,6 +313,70 @@ def _python_escape_word(word: str) -> bool:
     )
 
 
+#: Builtins a body may name and call and still only compute or print data: none runs
+#: code, opens a file, or calls a callable it is handed.
+_PYTHON_DATA_BUILTINS = frozenset(
+    {"print", "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple"}
+    | {"range", "enumerate", "zip", "sorted", "reversed", "min", "max", "sum", "abs"}
+    | {"round", "repr", "any", "all", "chr", "ord"}
+)
+
+#: Method names a body may call: str, list and dict methods that only compute data.
+#: ``format`` and ``format_map`` are not here: a field may look up an attribute
+#: whose name is built at run time.
+_PYTHON_DATA_METHODS = frozenset(
+    {"index", "rindex", "find", "rfind", "count", "split", "rsplit", "splitlines"}
+    | {"join", "replace", "strip", "lstrip", "rstrip", "startswith", "endswith"}
+    | {"lower", "upper", "partition", "rpartition", "append", "extend", "insert"}
+    | {"pop", "remove", "get", "keys", "values", "items", "sort"}
+)
+
+
+def _python_calls_resolve(tree: "ast.AST") -> bool:
+    """True if every call in *tree* has a target known to handle data only.
+
+    A call target resolves when it is a builtin of :data:`_PYTHON_DATA_BUILTINS` the
+    body never binds, a method of :data:`_PYTHON_DATA_METHODS`, a function or class the
+    body defines (whose own calls are checked here too), or a name the body never binds
+    and no builtin carries (Python raises ``NameError`` and calls nothing). Any other
+    target -- a name bound by an assignment or parameter, a subscript, a call result,
+    a decorator, a ``metaclass=`` -- is unresolved, and so is a load of any builtin
+    outside the data set, so no other builtin is reached through an alias.
+    """
+    builtin_names = frozenset(dir(builtins))
+    defined: "set[str]" = set()
+    bound: "set[str]" = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.decorator_list or getattr(node, "keywords", None):
+                return False
+            defined.add(node.name)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in builtin_names:
+            if node.id not in _PYTHON_DATA_BUILTINS or node.id in bound | defined:
+                return False
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            if func.attr not in _PYTHON_DATA_METHODS:
+                return False
+        elif isinstance(func, ast.Name):
+            if func.id in bound:
+                return False
+        else:
+            return False
+    return True
+
+
 def _python_body_reaches_no_process(body: str) -> bool:
     """True if *body* passes a name and string filter for Python that reaches no module.
 
@@ -323,7 +388,8 @@ def _python_body_reaches_no_process(body: str) -> bool:
     :data:`_PYTHON_FRAME_ATTRS` or a builtin of :data:`_PYTHON_REACHING_BUILTINS`. The
     filter rests on the premise that a program without those reaches no module that
     runs a command. Every string field of every node is read, so a node kind not named
-    here still fails closed.
+    here still fails closed. Every call must also have a target known to handle
+    data only (:func:`_python_calls_resolve`); an unresolved target keeps the refusal.
     """
     # Python decodes a program it reads by its source encoding, which ``ast.parse`` of
     # a string ignores: so a coding line, or any byte a decoding could read otherwise,
@@ -344,7 +410,7 @@ def _python_body_reaches_no_process(body: str) -> bool:
                     word = word.decode("latin-1")
                 if isinstance(word, str) and _python_escape_word(word):
                     return False
-    return True
+    return _python_calls_resolve(tree)
 
 
 #: An ``ast.walk`` node count above which a ``python -`` body is not classified but

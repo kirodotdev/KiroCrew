@@ -125,3 +125,35 @@ def test_a_body_with_an_escape_route_may_reach_a_process(body):
 def test_a_body_whose_decoding_is_unproven_may_reach_a_process(body):
     assert not _argv_floor._python_body_reaches_no_process(body)
     assert (_denied_by(f"python3 - <<'EOF'\n{body}EOF") or "").startswith(_RULE_MINT)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A call whose target the body cannot show to be data handling.
+        f"g = f\ng('x * a{_BS}' {_TOK} r')\n",
+        f"d['k']('x * a{_BS}' {_TOK} r')\n",
+        f"f()('x * a{_BS}' {_TOK} r')\n",
+        f"def g(h):\n    h('x')\n{_STAR}\n",
+        f"'{{0}}'.format(f)\n{_STAR}\n",
+        f"open('x')\n{_STAR}\n",
+        f"p = open\n{_STAR}\n",
+        f"@f\ndef g():\n    pass\n{_STAR}\n",
+        f"class C(metaclass=f):\n    pass\n{_STAR}\n",
+    ],
+)
+def test_a_body_whose_call_target_is_unresolved_may_reach_a_process(body):
+    assert not _argv_floor._python_body_reaches_no_process(body)
+    assert (_denied_by(f"python3 - <<'EOF'\n{body}EOF") or "").startswith(_RULE_MINT)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _LOOKUP,
+        _STAR,
+        f"def f(x):\n    return x.strip()\nprint(len(f('a')), sorted(['b']))\n{_STAR}",
+    ],
+)
+def test_a_body_whose_calls_handle_data_reaches_no_process(body):
+    assert _argv_floor._python_body_reaches_no_process(body)
