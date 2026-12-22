@@ -15,7 +15,7 @@
  *                  refused, changed in another window, held by config.local.json
  *   gateway-yolo   (after only) YOLO holds the whole gateway: no press
  *   afm            (after only) the note after picking Approve for me
- *   policy         (after only) Trust stored while the policy disables it
+ *   policy         (after only) Trust stored while the policy disables it, at rest and list open
  *
  * Gateway-free: every /api call is answered here. Run against a Vite dev server
  * of the tree to shoot (the same script shoots main for the "before" set):
@@ -247,6 +247,13 @@ for (const theme of ['light', 'dark']) {
     const prow = page.locator('[data-setting-key="dashboard.default_approval_mode"]')
     await prow.waitFor({ timeout: 30000 })
     await page.getByText('policy blocks Trust', { exact: false }).waitFor({ timeout: 15000 })
+    // At rest first: the list would cover the way out, "Start new chats on Normal".
+    const reset = page.getByTestId('default-approval-mode-reset')
+    await reset.waitFor()
+    await page.waitForTimeout(300)
+    if (check(`policy-rest-${theme}`, await reset.isVisible() && (await reset.innerText()).includes('Start new chats on Normal'))) {
+      await shotSessions(page, `after-sessions-policy-rest-${theme}`, 60)
+    }
     await prow.getByRole('combobox').click()
     await page.getByRole('option', { name: 'Approve for me' }).waitFor()
     await page.waitForTimeout(300)
