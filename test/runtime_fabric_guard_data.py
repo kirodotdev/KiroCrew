@@ -458,6 +458,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_crew_log", "run_mcp_server"),
         ("kiro_crew.mcp_debug", "run_mcp_server"),
         ("kiro_crew.mcp_discovery_managed", "managed_tool_names_for_policy"),
+        # On, a remote handshake's session id, or none, is noted for the per-chat scope.
+        ("kiro_crew.mcp_discovery_remote", "_probe_remote"),
         ("kiro_crew.mcp_secrets", "run_mcp_server"),
         ("kiro_crew.mcp_shared_dispatch", "_run_stdio_dispatch_loop"),
         ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
@@ -840,11 +842,25 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
         ("kiro_crew.dashboard.ws_slot_diff", "set_flags"),
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
-        # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
+        # share also names the holder that called (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
+        # On, an app view's call is noted, so the sign-in it meets is shown in its chat
+        # (kas_mcp_open_calls_fabric.note_view_call).
+        ("kiro_crew.acp.kas_mcp_apps", "AppChannel.send_for_answer"),
         # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
+        # On, a sign-in that finds the engine's one slot taken waits in line and starts when
+        # it is free (kas_mcp_sign_in_line_fabric); off, main's refusal alone.
+        ("kiro_crew.acp.runtime_host_requests", "_run_mcp_reattempt"),
+        ("kiro_crew.acp.runtime_host_requests", "_run_mcp_sign_in"),
+        ("kiro_crew.acp.runtime_host_requests", "begin_mcp_sign_in"),
+        ("kiro_crew.acp.runtime_host_requests", "mcp_sign_in_holds"),
+        # On, chats that wait for a sign-in another chat shows get a row that names it
+        # (mcp_sign_in_elsewhere_fabric), and a failed card names a new chat.
+        ("kiro_crew.dashboard.chat_turn.mcp_session", "_mark_mcp_oauth_completed"),
+        ("kiro_crew.dashboard.chat_turn.mcp_session", "_publish_session_mcp_report"),
+        ("kiro_crew.dashboard.chat_turn.mcp_session", "_show_mcp_oauth_request"),
     }
 )
 
@@ -1136,6 +1152,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_engine_subagents.py": "L1b",
     "src/kiro_crew/acp/kas_hook_coverage.py": "L6b",
     "src/kiro_crew/acp/kas_legacy_negotiation.py": "L5b-1",
+    "src/kiro_crew/acp/kas_mcp_apps.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_launch.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_sign_in.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_list_ask.py": "L5b-1",
@@ -1153,6 +1170,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/mcp_spawn_gate_read.py": "L5b-1",
     "src/kiro_crew/acp/mcp_start_wait.py": "L5b-1",
     "src/kiro_crew/acp/person_background.py": "L6b",
+    "src/kiro_crew/acp/runtime_host_requests.py": "L5b-1",
     "src/kiro_crew/acp/runtime_process_tree.py": "L6a",
     "src/kiro_crew/acp/runtime_reader_loop.py": "L6b",
     "src/kiro_crew/acp/runtime_session_create.py": "L6b",
@@ -1275,6 +1293,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/chat_turn/queue_drain.py": "L9",
     "src/kiro_crew/dashboard/chat_turn/recovery.py": "L9",
     "src/kiro_crew/dashboard/chat_turn/slash_commands.py": "L9",
+    "src/kiro_crew/dashboard/chat_turn/mcp_session.py": "L9",
     "src/kiro_crew/dashboard/chat_turn/turn_admission.py": "L9",
     "src/kiro_crew/dashboard/chat_turn/turn_channel_pin.py": "L9",
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py": "L9",

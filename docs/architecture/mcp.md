@@ -991,7 +991,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below.
+  same cache and are described with `needs_auth` below. With the Runtime Fabric
+  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
+  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
+  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
+  remote server that keeps a session keeps one per chat").
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results
@@ -2101,7 +2105,7 @@ MCP Management; that choice is stored as an override and survives later
 ### With the Runtime Fabric off
 
 Kiro Crew's own servers are stubbed by default, served over the loopback HTTP front
-on KAS, and a person's stdio servers are scoped per session and launched lazily only
+on KAS, and a person's servers are scoped per session, the stdio ones launched lazily, only
 with the Runtime Fabric feature preview on (`edition_locks.runtime_fabric_on`, frozen at
 gateway start). With it off each is main's:
 

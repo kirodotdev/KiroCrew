@@ -10651,7 +10651,8 @@
         "superseded": "não tem mais um início de sessão ativo: uma solicitação mais recente o substituiu. Use o botão \"Autorizar\" mais recente para entrar.",
         "expired": "não tem mais um início de sessão ativo: a sessão que o iniciou foi encerrada. Envie uma mensagem para obter um novo link \"Autorizar\".",
         "timed_out": "não concluiu o início de sessão a tempo: o tempo esgotou. Mencione este servidor em uma mensagem para obter um novo link \"Autorizar\".",
-        "failed_next_step": "Para iniciar sessão novamente, abra Servidores MCP."
+        "failed_next_step": "Para iniciar sessão novamente, abra Servidores MCP.",
+        "failed_new_chat": "Comece um novo chat para entrar de novo. Este login não foi concluído."
       },
       "notificationItem": {
         "acknowledged": "Confirmado",
@@ -11252,6 +11253,10 @@
         "mcp_organization_sign_in_needed_several": "Estes servidores MCP que você adicionou não estão conectados: {{names}}. Eles usam o login da sua organização, que um chat do {{productName}} não consegue iniciar. Para usá-los aqui, remova oauth.mode da entrada de cada servidor na sua configuração de MCP e entre diretamente em cada servidor.",
         "mcp_organization_sign_in_needed_several_idp": "Estes servidores MCP que você adicionou não estão conectados: {{names}}. Eles usam o login da sua organização ({{idp}}), que um chat do {{productName}} não consegue iniciar. Para usá-los aqui, remova oauth.mode da entrada de cada servidor na sua configuração de MCP e entre diretamente em cada servidor.",
         "mcp_client_secret_open": "Adicionar o segredo de cliente",
+        "mcp_sign_in_elsewhere": "{{server}} precisa de um login, e o cartão de login está no chat “{{chat}}”. As chamadas a {{server}} neste chat esperam até esse login terminar.",
+        "mcp_sign_in_in_line": "O login em {{server}} começa sozinho quando o login em {{other}} no chat “{{chat}}” terminar.",
+        "mcp_sign_in_queued": "O login em {{server}} começa sozinho quando o login ou a reconexão de outro servidor MCP terminar.",
+        "mcp_sign_in_worker": "O chat de trabalho “{{chat}}” precisa de um login em {{server}}. Abra esse chat para entrar.",
         "harness_mode_changed": "Esta sessão mudou para o modo {{mode}}.",
         "harness_task_completed": "Tarefa em segundo plano concluída: {{task}}{{detail}}",
         "harness_task_failed": "Falha na tarefa em segundo plano: {{task}}{{detail}}",

@@ -10247,7 +10247,8 @@
         "superseded": "로그인이 더 이상 유효하지 않습니다. 새 요청이 이를 대체했습니다. 가장 최근의 인증 버튼으로 로그인하세요.",
         "expired": "로그인이 더 이상 유효하지 않습니다. 이를 시작한 세션이 종료되었습니다. 새 인증 링크를 받으려면 메시지를 보내세요.",
         "timed_out": "로그인이 완료되기 전에 시간이 초과되었습니다. 새 인증 링크를 받으려면 메시지에서 이 서버 이름을 언급하세요.",
-        "failed_next_step": "다시 로그인하려면 MCP 서버를 여세요."
+        "failed_next_step": "다시 로그인하려면 MCP 서버를 여세요.",
+        "failed_new_chat": "다시 로그인하려면 새 채팅을 시작하세요. 이번 로그인은 완료되지 않았습니다."
       },
       "notificationItem": {
         "acknowledged": "확인함",
@@ -10762,6 +10763,10 @@
         "mcp_organization_sign_in_needed_several": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 각 서버 항목에서 oauth.mode를 삭제하고 대신 각 서버에 직접 로그인하세요.",
         "mcp_organization_sign_in_needed_several_idp": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인({{idp}})을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 각 서버 항목에서 oauth.mode를 삭제하고 대신 각 서버에 직접 로그인하세요.",
         "mcp_client_secret_open": "클라이언트 시크릿 추가",
+        "mcp_sign_in_elsewhere": "{{server}}에 로그인해야 하며, 로그인 카드는 ‘{{chat}}’ 채팅에 있습니다. 로그인이 끝날 때까지 이 채팅의 {{server}} 호출은 대기합니다.",
+        "mcp_sign_in_in_line": "‘{{chat}}’ 채팅에서 진행 중인 {{other}} 로그인이 끝나면 {{server}} 로그인이 자동으로 시작됩니다.",
+        "mcp_sign_in_queued": "다른 MCP 서버의 로그인 또는 재연결이 끝나면 {{server}} 로그인이 자동으로 시작됩니다.",
+        "mcp_sign_in_worker": "작업자 채팅 ‘{{chat}}’에서 {{server}} 로그인이 필요합니다. 해당 채팅을 열어 로그인하세요.",
         "harness_mode_changed": "이 세션이 {{mode}} 모드로 전환되었습니다.",
         "harness_task_completed": "백그라운드 작업이 완료되었습니다: {{task}}{{detail}}",
         "harness_task_failed": "백그라운드 작업이 실패했습니다: {{task}}{{detail}}",

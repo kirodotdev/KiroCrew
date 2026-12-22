@@ -60,6 +60,8 @@ OPERATION = "work_grant_mcp"
 ROUTE = "/api/work-ledger/grant-mcp"
 MAX_SERVERS = 16
 MAX_REASON = 200
+#: How long a grant's reply waits to learn which granted servers need a sign-in.
+SIGN_IN_CHECK_SECS = 10.0
 
 #: When the server reaches the worker.
 NOW = "now"
@@ -386,8 +388,12 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
             failed[slot.key] = names
         else:
             failed.pop(getattr(slot, "key", ""), None)
+        answered = ""
+        unsigned: list[str] = []
         if added:  # a delivery made again answers nothing: the grant's own call did
-            note = "; ".join(n for n in (note, await _answer(state, key, item, added)) if n)
+            answered = await _answer(state, key, item, added)
+            unsigned = await _unsigned(state, session_key, backend, added)
+        note = "; ".join(n for n in (note, answered, _sign_in_note(unsigned)) if n)
         return web.json_response(
             {
                 "ok": True,
@@ -395,10 +401,50 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 "servers_added": added,
                 "already_granted": held,
                 "delivery": delivery,
+                **({"needs_sign_in": unsigned} if unsigned else {}),
                 **({"note": note} if note else {}),
                 **({"reason": reason} if reason else {}),
             }
         )
+
+
+async def _unsigned(state: Any, session_key: str, backend: str, names: list[str]) -> list[str]:
+    """The servers of *names* the worker cannot use until a person signs in to them.
+
+    Best-effort and bounded (:data:`SIGN_IN_CHECK_SECS`): a server that cannot be asked
+    in time is not named. One a chat on the worker's engine already reports connected is
+    signed in there, whatever the vault holds. Only on a backend whose sign-in Crew
+    starts, so the reply's advice works.
+    """
+    from kiro_crew.agent_sdk import mcp_sign_in_fabric as engine
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_OPEN_EXTERNAL_URL
+
+    if backend not in ACP_BACKENDS_OPEN_EXTERNAL_URL:
+        return []
+    provider = state.sessions.get_provider(session_key)
+    asked = [name for name in names if not engine.ready_on_engine(provider, name)]
+    checks = {name: asyncio.ensure_future(engine.wants_sign_in(name)) for name in asked}
+    if not checks:
+        return []
+    _done, late = await asyncio.wait(checks.values(), timeout=SIGN_IN_CHECK_SECS)
+    for check in late:
+        check.cancel()
+    return [
+        name
+        for name, check in checks.items()
+        if check not in late and check.exception() is None and check.result()
+    ]
+
+
+def _sign_in_note(names: list[str]) -> str:
+    if not names:
+        return ""
+    listed = ", ".join(names)
+    return (
+        f"not signed in yet: {listed}; the worker has no tools of "
+        f"{'it' if len(names) == 1 else 'them'} until a person signs in, so ask your user to "
+        f'open the worker\'s chat and send "Sign in to {names[0]}"'
+    )
 
 
 async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:

@@ -842,6 +842,12 @@ async def _reader_loop(self: AcpRuntime) -> None:
                         # note_frame keeps only those, and skips a method that is not
                         # a string (an unhashable one never reaches a lookup here).
                         http_rule.note_frame(self, msg.method, msg.params)
+                        if msg.method in _session_update:
+                            # Before the link of a sign-in the call may meet, which the
+                            # reader takes later on this same stream.
+                            from kiro_crew.acp import kas_mcp_open_calls_fabric
+
+                            kas_mcp_open_calls_fabric.note_frame(self, session_id, msg.params)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not

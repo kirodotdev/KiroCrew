@@ -10651,7 +10651,8 @@
         "superseded": "non ha più un accesso attivo: una richiesta più recente lo ha sostituito. Usa il pulsante «Autorizza» più recente per accedere.",
         "expired": "non ha più un accesso attivo: la sessione che lo ha avviato è terminata. Invia un messaggio per ottenere un nuovo link «Autorizza».",
         "timed_out": "non ha completato l'accesso in tempo: il tempo è scaduto. Nomina questo server in un messaggio per ottenere un nuovo link «Autorizza».",
-        "failed_next_step": "Per accedere di nuovo, apri Server MCP."
+        "failed_next_step": "Per accedere di nuovo, apri Server MCP.",
+        "failed_new_chat": "Avvia una nuova chat per accedere di nuovo. Questo accesso non è stato completato."
       },
       "notificationItem": {
         "acknowledged": "Confermato",
@@ -11252,6 +11253,10 @@
         "mcp_organization_sign_in_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione, che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
         "mcp_organization_sign_in_needed_several_idp": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione ({{idp}}), che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
         "mcp_client_secret_open": "Aggiungi il client secret",
+        "mcp_sign_in_elsewhere": "{{server}} richiede l'accesso e la scheda per accedere è nella chat “{{chat}}”. Le chiamate a {{server}} da questa chat attendono che l'accesso sia completato.",
+        "mcp_sign_in_in_line": "L'accesso a {{server}} parte da solo quando termina l'accesso a {{other}} nella chat “{{chat}}”.",
+        "mcp_sign_in_queued": "L'accesso a {{server}} parte da solo quando termina l'accesso o la riconnessione di un altro server MCP.",
+        "mcp_sign_in_worker": "La chat di lavoro “{{chat}}” richiede l'accesso a {{server}}. Apri quella chat per accedere.",
         "harness_mode_changed": "Questa sessione è passata alla modalità {{mode}}.",
         "harness_task_completed": "Attività in background completata: {{task}}{{detail}}",
         "harness_task_failed": "Attività in background non riuscita: {{task}}{{detail}}",

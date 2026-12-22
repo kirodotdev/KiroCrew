@@ -10651,7 +10651,8 @@
         "superseded": "n'a plus de connexion active : une nouvelle demande l'a remplacée. Utilisez le bouton « Autoriser » le plus récent pour vous connecter.",
         "expired": "n'a plus de connexion active : la session qui l'a lancée a pris fin. Envoyez un message pour obtenir un nouveau lien « Autoriser ».",
         "timed_out": "n'a pas terminé la connexion à temps : le délai a expiré. Mentionne ce serveur dans un message pour obtenir un nouveau lien « Autoriser ».",
-        "failed_next_step": "Pour te reconnecter, ouvre Serveurs MCP."
+        "failed_next_step": "Pour te reconnecter, ouvre Serveurs MCP.",
+        "failed_new_chat": "Démarre un nouveau chat pour te reconnecter. Cette connexion n'a pas abouti."
       },
       "notificationItem": {
         "acknowledged": "Accusé de réception",
@@ -11252,6 +11253,10 @@
         "mcp_organization_sign_in_needed_several": "Ces serveurs MCP que tu as ajoutés ne sont pas connectés : {{names}}. Ils utilisent la connexion de ton organisation, qu'un chat {{productName}} ne peut pas lancer. Pour les utiliser ici, retire oauth.mode de l'entrée de chaque serveur de ta configuration MCP et connecte-toi plutôt directement à chaque serveur.",
         "mcp_organization_sign_in_needed_several_idp": "Ces serveurs MCP que tu as ajoutés ne sont pas connectés : {{names}}. Ils utilisent la connexion de ton organisation ({{idp}}), qu'un chat {{productName}} ne peut pas lancer. Pour les utiliser ici, retire oauth.mode de l'entrée de chaque serveur de ta configuration MCP et connecte-toi plutôt directement à chaque serveur.",
         "mcp_client_secret_open": "Ajouter le secret client",
+        "mcp_sign_in_elsewhere": "{{server}} nécessite une connexion, et sa carte de connexion est dans le chat « {{chat}} ». Les appels à {{server}} depuis ce chat attendent la fin de cette connexion.",
+        "mcp_sign_in_in_line": "La connexion à {{server}} démarre d'elle-même dès que la connexion à {{other}} dans le chat « {{chat}} » se termine.",
+        "mcp_sign_in_queued": "La connexion à {{server}} démarre d'elle-même dès que la connexion ou la reconnexion d'un autre serveur MCP se termine.",
+        "mcp_sign_in_worker": "Le chat de travail « {{chat}} » a besoin d'une connexion à {{server}}. Ouvre ce chat pour te connecter.",
         "harness_mode_changed": "Cette session est passée en mode {{mode}}.",
         "harness_task_completed": "Tâche d’arrière-plan terminée : {{task}}{{detail}}",
         "harness_task_failed": "Tâche d’arrière-plan en échec : {{task}}{{detail}}",
