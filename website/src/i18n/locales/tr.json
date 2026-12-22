@@ -3253,6 +3253,7 @@
       "status_applying": "Uygulanıyor…",
       "status_applying_step": "Adım {{done}}/{{total}} uygulanıyor…",
       "status_previewing": "Önizleme güncelleniyor…",
+      "status_stopped_step": "Adım {{step}}/{{total}} tamamlanmadı. “Devam et” işlemi bu adımdan itibaren yeniden başlatır.",
       "status_undoing": "Geri alınıyor…",
       "status_waiting_signin": "Oturum açmayı tamamlamanız bekleniyor…",
       "template_link": "Bunu varsayılan bot şablonunuzda değiştirin",
@@ -5435,6 +5436,12 @@
       "agent_recheck_still_missing": "Denetlendi: {{name}} ağ geçidi ana makinesinde kullanıma hazır değil.",
       "agent_installed": "Yüklü",
       "agent_missing_components": "Eksik: {{components}}",
+      "server_copy_antigravity_install": "{{url}} dosyasını indir ve {{server}} ile {{helper}} dosyalarını PATH üzerindeki tek bir dizine çıkar ya da ANTIGRAVITY_ACP_BIN değerini agy_acp_server yürütülebilir dosyasına ayarla.",
+      "server_copy_antigravity_verified": "{{productName}} yalnızca Google Antigravity ACP {{versions}} sürümlerini doğrular ve diğer sürümleri doğrulanana kadar reddeder.",
+      "server_copy_antigravity_install_any_host": "{{version}} sürümünü kur: agy-acp-server-{{version}}-PLATFORM.zip dosyasını https://dl.google.com/agy-extensions/releases/OS/ adresinden indir (OS macos, linux veya windows; PLATFORM darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 veya windows-arm64) ya da ANTIGRAVITY_ACP_BIN değerini agy_acp_server yürütülebilir dosyasına ayarla.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP kendi başına oturum açar. Ağ geçidi ana makinesindeki bir terminalde $GEMINI_HOME/antigravity-acp/settings.json dosyasında auth.type değerini oauth-personal olarak ayarla ve yeni bir sohbet başlat; çalışma zamanı Google oturum açma sayfasını tarayıcıda açar.",
+      "server_copy_host_terminal_note": "Kurulumdan sonra ağ geçidi sahibi, Terminal paneli açıksa panonun Terminal panelinden böyle bir terminal açabilir.",
+      "server_copy_antigravity_verified_only": "{{productName}} yalnızca Google Antigravity ACP {{versions}} sürümlerini doğrular ve diğer sürümleri reddeder.",
       "agent_not_installed": "Yüklü değil",
       "agent_ready_to_use": "{{name}} yüklü ve kullanıma hazır.",
       "agent_recheck_failed": "{{name}} için kontrol başarısız oldu. “Yeniden denetle” düğmesine basın.",
@@ -7621,6 +7628,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Aşağıda daha fazla",
+      "resize_section_list": "Bölüm listesini yeniden boyutlandır",
       "update_available": "güncelleme var"
     },
     "sideSheet": {
@@ -17052,7 +17060,7 @@
         "network_error_during_preview": "Önizleme sırasında ağ hatası",
         "plan_memory_files": "Plan bellek dosyaları:",
         "replace": "Değiştir",
-        "replace_mode_will_overwrite_existing_data_contin": "“Değiştir” modu mevcut verilerin üzerine yazar. Devam etmek istiyor musunuz?",
+        "replace_mode_will_overwrite_existing_data_contin": "“Değiştir”, bu kurulumun verilerinin ve ayar dosyalarından arşivde bulunan her birinin üzerine arşivdekileri yazar; buna o dosyalardaki onay, kanca ve korumalı alan ayarları da dahildir. Arşivin mesaj zamanlamaları duraklatılmaz. Yalnızca kendi oluşturduğunuz bir yedeği içe aktarın. Devam etmek istiyor musunuz?",
         "settings_kept_name_config": "ajan ve ağ geçidi ayarları",
         "settings_kept_name_config_local": "yerel ayar geçersiz kılmaları",
         "settings_kept_name_notifications": "bildirim ayarları",

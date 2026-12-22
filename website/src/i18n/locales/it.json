@@ -4594,6 +4594,12 @@
       "agent_install_adapter_on_host": "Installa l’adattatore ACP di {{name}} ({{components}}) sull’host del gateway.",
       "agent_cli_found": "La CLI di {{name}} è stata trovata sull’host del gateway.",
       "agent_missing_components": "Componenti mancanti: {{components}}",
+      "server_copy_antigravity_install": "Scarica {{url}} ed estrai {{server}} e {{helper}} in un’unica directory del PATH, oppure imposta ANTIGRAVITY_ACP_BIN sul suo eseguibile agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} verifica solo Google Antigravity ACP {{versions}} e rifiuta le altre versioni finché non vengono verificate.",
+      "server_copy_antigravity_install_any_host": "Installa {{version}}: scarica agy-acp-server-{{version}}-PLATFORM.zip da https://dl.google.com/agy-extensions/releases/OS/ (OS è macos, linux o windows; PLATFORM è darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 o windows-arm64), oppure imposta ANTIGRAVITY_ACP_BIN sul suo eseguibile agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP esegue l’accesso per conto suo. In un terminale sull’host del gateway, imposta auth.type su oauth-personal in $GEMINI_HOME/antigravity-acp/settings.json e avvia una nuova chat; il runtime apre l’accesso a Google nel browser.",
+      "server_copy_host_terminal_note": "Dopo la configurazione, il proprietario del gateway può aprire un terminale di questo tipo dal pannello Terminale della dashboard, dove quel pannello è attivo.",
+      "server_copy_antigravity_verified_only": "{{productName}} verifica solo Google Antigravity ACP {{versions}} e rifiuta le altre versioni.",
       "agent_install_needs_node": "Questo comando richiede Node.js e npm sull’host del gateway. <0>Scarica Node.js</0>",
       "agent_install_then_check": "Dopo l’installazione, premi Controlla di nuovo perché il gateway cerchi di nuovo {{name}}.",
       "agent_recheck_still_missing": "Controllato: {{name}} non è pronto all’uso sull’host del gateway.",
@@ -6014,6 +6020,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Altro sotto",
+      "resize_section_list": "Ridimensiona l'elenco delle sezioni",
       "update_available": "aggiornamento disponibile"
     },
     "sideSheet": {
@@ -7955,6 +7962,7 @@
       "status_applying": "Applicazione in corso…",
       "status_applying_step": "Applicazione del passaggio {{done}} di {{total}}…",
       "status_previewing": "Aggiornamento dell'anteprima…",
+      "status_stopped_step": "Il passaggio {{step}} di {{total}} non è terminato. Premi Continua per ripartire da quel passaggio.",
       "status_undoing": "Annullamento in corso…",
       "status_waiting_signin": "In attesa che tu finisca l'accesso…",
       "title_hook_create": "Aggiungi hook: {{name}}",
@@ -15592,7 +15600,7 @@
         "network_error_during_preview": "Errore di rete durante l’anteprima",
         "plan_memory_files": "File di memoria del piano:",
         "replace": "Sostituisci",
-        "replace_mode_will_overwrite_existing_data_contin": "La modalità di sostituzione sovrascriverà i dati esistenti. Continuare?",
+        "replace_mode_will_overwrite_existing_data_contin": "Sostituisci sovrascrive i dati di questa installazione e ogni file di impostazioni contenuto nell’archivio, comprese le impostazioni di approvazione, hook e sandbox di quei file, e non mette in pausa le pianificazioni di messaggi dell’archivio. Importa solo un backup che hai creato tu. Continuare?",
         "skills": "Skill:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Ripristina le impostazioni da uno zip di esportazione di {{productName}}. Unisci salta i duplicati e le chat esistenti non vengono mai sostituite.",
         "workspace_files": "File del workspace:",

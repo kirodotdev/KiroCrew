@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 
 #: Bot messaging's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "bot-messaging"
+#: Told to a Bot's chat that reloaded to answer its home channel.
+HOME_RELOAD_NOTICE = (
+    "Session reloaded so this bot's chat can answer its home channel with the "
+    "bot-messaging tools. The conversation is kept."
+)
 
 #: The switch as this gateway read it at start, for
 #: ``/api/status``: Settings asks for a restart only when the saved switch differs
@@ -100,8 +105,12 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
     sessions = await asyncio.to_thread(bot_messaging.bot_sessions, orch._cfg, chat.bots)
 
     async def open_session(crew_bot: str, channel: str) -> str | None:
+        try:
+            home = bool(await chat.home_of(channel))
+        except (OSError, ChannelServerError):
+            return None  # asked again on the next try
         return await bot_messaging.open_channel_session(
-            lambda: orch.dashboard_state, KiroCrewConfig.load, crew_bot, channel
+            lambda: orch.dashboard_state, KiroCrewConfig.load, crew_bot, channel, home=home
         )
 
     chat.routes = Routes(
@@ -133,8 +142,27 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
             return allowed
         state = orch.dashboard_state
         pending = session_key.startswith(PENDING_PREFIX)
+        # By the channel's stored ``home_of``, which its events carry, not its name;
+        # a host note queued for a Bot's own chat (no channel session is one) too.
+        from kiro_crew.members import is_member_session_key
+
+        home = bool((event.get("data") or {}).get("home_of")) or is_member_session_key(
+            session_key.removeprefix("dashboard:")
+        )
+        if home and not pending:
+            # The Bot's own chat, opened again when it is not open; a chat whose key
+            # changed since (a Fresh start) takes this queue the way a closed
+            # channel session's replacement does.
+            own = await bot_messaging.open_home_session(
+                lambda: orch.dashboard_state, KiroCrewConfig.load, chat.bots.get(bot, bot)
+            )
+            if own is None:
+                return False
+            pending = own != session_key
         if pending or (
-            state is not None and await deliver_mod._resolve_slot(state, session_key) is None
+            not home
+            and state is not None
+            and await deliver_mod._resolve_slot(state, session_key) is None
         ):
             # The owner closed this channel session, or none could be opened yet:
             # the channel gets a new one, and this queue's whole backlog, this event
@@ -152,6 +180,8 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
             # Only now, with its route on disk, does the new session hear anything.
             delivery.wake(target)
             return True
+        if home:
+            return await _deliver_home(session_key, event)
         await bot_messaging.settle_channel_seat(state, session_key)
         return await deliver_to_session(
             lambda: orch.dashboard_state,
@@ -162,6 +192,122 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
             # never drained later from the dashboard's queue without them.
             lambda _slot: True,
             hold_under_grants=workflows_on(orch),
+        )
+
+    async def _home_tools_ready(session_key: str, slug: str) -> bool:
+        """Whether a home post goes to Bot *slug*'s chat now.
+
+        It waits, in the host, while the chat's live agent may lack the facade its
+        next start mounts (*slug* is among the Bots now): its start recorded no
+        facade (a Bot made after this gateway started), or it wrote no record on a
+        harness that carries the per-session spec (it started before bot messaging
+        ran). The chat reloads (now when idle; at its turn end when busy, the reload
+        owed until then) and the post goes to the start after. While the reload is
+        owed or running nothing reaches the old agent: an owed reload is waited out,
+        and a running one holds the slot's lock, which holds the post too. A chat
+        with no agent yet mounts the facade at its start. One on a harness that
+        carries no per-session spec, or still unrecorded after one reload, takes
+        the post as it is, so nothing waits on a reload that cannot mount it.
+        """
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.dashboard.crewmate_worker_reload import is_owed, reload_if_idle
+        from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+        state = orch.dashboard_state
+        slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+        if slot is None:
+            return True
+        live = effective_session_key(slot)
+        provider = state.sessions.get_provider(live)
+        record = chat.mounted.get(live)
+        if provider is None or record is True or slug not in chat.bots:
+            return True
+        if record is None and (
+            live in chat.unrecorded
+            or getattr(provider, "mate_worker_kit_supported", False) is not True
+        ):
+            return True
+
+        def reloaded() -> None:
+            # The old agent is gone, and its record with it: the next start writes its
+            # own. An unrecorded chat is reloaded once only.
+            chat.mounted.pop(live, None)
+            if record is None:
+                chat.unrecorded.add(live)
+
+        if not is_owed(state, slot):
+            await reload_if_idle(state, slot, notice=HOME_RELOAD_NOTICE, on_reloaded=reloaded)
+        return False
+
+    async def _deliver_home(session_key: str, event: dict[str, Any]) -> bool:
+        """A home channel's event into the Bot's own chat.
+
+        A post this gateway made for a person (the owner or a crew teammate who
+        reached the Crew's gate) is that person's, as their message typed in the
+        Bot's chat is: its row names them, its turn is charged to them and follows
+        the chat's approval mode, and it steers a running turn as a message typed
+        there does. The owner's post carries the owner's provenance, so the chat's
+        own Trust and YOLO answer it as for text the owner types there; a teammate's
+        is theirs, never the owner's (``peer`` origin, their author stamp). The
+        chat's own approval mode is never changed here.
+
+        No other text from the channel starts a turn there: the Bot's own chat may
+        be on Trust, where an untrusted turn is held, and a held event at the head
+        of this queue would stop every later post. So a person's post the gateway
+        cannot prove it made (it waited across a restart, or its proof expired) is
+        told as the host's note with its ids only, the host's skipped-messages note
+        is told in the host's own words again, and a reaction or a Bot's row is
+        taken with no turn (the channel keeps it).
+        """
+        data = event.get("data") or {}
+        if data.get("kind") in ("message", "notice") and not await _home_tools_ready(
+            session_key, bot_messaging.home_bot(str(data.get("conversation_id") or ""))
+        ):
+            return False
+        proven = None
+        if data.get("kind") == "message" and data.get("sender_kind") == "person":
+            proven = chat.proven_post(
+                str(data.get("conversation_id") or ""),
+                str(data.get("message_id") or ""),
+                str(data.get("text") or ""),
+                str(data.get("user_id") or ""),
+            )
+        if proven is None:
+            note = None
+            if data.get("kind") == "message" and data.get("sender_kind") == "person":
+                note = bot_messaging.home_unverified_text(event)
+            elif data.get("kind") == "notice":
+                note = bot_messaging.home_skipped_text(event)
+            if note is None:
+                logger.info(
+                    "bot messaging: %s's home channel event %s starts no turn",
+                    bot_messaging.home_bot(str(data.get("conversation_id") or "")),
+                    data.get("message_id") or data.get("kind"),
+                )
+                return True
+            # The host's words alone: a turn of the chat's own mode, nobody's author.
+            return await deliver_to_session(
+                lambda: orch.dashboard_state,
+                session_key,
+                note,
+                lambda _slot: True,
+                trusted=True,
+                hold_under_grants=workflows_on(orch),
+                verified=True,
+            )
+        return await deliver_to_session(
+            lambda: orch.dashboard_state,
+            session_key,
+            bot_messaging.home_event_text(event, proven),
+            lambda _slot: True,
+            trusted=True,
+            hold_under_grants=workflows_on(orch),
+            author=proven.author,
+            steer=True,
+            initiator=proven.budget,
+            verified=True,
+            # The owner's post follows the chat's own approval mode, as typed text does.
+            owner=proven.person == bot_messaging.OWNER,
         )
 
     async def permitted_now(server: str) -> bool:

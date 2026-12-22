@@ -4509,6 +4509,12 @@
       "agent_install_adapter_on_host": "গেটওয়ে হোস্টে {{name}}-এর ACP অ্যাডাপ্টার ({{components}}) ইনস্টল করো।",
       "agent_cli_found": "গেটওয়ে হোস্টে {{name}} CLI পাওয়া গেছে।",
       "agent_missing_components": "যে কম্পোনেন্টগুলো নেই: {{components}}",
+      "server_copy_antigravity_install": "{{url}} ডাউনলোড করো এবং {{server}} ও {{helper}} PATH-এর একই ডিরেক্টরিতে আনজিপ করো, অথবা ANTIGRAVITY_ACP_BIN-কে এর agy_acp_server এক্সিকিউটেবলে সেট করো।",
+      "server_copy_antigravity_verified": "{{productName}} শুধু Google Antigravity ACP {{versions}} যাচাই করে এবং অন্য সংস্করণ যাচাই না হওয়া পর্যন্ত সেগুলো প্রত্যাখ্যান করে।",
+      "server_copy_antigravity_install_any_host": "{{version}} ইনস্টল করো: https://dl.google.com/agy-extensions/releases/OS/ থেকে agy-acp-server-{{version}}-PLATFORM.zip ডাউনলোড করো (OS হলো macos, linux বা windows; PLATFORM হলো darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 বা windows-arm64), অথবা ANTIGRAVITY_ACP_BIN-কে এর agy_acp_server এক্সিকিউটেবলে সেট করো।",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP নিজে সাইন ইন করে। গেটওয়ে হোস্টের একটি টার্মিনালে $GEMINI_HOME/antigravity-acp/settings.json-এ auth.type-কে oauth-personal-এ সেট করো এবং একটি নতুন চ্যাট শুরু করো; রানটাইম ব্রাউজারে Google সাইন-ইন খোলে।",
+      "server_copy_host_terminal_note": "সেটআপের পরে গেটওয়ের মালিক ড্যাশবোর্ডের টার্মিনাল প্যানেল থেকে এমন একটি টার্মিনাল খুলতে পারেন, যেখানে সেই প্যানেল চালু আছে।",
+      "server_copy_antigravity_verified_only": "{{productName}} শুধু Google Antigravity ACP {{versions}} যাচাই করে এবং অন্য সংস্করণ প্রত্যাখ্যান করে।",
       "agent_install_needs_node": "এই কমান্ডের জন্য গেটওয়ে হোস্টে Node.js আর npm থাকতে হবে। <0>Node.js ডাউনলোড করো</0>",
       "agent_install_then_check": "ইনস্টল করার পর “আবার পরীক্ষা করো” চাপো, যাতে গেটওয়ে আবার {{name}} খুঁজে দেখে।",
       "agent_recheck_still_missing": "যাচাই হয়েছে: গেটওয়ে হোস্টে {{name}} ব্যবহারের জন্য প্রস্তুত নয়।",
@@ -5904,6 +5910,7 @@
     },
     "sidePanelLayout": {
       "more_below": "নিচে আরও আছে",
+      "resize_section_list": "বিভাগের তালিকার আকার বদলাও",
       "update_available": "আপডেট উপলব্ধ"
     },
     "sideSheet": {
@@ -7817,6 +7824,7 @@
       "status_applying": "প্রয়োগ হচ্ছে…",
       "status_applying_step": "{{total}}টির মধ্যে ধাপ {{done}} প্রয়োগ হচ্ছে…",
       "status_previewing": "প্রিভিউ আপডেট হচ্ছে…",
+      "status_stopped_step": "{{total}}টির মধ্যে ধাপ {{step}} শেষ হয়নি। “চালিয়ে যান” চাপলে সেই ধাপ থেকে আবার শুরু হবে।",
       "status_undoing": "ফেরানো হচ্ছে…",
       "status_waiting_signin": "তোমার সাইন-ইন শেষ হওয়ার অপেক্ষায়…",
       "title_hook_create": "Hook যোগ করো: {{name}}",
@@ -15206,7 +15214,7 @@
         "network_error_during_preview": "প্রিভিউয়ের সময় নেটওয়ার্ক ত্রুটি",
         "plan_memory_files": "পরিকল্পনা মেমরি ফাইল:",
         "replace": "প্রতিস্থাপন",
-        "replace_mode_will_overwrite_existing_data_contin": "প্রতিস্থাপন মোড বিদ্যমান ডেটার ওপরে লিখে দেবে। চালিয়ে যাবেন?",
+        "replace_mode_will_overwrite_existing_data_contin": "প্রতিস্থাপন এই ইনস্টলের ডেটার ওপরে আর্কাইভের ডেটা লিখে দেবে, আর আর্কাইভে যে যে সেটিংস ফাইল আছে, এই ইনস্টলের সেই প্রতিটি ফাইলের ওপরেও লিখে দেবে, সেগুলোর অনুমোদন, হুক ও স্যান্ডবক্স সেটিংস সহ। এটি আর্কাইভের মেসেজ সময়সূচি থামাবে না। শুধু নিজের বানানো ব্যাকআপই ইমপোর্ট করো। চালিয়ে যাবে?",
         "skills": "স্কিল:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "{{productName}} এক্সপোর্ট zip থেকে সেটিংস ফিরিয়ে আনো। মার্জ ডুপ্লিকেট বাদ দেয়, এবং বিদ্যমান চ্যাট কখনও প্রতিস্থাপিত হয় না।",
         "workspace_files": "ওয়ার্কস্পেস ফাইল:",

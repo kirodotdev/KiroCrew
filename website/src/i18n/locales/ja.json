@@ -4424,6 +4424,12 @@
       "agent_install_adapter_on_host": "ゲートウェイホストに {{name}} の ACP アダプター（{{components}}）をインストールします。",
       "agent_cli_found": "ゲートウェイホストで {{name}} CLI が見つかりました。",
       "agent_missing_components": "不足しているコンポーネント：{{components}}",
+      "server_copy_antigravity_install": "{{url}} をダウンロードして {{server}} と {{helper}} を PATH 上の同じディレクトリに展開するか、ANTIGRAVITY_ACP_BIN にその agy_acp_server 実行ファイルを指定してください。",
+      "server_copy_antigravity_verified": "{{productName}} が検証済みなのは Google Antigravity ACP {{versions}} のみで、ほかのバージョンは検証されるまで拒否されます。",
+      "server_copy_antigravity_install_any_host": "{{version}} をインストールしてください。https://dl.google.com/agy-extensions/releases/OS/ から agy-acp-server-{{version}}-PLATFORM.zip をダウンロードするか（OS は macos、linux、windows のいずれか、PLATFORM は darwin-arm64、darwin-x86_64、linux-x86_64、linux-arm64、windows-x86_64、windows-arm64 のいずれか）、ANTIGRAVITY_ACP_BIN にその agy_acp_server 実行ファイルを指定してください。",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP は自分でサインインします。ゲートウェイホストのターミナルで $GEMINI_HOME/antigravity-acp/settings.json の auth.type を oauth-personal に設定して新しいチャットを開始すると、ランタイムがブラウザーで Google のサインインを開きます。",
+      "server_copy_host_terminal_note": "セットアップ後は、ゲートウェイの所有者がダッシュボードのターミナルパネルからこのようなターミナルを開けます（このパネルが有効な場合）。",
+      "server_copy_antigravity_verified_only": "{{productName}} が検証済みなのは Google Antigravity ACP {{versions}} のみで、ほかのバージョンは拒否されます。",
       "agent_install_needs_node": "このコマンドには、ゲートウェイホストに Node.js と npm が必要です。<0>Node.js をダウンロード</0>",
       "agent_install_then_check": "インストール後に「再度確認」を押すと、ゲートウェイが {{name}} をもう一度探します。",
       "agent_recheck_still_missing": "確認しました: {{name}} はゲートウェイホストで使用できません。",
@@ -5794,6 +5800,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下にもあります",
+      "resize_section_list": "セクション一覧のサイズを変更",
       "update_available": "アップデート利用可能"
     },
     "sideSheet": {
@@ -7679,6 +7686,7 @@
       "status_applying": "適用中…",
       "status_applying_step": "ステップ {{done}}/{{total}} を適用中…",
       "status_previewing": "プレビューを更新中…",
+      "status_stopped_step": "ステップ {{step}}/{{total}} が完了しませんでした。「続行」を押すとこのステップから再開します。",
       "status_undoing": "元に戻しています…",
       "status_waiting_signin": "サインインの完了を待っています…",
       "title_hook_create": "Hook を追加: {{name}}",
@@ -14820,7 +14828,7 @@
         "network_error_during_preview": "プレビュー中にネットワークエラーが発生しました",
         "plan_memory_files": "プランメモリファイル:",
         "replace": "置換",
-        "replace_mode_will_overwrite_existing_data_contin": "置換モードは既存のデータを上書きします。続行しますか？",
+        "replace_mode_will_overwrite_existing_data_contin": "置換すると、このインストールのデータと、設定ファイルのうちアーカイブに含まれるものがすべて上書きされます。それらのファイル内の承認、フック、サンドボックスの設定も含まれ、アーカイブのメッセージのスケジュールは一時停止されません。自分で作成したバックアップだけをインポートしてください。続行しますか？",
         "skills": "スキル:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "{{productName}} のエクスポート zip から設定を復元します。マージでは重複はスキップされ、既存のチャットが置き換えられることはありません。",
         "workspace_files": "ワークスペースファイル:",

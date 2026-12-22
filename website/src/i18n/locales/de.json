@@ -4509,6 +4509,12 @@
       "agent_install_adapter_on_host": "Installiere den ACP-Adapter für {{name}} ({{components}}) auf dem Gateway-Host.",
       "agent_cli_found": "Die CLI von {{name}} wurde auf dem Gateway-Host gefunden.",
       "agent_missing_components": "Fehlende Komponenten: {{components}}",
+      "server_copy_antigravity_install": "Lade {{url}} herunter und entpacke {{server}} und {{helper}} in ein gemeinsames Verzeichnis im PATH, oder setze ANTIGRAVITY_ACP_BIN auf die ausführbare Datei agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} verifiziert nur Google Antigravity ACP {{versions}} und lehnt andere Versionen ab, bis sie verifiziert sind.",
+      "server_copy_antigravity_install_any_host": "Installiere {{version}}: Lade agy-acp-server-{{version}}-PLATFORM.zip von https://dl.google.com/agy-extensions/releases/OS/ herunter (OS ist macos, linux oder windows; PLATFORM ist darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 oder windows-arm64), oder setze ANTIGRAVITY_ACP_BIN auf die ausführbare Datei agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP meldet sich selbst an. Setze in einem Terminal auf dem Gateway-Host auth.type in $GEMINI_HOME/antigravity-acp/settings.json auf oauth-personal und starte einen neuen Chat; die Laufzeitumgebung öffnet die Anmeldung bei Google im Browser.",
+      "server_copy_host_terminal_note": "Nach der Einrichtung kann der Gateway-Besitzer ein solches Terminal über das Terminal-Panel des Dashboards öffnen, sofern dieses Panel aktiviert ist.",
+      "server_copy_antigravity_verified_only": "{{productName}} verifiziert nur Google Antigravity ACP {{versions}} und lehnt andere Versionen ab.",
       "agent_install_needs_node": "Dieser Befehl braucht Node.js und npm auf dem Gateway-Host. <0>Node.js herunterladen</0>",
       "agent_install_then_check": "Drücke nach der Installation „Erneut prüfen“, damit das Gateway erneut nach {{name}} sucht.",
       "agent_recheck_still_missing": "Geprüft: {{name}} ist auf dem Gateway-Host nicht einsatzbereit.",
@@ -5904,6 +5910,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Weiter unten",
+      "resize_section_list": "Größe der Bereichsliste ändern",
       "update_available": "Aktualisierung verfügbar"
     },
     "sideSheet": {
@@ -7817,6 +7824,7 @@
       "status_applying": "Wird angewendet…",
       "status_applying_step": "Schritt {{done}} von {{total}} wird angewendet…",
       "status_previewing": "Vorschau wird aktualisiert…",
+      "status_stopped_step": "Schritt {{step}} von {{total}} wurde nicht abgeschlossen. „Fortsetzen“ startet ab diesem Schritt neu.",
       "status_undoing": "Wird rückgängig gemacht…",
       "status_waiting_signin": "Warte, bis du die Anmeldung abgeschlossen hast…",
       "title_hook_create": "Hook hinzufügen: {{name}}",
@@ -15206,7 +15214,7 @@
         "network_error_during_preview": "Netzwerkfehler bei der Vorschau",
         "plan_memory_files": "Plan-Erinnerungsdateien:",
         "replace": "Ersetzen",
-        "replace_mode_will_overwrite_existing_data_contin": "Der Ersetzungsmodus überschreibt bestehende Daten. Fortfahren?",
+        "replace_mode_will_overwrite_existing_data_contin": "„Ersetzen“ überschreibt die Daten dieser Installation und jede Einstellungsdatei, die das Archiv enthält, auch die Genehmigungs-, Hook- und Sandbox-Einstellungen in diesen Dateien, und pausiert die Nachrichtenzeitpläne des Archivs nicht. Importiere nur eine Sicherung, die du selbst erstellt hast. Fortfahren?",
         "skills": "Skills:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Stell Einstellungen aus einer {{productName}}-Export-ZIP wieder her. Zusammenführen überspringt Duplikate, und vorhandene Chats werden nie ersetzt.",
         "workspace_files": "Workspace-Dateien:",

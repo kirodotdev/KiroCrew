@@ -4424,6 +4424,12 @@
       "agent_install_adapter_on_host": "在网关主机上安装 {{name}} 的 ACP 适配器（{{components}}）。",
       "agent_cli_found": "已在网关主机上找到 {{name}} CLI。",
       "agent_missing_components": "缺少组件：{{components}}",
+      "server_copy_antigravity_install": "下载 {{url}}，将 {{server}} 和 {{helper}} 解压到 PATH 中的同一个目录，或将 ANTIGRAVITY_ACP_BIN 设为其 agy_acp_server 可执行文件。",
+      "server_copy_antigravity_verified": "{{productName}} 仅验证了 Google Antigravity ACP {{versions}}，在其他版本通过验证之前会拒绝它们。",
+      "server_copy_antigravity_install_any_host": "请安装 {{version}}：从 https://dl.google.com/agy-extensions/releases/OS/ 下载 agy-acp-server-{{version}}-PLATFORM.zip（OS 为 macos、linux 或 windows；PLATFORM 为 darwin-arm64、darwin-x86_64、linux-x86_64、linux-arm64、windows-x86_64 或 windows-arm64），或将 ANTIGRAVITY_ACP_BIN 设为其 agy_acp_server 可执行文件。",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP 需要自行登录。在网关主机的终端中，将 $GEMINI_HOME/antigravity-acp/settings.json 中的 auth.type 设为 oauth-personal，然后开始新聊天；运行时会在浏览器中打开 Google 登录。",
+      "server_copy_host_terminal_note": "设置完成后，网关所有者可以在仪表板的“终端”面板中打开这样的终端（前提是该面板已开启）。",
+      "server_copy_antigravity_verified_only": "{{productName}} 仅验证了 Google Antigravity ACP {{versions}}，会拒绝其他版本。",
       "agent_install_needs_node": "此命令需要网关主机上已安装 Node.js 和 npm。<0>下载 Node.js</0>",
       "agent_install_then_check": "安装后点击“重新检查”，让网关重新查找 {{name}}。",
       "agent_recheck_still_missing": "已检查：{{name}} 在网关主机上无法使用。",
@@ -5794,6 +5800,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下方还有",
+      "resize_section_list": "调整分区列表大小",
       "update_available": "有可用更新"
     },
     "sideSheet": {
@@ -7679,6 +7686,7 @@
       "status_applying": "正在应用…",
       "status_applying_step": "正在应用第 {{done}} 步，共 {{total}} 步…",
       "status_previewing": "正在更新预览…",
+      "status_stopped_step": "第 {{step}} 步（共 {{total}} 步）没有完成。按“继续”会从这一步重新开始。",
       "status_undoing": "正在撤销…",
       "status_waiting_signin": "等你完成登录…",
       "title_hook_create": "添加 hook：{{name}}",
@@ -14820,7 +14828,7 @@
         "network_error_during_preview": "预览时发生网络错误",
         "plan_memory_files": "计划记忆文件：",
         "replace": "替换",
-        "replace_mode_will_overwrite_existing_data_contin": "替换模式将覆盖现有数据。是否继续？",
+        "replace_mode_will_overwrite_existing_data_contin": "替换会用存档覆盖此安装的数据，存档里有哪些设置文件，就覆盖哪些，包括其中的审批、钩子和沙箱设置。替换不会暂停存档中的消息定时任务。只导入你自己创建的备份。是否继续？",
         "skills": "技能：",
         "upload_a_kirocrew_export_zip_to_restore_settings": "从 {{productName}} 导出的 zip 恢复设置。合并会跳过重复项，现有聊天不会被替换。",
         "workspace_files": "工作区文件：",

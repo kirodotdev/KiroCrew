@@ -753,7 +753,10 @@ The dashboard import's Merge follows the same never-overwrite rule as
 only where the destination has none, never installs the `config.local.json` overlay,
 and names each document it kept in the summary (`settings_kept`). Its Replace restores
 all four, backing up the replaced documents into `pre-restore-<ts>/` first. The rule
-and its writers are in [config](config.md#settings-import-dashboard-merge).
+and its writers are in [config](config.md#settings-import-dashboard-merge). A
+`config.json` or `config.local.json` either tool installs keeps the archive's approval,
+hook and sandbox settings, so restore only a bundle you made; that section also says
+when a Merge installs `config.json`.
 
 Each rule above has one owner. `kiro_crew.snapshot` is the command and API facade: it
 holds `snapshot_main` and `restore_main` and the outbound redaction seam.
@@ -2442,7 +2445,17 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    override, the `<data home>/node-bin-dir` marker the script writes, then the
    version-manager, shim and standalone-tree dirs), so the `npm` lookup and
    npm's own `node` find that toolchain when the shell's `PATH` does not carry
-   it. The install and build output goes to `<data home>/logs/frontend-build.log`
+   it. `cli._ensure_node`, the gateway-start `cli._node_ok` probe and
+   `env.ensure_node` run their child through
+   `platform_compat.run_stopping_own_tree_on_timeout`: the child stays in the
+   caller's process group, so a Ctrl-C or a terminal hang-up still reaches it,
+   and a timeout (120 s for `cli._ensure_node`'s script, 180 s by default for
+   `env.ensure_node`'s, 5 s for `node -v`) ends the child and everything it
+   started, not only the direct child. At gateway start the two probes run on
+   worker threads, and a cancelled start (the first Ctrl-C) sets the helper's
+   `stop` event, which ends the running probe's tree the same way and skips
+   `cli._ensure_node`'s fallback probe. The install and build
+   output goes to `<data home>/logs/frontend-build.log`
    (`0600`, overwritten per run; a file, not a pipe, so a timed-out build's
    survivors cannot block the reap). While the install or `npm run build` runs,
    the terminal shows `Still running <step>: <m>m<ss>s so far` every
@@ -4285,17 +4298,23 @@ source is most appropriate:
 
 1. the USER journal (`journalctl --user -u kirocrew.service`) when the
    calling account's own manager has the unit loaded
-   (`service.linux.user_unit_installed()`) and it is either the only unit or
-   the one running (`user_unit_active()`, asked only when a system unit file
-   also exists — a stopped system unit left by an earlier install must not
-   win over the per-user gateway that replaced it). Read without privilege;
-   there is no sudo rung, because the user journal never needs one, so an
+   (`service.linux.user_unit_installed()`) or still runs it after its unit
+   file was removed (`user_unit_active()`, asked when the unit is not
+   installed: it counts a `not-found` unit of ours that is running), and it
+   is either the only unit or the one running (`user_unit_active()` again
+   when a system unit also counts — a stopped system unit left by an earlier
+   install must not win over the per-user gateway that replaced it). Read
+   without privilege; there is no sudo rung, because the user journal never needs one, so an
    empty probe falls through to the next source. The user probe runs
    `journalctl --user … --quiet -n 1`: a journal with no matching entries
    prints `-- No entries --` on stdout with exit 0 (systemd 252), which is
    not a row and must not exec a tail of nothing — quiet suppresses the
    notice so an empty journal reads empty.
-2. systemd journal if the system service is installed on Linux. Tries
+2. systemd journal if the system service is installed on Linux, or if our
+   system unit still runs after its unit file was removed and the manager
+   reloaded (`LoadState=not-found`,
+   `service.linux.system_unit_runs_without_unit_file()`); such a unit reads
+   exactly as an installed one, sudo rung included. Tries
    unprivileged `journalctl` first; falls back to `sudo journalctl`
    only if the unprivileged probe returns no rows. Unchanged from before
    the user-journal source above was added: a probe that printed anything

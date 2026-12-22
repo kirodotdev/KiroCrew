@@ -4594,6 +4594,12 @@
       "agent_install_adapter_on_host": "Instala el adaptador ACP de {{name}} ({{components}}) en el host del gateway.",
       "agent_cli_found": "Se encontró la CLI de {{name}} en el host del gateway.",
       "agent_missing_components": "Componentes faltantes: {{components}}",
+      "server_copy_antigravity_install": "Descarga {{url}} y descomprime {{server}} y {{helper}} en un mismo directorio del PATH, o define ANTIGRAVITY_ACP_BIN con su ejecutable agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} solo verifica Google Antigravity ACP {{versions}} y rechaza otras versiones hasta que se verifiquen.",
+      "server_copy_antigravity_install_any_host": "Instala {{version}}: descarga agy-acp-server-{{version}}-PLATFORM.zip desde https://dl.google.com/agy-extensions/releases/OS/ (OS es macos, linux o windows; PLATFORM es darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 o windows-arm64), o define ANTIGRAVITY_ACP_BIN con su ejecutable agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP inicia sesión por su cuenta. En una terminal del host del gateway, define auth.type como oauth-personal en $GEMINI_HOME/antigravity-acp/settings.json e inicia un chat nuevo; el entorno de ejecución abre el inicio de sesión de Google en el navegador.",
+      "server_copy_host_terminal_note": "Después de la configuración, el propietario del gateway puede abrir esa terminal desde el panel Terminal del tablero, donde ese panel esté activado.",
+      "server_copy_antigravity_verified_only": "{{productName}} solo verifica Google Antigravity ACP {{versions}} y rechaza otras versiones.",
       "agent_install_needs_node": "Este comando necesita Node.js y npm en el host del gateway. <0>Descargar Node.js</0>",
       "agent_install_then_check": "Después de instalarlo, pulsa Comprobar de nuevo para que el gateway vuelva a buscar {{name}}.",
       "agent_recheck_still_missing": "Comprobado: {{name}} no está listo para usar en el host del gateway.",
@@ -6014,6 +6020,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Más abajo",
+      "resize_section_list": "Redimensionar la lista de secciones",
       "update_available": "actualización disponible"
     },
     "sideSheet": {
@@ -7955,6 +7962,7 @@
       "status_applying": "Aplicando…",
       "status_applying_step": "Aplicando el paso {{done}} de {{total}}…",
       "status_previewing": "Actualizando la vista previa…",
+      "status_stopped_step": "El paso {{step}} de {{total}} no terminó. Pulsa Continuar para volver a empezar desde ese paso.",
       "status_undoing": "Deshaciendo…",
       "status_waiting_signin": "Esperando a que termines de iniciar sesión…",
       "title_hook_create": "Añadir hook: {{name}}",
@@ -15592,7 +15600,7 @@
         "network_error_during_preview": "Error de red durante la vista previa",
         "plan_memory_files": "Archivos de memoria del plan:",
         "replace": "Reemplazar",
-        "replace_mode_will_overwrite_existing_data_contin": "El modo Reemplazar sobrescribirá los datos existentes. ¿Continuar?",
+        "replace_mode_will_overwrite_existing_data_contin": "Reemplazar sobrescribe los datos de esta instalación y cada archivo de ajustes que traiga el archivo, incluidos los ajustes de aprobación, hooks y sandbox que haya en cada uno, y no pausa las programaciones de mensaje del archivo. Importa solo una copia de seguridad que hayas hecho tú. ¿Continuar?",
         "skills": "Habilidades:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Restaura los ajustes desde un zip de exportación de {{productName}}. Combinar omite duplicados y los chats existentes nunca se reemplazan.",
         "workspace_files": "Archivos del espacio de trabajo:",

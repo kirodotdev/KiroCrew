@@ -4594,6 +4594,12 @@
       "agent_install_adapter_on_host": "Instale o adaptador ACP do {{name}} ({{components}}) no host do gateway.",
       "agent_cli_found": "A CLI do {{name}} foi encontrada no host do gateway.",
       "agent_missing_components": "Componentes ausentes: {{components}}",
+      "server_copy_antigravity_install": "Baixe {{url}} e descompacte {{server}} e {{helper}} em um mesmo diretório do PATH, ou defina ANTIGRAVITY_ACP_BIN como o executável agy_acp_server dele.",
+      "server_copy_antigravity_verified": "O {{productName}} verifica apenas o Google Antigravity ACP {{versions}} e recusa outras versões até que sejam verificadas.",
+      "server_copy_antigravity_install_any_host": "Instale a {{version}}: baixe agy-acp-server-{{version}}-PLATFORM.zip de https://dl.google.com/agy-extensions/releases/OS/ (OS é macos, linux ou windows; PLATFORM é darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 ou windows-arm64), ou defina ANTIGRAVITY_ACP_BIN como o executável agy_acp_server dele.",
+      "server_copy_antigravity_sign_in": "O Google Antigravity ACP faz login por conta própria. Em um terminal no host do gateway, defina auth.type como oauth-personal em $GEMINI_HOME/antigravity-acp/settings.json e inicie um novo chat; o runtime abre o login do Google no navegador.",
+      "server_copy_host_terminal_note": "Depois da configuração, o proprietário do gateway pode abrir esse terminal pelo painel Terminal do painel de controle, onde esse painel estiver ativado.",
+      "server_copy_antigravity_verified_only": "O {{productName}} verifica apenas o Google Antigravity ACP {{versions}} e recusa outras versões.",
       "agent_install_needs_node": "Este comando precisa do Node.js e do npm no host do gateway. <0>Baixar o Node.js</0>",
       "agent_install_then_check": "Depois de instalar, toque em Verificar novamente para que o gateway procure o {{name}} de novo.",
       "agent_recheck_still_missing": "Verificado: o {{name}} não está pronto para uso no host do gateway.",
@@ -6014,6 +6020,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Mais abaixo",
+      "resize_section_list": "Redimensionar a lista de seções",
       "update_available": "atualização disponível"
     },
     "sideSheet": {
@@ -7955,6 +7962,7 @@
       "status_applying": "Aplicando…",
       "status_applying_step": "Aplicando a etapa {{done}} de {{total}}…",
       "status_previewing": "Atualizando a prévia…",
+      "status_stopped_step": "A etapa {{step}} de {{total}} não terminou. Pressione Continuar para recomeçar a partir dessa etapa.",
       "status_undoing": "Desfazendo…",
       "status_waiting_signin": "Aguardando você terminar o login…",
       "title_hook_create": "Adicionar hook: {{name}}",
@@ -15592,7 +15600,7 @@
         "network_error_during_preview": "Erro de rede durante a visualização",
         "plan_memory_files": "Arquivos de memória de plano:",
         "replace": "Substituir",
-        "replace_mode_will_overwrite_existing_data_contin": "O modo Substituir sobrescreverá os dados existentes. Continuar?",
+        "replace_mode_will_overwrite_existing_data_contin": "Substituir sobrescreve os dados desta instalação e cada arquivo de configuração que vier no arquivo, incluindo as configurações de aprovação, hooks e sandbox que houver em cada um, e não pausa os agendamentos de mensagem do arquivo. Importe apenas um backup que você mesmo fez. Continuar?",
         "skills": "Habilidades:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Restaure as configurações de um zip de exportação do {{productName}}. Mesclar ignora duplicados, e os chats existentes nunca são substituídos.",
         "workspace_files": "Arquivos do workspace:",

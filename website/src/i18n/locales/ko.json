@@ -4424,6 +4424,12 @@
       "agent_install_adapter_on_host": "게이트웨이 호스트에 {{name}} ACP 어댑터({{components}})를 설치하세요.",
       "agent_cli_found": "게이트웨이 호스트에서 {{name}} CLI를 찾았습니다.",
       "agent_missing_components": "누락된 구성 요소: {{components}}",
+      "server_copy_antigravity_install": "{{url}}을(를) 다운로드하고 {{server}}와(과) {{helper}}을(를) PATH에 있는 한 디렉터리에 압축 해제하거나, ANTIGRAVITY_ACP_BIN을 해당 agy_acp_server 실행 파일로 설정하세요.",
+      "server_copy_antigravity_verified": "{{productName}}은(는) Google Antigravity ACP {{versions}}만 검증하며, 다른 버전은 검증될 때까지 거부합니다.",
+      "server_copy_antigravity_install_any_host": "{{version}}을(를) 설치하세요. https://dl.google.com/agy-extensions/releases/OS/ 에서 agy-acp-server-{{version}}-PLATFORM.zip을 다운로드하거나(OS는 macos, linux 또는 windows, PLATFORM은 darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 또는 windows-arm64), ANTIGRAVITY_ACP_BIN을 해당 agy_acp_server 실행 파일로 설정하세요.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP는 따로 로그인합니다. 게이트웨이 호스트의 터미널에서 $GEMINI_HOME/antigravity-acp/settings.json의 auth.type을 oauth-personal로 설정하고 새 채팅을 시작하세요. 런타임이 브라우저에서 Google 로그인을 엽니다.",
+      "server_copy_host_terminal_note": "설정이 끝나면 게이트웨이 소유자가 대시보드의 터미널 패널에서 이런 터미널을 열 수 있습니다(이 패널이 켜져 있는 경우).",
+      "server_copy_antigravity_verified_only": "{{productName}}은(는) Google Antigravity ACP {{versions}}만 검증하며 다른 버전은 거부합니다.",
       "agent_install_needs_node": "이 명령을 실행하려면 게이트웨이 호스트에 Node.js와 npm이 있어야 합니다. <0>Node.js 다운로드</0>",
       "agent_install_then_check": "설치한 후 다시 확인을 눌러 게이트웨이가 {{name}}을(를) 다시 찾도록 하세요.",
       "agent_recheck_still_missing": "확인함: 게이트웨이 호스트에서 {{name}}을(를) 사용할 수 없습니다.",
@@ -5794,6 +5800,7 @@
     },
     "sidePanelLayout": {
       "more_below": "아래에 더 있어요",
+      "resize_section_list": "섹션 목록 크기 조절",
       "update_available": "업데이트 가능"
     },
     "sideSheet": {
@@ -7679,6 +7686,7 @@
       "status_applying": "적용 중…",
       "status_applying_step": "{{total}}단계 중 {{done}}단계 적용 중…",
       "status_previewing": "미리 보기 업데이트 중…",
+      "status_stopped_step": "{{total}}단계 중 {{step}}단계가 완료되지 않았습니다. ‘계속’을 누르면 그 단계부터 다시 시작합니다.",
       "status_undoing": "되돌리는 중…",
       "status_waiting_signin": "로그인을 마칠 때까지 기다리는 중…",
       "title_hook_create": "Hook 추가: {{name}}",
@@ -14820,7 +14828,7 @@
         "network_error_during_preview": "미리 보기 중 네트워크 오류가 발생했습니다",
         "plan_memory_files": "플랜 메모리 파일:",
         "replace": "덮어쓰기",
-        "replace_mode_will_overwrite_existing_data_contin": "덮어쓰기 모드는 기존 데이터를 덮어씁니다. 계속하시겠습니까?",
+        "replace_mode_will_overwrite_existing_data_contin": "덮어쓰기 모드는 이 설치의 데이터와, 설정 파일 중 아카이브에 들어 있는 것을 모두 아카이브의 것으로 덮어씁니다. 해당 파일의 승인·훅·샌드박스 설정도 포함되며, 아카이브의 메시지 일정은 일시 중지되지 않습니다. 직접 만든 백업만 가져오세요. 계속하시겠습니까?",
         "skills": "스킬:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "{{productName}} 내보내기 zip에서 설정을 복원합니다. 병합은 중복을 건너뛰며, 기존 채팅은 바뀌지 않습니다.",
         "workspace_files": "워크스페이스 파일:",

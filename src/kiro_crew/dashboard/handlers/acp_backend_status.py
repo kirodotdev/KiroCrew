@@ -232,12 +232,12 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # Apart from ``selectable``, which HIDES a row: a refused harness is shown
         # with its reason and a dead Use button.
         "sandbox_refusal": _sandbox_refusal(state.backend),
-        # ``sign_in_remedy`` is rendered VERBATIM by the panel and is
-        # deliberately untranslated. A per-harness sign-in string that went
-        # through i18n would be a per-harness edit to thirteen locale files
-        # by construction, and the harness that shipped selectable first is
-        # exactly the one nobody would remember to add -- so an untranslated
-        # remedy that is present beats a translated one that is missing.
+        # ``sign_in_remedy`` is a finished English sentence. The panel renders
+        # it as sent unless the catalog holds that exact English (its
+        # ``serverCopy.ts``). A per-harness sign-in string in i18n is a
+        # per-harness edit to thirteen locale files by construction, and a
+        # harness nobody adds rows for must still show its remedy -- so an
+        # untranslated remedy that is present beats a translated one that is missing.
         #
         # Two fields, because two are read. The panel renders the remedy and
         # branches on ``signs_in_separately``; the entitlement source's
@@ -249,8 +249,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
         # panel's, phrased once per capability -- the opposite trade from
-        # ``sign_in_remedy`` above, and the reason it can be translated at
-        # all: a capability label is reused by every harness, so a new
+        # ``sign_in_remedy`` above, and the reason it is translated for every
+        # harness: a capability label is reused by every harness, so a new
         # harness costs no locale edit while a new LINE costs thirteen.
         **card_payload(state.backend),
     }

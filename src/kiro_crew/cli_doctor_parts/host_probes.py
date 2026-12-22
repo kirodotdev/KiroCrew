@@ -420,10 +420,10 @@ def _report_node(
     if node:
         try:
             try:
-                node_ver_result = platform_compat.run_killing_tree_on_timeout(
+                node_ver_result = platform_compat.run_stopping_own_tree_on_timeout(
                     # The RESOLVED path, as ``cli._node_ok`` does: on Windows ``which``
-                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn, and
-                    # the timeout then also ends the .CMD's child.
+                    # can answer ``node.CMD``, which a bare ``node`` cannot spawn. The
+                    # timeout also ends what the shim started, on every OS.
                     [node, "-v"],
                     capture_output=True,
                     text=True,

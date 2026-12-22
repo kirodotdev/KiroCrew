@@ -941,8 +941,8 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 }
             )
     wakes_omitted = 0
-    if kind == ROOT_KIND_MATE and root_row is not None:
-        bot = str(root_row.get("agent") or "")
+    if kind == ROOT_KIND_MATE:
+        bot = str(root_row.get("agent") or "") if root_row else closed_meta.get(root, ("", ""))[1]
         workers.extend(_wake_rows(state, rows, root, bot))
         from kiro_crew.dashboard import crew_api_bot_wake_view
 
