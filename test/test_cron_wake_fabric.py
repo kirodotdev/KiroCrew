@@ -197,9 +197,12 @@ async def test_a_cron_past_the_seats_waits_off_the_clock_then_has_its_whole_dead
             lambda: late.id in crons.started, describe=lambda: "the ninth's start"
         )
     assert "run of 'c8' waited" in caplog.text
-    token = RUN_CLAIM.set((late.id, claim))  # what the run reads before it waits for its jobs
-    until, margin = background_jobs_until(late)
-    RUN_CLAIM.reset(token)
+    previous = RUN_CLAIM.get()
+    RUN_CLAIM.set((late.id, claim))  # what the run reads before it waits for its jobs
+    try:
+        until, margin = background_jobs_until(late)
+    finally:
+        RUN_CLAIM.set(previous)
     assert until - platform_compat.awake_now() == pytest.approx(300 - margin, abs=60)
 
     await world.pass_time(200)
@@ -372,10 +375,13 @@ async def test_another_tasks_wait_for_the_runs_session_counts_by_its_key() -> No
             clock[0] += 50
 
     async def _run() -> None:
-        token = RUN_CLAIM.set(("k", claim))
-        with cron_wake_fabric.waiting("cron:k", claims=True):
-            clock[0] += 7
-        RUN_CLAIM.reset(token)
+        previous = RUN_CLAIM.get()
+        RUN_CLAIM.set(("k", claim))
+        try:
+            with cron_wake_fabric.waiting("cron:k", claims=True):
+                clock[0] += 7
+        finally:
+            RUN_CLAIM.set(previous)
         await asyncio.create_task(_hook())
 
     with patch.object(platform_compat, "awake_now", lambda: clock[0]):

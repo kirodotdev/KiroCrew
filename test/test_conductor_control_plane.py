@@ -1467,12 +1467,11 @@ async def test_a_worker_whose_seed_waits_on_its_paused_slot_is_not_silent(monkey
 @pytest.mark.parametrize("action", ["verdict", "close"])
 async def test_a_settle_never_lands_on_a_report_corrected_in_the_same_second(monkeypatch, action):
     """Stamps have whole seconds: the correction differs only in what it says."""
-    from kiro_crew import work_ledger_writes
     from kiro_crew.ledger_writes_fabric import report_identity
     from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
 
     (item_id,) = _board(1)
-    monkeypatch.setattr(work_ledger_writes, "_now_iso", lambda: "2027-01-01T00:00:00Z")
+    monkeypatch.setattr(wl, "_now_iso", lambda: "2027-01-01T00:00:00Z")
     done = {"status": "done", "summary": "did it"}
     wl.apply_worker_report(CONDUCTOR_A, item_id, **done, artifacts={"commit": "a"})
     (row,) = (await _read("?events=0"))["items"]

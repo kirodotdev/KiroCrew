@@ -507,15 +507,15 @@ async def test_the_line_moves_when_each_accounts_hold_ends(monkeypatch) -> None:
         timers.append((delay, call))
         return SimpleNamespace(cancel=lambda: None)
 
-    monkeypatch.setattr(loop, "call_later", _later)
-    budget.note_throttle(account=A.account)
-    clock[0] += 10
-    budget.note_throttle(account=B.account)
-    assert timers[-1][0] == THROTTLE_HOLD_SECS - 10  # A's end, the first
-    clock[0] += timers[-1][0]
-    timers[-1][1]()  # type: ignore[operator]
-    assert timers[-1][0] == 10  # then B's
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(loop, "call_later", _later)
+        budget.note_throttle(account=A.account)
+        clock[0] += 10
+        budget.note_throttle(account=B.account)
+        assert timers[-1][0] == THROTTLE_HOLD_SECS - 10  # A's end, the first
+        clock[0] += timers[-1][0]
+        timers[-1][1]()  # type: ignore[operator]
+        assert timers[-1][0] == 10  # then B's
 
 
 @pytest.mark.parametrize(

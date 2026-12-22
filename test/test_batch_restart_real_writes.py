@@ -510,13 +510,14 @@ def test_a_create_refused_for_a_taken_id_claims_no_other_batchs_item(monkeypatch
 
     def raced(key, board, count):
         batch_id, ids = real(key, board, count)
-        token = PRESET_ITEM_ID.set(ids[0])
+        previous = PRESET_ITEM_ID.get()
+        PRESET_ITEM_ID.set(ids[0])
         try:
             wl.apply_conductor_action(
                 key, "create", title="theirs", acceptance={"kind": "human_approval"}
             )
         finally:
-            PRESET_ITEM_ID.reset(token)
+            PRESET_ITEM_ID.set(previous)
         return batch_id, ids
 
     monkeypatch.setattr(batch_fabric, "_mint_ids", raced)

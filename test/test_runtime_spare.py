@@ -125,7 +125,7 @@ async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatc
     to die: the session map and the session-end records are written before it."""
     from compaction_stop_declined_helpers import _setup
 
-    from kiro_crew.session_lifecycle_parts import fleet
+    from kiro_crew import session_lifecycle
 
     mgr, key, *_ = await _setup()
     order: list[str] = []
@@ -145,7 +145,7 @@ async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatc
 
     with monkeypatch.context() as m:
         m.setattr(mgr._session_map, "aclose", aclose)
-        m.setattr(fleet, "record_sessions_ended", ended)
+        m.setattr(session_lifecycle, "record_sessions_ended", ended)
         m.setattr(runtime_spare, "kill_spares", spares)
         with pytest.raises(asyncio.CancelledError):
             await mgr.close_all()

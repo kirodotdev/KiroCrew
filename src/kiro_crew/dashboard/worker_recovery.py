@@ -312,7 +312,7 @@ def _session_key(slot: Any) -> str:
 
 def session_stops(state: Any, slot: Any) -> int:
     """The session manager's Stop count for *slot*'s session: every surface moves it."""
-    from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
+    from kiro_crew.dashboard.chat_runner import _session_stop_generation_for
 
     return _session_stop_generation_for(getattr(state, "sessions", None), _session_key(slot))
 

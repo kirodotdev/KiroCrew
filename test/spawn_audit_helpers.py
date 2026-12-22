@@ -947,6 +947,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
         # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
+        # Asks the host's own ``systemctl`` (``trusted_system_bin_quiet``) whether a scope
+        # unit is gone. The unit's name is the one gatewayd minted and recorded for a
+        # copy; nothing an agent chose reaches the argv.
+        "mcp_gateway/backend_record.py::_scope_absent",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
         # ``_ping_async`` coroutine from a synchronous CLI path -- ``kirocrew

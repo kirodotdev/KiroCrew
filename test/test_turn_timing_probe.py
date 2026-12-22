@@ -563,7 +563,9 @@ async def test_a_tool_runs_until_its_terminal_status_not_its_first_output(
     from types import SimpleNamespace
 
     clock = [100.0]
-    monkeypatch.setattr(turn_timing.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        turn_timing, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+    )
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
     turn_timing.ensure("chat-stream", "sse")
