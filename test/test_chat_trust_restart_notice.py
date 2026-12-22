@@ -1345,7 +1345,8 @@ class TestAKeptTrustKeepsItsCleanWakeMark:
     async def test_a_forged_session_file_mark_without_a_kept_record_still_asks(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        before = await _clean_trusted(home)
+        # Restored, so marked: the record holds no clean mark for it.
+        before = await _booted_with_mode(home, "trust")
         before.get_slot(KEY)._trust = False
         await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         assert not _record(home).exists()
@@ -1451,5 +1452,6 @@ def test_a_wake_mark_never_waits_on_the_record_writer(monkeypatch) -> None:
     slot = SimpleNamespace(_wake_foreign_wrote=False)
     mark_wake_foreign(slot)
     assert slot._wake_foreign_wrote is True
-    # Only scheduled, off the loop: the commit lock a write holds is never taken here.
-    assert scheduled == [target] and drops == []
+    # The write is only scheduled, off the loop; the narrowing check takes only the
+    # commit lock, which no file write holds, as a mode change does.
+    assert scheduled == [target] and drops == [target]

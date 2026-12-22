@@ -13,7 +13,7 @@ because a loop or a long task left running in it would otherwise wait on an appr
 prompt nobody is watching. A chat that kept its mode is told nothing: its tools run as
 they did before the exit, so there is nothing to act on.
 
-* :func:`record` writes the open chats that hold a mode to the signed
+* :func:`record` writes the open chats that hold a mode or a clean wake mark to the signed
   ``kept_grants.CHATS_RECORD``. The periodic flush and the shutdown save call it off
   the event loop, and so does a write :func:`note_trust_changed` schedules right
   after any slot's mode changes (:func:`start_prompt_writer`), so a mode turned off
@@ -30,11 +30,13 @@ they did before the exit, so there is nothing to act on.
   gets one note per mode, which names the chat when only one lost it and the count
   when more did. The session list therefore never waits on a chat's window read.
 
-A kept chat's entry also says whether its job wakes were clean (``wake_clean``: nobody
-but the owner and the chat's verified creator wrote in it), written with the mode by
-every record write. A restore that gives the mode back gives a clean mark back too,
-unless someone else wrote in the chat since the boot read it. The session file never
-clears the mark.
+Each entry also says whether the chat's job wakes were clean (``wake_clean``: nobody
+but the owner and the chat's verified creator wrote in it), written by every record
+write. A chat that holds no mode (one a gateway grant covers) is recorded for a clean
+mark alone, with an empty mode. On the session recorded, the restore gives a clean
+mark back with a kept mode it gives back, and to an entry it does not keep, which
+gets no mode back; never when someone else wrote in the chat since the boot read it.
+The session file never clears the mark.
 
 Which chats are kept: an owner's chat whose mode is its own. Not kept, and reported
 as today: an app-owned chat (``_app``, never recorded, because the app sets its mode
@@ -134,8 +136,9 @@ class HeldMode:
     *session* is the session the chat addressed and *keep* whether the mode is the
     owner's own and comes back after an exit the user did not choose. *wake_clean*
     says nobody but the owner and the chat's verified creator wrote in it
-    (``_wake_foreign_wrote`` False), so its job wakes take its kept mode again
-    (``background_tasks.wake_follows_chat_mode``).
+    (``_wake_foreign_wrote`` False), so its job wakes take its mode or a gateway
+    grant again (``background_tasks.wake_follows_chat_mode``). An empty *mode*
+    records that clean mark alone.
     """
 
     key: str
@@ -198,8 +201,8 @@ def _keepable(slot: Any) -> bool:
 
 
 def _wake_clean(slot: Any) -> bool:
-    """Whether a kept *slot*'s wake mark is clean now (see :class:`HeldMode`)."""
-    return _keepable(slot) and getattr(slot, "_wake_foreign_wrote", True) is False
+    """Whether *slot*'s wake mark is clean now (see :class:`HeldMode`), kept mode or not."""
+    return getattr(slot, "_wake_foreign_wrote", True) is False
 
 
 def _session_of(slot: Any) -> str:
@@ -212,7 +215,11 @@ def _session_of(slot: Any) -> str:
 
 
 def _held_now(state: Any) -> frozenset[HeldMode]:
-    """The open chats that hold a mode now, among those a restart restores."""
+    """The open chats that hold a mode or a clean wake mark now, among those a restart restores.
+
+    A chat that holds no mode (one a gateway grant covers) is recorded for its clean
+    mark alone, with an empty mode that is never kept.
+    """
     building = getattr(state, "_slots_under_construction", ())
     held: set[HeldMode] = set()
     for key, slot in list(getattr(state, "_slots", {}).items()):
@@ -224,16 +231,19 @@ def _held_now(state: Any) -> frozenset[HeldMode]:
         if getattr(slot, "_app", ""):
             continue
         mode = _recorded_mode(state, slot)
-        if mode:
+        clean = _wake_clean(slot)
+        # shortcut: one entry per clean open chat; the record's 256 KiB read bound
+        # holds about 1,500 of them, past which a boot keeps nothing (fails closed).
+        if mode or clean:
             held.add(
                 HeldMode(
                     key,
                     mode,
                     _session_of(slot),
-                    _keepable(slot),
+                    bool(mode) and _keepable(slot),
                     owner_set=mode == "trust" and getattr(slot, "_trust_owner_set", False) is True,
                     own_pick=getattr(slot, "_mode_own_pick", False) is True,
-                    wake_clean=_wake_clean(slot),
+                    wake_clean=clean,
                 )
             )
     return frozenset(held)
@@ -253,6 +263,9 @@ def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
         )
     if not writer.pending:
         return held
+    pending = {p.key for p in writer.pending}
+    # An entry with no mode (a clean mark alone) yields to the chat's pending one.
+    held = frozenset(h for h in held if h.mode or h.key not in pending)
     keys = {h.key for h in held}
     return held | frozenset(p for p in writer.pending if p.key not in keys)
 
@@ -278,14 +291,16 @@ def note_trust_changed() -> None:
 
 
 def note_wake_mark_changed() -> None:
-    """Schedule a record write for a changed wake mark. Safe on any thread; takes no lock.
+    """Schedule a record write for a changed wake mark. Safe on any thread.
 
-    A wake mark is not a mode, so nothing is unlinked (:func:`_drop_record_if_narrowed`);
-    the scheduled write records it, off the loop.
+    A chat the record holds clean that is now marked narrows it: the record goes first,
+    as for a mode turned off (:func:`_drop_record_if_narrowed`), so a crash before the
+    scheduled write cannot bring the clean mark back. The write records it, off the loop.
     """
     target = _prompt_target
     if target is None:
         return
+    _drop_record_if_narrowed(target)
     try:
         target.loop.call_soon_threadsafe(_schedule_prompt_write, target)
     except RuntimeError:
@@ -314,6 +329,8 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             # Losing the owner's marker narrows too: a kept owner Trust answers
             # cards a Trust someone else set does not.
             owned = {(h.key, h.mode) for h in held if h.owner_set}
+            # So does a clean mark lost: a boot would clear the chat's mark again.
+            clean = {h.key for h in held if h.wake_clean}
             # Only an entry a boot would give back (``keep``) can bring a mode back
             # after a crash; dropping a report-only one takes nothing away, so the
             # rewrite alone replaces it and the other chats stay on disk meanwhile.
@@ -323,9 +340,15 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             slots = getattr(state, "_slots", None)
             live = set(slots) if isinstance(slots, dict) else None
             if any(
-                (h.key, h.mode) not in now or (h.owner_set and (h.key, h.mode) not in owned)
+                (
+                    h.keep
+                    and (
+                        (h.key, h.mode) not in now or (h.owner_set and (h.key, h.mode) not in owned)
+                    )
+                )
+                or (h.wake_clean and h.key not in clean)
                 for h in writer.written
-                if h.keep and (live is None or h.key in live)
+                if live is None or h.key in live
             ):
                 # A refused unlink keeps what is on disk known, so the next
                 # write tries again and an acknowledged change says not saved.
@@ -629,26 +652,27 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         if not isinstance(chat, dict):
             continue
         key, mode = chat.get("key"), chat.get("mode")
-        # An unsigned legacy record only ever names Trust or Reads.
-        if not (
-            isinstance(key, str) and key and mode in (_RECORDED_MODES if signed else _MODE_LABELS)
-        ):
-            continue
         raw_session = chat.get("session") if signed else ""
         session = raw_session if isinstance(raw_session, str) else ""
-        keep = signed and chat.get("keep") is True and bool(session)
+        keep = signed and bool(mode) and chat.get("keep") is True and bool(session)
+        # A record written before wake marks were kept has no ``wake_clean`` at all: the
+        # owner's kept chat comes back clean, and an entry that is not kept needs the key.
+        # A Bot's wake takes no Trust whatever its mark says (``wake_follows_chat_mode``).
+        clean = signed and bool(session) and chat.get("wake_clean", keep) is True
+        # An unsigned legacy record only ever names Trust or Reads. An empty mode is
+        # a signed entry kept for its clean wake mark alone.
+        modes = _RECORDED_MODES if signed else _MODE_LABELS
+        if not (isinstance(key, str) and key and (mode in modes or (mode == "" and clean))):
+            continue
         held[
             HeldMode(
                 key,
                 str(mode),
-                session if keep else "",
+                session if keep or clean else "",
                 keep,
                 owner_set=keep and mode == "trust" and chat.get("owner_set") is True,
                 own_pick=keep and chat.get("own_pick") is True,
-                # A record written before wake marks were kept has no ``wake_clean``
-                # at all: the owner's kept chat comes back clean. A Bot's wake takes
-                # no Trust whatever its mark says (``wake_follows_chat_mode``).
-                wake_clean=keep and chat.get("wake_clean", True) is True,
+                wake_clean=clean,
             )
         ] = None
     return tuple(held)
@@ -706,7 +730,8 @@ def arm(state: Any) -> tuple[HeldMode, ...]:
         else:
             cleared = kept_grants.cleared_record(kept_grants.CHATS_RECORD)
             for entry in _parse_chats((cleared or {}).get("chats"), signed=True):
-                _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
+                if entry.mode:  # an entry with no mode held no mode to end
+                    _audit("mode_change:normal", "disabled", f"{entry.key}, cleared_by_user_stop")
     except Exception:
         logger.debug("Could not take the previous chat approval-mode record", exc_info=True)
     setattr(state, _WRITER_ATTR, _Writer(written=frozenset(signed), pending=frozenset(signed)))
@@ -982,6 +1007,18 @@ def _restore_wake_mark(slot: Any, entry: HeldMode) -> None:
     slot._wake_mark_restored = False
 
 
+def _restore_unkept_wake_mark(slot: Any, entry: HeldMode) -> None:
+    """Give a chat whose mode is not kept (or that holds none) its clean mark; no mode.
+
+    Only on the session recorded and never in an app's chat, as :func:`_restore_kept`
+    checks.
+    """
+    same = (
+        bool(entry.session) and not getattr(slot, "_app", "") and _session_of(slot) == entry.session
+    )
+    _restore_wake_mark(slot, entry if same else replace(entry, wake_clean=False))
+
+
 async def _append_row(state: Any, slot: Any, entry: HeldMode) -> bool:
     """The turned-off row in *slot*, whose card carries the button that turns it back on.
 
@@ -1042,7 +1079,10 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         # report leaves the next boot that chat to report again.
         # Report-only (``keep`` off): the restore already refused to give these
         # chats their mode back, so a later boot reports them and restores none.
-        _set_pending(state, frozenset(replace(entry, keep=False) for entry, _ in lost))
+        # No clean mark either: a chat this boot left marked must not come back clean.
+        _set_pending(
+            state, frozenset(replace(entry, keep=False, wake_clean=False) for entry, _ in lost)
+        )
         setattr(state, _RESTORED_ATTR, True)
     if not lost:
         return
@@ -1129,12 +1169,14 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
                 if entry.mode == "approve_for_me":
                     await _restart_for_approve_for_me(state, slot, entry)
                 continue
+            if not entry.keep:
+                _restore_unkept_wake_mark(slot, entry)
         except Exception:
             logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
             if kept:
                 # Only the key this restore put back: one a newer pick added stays.
                 _drop_approve_for_me(state, entry)
-        if entry.mode in _QUIET_MODES:
+        if not entry.mode or entry.mode in _QUIET_MODES:
             continue
         if _owed(state, slot, entry.mode):
             lost.append((entry, slot))
