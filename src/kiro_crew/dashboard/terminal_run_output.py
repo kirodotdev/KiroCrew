@@ -244,6 +244,7 @@ def clean_output(
     prompt: list[str] | None = None,
     command: str = "",
     wrapped: bool = False,
+    accepted: bool = False,
 ) -> tuple[str, bool]:
     """(text, cut): *raw* PTY output as plain text, cut to the caps.
 
@@ -256,15 +257,18 @@ def clean_output(
     frames of that prompt (digits ignored). *wrapped*: the tab's scrollback had
     already let the start of the output go, which counts as cut.
     """
-    off = raw.find(_PASTE_OFF)
-    prompt = run_prompt(raw, prompt)
+    # *accepted*: *raw* already starts after the line editor took the command,
+    # whose own mark the scrollback let go.
+    off = 0 if accepted else raw.find(_PASTE_OFF)
+    if not accepted:
+        prompt = run_prompt(raw, prompt)
     frame_left = done
     if off >= 0:
-        accepted = raw[off + len(_PASTE_OFF) :]
+        accepted_raw = raw if accepted else raw[off + len(_PASTE_OFF) :]
         # The cut at the last "on" mark already left a prompt drawn after it out;
         # dropping a frame again would take real output that looks like it.
-        frame_left = done and not _prompt_after_cut(accepted, prompt or [])
-        raw = _between_reads(accepted, done=done)
+        frame_left = done and not _prompt_after_cut(accepted_raw, prompt or [])
+        raw = _between_reads(accepted_raw, done=done)
         lines = _plain_lines(raw.decode("utf-8", errors="replace"))
     else:
         lines = _drop_echo(_plain_lines(raw.decode("utf-8", errors="replace")), command)
@@ -425,7 +429,17 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
     while True:
         now = loop.time()
         if getattr(sess, "run_output_next", None) is not None:
-            interrupted = True
+            # A line was typed into the tab. If what came before it already shows
+            # the command ended (the editor read at a prompt, an end mark, the
+            # prompt drawn again), the user typed at that prompt: the run is done.
+            # The read still stops at the typing, so it stays private.
+            before_typing = _taken(sess, start, sess.run_output_next)
+            done = (
+                getattr(sess, "run_editor_reading", False)
+                if getattr(sess, "run_output_accepted", False)
+                else _OSC_END in before_typing or _prompt_again(before_typing, prompt)
+            )
+            interrupted = not done
             break
         if sess.output_bytes != last_bytes:
             last_bytes, last_change = sess.output_bytes, now
@@ -461,10 +475,15 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
         if now - began >= wait:
             break
         await asyncio.sleep(_POLL_SECONDS)
-    end = sess.run_output_next if interrupted else None
+    end = sess.run_output_next if getattr(sess, "run_output_next", None) is not None else None
     raw = _taken(sess, start, end)
     wrapped = (end if end is not None else sess.output_bytes) - start > len(sess.scrollback)
-    text, cut = clean_output(raw, done=done, prompt=prompt, command=command, wrapped=wrapped)
+    # The scrollback may have let go of the mark that says the command was taken
+    # (a long first line of a block): what is held is then all after it.
+    taken = wrapped and bool(getattr(sess, "run_output_accepted", False))
+    text, cut = clean_output(
+        raw, done=done, prompt=prompt, command=command, wrapped=wrapped, accepted=taken
+    )
     return RunOutput(
         text=text,
         exit_code=exit_code(raw, run_prompt(raw, prompt)) if done else None,

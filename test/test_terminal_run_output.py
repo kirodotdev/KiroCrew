@@ -776,3 +776,27 @@ def test_zsh_draws_its_prompt_before_the_mark_and_it_is_dropped():
     raw = b"ls\r\n\x1b[?2004l\rREADME.md\r\nhost % \x1b[?2004h"
     text, _ = tro.clean_output(raw, done=True, prompt=prompt, command="ls")
     assert text == "README.md"
+
+
+def test_a_long_first_line_keeps_its_output_once_its_mark_is_gone():
+    # The scrollback let go of the first line's paste-off mark; what it holds is
+    # the tail of that line's output, the editor reading line two, and its output.
+    raw = (
+        b"".join(b"log %d\r\n" % i for i in range(5))
+        + b"me@host$ \x1b[?2004hecho done\x1b[?2004l\r\r\ndone\r\nme@host$ \x1b[?2004h"
+    )
+    text, cut = tro.clean_output(raw, done=True, prompt=["me@host$"], wrapped=True, accepted=True)
+    assert cut is True
+    assert text.split("\n")[0] == "log 0" and text.split("\n")[-1] == "done"
+
+
+def test_typing_at_the_returned_prompt_keeps_the_run_done(instant, queued):
+    state = _State(_Slot(MATE, mate=True))
+    sess = _watched(state, MATE, b"ls\r\nREADME.md\r\n\x1b]133;D;0\x07" + PROMPT)
+    sess.run_output_next = sess.output_bytes
+    sess.scrollback.extend(b"g")
+    sess.output_bytes += 1
+    instant.append(True)
+    _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    line = queued[0][1]
+    assert "exit code 0" in line and "More was typed" not in line
