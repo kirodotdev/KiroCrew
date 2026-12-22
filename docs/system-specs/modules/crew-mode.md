@@ -6855,7 +6855,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   its echo is recorded, and reported as such: whether it starts an answer the
   command asked for or a type-ahead command, what follows is not only the
   confirmed command's; the terminal's own replies to queries do not count; when
-  what came before the typing already shows the command ended, the run is done). zsh takes no readiness barrier, so
+  what came before the typing already shows the command ended, judged by the
+  line editor's state at that key (`run_editor_reading_at_next`), the run is done). zsh takes no readiness barrier, so
   a zsh run counts only from the line editor's bracketed-paste "off" mark, noted
   as each PTY read is recorded (`run_output_accepted`), so a fast command's output
   cannot push it out of the scrollback first. The
@@ -6879,7 +6880,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   to the last 200 lines and 16 KB, and a cut drops a leading key body, short lines
   included, that a PEM footer closes,
   and the exit code is the shell's last OSC 133 `D` mark when only the next
-  prompt follows it (a mark inside the output is not the run's), else the line
+  prompt (its height, whatever path it shows) follows it (a mark inside the output is not the run's), else the line
   says the shell reports none. The line (`user_action.terminal_ran_output`, or
   `terminal_typed_output` for a `!` command) fences the command and then the
   output, scrubbed with the same scrubber and with its closers and every prompt

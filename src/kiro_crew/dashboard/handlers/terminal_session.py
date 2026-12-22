@@ -151,6 +151,8 @@ class _TerminalSession:
     # line. ``run_accept_probe`` keeps the bytes a mark split across two reads needs.
     run_output_accepted: bool = False
     run_editor_reading: bool = False
+    #: ``run_editor_reading`` as it stood when ``run_output_next`` was recorded.
+    run_editor_reading_at_next: bool = False
     run_accept_probe: bytes = b""
     # Serializes concurrent WS writes (reader loop + title poller + pong);
     # aiohttp's WebSocket writer is not safe for concurrent sends.

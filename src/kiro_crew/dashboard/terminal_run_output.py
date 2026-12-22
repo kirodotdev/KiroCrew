@@ -348,10 +348,10 @@ def exit_code(raw: bytes, prompt: list[str] | None = None) -> int | None:
     rest = rest[: rest.find(_PASTE_ON)] if _PASTE_ON in rest else rest
     after = [ln for ln in _plain_lines(rest.decode("utf-8", errors="replace")) if ln.strip()]
     frame = [line for line in prompt or () if line.strip()]
-    # One prompt and nothing else: what a shell writes after its own mark.
+    # One prompt and nothing else, up to where its line editor starts reading:
+    # what a shell writes after its own mark. Its text may differ from the last
+    # prompt's (a `cd` changes the path it shows), so only its height is checked.
     if len(after) > max(len(frame), 1):
-        return None
-    if frame and after and _shape(after[-1]) != _shape(frame[-1]):
         return None
     return int(mark.group(1))
 
@@ -435,7 +435,8 @@ async def collect(sess: Any, *, command: str = "", wait: float | None = None) ->
             # The read still stops at the typing, so it stays private.
             before_typing = _taken(sess, start, sess.run_output_next)
             done = (
-                getattr(sess, "run_editor_reading", False)
+                # The editor's state when the key was typed, not the live one.
+                getattr(sess, "run_editor_reading_at_next", False)
                 if getattr(sess, "run_output_accepted", False)
                 else _OSC_END in before_typing or _prompt_again(before_typing, prompt)
             )

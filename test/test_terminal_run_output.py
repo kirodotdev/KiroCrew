@@ -51,6 +51,7 @@ class _Sess:
         self.run_output_next: int | None = None
         self.run_output_accepted = False
         self.run_editor_reading = False
+        self.run_editor_reading_at_next = False
         self.shell = "/bin/bash"
 
     def run(self, out: bytes) -> None:
@@ -794,9 +795,33 @@ def test_typing_at_the_returned_prompt_keeps_the_run_done(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"ls\r\nREADME.md\r\n\x1b]133;D;0\x07" + PROMPT)
     sess.run_output_next = sess.output_bytes
+    sess.run_editor_reading_at_next = True
     sess.scrollback.extend(b"g")
     sess.output_bytes += 1
     instant.append(True)
     _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
     line = queued[0][1]
     assert "exit code 0" in line and "More was typed" not in line
+
+
+def test_a_cd_that_changes_the_prompt_keeps_its_exit_code():
+    # zsh with OSC 133 and a prompt showing the directory: after `cd` the new
+    # prompt reads differently from the old one, but it is still one prompt.
+    raw = b"cd /tmp\r\n\x1b]133;D;0\x07/tmp %\x1b[?2004h"
+    assert tro.exit_code(raw, ["~/proj %"]) == 0
+
+
+def test_the_editor_state_at_the_typed_key_decides_the_run(instant, queued):
+    # `read -n 1`: the key that answers it records the cutoff while the editor
+    # is not at a prompt; the prompt drawn after that does not make it done.
+    state = _State(_Slot(MATE, mate=True))
+    sess = _watched(state, MATE, b"read -n 1 a; echo finished\r\n\x1b[?2004l\r")
+    sess.run_output_accepted = True
+    sess.run_output_next = sess.output_bytes
+    sess.run_editor_reading_at_next = False
+    sess.run_editor_reading = True  # the later prompt
+    instant.append(True)
+    _run(
+        state, MATE, {"command": "read -n 1 a; echo finished", "outcome": "ran", "session_id": "t1"}
+    )
+    assert "More was typed" in queued[0][1]

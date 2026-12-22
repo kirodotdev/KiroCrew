@@ -582,6 +582,7 @@ async def _write_terminal_input(
             # recorded. The terminal's own replies to the program's queries are
             # not input the user typed.
             sess.run_output_next = sess.output_bytes
+            sess.run_editor_reading_at_next = sess.run_editor_reading
         if sess.winpty is not None:
             # ConPTY's write buffers the full payload and returns len(data)
             # unconditionally (see conpty.WindowsPty.write).
