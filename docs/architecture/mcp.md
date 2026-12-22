@@ -3290,7 +3290,18 @@ request keeps it or it closes (`_Grant.opening`), whoever waits for it: the firs
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
 server. The same holds for a frame taken off a session's queue: before the front waits
-for anything, a new frame is queued and each dropped server request's refusal is written.
+for anything, a new frame is queued and each dropped server request's refusal is written,
+and an event a dropped stream took and never wrote goes back to the head of the queue.
+A request is its grant's from its arrival until it is sent (`_Grant.arriving`): a cancel,
+or a session's hard stop, that comes while it waits for its session's rebuild or verdict
+withdraws it, so no stop reaches the server ahead of its call. A shared server's request
+is handed to the client under an id of the session's own, which names that run of the
+server (`http_front_events.OpenAsks`): when the server is lost the client is told its
+questions are void, and a late answer to one never reaches the server that replaced it. A
+close answers every question still open, read by the client or not, and the daemon hands a
+server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`).
+A daemon stop closes a request that waits for its verdict unanswered, as every other
+(`test_mcp_http_front_ownership.py`).
 Responses return on the POST that asked; notifications
 and server requests go out on the session's GET event stream. `server/discover` is
 answered `-32601` so KAS initializes. KAS 0.66.117 keeps an http element's headers
