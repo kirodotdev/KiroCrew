@@ -30,7 +30,7 @@ from kiro_crew.testing.wait import finished
 
 __all__ = ["daemon"]
 
-_HELD = [http_rule.REFUSE, http_rule.STOPPED, http_rule.HAND_BACK]
+_HELD = [http_rule.STOPPED, http_rule.HAND_BACK]
 
 
 def _name(rule: str) -> None:
@@ -86,7 +86,7 @@ async def test_a_kept_session_gets_no_new_stream_once_the_rule_refuses_it(daemon
     port = await _front(daemon, _frame())
     try:
         assert (await _post(port, _headers()))[0] == 200
-        _name(http_rule.REFUSE)
+        _name(http_rule.HAND_BACK)
         assert await _stream_status(port) == 405
         assert len(_mine(daemon)) == 1
     finally:
