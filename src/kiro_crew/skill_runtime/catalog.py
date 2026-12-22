@@ -1044,7 +1044,10 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 str(path) for _name, path, within in rows if within is None
             )
             loader._read_vetted.clear()
-            if shared is None and outcome == "stored" and index is not None:
+            if index is not None and (shared is not None or outcome == "stored"):
+                # After this loader's own store, or after reusing a walk another
+                # loader stored: that loader may close before its own prune runs,
+                # and the prune keys on a file being absent, not on this walk.
                 # The prune waits in `_prune_job` until the worker has no build
                 # queued, so neither a waiter nor another scope waits on its stats.
                 # Only a SKILL.md under this loader's own or an app provider's roots

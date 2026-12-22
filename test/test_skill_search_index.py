@@ -551,6 +551,44 @@ class TestIndexUnit:
             release.set()
         wait_until(lambda: index._conn is None, describe=lambda: index._conn)
 
+    def test_a_rebuild_that_reuses_another_loaders_walk_still_prunes(
+        self, tmp_path, monkeypatch, opened
+    ):
+        import shutil
+
+        from kiro_crew.skill_runtime import catalog as catalog_module
+        from kiro_crew.skill_runtime import shared_walk
+
+        root = tmp_path / "skills"
+        _skill(root, "keep", body="procedure")
+        gone = _skill(root, "gone", body="procedure")
+        first = _loader(tmp_path, opened=opened)
+        first.list_skills()
+        first.close()
+        shutil.rmtree(gone.parent)
+        second = _loader(tmp_path, opened=opened)
+        second.list_skills()
+        index = second._search_index
+        # Hold the metadata row as the reused walk finds it, whatever the earlier
+        # builds' own prunes did.
+        assert index.store_metadata([(str(gone), "fp", {"name": "gone", "description": "d"})])
+        reused: list[bool] = []
+        real_claim = shared_walk.claim
+
+        def claim(*args, **kwargs):
+            walk, shared = real_claim(*args, **kwargs)
+            reused.append(shared is not None)
+            return walk, shared
+
+        monkeypatch.setattr(catalog_module.shared_walk, "claim", claim)
+        done = second._request_catalog_refresh("")
+        assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
+        assert reused == [True], reused
+        wait_until(
+            lambda: str(gone) not in index.metadata_snapshot(),
+            describe=lambda: sorted(index.metadata_snapshot()),
+        )
+
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"
         path.write_text("oldterm", encoding="utf-8")
