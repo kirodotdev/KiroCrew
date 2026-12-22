@@ -681,6 +681,8 @@ def test_guard3s_private_tree_holds_the_working_tree_and_writes_nothing_back(
         assert (tree / "test" / "test_a.py").read_text() == "A = 2\n"
         assert (tree / "staged.txt").is_file() and (tree / "new.txt").is_file()
         assert not (tree / "ignored.log").exists()
+        # A second link would make the fenced readers refuse the checkout's own specs.
+        assert (repo / "test" / "test_a.py").stat().st_nlink == 1
         assert _git(tree, "status", "--porcelain") == _git(repo, "status", "--porcelain")
         (tree / "test" / "test_a__on_main.py").write_text("B = 1\n")
         assert not (repo / "test" / "test_a__on_main.py").exists()

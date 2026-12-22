@@ -4,8 +4,8 @@ After the branch merges main, the main the tree holds (``main_in_tree``) is newe
 ``MAIN_BASE``, and ``pin`` refuses until the two agree. ``repin`` does the whole step:
 
 1. takes that main as ``MAIN_BASE``, and writes it to
-   ``test/runtime_fabric_guard_data.py`` last, so a run stopped before the end is
-   started again from the old one and leaves nothing out;
+   ``test/runtime_fabric_guard_data.py`` only once step 5 ran and needs no person, so
+   until then every ``repin`` starts from the old one with the same test files due;
 2. re-pins every Guard 4 row against it (``pin``), adds an ``ungated`` row for each main
    function the tree now edits without a switch read and drops the ``ungated`` rows of
    those it no longer edits. ``pin`` puts ``TODO_REASON`` back on a shaped or ungated
@@ -182,12 +182,16 @@ def repin(
             "guard3 to run: python3 scripts/rf_switch_guards.py main-tests --paths "
             + " ".join(files)
         )
-        needs += 1
+        due = 1
     elif files:
-        more, n = _guard3(g, data, files, held, guard3_workers)
+        more, due = _guard3(g, data, files, held, guard3_workers)
         lines += more
-        needs += n
-    if moved:  # last: the diff since the old value is what names the tests still due
+    else:
+        due = 0
+    needs += due
+    if moved and due:  # the diff since the old value is what names the tests still due
+        print(f"MAIN_BASE stays {old} until repin runs Guard 3 with nothing for a person")
+    elif moved:
         bump_main_base(data_path, held)
         print(f"MAIN_BASE {old} -> {held[:12]} ({why})")
     for line in lines:

@@ -657,21 +657,22 @@ def repinning(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     return SimpleNamespace(clone=clone, r0=r0, r1=r1)
 
 
-def _repin(repo: Path, data: SimpleNamespace, capsys) -> tuple[int, str]:
-    code = gr.repin(g, data, repo, repo / gm.ROWS_FILE, repo / _R_DATA, None)
+def _repin(repo: Path, data: SimpleNamespace, capsys, workers=None) -> tuple[int, str]:
+    code = gr.repin(g, data, repo, repo / gm.ROWS_FILE, repo / _R_DATA, workers)
     return code, capsys.readouterr().out
 
 
 def test_d6_repin_bumps_main_base_and_prints_only_what_a_person_reads(repinning, capsys) -> None:
-    """After a merge of main: MAIN_BASE moves to the main the tree holds, ``f`` (main's
+    """After a merge of main: the rows move to the main the tree holds, ``f`` (main's
     edit merged) is only counted, ``s`` (main edited its function) gets ``TODO`` back and
-    is printed, and the test file main changed is named for Guard 3."""
+    is printed, and the test file main changed is named for Guard 3, which MAIN_BASE
+    waits for."""
     repo = repinning.clone("pr_merged")
     data = _r_data(repinning.r0)
     code, out = _repin(repo, data, capsys)
     assert code == 1, out
-    assert f"MAIN_BASE {repinning.r0[:12]} -> {repinning.r1[:12]}" in out, out
-    assert (repo / _R_DATA).read_text(encoding="utf-8") == f'MAIN_BASE = "{repinning.r1[:12]}"\n'
+    assert f"MAIN_BASE stays {repinning.r0[:12]} until repin runs Guard 3" in out, out
+    assert (repo / _R_DATA).read_text(encoding="utf-8") == f'MAIN_BASE = "{repinning.r0[:12]}"\n'
     printed = [line for line in out.splitlines() if not line.startswith(("MAIN_BASE", "repin:"))]
     assert printed == [
         "reason kiro_crew.m:s (shaped): main's function changed; was: ruled: the off path "
@@ -685,10 +686,13 @@ def test_d6_repin_bumps_main_base_and_prints_only_what_a_person_reads(repinning,
     assert [(f.rule, f.detail.split(":", 2)[1]) for f in red] == [("G4-no-reason", "s")]
 
 
-def test_d6_repin_again_once_the_reasons_are_read_needs_no_one(repinning, capsys) -> None:
+def test_d6_repin_again_once_the_reasons_are_read_needs_no_one(
+    repinning, capsys, monkeypatch
+) -> None:
     repo = repinning.clone("pr_merged")
     data = _r_data(repinning.r0)
-    _repin(repo, data, capsys)
+    monkeypatch.setattr(gr, "_guard3", lambda *_a: ([], 0))
+    _repin(repo, data, capsys, "4")
     rows = g.read_rows(repo / gm.ROWS_FILE)
     rows[("kiro_crew.m", "s")].reason = "ruled again: the off path still adds zero"
     g.write_rows(rows, repo / gm.ROWS_FILE)
@@ -697,26 +701,42 @@ def test_d6_repin_again_once_the_reasons_are_read_needs_no_one(repinning, capsys
     assert "MAIN_BASE" not in out and g.read_rows(repo / gm.ROWS_FILE) == rows
 
 
-def test_d6_a_repin_stopped_in_guard_3_names_the_same_work_again(
-    repinning, capsys, monkeypatch
+@pytest.mark.parametrize("first", ["stopped", "not-run", "red"])
+def test_d6_main_base_waits_for_a_guard_3_with_nothing_for_a_person(
+    repinning, capsys, monkeypatch, first
 ) -> None:
-    """``repin`` stopped while Guard 3 runs: the next one still has the test file due and
-    still counts the reason the first one set back to ``TODO``."""
+    """``repin`` stopped in Guard 3, told not to run it, or red in it: each later one has
+    the same test file due and still counts the reason left at ``TODO``. The one whose
+    Guard 3 needs no one moves MAIN_BASE."""
     repo = repinning.clone("pr_merged")
+    ran: list[list[str]] = []
+
+    def base() -> str:
+        return (repo / _R_DATA).read_text(encoding="utf-8").split('"')[1]
 
     def stopped(*_args):
         raise KeyboardInterrupt
 
-    with monkeypatch.context() as m:
-        m.setattr(gr, "_guard3", stopped)
+    monkeypatch.setattr(gr, "_guard3", stopped if first == "stopped" else lambda *_a: (["red"], 1))
+    if first == "stopped":
         with pytest.raises(KeyboardInterrupt):
-            gr.repin(g, _r_data(repinning.r0), repo, repo / gm.ROWS_FILE, repo / _R_DATA, "4")
-    capsys.readouterr()
-    on_disk = (repo / _R_DATA).read_text(encoding="utf-8").split('"')[1]
-    code, out = _repin(repo, _r_data(on_disk), capsys)
-    assert code == 1 and "2 item(s) need a person" in out, out
+            _repin(repo, _r_data(base()), capsys, "4")
+        capsys.readouterr()
+    else:
+        _repin(repo, _r_data(base()), capsys, "4" if first == "red" else None)
+    assert base() == repinning.r0[:12]
+
+    def green(_g, _data, files, *_args):
+        ran.append(files)
+        return [], 0
+
+    monkeypatch.setattr(gr, "_guard3", green)
+    code, out = _repin(repo, _r_data(base()), capsys, "4")
+    assert ran == [["test/test_m.py"]]
+    assert code == 1 and "1 item(s) need a person" in out, out
     assert "todo   kiro_crew.m:s (shaped): its reason is not written yet" in out, out
-    assert "main-tests --paths test/test_m.py" in out, out
+    assert f"MAIN_BASE {repinning.r0[:12]} -> {repinning.r1[:12]}" in out, out
+    assert base() == repinning.r1[:12]
 
 
 def test_d6_repin_of_a_clean_merge_of_main_needs_no_one(repinning, capsys) -> None:

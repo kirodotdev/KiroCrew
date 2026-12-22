@@ -109,16 +109,13 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _place(src: Path, dest: Path) -> None:
-    """*dest* as *src*: a symlink as a symlink, a file as a hard link (a copy across
-    filesystems)."""
+    """*dest* as *src*: a symlink as a symlink, a file as a copy. Never a hard link: it
+    raises the link count of *src*, and the fenced spec readers refuse a file with two."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if src.is_symlink():
         os.symlink(os.readlink(src), dest)
         return
-    try:
-        os.link(src, dest)
-    except OSError:
-        shutil.copy2(src, dest)
+    shutil.copy2(src, dest)
 
 
 @contextlib.contextmanager
@@ -130,8 +127,8 @@ def private_tree(repo: Path = REPO) -> Iterator[Path]:
     while it exists (a scan of ``test/``, a second suite). So it is written here: a
     detached git worktree at *repo*'s HEAD, with *repo*'s index, holding the tracked and
     untracked files of *repo* as they stand, and :data:`LINKED_IGNORED` linked. Each file
-    is a hard link where one filesystem holds both, else a copy, so the tree sits in the
-    temp dir or, on another filesystem, beside *repo*. Main's copy is a new file of the
+    is a copy, and the tree sits in the temp dir only where that is *repo*'s filesystem,
+    else beside *repo*: a small in-memory temp dir could not hold it. Main's copy is a new file of the
     tree: no file of *repo* is written."""
     parent = Path(tempfile.gettempdir())
     if os.stat(parent).st_dev != os.stat(repo).st_dev:
