@@ -5170,6 +5170,7 @@
         "conductor_title_one": "Close this session and its {{count}} worker?",
         "conductor_title_other": "Close this session and its {{count}} workers?",
         "conductor_workers": "Its open workers close with it and stop what they are doing. Each one's conversation is kept in History.",
+        "conductor_workers_idle": "Its open workers close with it. Each one's conversation is kept in History.",
         "conductor_confirm": "Close all",
         "conductor_title_unknown": "Close this session and its open workers?",
         "reason_workers_unknown": "It has open workers, which close with it.",

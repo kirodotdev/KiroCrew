@@ -197,13 +197,16 @@ async def close_as_person(
 async def api_chat_slot_close_preview(request: web.Request) -> web.Response:
     """GET /api/chat/slots/{slot}/close-preview: how many sessions a close would take.
 
-    A read with no side effect, for the dashboard's close prompt: ``{"workers": N}``,
-    the number of open sessions ``DELETE`` on the same slot would close with it now
-    (:func:`_close_preview`, the selection that close runs). Same gates as that
-    ``DELETE``: the dashboard's request authentication and the slot-ownership
-    checkpoint before the handler, the App Kit ownership check here, and the uniform
-    404 for a slot that is not live. An app caller is answered 0, because its close
-    never takes workers. Only the count is returned.
+    A read with no side effect, for the dashboard's close prompt:
+    ``{"workers": N, "worker_keys": [...]}``, the number and keys of the open
+    sessions ``DELETE`` on the same slot would close with it now
+    (:func:`_close_preview`, the selection that close runs), so the prompt can tell
+    whether any of them still has live work. The keys are the ones that ``DELETE``
+    names to the same caller in ``closed_workers``. Same gates as that ``DELETE``:
+    the dashboard's request authentication and the slot-ownership checkpoint before
+    the handler, the App Kit ownership check here, and the uniform 404 for a slot
+    that is not live. An app caller is answered 0 and no keys, because its close
+    never takes workers.
     """
     from kiro_crew.dashboard import session_managers
     from kiro_crew.dashboard.session_control_parts.caller_access import manager_chain_enabled
@@ -218,8 +221,13 @@ async def api_chat_slot_close_preview(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if request_app:
-        return web.json_response({"workers": 0})
+        return web.json_response({"workers": 0, "worker_keys": []})
     await asyncio.to_thread(session_managers.load)
     chain_on = await asyncio.to_thread(manager_chain_enabled)
-    # A close during those reads leaves no slot, answered as 0.
-    return web.json_response({"workers": len(_close_preview(state, name, chain_on))})
+    # A close during those reads leaves no slot, answered as 0. A slot that took
+    # the key since is not the one checked above: the uniform 404, not its workers.
+    current = state._slots.get(name)
+    if current is not None and current is not slot:
+        return slot_not_found()
+    order = _close_preview(state, name, chain_on)
+    return web.json_response({"workers": len(order), "worker_keys": order})

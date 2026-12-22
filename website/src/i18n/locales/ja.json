@@ -8697,6 +8697,7 @@
         "reason_other_starter": "このチャットは {{name}} さんが始めました。閉じると、この Crew の全員に対して閉じられます。",
         "conductor_title_other": "このセッションと {{count}} 個の Worker を閉じますか？",
         "conductor_workers": "このセッションの開いている Worker はすべて一緒に閉じられ、作業を止めます。各会話は履歴に残ります。",
+        "conductor_workers_idle": "このセッションの開いている Worker はすべて一緒に閉じられます。各会話は履歴に残ります。",
         "conductor_confirm": "すべて閉じる",
         "conductor_title_unknown": "このセッションと開いている Worker を閉じますか？",
         "reason_workers_unknown": "開いている Worker があり、一緒に閉じられます。",

@@ -9043,6 +9043,7 @@
         "conductor_title_other": "Bu oturum ve {{count}} çalışanı kapatılsın mı?",
         "conductor_title_unknown": "Bu oturum ve açık çalışanları kapatılsın mı?",
         "conductor_workers": "Açık çalışanları da onunla birlikte kapanır ve yaptıkları işi durdurur. Her birinin konuşması Geçmiş'te saklanır.",
+        "conductor_workers_idle": "Açık çalışanları da onunla birlikte kapanır. Her birinin konuşması Geçmiş'te saklanır.",
         "confirm": "Oturumu kapat",
         "job_name": "“{{name}}”",
         "jobs_more_one": "{{count}} tane daha",

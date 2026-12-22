@@ -8697,6 +8697,7 @@
         "reason_other_starter": "这个聊天是 {{name}} 发起的。关闭后，这个 Crew 里的所有人都看不到它了。",
         "conductor_title_other": "关闭此会话及其 {{count}} 个 Worker？",
         "conductor_workers": "它的所有未关闭 Worker 都会随之关闭并停止当前工作。每个对话都会保留在历史记录中。",
+        "conductor_workers_idle": "它的所有未关闭 Worker 都会随之关闭。每个对话都会保留在历史记录中。",
         "conductor_confirm": "全部关闭",
         "conductor_title_unknown": "关闭此会话及其未关闭的 Worker？",
         "reason_workers_unknown": "它有未关闭的 Worker，会随之关闭。",

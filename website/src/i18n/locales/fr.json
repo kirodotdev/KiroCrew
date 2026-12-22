@@ -9029,6 +9029,7 @@
         "conductor_title_many": "Fermer cette session et ses {{count}} workers ?",
         "conductor_title_other": "Fermer cette session et ses {{count}} workers ?",
         "conductor_workers": "Chacun de ses workers ouverts se ferme avec lui et arrête ce qu’il fait. La conversation de chacun est conservée dans l’Historique.",
+        "conductor_workers_idle": "Chacun de ses workers ouverts se ferme avec lui. La conversation de chacun est conservée dans l’Historique.",
         "conductor_confirm": "Tout fermer",
         "conductor_title_unknown": "Fermer cette session et ses workers ouverts ?",
         "reason_workers_unknown": "Elle a des workers ouverts, qui se ferment avec elle.",

@@ -8863,6 +8863,7 @@
         "conductor_title_one": "এই সেশন এবং এর {{count}}টি Worker বন্ধ করবে?",
         "conductor_title_other": "এই সেশন এবং এর {{count}}টি Worker বন্ধ করবে?",
         "conductor_workers": "এর প্রতিটি খোলা Worker এর সাথে বন্ধ হয়ে যায় এবং যা করছিল তা থামিয়ে দেয়। প্রতিটির কথোপকথন ইতিহাসে থাকে।",
+        "conductor_workers_idle": "এর প্রতিটি খোলা Worker এর সাথে বন্ধ হয়ে যায়। প্রতিটির কথোপকথন ইতিহাসে থাকে।",
         "conductor_confirm": "সব বন্ধ করো",
         "conductor_title_unknown": "এই সেশন এবং এর খোলা Worker বন্ধ করবে?",
         "reason_workers_unknown": "এর Worker খোলা আছে, যেগুলি এর সাথে বন্ধ হয়ে যায়।",

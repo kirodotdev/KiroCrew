@@ -9195,6 +9195,7 @@
         "conductor_title_many": "Закрыть этот сеанс и его {{count}} worker'ов?",
         "conductor_title_other": "Закрыть этот сеанс и его {{count}} worker'а?",
         "conductor_workers": "Каждый его открытый worker закроется вместе с ним и остановит свою работу. Беседа каждого сохранится в истории.",
+        "conductor_workers_idle": "Каждый его открытый worker закроется вместе с ним. Беседа каждого сохранится в истории.",
         "conductor_confirm": "Закрыть все",
         "conductor_title_unknown": "Закрыть этот сеанс и его открытых worker'ов?",
         "reason_workers_unknown": "У него есть открытые worker'ы, которые закроются вместе с ним.",

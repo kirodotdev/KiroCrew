@@ -8863,6 +8863,7 @@
         "conductor_title_one": "Diese Sitzung und ihren {{count}} Worker schließen?",
         "conductor_title_other": "Diese Sitzung und ihre {{count}} Worker schließen?",
         "conductor_workers": "Jeder seiner offenen Worker wird mit ihm geschlossen und stoppt, was er gerade tut. Die Unterhaltung jedes Workers bleibt im Verlauf erhalten.",
+        "conductor_workers_idle": "Jeder seiner offenen Worker wird mit ihm geschlossen. Die Unterhaltung jedes Workers bleibt im Verlauf erhalten.",
         "conductor_confirm": "Alle schließen",
         "conductor_title_unknown": "Diese Sitzung und ihre offenen Worker schließen?",
         "reason_workers_unknown": "Sie hat offene Worker, die mit ihr geschlossen werden.",

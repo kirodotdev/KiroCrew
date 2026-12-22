@@ -8863,6 +8863,7 @@
         "conductor_title_one": "यह सेशन और इसका {{count}} Worker बंद करो?",
         "conductor_title_other": "यह सेशन और इसके {{count}} Worker बंद करो?",
         "conductor_workers": "इसके हर खुले Worker को इसके साथ बंद कर दिया जाता है और वह अपना काम रोक देता है। हर एक की बातचीत इतिहास में रहती है।",
+        "conductor_workers_idle": "इसके हर खुले Worker को इसके साथ बंद कर दिया जाता है। हर एक की बातचीत इतिहास में रहती है।",
         "conductor_confirm": "सभी बंद करो",
         "conductor_title_unknown": "यह सेशन और इसके खुले Worker बंद करो?",
         "reason_workers_unknown": "इसके Worker खुले हैं, जो इसके साथ बंद हो जाते हैं।",

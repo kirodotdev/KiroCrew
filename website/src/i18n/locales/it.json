@@ -9029,6 +9029,7 @@
         "conductor_title_many": "Chiudere questa sessione e i suoi {{count}} worker?",
         "conductor_title_other": "Chiudere questa sessione e i suoi {{count}} worker?",
         "conductor_workers": "Ognuno dei suoi worker aperti si chiude con lui e interrompe ciò che sta facendo. La conversazione di ognuno resta nella Cronologia.",
+        "conductor_workers_idle": "Ognuno dei suoi worker aperti si chiude con lui. La conversazione di ognuno resta nella Cronologia.",
         "conductor_confirm": "Chiudi tutto",
         "conductor_title_unknown": "Chiudere questa sessione e i suoi worker aperti?",
         "reason_workers_unknown": "Ha worker aperti, che si chiudono con lei.",

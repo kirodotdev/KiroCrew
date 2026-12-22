@@ -8697,6 +8697,7 @@
         "reason_other_starter": "{{name}} 님이 시작한 채팅입니다. 닫으면 이 Crew의 모든 사람에게서 닫힙니다.",
         "conductor_title_other": "이 세션과 Worker {{count}}개를 닫으시겠습니까?",
         "conductor_workers": "이 세션의 열린 Worker는 모두 함께 닫히고 하던 작업을 멈춥니다. 각 대화는 기록에 남습니다.",
+        "conductor_workers_idle": "이 세션의 열린 Worker는 모두 함께 닫힙니다. 각 대화는 기록에 남습니다.",
         "conductor_confirm": "모두 닫기",
         "conductor_title_unknown": "이 세션과 열린 Worker를 닫으시겠습니까?",
         "reason_workers_unknown": "열린 Worker가 있으며 함께 닫힙니다.",

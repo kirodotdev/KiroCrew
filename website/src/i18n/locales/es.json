@@ -9029,6 +9029,7 @@
         "conductor_title_many": "¿Cerrar esta sesión y sus {{count}} workers?",
         "conductor_title_other": "¿Cerrar esta sesión y sus {{count}} workers?",
         "conductor_workers": "Cada uno de sus workers abiertos se cierra con él y detiene lo que esté haciendo. La conversación de cada uno se conserva en el Historial.",
+        "conductor_workers_idle": "Cada uno de sus workers abiertos se cierra con él. La conversación de cada uno se conserva en el Historial.",
         "conductor_confirm": "Cerrar todo",
         "conductor_title_unknown": "¿Cerrar esta sesión y sus workers abiertos?",
         "reason_workers_unknown": "Tiene workers abiertos, que se cierran con ella.",
