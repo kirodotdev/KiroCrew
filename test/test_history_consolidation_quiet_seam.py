@@ -54,7 +54,7 @@ def test_on_an_unopened_worker_counts_nothing(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     _, cons = _consolidator(tmp_path)
     assert _answers(cons) == ((4, 0), False, (4, 0))
-    fabric.note_person_opened(cons, WORKER)
+    fabric.note_person_opened(cons, WORKER, set)
     assert _answers(cons) == ((4, 4), True, (4, 4))
 
 
