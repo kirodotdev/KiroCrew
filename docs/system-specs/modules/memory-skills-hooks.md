@@ -8467,7 +8467,7 @@ calls the function owning the rule:
 | `listing` | `list_skills` rows, the `owned` hint and delivery counts, the byte-identical duplicate filter, and the reader-side frontmatter helper (`_readable_frontmatter`) every per-turn reader degrades through |
 | `delivery` | `get_context` (bounded directory, required bodies, legacy reader, project bodies) and its ranking, `split_triggered` and `trigger_hint` |
 | `search` | `search_skills_report` (the matches plus that call's `incomplete` flag, as `SkillSearchReport`) and its body matching, exact reads while a first walk runs, and `$skillname` resolution |
-| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `credit_skill_reads`), ledger alias folding and `_record_use` |
+| `read_credit` | Direct-read attribution (`resolve_tool_read_keys`, `resolve_tool_read_openings`, `credit_skill_reads`), ledger alias folding and `_record_use` |
 | `authoring` | `create_skill`, `update_skill`, `set_pinned` and `set_inject_on_trigger` |
 | `auto_skills` | Generated-skill create, refine and similarity, the lifecycle (archive, restore, eviction), the slug allocator and staging, and queue dismissal and pruning |
 | `versions` | Live auto-skill versions, `.versions/` snapshots and their pruning, and the frontmatter rewrite an update approval writes |
@@ -9600,7 +9600,7 @@ find still: a self-reinforcing bias, not a flat undercount.
 Crediting is two-phase, because the ledger's hits mean *a body reached the
 model*. `SkillsLoader.resolve_tool_read_keys(tool_name, raw_params, command)`
 resolves which served skills a tool call would deliver, recording nothing;
-`credit_skill_reads(keys)` records once the read is known to have happened.
+`credit_skill_reads(keys)` records once the read is known to have delivered.
 
 **Only content-delivering reads qualify.** A tool call that merely *names* a
 skill path earns nothing — `rm`, `mv`, `cp`, `wc`, `chmod`, `stat`, and `grep`
@@ -9662,9 +9662,12 @@ recording nothing.
 
 The read-intent allowlists (`_CONTENT_READ_TOOLS`, `_SHELL_READ_VERBS`) encode
 the provider's current tool spellings, so a rename would silently undercount
-those reads. A call whose arguments clearly name a `SKILL.md` yet
-yields no candidate is therefore logged at debug — the one signal that separates
-tool-name drift from a legitimately non-reading call.
+those reads. A call whose arguments clearly name a `SKILL.md` yet credits no
+served skill (it yields no candidate, or its candidates resolve to no served
+file, such as a relative path the gateway's own working directory resolves
+elsewhere) is therefore logged at info with the tool and the count of its
+candidate paths, never its arguments: the one signal that separates tool-name
+drift or a missed credit from a legitimately non-reading call.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every
@@ -9673,9 +9676,27 @@ snapshot serves the list and expiry only schedules a re-walk), but the resolutio
 itself is still per-skill filesystem work and stays off the loop. Both the
 initial `tool_call` and its `tool_call_update` refinement are observed, since
 which one carries `rawInput` is provider-specific, deduped by `tool_call_id`.
-`SkillReadTracker.credit` then records only on a `status == "completed"` result
-(`tool_final`), so a read that was denied, errored, or never ran leaves no
-delivery; that call is in-memory and safe inline. A cheap `SKILL.md` substring
+Resolution also reads the opening of each resolved file (`read_credit.resolve_tool_read_openings`,
+the first `_READ_PROOF_CHARS` characters, read through the skill-body reader's
+validated reader (`safe_read_file_bytes_nolink`, with the same hardlink admission:
+a hardlinked file reads only when it is the installed package's own file), and read
+only when the loader's unconfined-read admission
+(`_vet_unconfined_path`) admits the opened file's own path; an opening that is empty,
+as a refused or unreadable file's is, or only whitespace proves nothing). `SkillReadTracker.credit` then
+records every noted read on a `status == "completed"` result (`tool_final`), and
+on a `failed` result only the skills whose opening its output holds, line breaks
+compared as one newline: `cat x/SKILL.md; false` exits non-zero after printing
+the body, while a read that was denied or never ran prints none (KAS reports a
+rejected call `failed` with its refusal text as output), so it leaves no
+delivery. The reads a failed result does not prove stay noted for a later
+`completed` frame under the same id, and so do skills whose openings match, or
+whose opening sits inside another printed one noted in the turn, since one
+printed opening cannot tell them apart. Each tracker holds one
+opening per served skill it noted since its turn began. A backend whose failed frame does not carry
+the command's output in the result text (codex and pi send shell output in
+`_meta`, antigravity a JSON-encoded envelope) is credited only on completion, as
+is a slice that skips the opening (`tail`), an opening past the result's
+8000-character head, or one the output's redaction rewrites. The check is in-memory and safe inline. A cheap `SKILL.md` substring
 gate runs before the offload, so a tool call touching no skill costs a substring
 scan; observer failures in either phase are logged and swallowed.
 
@@ -10575,7 +10596,7 @@ repeats within one session; the opt-out also saves the first send, for a skill
 whose author declares it an offer rather than a mandate. The two are orthogonal,
 and confined project skills take neither (they always get the full body).
 
-**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a completed direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only after the read completes, so a denied or failed call leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
+**What `_record_use` counts.** Actual body delivery — the call sits in the body-delivery loop of `append_triggered_skills` (`context_assembly/turn_message_skills.py`, called from `ContextBuilder.build_message`), after `load_skill` confirms the content and the body is appended to the prompt. Only skills whose body is actually injected earn a hit; pointer-only skills (`inject_on_trigger: false`) and undelivered false positives contribute nothing to the ranking. Three recorders feed it: trigger body delivery (inactive in stock config, where `max_triggered` defaults to 0), `$skillname` resolution in `resolve_dollar_skills` (an intentional user action), and a direct read of a skill's `SKILL.md` through a tool (`skill_runtime/read_credit.credit_skill_reads`, credited only once the read is known to have delivered: a completed call, or a failed one whose output holds the file's opening, so a denied call or one that never ran leaves no delivery). This ensures the lazy-load hotness ledger ranks by actual utility to the agent, not by how often the word-overlap matcher fires on common words.
 
 **Context Budget endpoint.** `GET /api/skills/-/budget` returns the 30-day
 per-skill injection cost with alias folding across renamed/aliased ledger keys.
