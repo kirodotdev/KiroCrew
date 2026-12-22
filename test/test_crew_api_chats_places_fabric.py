@@ -80,19 +80,44 @@ def test_an_empty_page_trims_no_place() -> None:
 
 
 @pytest.mark.parametrize(
-    ("listed", "kept"),
-    [(1, chats.PLACES_MAX), (chats.PLACES_MAX, 2 * chats.PLACES_MAX)],
-    ids=["a-short-list-keeps-mains-bound", "a-long-list-keeps-twice-itself"],
+    ("held", "listed", "kept"),
+    [
+        (chats.PLACES_MAX, 1, chats.PLACES_MAX),
+        (2 * chats.PLACES_MAX, chats.PLACES_MAX, 2 * chats.PLACES_MAX),
+        (3 * chats.PLACES_MAX, 1, 3 * chats.PLACES_MAX),
+    ],
+    ids=["mains-bound", "twice-the-list", "a-shorter-list-shrinks-nothing"],
 )
-def test_the_map_keeps_twice_the_list_served_and_at_least_mains_bound(
-    listed: int, kept: int
+def test_the_map_keeps_twice_the_longest_list_served_and_at_least_mains_bound(
+    held: int, listed: int, kept: int
 ) -> None:
     from kiro_crew.dashboard import crew_api_chats_fabric
 
-    places = _places(3 * chats.PLACES_MAX)
+    places = _places(held)
     page = [_served(0)]
     crew_api_chats_fabric.remember(places, page, listed)
     assert len(places) == kept
     # The least recently served go first, and the page just served is the newest.
     assert next(reversed(places)) == "new_000000"
-    assert f"chat_{3 * chats.PLACES_MAX - 1:06d}" in places
+    assert f"chat_{held - 1:06d}" in places
+
+
+def test_an_unpublished_reservation_counts_as_its_published_slot_will(
+    monkeypatch, runtime_fabric_on
+) -> None:
+    """An import takes its slot out of the table for its save: the live count must not move."""
+    from types import SimpleNamespace
+
+    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.dashboard.slot_registry import SlotRegistry
+
+    monkeypatch.setattr(
+        sel, "slots_counted_by_main", lambda slots: {k: s for k, s in slots.items() if "main" in k}
+    )
+    slots = {"main-1": object(), "kas-1": object()}
+    for building in ({"kas-1"}, {"main-1"}, {"kas-1", "main-1"}):
+        owner = SimpleNamespace(_slots=dict(slots), _slots_under_construction=building)
+        published = SlotRegistry.live_slot_count(owner)
+        for key in building:
+            del owner._slots[key]
+        assert SlotRegistry.live_slot_count(owner) == published == 1

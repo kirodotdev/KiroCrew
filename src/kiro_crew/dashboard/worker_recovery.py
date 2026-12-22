@@ -687,9 +687,15 @@ class _Recovery:
         # ``meta.recovery_stop_told`` on a row of the turn: the gateway told a Stop on it.
         # ``refused:`` comes here only for its report that did not land: told, never sent.
         tell = reason == "stopped" or reason.startswith(REFUSED)
-        told = any("recovery_stop_told" in r["meta"] for r in _dead_rows(slot))
+        marks = [m for r in _dead_rows(slot) if (m := r["meta"].get("recovery_stop_told"))]
+        told, owed = bool(marks), None
         if told and not tell:
-            return  # a Stop already told on this turn: never sent, never said again
+            # Owed still: this item, and no report on it since the mark.
+            owed = marks[0] if reason == "restart" else None
+            if not isinstance(owed, list) or owed[1:] != [found[1], found[2].last_report_at]:
+                return  # a Stop already told on this turn: never sent, never said again
+            # The gateway stopped after the mark and before the item's report: filed now.
+            reason, tell = str(owed[0]), True
         if tell or not auto_resume_on():  # a Stop, or off since: told, never sent
             notes(slot).start_taken = False  # the bell below is that start's own
             turns = getattr(slot, "_turns_started", 0)
@@ -704,7 +710,7 @@ class _Recovery:
             note = "chat_stopped_signed_out" if reason == "signed_out" else "chat_stopped_error"
             bell = SimpleNamespace(state=state, slot=slot, session_key=session_key)
             # The mark is saved before the bell: a refused death that carries it has rung.
-            rung = told and reason != "stopped"
+            rung = told and (owed is not None or reason != "stopped")
             return await self._stopped(bell, note, found, reason, detail, saved, rung)
         conductor_key, item_id, item = found
         if not _conductor_live(state, conductor_key):
@@ -932,7 +938,9 @@ class _Recovery:
         if (reason == "stopped" or reason.startswith(REFUSED)) and (
             rows := _dead_rows(turn.slot)
         ):  # saved before the tell
-            rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
+            # The row ``_resume`` reads: why, and the item whose report this one replaces.
+            mark = [reason, found[1], found[2].last_report_at]
+            rows[0]["meta"]["recovery_stop_told"] = mark
             turn.slot._dirty = True  # an edited loaded row: a clean restored slot's save skips
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
@@ -1381,14 +1389,35 @@ def _live_keys(state: Any) -> set[str]:
     return keys
 
 
-def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
-    """``(worker_key, conductor_key, item_id)`` of open items whose worker has no session.
+def _orphan(worker: str, live: set[str]) -> tuple[str, str] | None:
+    """``(conductor_key, item_id)`` of the open item *worker* owes while its session is
+    gone, or ``None``. BLOCKING.
 
-    A local binding whose item still names that worker, is open, neither ``done``
-    nor already ``blocked``, holds no reason, and whose worker key is not in *live*
-    while its conductor's is: a conductor that is gone too has nobody to tell, and a
-    ``blocked`` item already says why. Blocking IO.
+    The item still names that worker, is open, neither ``done`` nor already ``blocked``,
+    holds no reason, and the worker's key is not in *live* while its conductor's is: a
+    conductor that is gone too has nobody to tell, and a ``blocked`` item already says why.
     """
+    if _worker_key(worker) in live:
+        return None
+    binding = work_ledger.read_binding(worker)
+    if binding is None or _worker_key(binding[0]) not in live:
+        return None
+    item = work_ledger.read_work_item(*binding)
+    if (
+        item is None
+        or item.is_terminal
+        or item.status in ("done", "blocked")
+        or item.reason is not None
+        or item.worker_instance_id
+        or _worker_key(item.worker_session_key or "") != _worker_key(worker)
+    ):
+        return None
+    return binding
+
+
+def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
+    """``(worker_key, conductor_key, item_id)`` of every :func:`_orphan` a binding file
+    names. BLOCKING."""
     import json
 
     found: list[tuple[str, str, str]] = []
@@ -1401,23 +1430,50 @@ def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
             worker = json.loads(path.read_text(encoding="utf-8")).get("worker_slot_key")
         except (OSError, ValueError, AttributeError):
             continue
-        if not isinstance(worker, str) or not worker or _worker_key(worker) in live:
-            continue
-        binding = work_ledger.read_binding(worker)
-        if binding is None or _worker_key(binding[0]) not in live:
-            continue
-        item = work_ledger.read_work_item(*binding)
-        if (
-            item is None
-            or item.is_terminal
-            or item.status in ("done", "blocked")
-            or item.reason is not None
-            or item.worker_instance_id
-            or _worker_key(item.worker_session_key or "") != _worker_key(worker)
-        ):
-            continue
-        found.append((worker, binding[0], binding[1]))
+        if isinstance(worker, str) and worker and (owes := _orphan(worker, live)):
+            found.append((worker, *owes))
     return found
+
+
+async def _tell_orphan(state: Any, worker: str, owes: tuple[str, str], summary: str) -> bool | None:
+    """File *summary* on the item *worker* owes; ``None`` once it owes it no more, else
+    whether it landed. Judged again under the board lock a worker's report takes, so a
+    worker that came back meanwhile keeps its own report."""
+    from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+
+    live = _live_keys(state)
+    moved = []
+
+    def apply(conductor_key: str, item_id: str, *, summary: str) -> Any:
+        if _orphan(worker, live) != owes:
+            moved.append(item_id)
+            return None
+        return work_ledger.apply_setup_failure_report(
+            conductor_key, item_id, summary=summary, worker_key=worker
+        )
+
+    try:
+        filed = await record_gateway_report(
+            state,
+            _worker_key(worker),
+            *owes,
+            summary,
+            apply=apply,
+            operation="worker_recovery_report",
+        )
+    except Exception:  # noqa: BLE001 - one item's fault must not end the sweep
+        logger.warning("worker recovery: the orphan report on %s failed", owes[1], exc_info=True)
+        return False
+    return None if moved else bool(filed)
+
+
+async def _tell_orphan_later(state: Any, worker: str, owes: tuple[str, str], summary: str) -> None:
+    """The report that did not land, tried again as a miss is (:func:`backoff_secs`)."""
+    for misses in range(1, max_tries()):
+        await asyncio.sleep(backoff_secs(misses))
+        if await _tell_orphan(state, worker, owes, summary) is not False:
+            return
+    logger.warning("worker recovery: item %s has no worker and could not be told", owes[1])
 
 
 async def report_orphans(state: Any) -> int:
@@ -1428,11 +1484,10 @@ async def report_orphans(state: Any) -> int:
     first (``work_dispatch_batch.carry_on``: its worker restored and seeded again, or
     resumed). Every other one gets a ``blocked`` report (it wakes the conductor)
     instead of staying open with no status and no reason, naming why a batch item was
-    not started again. One item whose report fails is logged and the rest go on.
+    not started again. One whose report does not land is tried again beside the sweep.
     Returns how many were told.
     """
     from kiro_crew.dashboard import work_dispatch_batch
-    from kiro_crew.dashboard.memory_guard_report import record_gateway_report
     from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
 
     first = await asyncio.to_thread(orphaned_items, _live_keys(state))
@@ -1455,22 +1510,14 @@ async def report_orphans(state: Any) -> int:
                 continue
             if why != work_dispatch_batch.NOT_BATCH:
                 summary = f"{summary} Not started again: {why}."[:MAX_SUMMARY_CHARS]
-            got = await record_gateway_report(
-                state,
-                _worker_key(worker),
-                conductor_key,
-                item_id,
-                summary,
-                apply=functools.partial(
-                    work_ledger.apply_setup_failure_report, worker_key=_worker_key(worker)
-                ),
-                operation="worker_recovery_report",
-            )
         except Exception:  # noqa: BLE001 - one item's fault must not end the sweep
-            logger.warning(
-                "worker recovery: the orphan report on %s failed", item_id, exc_info=True
-            )
+            logger.warning("worker recovery: item %s was not swept", item_id, exc_info=True)
             continue
+        owes = (conductor_key, item_id)
+        got = await _tell_orphan(state, worker, owes, summary)
+        if got is False:  # its own task: the sweep and the start pass go on
+            later = _tell_orphan_later(state, worker, owes, summary)
+            _track(state, asyncio.get_running_loop().create_task(later))
         told += bool(got)
     logger.info(
         "worker recovery: %d item(s) whose worker session did not come back, %d carried on",

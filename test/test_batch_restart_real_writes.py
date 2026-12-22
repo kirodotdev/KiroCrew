@@ -544,3 +544,55 @@ def test_an_unreadable_ledger_is_a_retry_not_a_missing_ledger(monkeypatch) -> No
     monkeypatch.setattr(wl, "read_conductor", read)
     resp = asyncio.run(routes.api_work_dispatch_batch(request))
     assert resp.status == 503 and "ledger_unreadable" in resp.text
+
+
+def test_a_start_cut_before_its_bind_binds_the_session_it_opened(monkeypatch) -> None:
+    """The gateway exits between the worker's birth and its bind: one item, one chat."""
+    gateway = _Gateway(monkeypatch)
+    real, armed = batch_fabric._batch_record, [True]
+
+    async def record(state, key, body, **kw):
+        if body.get("action") == "bind" and armed[0]:
+            armed[0] = False
+            raise _GatewayExit
+        return await real(state, key, body, **kw)
+
+    monkeypatch.setattr(batch_fabric, "_batch_record", record)
+    with pytest.raises(_GatewayExit):
+        _dispatch(gateway, 1, stop=False)
+    (item,) = wl.list_work_items(CONDUCTOR)
+    opened = [key for key in gateway.slots if key != CONDUCTOR]
+    assert len(opened) == 1 and not item.worker_session_key
+    monkeypatch.setattr(batch, "STARTS", batch._Starts())
+    batch._TASKS.clear()
+    monkeypatch.setattr("kiro_crew.dashboard.worker_recovery._never_seeded", lambda slot: True)
+    assert _restart(gateway) == 1
+    assert [key for key in gateway.slots if key != CONDUCTOR] == opened
+    assert wl.read_work_item(CONDUCTOR, item.item_id).worker_session_key == opened[0]
+    assert gateway.sent == opened
+
+
+def test_a_batch_of_an_unreadable_lineage_creates_nothing(monkeypatch) -> None:
+    """As the one-item dispatch: refused before any item, not at each session's create."""
+    gateway = _Gateway(monkeypatch)
+    sc = routes.session_control
+    monkeypatch.setattr(
+        routes, "_is_code_channel_worker", lambda state, sk: sk and sc.LINEAGE_UNAVAILABLE
+    )
+    wl.ensure_conductor(CONDUCTOR, goal="fleet")
+    app = web.Application()
+    app["state"] = gateway.state
+    path = "/api/work-ledger/dispatch"
+    request = make_mocked_request("POST", path, app=app, headers={"X-Session-Key": CONDUCTOR})
+    request["internal_auth"] = True
+    body = {
+        "title": "w",
+        "acceptance": {"kind": "human_approval"},
+        "agent": "kirocrew-worker",
+        "seed": "go",
+        "items": [{}],
+    }
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    resp = asyncio.run(routes.api_work_dispatch_batch(request))
+    assert resp.status == 409 and "slack-code-channels.json" in resp.text
+    assert wl.list_work_items(CONDUCTOR) == []

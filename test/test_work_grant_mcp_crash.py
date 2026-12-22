@@ -504,3 +504,25 @@ async def test_a_drop_never_waits_for_the_workers_reload(recs, monkeypatch):
         assert _granted(recs) == () and reloaded == []
     await finished(asyncio.gather(*state._background_tasks), "the reload")
     assert reloaded == [WORKER_KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_asked_again_after_a_failed_reload_is_delivered_again(recs, monkeypatch):
+    item_id = _open_item()
+    answers = [grant.NOT_DELIVERED, grant.NOW]
+    told: list[str] = []
+
+    async def deliver(state, slot, session_key, backend, notice, *, reload_row):
+        told.append(notice)
+        return answers.pop(0)
+
+    monkeypatch.setattr(grant, "deliver", deliver)
+    state = SimpleNamespace(_slots={WORKER_KEY: object()})
+    monkeypatch.setattr(grant, "_undelivered", lambda _s, real=grant._undelivered: real(state))
+    asked = {"item_id": item_id, "servers": ["puppeteer"]}
+    first = (await _grant(asked))[1]
+    again = (await _grant(asked))[1]
+    third = (await _grant(asked))[1]
+    assert (first["delivery"], again["delivery"]) == (grant.NOT_DELIVERED, grant.NOW)
+    assert again["servers_added"] == [] and again["already_granted"] == ["puppeteer"]
+    assert "delivery" not in third and told == [grant.granted_text(["puppeteer"])] * 2

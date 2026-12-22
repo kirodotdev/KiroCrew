@@ -107,4 +107,12 @@ def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
         lines.append(f"Not created: {resp.get('not_created_total', len(missed))}")
         for row in missed:
             lines.append(f"- item {row.get('index')}: {row.get('code')}: {row.get('error')}")
+    unread = resp.get("not_known") or []
+    if unread:
+        lines.append(
+            f"Not known whether created: {resp.get('not_known_total', len(unread))}. Do not "
+            "dispatch these again: work_dispatch retry_unbound=true starts the ones that exist."
+        )
+        for row in unread:
+            lines.append(f"- item {row.get('index')} ({row.get('item_id')}): {row.get('error')}")
     return redact("\n".join(lines))

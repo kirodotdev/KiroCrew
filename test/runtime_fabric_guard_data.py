@@ -667,6 +667,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.messaging.dispatch_admission", "person_window"),
         # L8a, the work fold's item bound (integration fix 2d).
         ("kiro_crew.crew_log.projection_work", "_item_limit"),
+        ("kiro_crew.crew_log.projection_work", "_work_add_event"),
         # L8a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.autonudge_service.boot_pacer", "probe_host_posture"),
         ("kiro_crew.autonudge_service.firing", "_run_timer_callback"),

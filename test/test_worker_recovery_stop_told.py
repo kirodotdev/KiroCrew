@@ -300,3 +300,30 @@ def test_a_stop_before_the_resume_is_scheduled_answers_once_it_is_saved(
 
     answer = asyncio.run(main())
     assert answer["ok"] is landed and answer.get("code") == (None if landed else "stop_not_saved")
+
+
+def test_a_stop_saved_before_a_crash_reaches_the_item_at_the_next_start(
+    tmp_path, monkeypatch
+) -> None:
+    """The mark is on disk and the item's report is not: the start files it, sends nothing."""
+    w = _world(tmp_path, monkeypatch)
+    w.worker.append("error", "gone", meta={"kind": "x"})
+    row = wr._dead_rows(w.worker)[0]
+    row["meta"]["recovery_stop_told"] = ["stopped", w.item, None]
+
+    async def saved(_state, _slot) -> bool:
+        return True
+
+    monkeypatch.setattr(wr, "save_now", saved)
+    asyncio.run(_resume_now(wr.recovery(w.state), w.worker.key, "restart"))
+    got = wl.read_work_item(CONDUCTOR, w.item)
+    assert (got.status, got.reason) == ("blocked", "needs_human")
+    assert w.dispatched == [] and len(w.filed) == 1 and w.rung == []
+
+
+def test_a_mark_of_another_item_tells_nothing(tmp_path, monkeypatch) -> None:
+    w = _world(tmp_path, monkeypatch)
+    w.worker.append("error", "gone", meta={"kind": "x"})
+    wr._dead_rows(w.worker)[0]["meta"]["recovery_stop_told"] = ["stopped", "it_00000bad", None]
+    asyncio.run(_resume_now(wr.recovery(w.state), w.worker.key, "restart"))
+    assert w.dispatched == [] and w.filed == [] and w.rung == []
