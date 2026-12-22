@@ -389,6 +389,22 @@ class TestDeliver:
         )
         assert text.endswith("hello 7")
 
+    def test_the_reply_hint_is_the_slack_server_s_and_not_on_the_shared_line(self) -> None:
+        from kiro_crew.channel_host import bot_messaging
+        from kirocrew_channel_slack.server import INSTRUCTIONS
+
+        # The Slack seat's brief (``bot_grant.SLACK_BRIEF``) and its server say how to
+        # answer; the line is shared with bot messaging, which answers with send_message.
+        assert "reaches no one on Slack" in INSTRUCTIONS
+        assert "reply_in_thread in its thread" in INSTRUCTIONS
+        ev = _event(7)
+        for line in (
+            deliver.event_text("slack", ev),
+            bot_messaging.event_text("bot-messaging", ev),
+        ):
+            assert "reply_in_thread" not in line
+            assert "reaches no one" not in line
+
     def test_only_the_owner_s_line_is_headed_owner(self) -> None:
         ev = _event(7)
         # The header is the code's; a sender's own text cannot move it.
@@ -886,7 +902,7 @@ class TestFileGate:
 
 
 class TestFacadeBridge:
-    def _bridge(self, permitted: bool) -> tuple[Any, list[bytes], list[Any]]:
+    def _bridge(self, permitted: bool, only: str = "") -> tuple[Any, list[bytes], list[Any]]:
         from kiro_crew.channel_host.facade_bridge import ChannelBridge
 
         sent: list[bytes] = []
@@ -899,9 +915,33 @@ class TestFacadeBridge:
             err=io.StringIO(),
             permitted=lambda: permitted,
             redact=lambda text: text.replace("SECRET", "[redacted]"),
+            only_conversation=only,
         )
         bridge._fail = lambda ids, reason: failed.append((ids, reason))  # type: ignore[method-assign]
         return bridge, sent, failed
+
+    def test_a_one_conversation_facade_relays_that_conversation_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.kas_http_bridge import Bridge
+
+        bridge, sent, failed = self._bridge(True, only="home-momo")
+        monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
+
+        def call(n: int, arguments: dict[str, Any], name: str = "read_history") -> bytes:
+            body = {"name": name, "arguments": arguments}
+            return json.dumps(
+                {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": body}
+            ).encode()
+
+        bridge.send(call(1, {"conversation": "home-momo"}))
+        bridge.send(call(2, {"conversation": "secret"}))
+        bridge.send(call(3, {}))
+        # The server lists the scoped conversation alone, named in every request.
+        bridge.send(call(4, {}, name="list_conversations"))
+        assert [json.loads(line)["id"] for line in sent] == [1, 4]
+        assert [ids for ids, _reason in failed] == [[2], [3]]
+        assert bridge._headers["X-Bot-Messaging-Only"] == "home-momo"
 
     def test_a_tool_call_s_text_is_scrubbed_before_it_is_relayed(
         self, monkeypatch: pytest.MonkeyPatch

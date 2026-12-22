@@ -1708,7 +1708,7 @@ def _idle_slot(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[Any, list
     async def resolve(st: Any, key: str) -> Any:
         return slot
 
-    async def start(state: Any, slot: Any, text: str, origin: Any) -> str:
+    async def start(state: Any, slot: Any, text: str, origin: Any, **k: Any) -> str:
         sent.append(origin)
         return session_deliver.DELIVERED_TURN
 

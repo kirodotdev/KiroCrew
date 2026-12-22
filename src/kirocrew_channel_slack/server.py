@@ -99,7 +99,8 @@ INSTRUCTIONS = (
     "parentheses after the id). Names are for memory and addressing and anyone can change "
     "theirs; the ids decide who someone is and which conversation it is. "
     "Threads exist: reply_in_thread with a top-level message id opens a thread under it. "
-    "Reply in the thread a message came from. A thread is about one topic: post news "
+    "Text you write outside a tool call reaches no one on Slack: answer a message with "
+    "reply_in_thread in its thread (its thread id, else its own message id). A thread is about one topic: post news "
     "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
     "Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, "
@@ -479,6 +480,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         own,
         log,
         on_event=lambda event: grants.note(event["data"]),
+        # Over the relay the queue waits for the gateway's workspace gate: the
+        # messages restored just above would otherwise start a turn before it ran.
+        held=relay,
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed
@@ -491,6 +495,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             inbox.fetched,
             log,
             str(auth.get("team_id") or ""),
+            inbox.admit,
         )
     elif real:
         from kirocrew_channel_slack.socket_feed import SocketFeed

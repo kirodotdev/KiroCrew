@@ -539,16 +539,16 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 f"{lost}"
             )
         if reason == "stored_clause_kept":
-            # The user's own lesson with a NOT-clause was kept over a re-add without one.
+            # A stored lesson with a NOT-clause was kept over a re-add without one.
             # No replace path is named: a clause re-add retires every lesson the keyword
             # rule matches, a remove-and-re-add can meet another overlap's decline, and
             # the dashboard Edit of a string-backed lesson replaces its whole value.
             return (
                 f"Lesson was NOT saved{detail}. The text below is what was DROPPED -- it "
                 f"is NOT the stored lesson: {rule}{winner_line}\n"
-                "The user's own stored lesson with a NOT-clause overlaps it and was kept, "
-                "NOT-clause included. Tell the user it was kept. Do not remove or replace "
-                "it on their behalf."
+                "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+                "included. Tell the user it was kept. Do not remove or replace it on "
+                "their behalf."
                 f"{lost}"
             )
         if winner and selector is not None:

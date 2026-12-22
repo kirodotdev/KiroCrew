@@ -783,6 +783,16 @@ both with `read` permissions only; it opens no issue and posts no comment.
 A dispatch takes `day` (a UTC day to read in place of yesterday) and `week`
 (also add up the seven days ending there).
 
+**Broken main, filed late.** A red job counts as `broken_main` when one of its
+failing tests is named by a `main-red` issue that was open when the job
+started, or that `main-red-watch.yml` filed later the same UTC day. The watcher
+files the issue only after main's own run goes red, so pull requests that fail
+the same test in the meantime inherited the red all the same; counting only an
+issue already open undercounts them. The evidence of such a row reads
+`#<issue> filed later: <test>`, and an issue open when the job started wins over
+one filed later. The day is the one the job started on, not the one its run was
+created on, so the census drops no issue for being filed after its window ends.
+
 **Why a day a night.** GitHub lists a workflow's runs newest first, with no
 date filter in GraphQL, so reading a window pages through every run created
 since. Read the next morning, a weekday costs its own runs: about 3,000 points
@@ -1054,8 +1064,14 @@ Later rules with no owners leave the prose docs unowned (`docs/**/*.md`,
 `src/kiro_crew/docs/**/*.md`, `website/docs/**/*.md`, the root `README.md` and
 `CONTRIBUTING.md`), so a PR that changes only those needs no code owner review. Two
 directories are owned again by both: `docs/request-for-change/` (RFCs) and
-`docs/decisions/` (decision records), because they record product decisions. The
-last matching rule wins. Agent instructions (`AGENTS.md`, `skills/`,
+`docs/decisions/` (decision records), because they record product decisions. Two
+paths are owned by named people only, with no team and no `@KiroCrewCaptain`:
+`.github/approval-rules.yml` and `.github/CODEOWNERS` itself. The rules file holds
+the approval rules that both automated approvers (the code change approver and the
+pr-review-loop) are to read from the default branch, never from the pull request head;
+neither reads it yet. A bot approval cannot meet code owner review on a change to the
+rules that govern bot approvals. The rules file also names both paths in its `person_only_paths` list, so an
+approver that follows it hands such a change to a person. The last matching rule wins. Agent instructions (`AGENTS.md`, `skills/`,
 `.github/review-prompts/`, `.kiro/`) and `CHANGELOG.md` stay owned. GitHub reads that
 file to request reviews; the file
 itself establishes no approval count and enforces no branch protection, so a tier, a
@@ -4223,7 +4239,7 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 | Reviewer | Check name | Harness | Reads | Question | Blocks? |
 |---|---|---|---|---|---|
 | Opus 5.5 | `Opus 5.5 Review` | Agentic Opus 5.5 with Sonnet 5.5 as the overload fallback, `--max-turns 180` per stage, **two real invocations** (discovery -> validation) | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff is prefetched to a file, so `Bash(gh pr diff:*)` is not granted -- its prefix match also admits `gh pr diff <n> > <path>`, which a directive in the PR-authored diff could use to overwrite the stage-2 prompt | Line-level correctness, security, AUTOSDE | Yes, fail-closed |
-| GPT 6.1 | `GPT 6.1 Review` | Non-agentic, runs `openai.gpt-6.2-sol` (the check keeps its name). A one-line preflight call on the same role first fails fast, with the model named, when the id is not invokable (same-repo lane only). Then **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
+| GPT 6.1 | `GPT 6.1 Review` | Non-agentic, runs `openai.gpt-6.2-astra` (the check keeps its name, because branch protection and PR Readiness require `GPT 6.1 Review`). A call that fails for capacity or throttling (HTTP 429 or 503, `ThrottlingException`, `ServiceUnavailable`, `ModelNotReady`, the CLI's "at capacity") is retried once on `openai.gpt-6.2-sol`, and the rest of the job stays on it; any other failure is not retried. The comment and the job summary name the model each call ran on. The helper is written by the configure step and pinned by `test/test_gpt_model_fallback.py`. A one-line preflight call on the same role first fails fast, with the model named, when the id is not invokable (same-repo lane only). Then **two GPT invocations** (discovery, then authoritative falsification), `reasoning_effort: medium`, plus conditional Opus 5.5 adjudication of blocking candidates | Code plus PR title and body as nonce-wrapped **UNTRUSTED** context | Line-level second perspective, plus description-versus-diff consistency (advisory) | Yes, fail-closed |
 | Design Review | `Design Review` | Agentic Opus 5.5, with Sonnet 5.5 as the overload fallback | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to the data files `authentic.patch` and `pr-intent.txt`, so no `Bash(...)` is granted -- every such grant is prefix-matched, so one admits `<verb> ... > <path>`, which a directive in the PR-authored diff could use to overwrite this job's own inputs | Should we build this, and is it the right *shape*? | Advisory; red only on a genuine `BLOCK` |
 | UX Review | `UX Review` | Agentic Opus 5.5, with the same fallback; **two real invocations** on same-repo PRs (blind read -> reconcile) | Pass 1: the PR's screenshots **only** -- the attachments its body links, downloaded, plus any committed image; pass 2: **no shell** (`Read`, `Grep`, `Glob`), reading pass 1's report plus the prefetched `authentic.patch` and `pr-intent.txt` | Can a first-time user who has read nothing tell what each new element is and does, and do state changes stay one continuous element? | Advisory; red only on a genuine `BLOCK` |
 | First Principles | `First Principles Review` | Agentic Opus 5.5, same fallback, `--max-turns 120` (inventorying and counting is grep-heavy) | **The whole repository, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to `authentic.patch` and `pr-intent.txt`, for the same prefix-match reason as the rows above | What is the author trying to do, and does each thing this ships *deserve to exist*, already exist, or only patch a symptom? | Advisory; red only on a genuine `BLOCK` |

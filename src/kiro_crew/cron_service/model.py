@@ -789,9 +789,10 @@ class CronJob:
         reaper treat the failure as handled.
 
         A failure the gateway classified as an auth expiry (``auth_expiry``: the
-        harness needs a new sign-in, see ``_cron_auth_expiry``) counts like any
-        other but never auto-pauses the job: it is environmental and clears once
-        the user signs in again. Its streak still drives the alert and, past the
+        harness needs a new sign-in, see ``_cron_auth_expiry``, or an update
+        removed the install the gateway runs from) counts like any other but
+        never auto-pauses the job: it is environmental and clears once the user
+        signs in again or restarts Kiro Crew. Its streak still drives the alert and, past the
         default threshold, the backoff in :meth:`failure_backoff_until`, so a job
         that stays signed out keeps a bounded retry rate. A later failure of
         another kind pauses the job as usual once the streak is at its limit.

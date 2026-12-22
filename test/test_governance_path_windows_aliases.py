@@ -143,6 +143,30 @@ class TestOnWindows:
         assert not resolve(deny, None, "filesystem.write", item).permitted
         assert resolve(allow, None, "filesystem.write", r"C:\work\x\f").permitted
 
+    @pytest.mark.parametrize(
+        "item",
+        [
+            r"\\MYHOST\C$\work\x\f",
+            r"\\myhost\c$\work\x\f",
+            r"\\10.1.2.3\C$\work\x\f",
+            r"\\?\UNC\MyHost\C$\work\x\f",
+        ],
+    )
+    def test_an_own_name_share_meets_a_drive_deny_and_no_drive_allow(self, item, monkeypatch):
+        # This machine's own names open its drives as localhost does: only the deny folds.
+        hosts = frozenset({"MYHOST", "myhost", "10.1.2.3"})
+        monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+            paths_resolver, "_own_share_hosts", lambda: hosts, raising=False
+        )
+        rules = {"allow": {"mode": "allow", "allow": [r"C:\work\**"]}}
+        rules["deny"] = {"mode": "deny", "deny": [r"C:\work\**"]}
+        allow, deny = (parse_policy(_policy_body(filesystem={"write": r})) for r in rules.values())
+        assert not resolve(allow, None, "filesystem.write", item).permitted
+        assert not resolve(deny, None, "filesystem.write", item).permitted
+        assert resolve(allow, None, "filesystem.write", r"C:\work\x\f").permitted
+        monkeypatch.setattr(paths_resolver, "_own_share_hosts", frozenset, raising=False)
+        assert not matching._match_path(item, r"C:\work\**")
+
     @pytest.mark.parametrize("deny", [r"\\*\C$\private\**", r"\\localhost\[CD]$\private\**"])
     def test_a_share_deny_the_fold_cannot_rewrite_still_refuses(self, deny):
         ceiling = parse_policy(_policy_body(filesystem={"read": {"mode": "deny", "deny": [deny]}}))

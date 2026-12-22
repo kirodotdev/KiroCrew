@@ -280,8 +280,7 @@ async def _answer(
         # without a row sets no event.
         row_written = asyncio.ensure_future(slot.event.wait())
         waits: set[asyncio.Future[Any]] = {row_written, task}
-        if changed is not None:
-            waits.add(asyncio.ensure_future(changed.wait()))
+        waits.update(asyncio.ensure_future(signal.wait()) for signal in changed)
         try:
             woke, _ = await asyncio.wait(
                 waits, timeout=WAKE_SECS, return_when=asyncio.FIRST_COMPLETED

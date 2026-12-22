@@ -1750,6 +1750,12 @@ async def _start_next_queued_turn(
 
     if any((item.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True for item in consumed):
         _run_kwargs["_card_origin"] = True
+    # The person typed every consumed entry in the composer. A restore strips the
+    # mark and a recovery requeue never writes it, so neither entry counts.
+    if consumed and all(
+        (item.get("meta") or {}).get(COMPOSER_SEND_META) is True for item in consumed
+    ):
+        _run_kwargs["_from_composer"] = True
     # Provenance for the session's log, from the enqueue-time ``kind`` tag — the
     # same unforgeable source ``is_system_injection_item`` classifies on, and for
     # the same reason: the banner these injections wrap their text in is something

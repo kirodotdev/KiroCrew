@@ -158,6 +158,12 @@ class SelfServedLaunch:
     A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
     folder: :attr:`installs_with_npm_global` covers every such row.
 
+    ``npm_bin_entries`` are the files, relative to ``node_modules``, that the harness's
+    npm package names as its bin (or that its bin starts), preferred first. On Windows
+    a ``.cmd`` shim npm wrote for one of them is started as that file instead
+    (``acp.launch.self_served_command``), so the shim's ``cmd.exe`` does not run between
+    Crew and the harness.
+
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
     """
@@ -170,6 +176,7 @@ class SelfServedLaunch:
     protocol_version: int
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
+    npm_bin_entries: tuple[str, ...] = ()
 
     @property
     def spawn_label(self) -> str:
@@ -230,7 +237,7 @@ STRANDS_NODE_FLOOR = (22, 12, 0)
 GOOSE_TESTED_VERSION = "1.63.0"
 GOOSE_TESTED_RANGE = ((1, 63, 0), (1, 64, 0))
 
-#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.8.0), which the
+#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.10.0), which the
 #: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
 #: release. Here, so the pi install command (``acp/harness/pi.py``) and the tested-range
 #: notice read it without an import cycle.
@@ -282,6 +289,8 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
         # The folder OpenCode's own installer (opencode.ai/install) uses.
         install_dirs=("{home}/.opencode/bin",),
+        # 1.16 on ships the native binary as its bin; earlier 1.x a Node script.
+        npm_bin_entries=("opencode-ai/bin/opencode.exe", "opencode-ai/bin/opencode"),
     ),
     ACP_BACKEND_GOOSE: SelfServedLaunch(
         label="goose",
@@ -333,6 +342,12 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_command=f"npm i -g @github/copilot@{COPILOT_VERIFIED_VERSION}",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        # The bin is a Node loader that starts the native binary of the platform
+        # package; that binary first, so no node is needed where it is installed.
+        npm_bin_entries=(
+            "@github/copilot/node_modules/@github/copilot-win32-x64/copilot.exe",
+            "@github/copilot/npm-loader.js",
+        ),
     ),
     # ``--acp-server`` is the CLI's own ACP mode; the project it runs (``--agent``)
     # and the MCP file (``--mcp-config``) are per-launch values the Strands adapter

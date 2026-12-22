@@ -46,7 +46,17 @@ style. Until memory is migrated, the consolidator rewrites this file after ~30
 messages. Memory is migrated on the first start that sets up vector memory, which
 every install does (`memory.migrated`). From then on the consolidator keeps what
 it learns about you as `pref.*` and `user.*` facts, and this file changes only
-when someone edits it, for example on **Settings → Memory**.
+when someone edits it. Those facts reach a session as reference data, not as
+rules (see [How instructions rank](#how-instructions-rank)).
+
+The migration also copies bullets of the default workspace's `preferences.md`
+into memory. Each copy is a `pref.*` fact or an episode holding the bullet's
+text, and a bullet can end up with no copy. The migration leaves the file in
+place, and nothing keeps the copies in step with it: a later edit of the file
+does not change them. To change a preference, edit the file, then delete any
+copy that is now out of date. On the Memory page (**Settings → Memory**),
+**Forget** removes a copy of either kind; an episode is listed there under
+**Experiences**.
 
 ### Projects (`projects.md`)
 
@@ -171,7 +181,7 @@ Lessons table on the Memory page show it.
 
 Steering, preferences, lessons and memory reach a session as separate blocks, and
 each block states how much weight it carries. When two of them disagree, the
-order is:
+order is as follows, except that nothing ranks preferences (3) against lessons (4):
 
 1. **The current user message.** Every stored block says that stored inferences
    do not override the current user.
@@ -183,7 +193,9 @@ order is:
    and capped by the context budget. Lessons tagged with `applies` rank ahead of
    untagged ones; within that, ranking is by relevance, whatever the `source`.
 5. **Semantic memory, experience, the activity index and recent-session
-   snippets.** Reference data, not instructions.
+   snippets.** Reference data, not instructions. This tier holds the `pref.*`
+   and `user.*` facts that consolidation learns about you, and the copies the
+   migration made of `preferences.md` (see Preferences above).
 
 Switches that change what is written or injected:
 

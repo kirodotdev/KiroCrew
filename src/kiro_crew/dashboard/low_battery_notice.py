@@ -2,7 +2,7 @@
 
 ``power.low_battery_pct`` (default 0, off) turns it on: a level from 1 to 99. The
 gateway's heartbeat builds the notifier on the first beat that finds the setting on,
-so with it off nothing of this module or its battery reader loads. Built, it checks
+so with it off the heartbeat loads neither this module nor its battery reader. Built, it checks
 about once a minute whether the host runs on battery at or below that level, and
 sends ONE note on the ``system.battery`` source when it does. It sends again after
 the host has been back on wall power: any power source other than battery re-arms
