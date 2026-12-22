@@ -26,6 +26,7 @@ from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
+from kiro_crew.mcp_work_eval import JUDGED_REPORT_FIELD
 from kiro_crew.validation import ValidationError
 
 #: The store, read through the facade: only the two phase-2 seams import it.
@@ -38,14 +39,19 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 CLOSE_WORKER_FIELD = "close_worker"
 
 
-def pop_close_worker(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """*body* without the ``close_worker`` mark, and whether the mark asked for a close.
+def pop_settle_marks(body: dict[str, Any]) -> tuple[dict[str, Any], bool, str]:
+    """*body* without a settle's two marks, whether ``close_worker`` asked for a close,
+    and the ``last_report_at`` of the report the write was judged for (``""``: none).
 
-    Kept off the schema (the ``work_ledger_record`` tool's input), so the write
-    itself is unchanged; once the close lands, the item's worker chat is closed too.
+    Kept off the schema (the ``work_ledger_record`` tool's input). Once a marked close
+    lands, the item's worker chat is closed too; the store refuses a write once the item
+    holds another report than the judged one.
     """
     close_worker = body.get(CLOSE_WORKER_FIELD) is True
-    return {k: v for k, v in body.items() if k != CLOSE_WORKER_FIELD}, close_worker
+    judged = body.get(JUDGED_REPORT_FIELD)
+    marks = (CLOSE_WORKER_FIELD, JUDGED_REPORT_FIELD)
+    rest = {k: v for k, v in body.items() if k not in marks}
+    return rest, close_worker, judged if isinstance(judged, str) else ""
 
 
 async def drop_item_grants(state: DashboardState, action: str, item: Any) -> None:

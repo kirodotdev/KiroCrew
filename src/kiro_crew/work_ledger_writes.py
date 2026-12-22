@@ -754,7 +754,8 @@ def _write_item_action(
 
     With the runtime fabric on, a ``verdict`` or ``close`` that carries ``acceptance``
     names the bar it was judged against, and is refused when the stored bar is another
-    one. Off, the field is ignored, as on main.
+    one, or, for a settle's (``JudgedBar``), once the worker has reported again. Off,
+    the field is ignored, as on main.
 
     Fields are validated before the lock, so a shape refusal creates no lock file;
     refusals that need the stored record (unknown, closed, already bound) happen
@@ -770,7 +771,7 @@ def _write_item_action(
     checked_pending_wake_at: str | None = None
     judged_bar: dict[str, Any] | None = None
     if runtime_fabric_on() and acceptance is not None and action in ("verdict", "close"):
-        judged_bar = _require_acceptance(acceptance)
+        judged_bar = dict(_require_acceptance(acceptance))  # a plain dict: ``JudgedBar`` is not
 
     if action == "bind":
         checked_worker = _require_text(worker_session_key, 512, "worker_session_key")
@@ -824,6 +825,16 @@ def _write_item_action(
                     "judged against; evaluate it again",
                     code=CODE_INVALID_VALUE,
                     field="acceptance",
+                )
+        if runtime_fabric_on():
+            from kiro_crew.ledger_writes_fabric import JudgedBar  # noqa: PLC0415
+
+            if isinstance(acceptance, JudgedBar) and acceptance.report_replaced(item):
+                raise WorkLedgerError(
+                    f"item {checked_id!r}'s worker reported again after the done this "
+                    f"{action} was judged for; read it before you evaluate it again",
+                    code=CODE_INVALID_VALUE,
+                    field="status",
                 )
         if checked_round is not None:
             item.round = checked_round

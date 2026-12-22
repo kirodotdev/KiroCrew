@@ -701,6 +701,7 @@ def test_already_pending_items_go_after_the_unjudged_ones(tmp_path):
         render=lambda doc: json.dumps(doc),
         reported_since_fail=lambda item_id: False,
         clock=lambda: now[0],
+        shuffle=lambda judged: None,
     )
     answer = json.loads(drive_deferred(call))
     assert answer["not_evaluated"] == ["it_00000000", "it_00000001", "it_00000002"]

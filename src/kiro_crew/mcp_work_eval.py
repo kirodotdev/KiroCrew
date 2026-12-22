@@ -18,10 +18,11 @@ close, so its size follows what needs the conductor, not the board.
 from __future__ import annotations
 
 import json
+import random
 import time
 from typing import Any, Callable
 
-from kiro_crew import work_verify
+from kiro_crew import mcp_work_once, work_verify
 from kiro_crew.mcp_shared_calls import DeferredTool
 
 #: Wall time one step spends evaluating before it yields (at least one item each).
@@ -67,6 +68,7 @@ class LedgerEval(DeferredTool):
         render: Callable[[dict[str, Any]], str] | None = None,
         reported_since_fail: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        shuffle: Callable[[list[Any]], None] = random.shuffle,
     ) -> None:
         self._board = board
         self._clock = clock
@@ -81,13 +83,18 @@ class LedgerEval(DeferredTool):
         # refusal waiting will not change, or an error such as a check that timed out)
         # go last: first every call, their checks would hold the budget each time and
         # starve the items behind them. A recorded pass the close did not follow stays
-        # in ledger order, as does an item with no verdict yet.
-        entries = sorted(
-            entries,
-            key=lambda e: isinstance(e, dict)
-            and self._rows.get(str(e.get("id", "")), {}).get("verdict")
-            in ("pending", "fail", "refused", "error"),
-        )
+        # in ledger order, as does an item with no verdict yet. The judged ones go in a
+        # new order each call: one that stays pending leaves its row as it was, so in
+        # ledger order a repeated call would spend its budget on the same few each time
+        # and never reach a later one that has turned green.
+        fresh: list[Any] = []
+        judged: list[Any] = []
+        for e in entries:
+            row = self._rows.get(str(e.get("id", "")), {}) if isinstance(e, dict) else {}
+            again = row.get("verdict") in ("pending", "fail", "refused", "error")
+            (judged if again else fresh).append(e)
+        shuffle(judged)
+        entries = [*fresh, *judged]
         # Each entry beside its screened form: the evaluator judges the screened one, and
         # settle names the bar as stored, which the screen may have rewritten.
         self._queue: list[tuple[Any, dict[str, str] | None, Any]] = [
@@ -103,6 +110,7 @@ class LedgerEval(DeferredTool):
         self._reported_since_fail = reported_since_fail
         self._outcomes: dict[str, int] = {}
         self._write_failures: list[dict[str, str]] = []
+        self._writes_unknown: list[dict[str, str]] = []
         self._workers_open: list[dict[str, str]] = []
 
     def due_at(self) -> float:
@@ -150,7 +158,9 @@ class LedgerEval(DeferredTool):
         assert self._record is not None
         resp = self._record(body)
         if resp.get("error"):
-            self._write_failures.append(
+            # A lost reply says nothing about the write: the item may be closed by now.
+            lost = bool(resp.get("transport_error"))
+            (self._writes_unknown if lost else self._write_failures).append(
                 {
                     "id": item_id,
                     "action": str(body.get("action")),
@@ -175,10 +185,14 @@ class LedgerEval(DeferredTool):
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
         row = self._rows.get(item_id, {})
-        # Both writes name the bar that was evaluated, as stored: the ledger refuses them
-        # once the item holds another, so a result never lands on a bar it did not measure.
+        # Both writes name the bar that was evaluated, as stored, and the ``done`` report
+        # it was evaluated for: the ledger refuses them once the item holds another of
+        # either, so a result never lands on a bar it did not measure or closes an item
+        # whose worker has since said it is not done.
         bar = item.get("accept") if isinstance(item, dict) else None
-        fence = {"acceptance": bar} if isinstance(bar, dict) else {}
+        fence: dict[str, Any] = {"acceptance": bar} if isinstance(bar, dict) else {}
+        if row.get("last_report_at"):
+            fence[JUDGED_REPORT_FIELD] = row["last_report_at"]
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
         body.update(fence)
         if verdict == "fail":
@@ -248,6 +262,12 @@ class LedgerEval(DeferredTool):
             document["skipped"] = [{"id": s.get("id"), "why": s.get("why")} for s in self._skipped]
         if self._write_failures:
             document["write_failed"] = self._write_failures
+        if self._writes_unknown:
+            document["write_unknown"] = self._writes_unknown
+            document["write_unknown_why"] = (
+                "the gateway's reply was lost, so the write may have landed (the item may be "
+                "closed): read each with work_ledger_read item_id=<id> before you write it"
+            )
         if self._workers_open:
             document["worker_open"] = self._workers_open
             document["worker_open_why"] = "closed accepted, chat left open; session_close it"
@@ -256,7 +276,7 @@ class LedgerEval(DeferredTool):
             document["not_evaluated"] = left[:NOT_EVALUATED_NAMED]
             document["not_evaluated_why"] = (
                 f"the call reached its time budget with {len(left)} left; call accept_eval "
-                "settle=true again"
+                "settle=true again, or with item_id=<id> for one of these now"
             )
         assert self._render is not None
         return self._render(document)
@@ -270,7 +290,7 @@ def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: i
     if len(text) <= budget:
         return text
     document["truncated"] = True
-    for key in ("skipped", "not_settled", "worker_open", "write_failed"):
+    for key in ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown"):
         if document.get(key):
             text = trim_list(document, key, render, budget, name_ids=key == "not_settled")
             if len(text) <= budget:
@@ -331,11 +351,17 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 
 # ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
 
-#: How long one write may take with the runtime fabric on (:func:`write_deadline`, and
-#: a settle's record post). The call runs on the step pool (``offload_calls``), whose
+#: How long one write may take with the runtime fabric on (:func:`write_deadline`; a
+#: settled pass's verdict and close share one). The call runs on the step pool (``offload_calls``), whose
 #: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
 #: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
+
+#: The record body's field naming the ``done`` report a settle write was evaluated for:
+#: that report's ``last_report_at``, as the ledger read gave it. Off the
+#: ``work_ledger_record`` schema (the route takes it off the body first), so no model
+#: sets it.
+JUDGED_REPORT_FIELD = "judged_report_at"
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
 READ_FIELDS_ON: tuple[str, ...] = ("summary", "limit", "after")
@@ -363,6 +389,25 @@ def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | N
             "tool server's own folder, not yours; pass an absolute path",
         }
     return None
+
+
+def refuse_pr_without_repo(item: Any, accept: dict[str, Any]) -> dict[str, str] | None:
+    """A ``pr_checks`` bar with no ``repo``, refused before any probe, or ``None``.
+
+    ``gh`` would take the repository from this process's folder, the shared one
+    :func:`refuse_relative_path` names: a green PR of that number in whatever checkout
+    is there would pass the item. ``pr_merged`` needs no such check: the evaluator
+    itself requires its ``repo``.
+    """
+    if accept.get("kind") != "pr_checks" or accept.get("repo"):
+        return None
+    return {
+        "id": str(item.get("id", "")),
+        "verdict": "refused",
+        "evidence": "a pull request with no repo is not checked: gh would look in the tool "
+        'server\'s own folder, not yours; record the bar again with "repo": "owner/name" '
+        "(work_ledger_record action=accept)",
+    }
 
 
 def trim_skipped(
@@ -465,6 +510,22 @@ def ledger_eval(
                 reported = True
         return reported
 
+    deadline = 0.0
+
+    def _record(body: dict[str, Any]) -> dict[str, Any]:
+        # A close follows its own verdict, and the pair shares one deadline, as
+        # ``work_ledger_record``'s does.
+        nonlocal deadline
+        if body.get("action") != "close":
+            deadline = write_deadline()
+        return mcp_work_once.post_once(
+            lambda sent, wait: mcp_work._post(
+                mcp_work._RECORD_PATH, sent, session_key=caller_key, timeout=wait
+            ),
+            body,
+            deadline,
+        ).resp
+
     return LedgerEval(
         board,
         args.get("item_id"),
@@ -473,9 +534,7 @@ def ledger_eval(
         finish=_finish,
         settle=bool(args.get("settle")),
         close_workers=bool(args.get("close_workers")),
-        record=lambda body: mcp_work._post(
-            mcp_work._RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
-        ),
+        record=_record,
         render=lambda document: fit_settle(document, mcp_work._render, limit),
         reported_since_fail=_reported_since_fail,
     )
