@@ -583,10 +583,16 @@ class _Recovery:
         return True
 
     async def _paced(self, coro: Any, *, paced: bool = True) -> None:
-        """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*)."""
-        wait = self.next_start - time.monotonic()
-        if wait > 0 and paced:
-            await asyncio.sleep(wait)
+        """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*).
+
+        A paced start is a worker's: every due chat a person started goes before it, one
+        that comes due while it waits included, whichever loop it came from.
+        """
+        if paced:
+            await self._start_due_chats()
+            while (wait := self.next_start - time.monotonic()) > 0:
+                await asyncio.sleep(min(wait, 1.0 / RESUMES_PER_SEC))
+                await self._start_due_chats()
         self.next_start = max(time.monotonic(), self.next_start) + 1.0 / RESUMES_PER_SEC
         task = asyncio.get_running_loop().create_task(coro)
         self.inflight.add(task)

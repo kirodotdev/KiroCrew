@@ -523,7 +523,9 @@ the window (500) can restart its count each time. At
 `max_tries()` tries the bell rings as before and the error card's Resume is the way on.
 Only a chat whose streak a person's message opened (the row's `human` mark) goes first: a
 due one starts before due workers, unpaced (`_start_due_chats`); that unpaced start is
-what puts it first. Its continue carries no background stamp, but with
+what puts it first. `_paced` runs that check before each worker start and at least twice a
+second while one waits its turn, so it holds for every list the loop paces: throttle holds,
+due workers and the workers a returned sign-in lets go. Its continue carries no background stamp, but with
 `directive_user_origin=False` its turn still cold-starts at background priority
 (`_turn_start_priority`). A Bot's own chat and an unbound conductor's chat are paced and
 background-stamped like workers and ordered with them by due time: behind 1,000 due
