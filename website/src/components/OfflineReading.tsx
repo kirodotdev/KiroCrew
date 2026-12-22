@@ -50,7 +50,9 @@ export function OfflineWatcher() {
       if (!el) return
       if (e instanceof KeyboardEvent) {
         const typing = el.tagName === 'INPUT'
-        if (typing ? (e.key === 'Tab' || e.key === 'Escape') : !(e.key === 'Enter' || e.key === ' ')) return
+        // A menu trigger also opens on the arrow keys.
+        const opens = e.key === 'Enter' || e.key === ' ' || (el.hasAttribute('aria-haspopup') && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))
+        if (typing ? (e.key === 'Tab' || e.key === 'Escape') : !opens) return
       }
       e.preventDefault()
       e.stopPropagation()

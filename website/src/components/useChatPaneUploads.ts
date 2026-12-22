@@ -18,6 +18,9 @@ import { runQueuedUpload } from '../utils/uploadQueue'
 import { i18nT } from '../i18n/t'
 import { usePaneOnline } from '../lib/offlineReading'
 
+/** The line a drop or paste refused offline shows. */
+export const offlineUploadHint = () => i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.add_files') })
+
 /**
  * `ChatPane`'s attachment uploads: the upload mutation, one request per file
  * (its result follows the slot the file was picked in, not the screen), the count and size
@@ -101,6 +104,16 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
   // release their hold after the pane that started the upload unmounts.
   const sendHeld = useComposerSendHeld(slotKey)
   const paneOnline = usePaneOnline()
+  // The offline refusal ends with the outage: back online, it goes, and any
+  // other hint stays.
+  useEffect(() => {
+    if (!paneOnline) return
+    setUploadHints(prev => {
+      const hint = offlineUploadHint()
+      if (!Object.values(prev).includes(hint)) return prev
+      return Object.fromEntries(Object.entries(prev).filter(([, v]) => v !== hint))
+    })
+  }, [paneOnline])
   const uploadMutation = useMutation({
     // 'always', not the default 'online': an offline browser would PAUSE the
     // mutation before mutationFn, so onSettled (the only release of the shared
@@ -152,7 +165,7 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     setUploadHint('')
     // An embedded pane offline declines a drop or paste here, before an upload
     // that can only fail; its text and draft stay editable.
-    if (!paneOnline) { setUploadHint(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.add_files') })); return true }
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return true }
     if (files.length > 20) { setUploadHint(i18nT('pages.chatPage.too_many_files_max_20')); return true }
     // Video is deliberately exempt from this pre-check, exactly as in
     // ChatPage: the server's video ceiling is far higher than the per-file

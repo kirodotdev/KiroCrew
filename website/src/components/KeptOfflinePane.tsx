@@ -26,9 +26,14 @@ export interface KeptOfflineState {
   refs: KeptRefs
 }
 interface KeptRefs {
-  /** Armed by the card's Reconnect: the src of the page it keeps. The next
-   *  same-port mint for that page does not navigate it (`holdKeptSrc`). */
+  /** The src of a kept page: the next same-port mint for that page does not
+   *  navigate it (`holdKeptSrc`). Armed while the pane is kept, and by the
+   *  card's Reconnect. */
   hold: Record<string, string>
+  /** When an armed hold lapses: HOLD_GRACE_MS after the outage ends, so the
+   *  reconnect's mint (automatic or the card's) is held and a hold left by a
+   *  tunnel that healed itself does not outlive it. */
+  until: Record<string, number>
   /** A mint `holdKeptSrc` just held: its page never left, so it is still ready. */
   heldReady: Record<string, string>
 }
@@ -42,7 +47,7 @@ export function useKeptOfflineState(): KeptOfflineState {
     // Back: ask for the tunnel status now instead of at the next poll.
     if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
   }, [queryClient])
-  const refs = useRef<KeptRefs>({ hold: {}, heldReady: {} }).current
+  const refs = useRef<KeptRefs>({ hold: {}, until: {}, heldReady: {} }).current
   return { readsRef, paneOnline, setPaneOnline, refs }
 }
 
@@ -54,12 +59,18 @@ export function useKeptOfflineState(): KeptOfflineState {
  *  reads offline (EmbeddedHostBridge) is kept: an older crew's page covers itself
  *  with a local-gateway notice, so it still gets the panel. */
 export function keptPaneView(kept: KeptOfflineState, id: string | null, pane: {
-  warm: boolean; live: boolean; timedOut: boolean; ready: boolean
-}): { keep: boolean; showCard: boolean } {
+  warm: boolean; live: boolean; timedOut: boolean; ready: boolean; src: string | undefined
+}, now: number = Date.now()): { keep: boolean; showCard: boolean } {
   const keep = id !== null && pane.warm && !pane.live && !pane.timedOut && pane.ready && !!kept.readsRef.current[id]
+  const { hold, until } = kept.refs
+  if (id !== null && keep && pane.src) { hold[id] = pane.src; delete until[id] }
+  else if (id !== null && hold[id] && until[id] === undefined) until[id] = now + HOLD_GRACE_MS
   // The card: the tunnel is not connected and the pane does not yet say it is back.
   return { keep, showCard: keep && kept.paneOnline[id] !== true }
 }
+
+/** How long a hold outlives the outage it was armed in. */
+export const HOLD_GRACE_MS = 15_000
 
 /** The card's Reconnect: hold the next same-port mint for the page on screen.
  *  `disarm` runs once the connect settles, so a mint that never came (a failed
@@ -77,9 +88,11 @@ export function holdKeptSrc(
   load: string, port: number, seq: number, relayed: boolean,
 ): { load: string; src: string } | null {
   const armed = kept.hold[id]
-  if (!armed || !cached || relayed || cached.src !== armed) return null
+  if (armed && kept.until[id] !== undefined && Date.now() > kept.until[id]) { delete kept.hold[id]; delete kept.until[id] }
+  if (!kept.hold[id] || !cached || relayed || cached.src !== armed) return null
   if (!cached.load.startsWith(`${port}|`) || !cached.load.endsWith(`||${seq}`)) return null
   delete kept.hold[id]
+  delete kept.until[id]
   kept.heldReady[id] = cached.src
   return { load, src: cached.src }
 }
@@ -88,6 +101,7 @@ export function holdKeptSrc(
  *  mint has to reach the document, which asks only once. */
 export function releaseKept(kept: KeptRefs, id: string): void {
   delete kept.hold[id]
+  delete kept.until[id]
   delete kept.heldReady[id]
 }
 
@@ -137,10 +151,12 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
   onHandoff: () => void
 }) {
   return (
+    // In a short pane the card rises from the bottom only as far as fits, so
+    // Reconnect stays on screen.
     <div
       role="status"
       data-testid="instances-viewport-kept-pane-tunnel"
-      className="absolute right-3 bottom-[15rem] sm:bottom-auto sm:top-[3.75rem] z-10 flex w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 rounded-lg border border-border bg-bg-elevated p-3 text-xs shadow-lg"
+      className="absolute right-3 bottom-[min(15rem,max(0.75rem,calc(100%_-_9rem)))] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-h-[calc(100%_-_1.5rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 overflow-auto rounded-lg border border-border bg-bg-elevated p-3 text-xs shadow-lg"
     >
       <div className="flex items-center gap-2">
         <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />

@@ -25,6 +25,8 @@ import {
 } from '../../hooks/useScreenSnip'
 import { useTheme } from '../../hooks/useTheme'
 import { i18nT } from '../../i18n/t'
+import { offlineUploadHint } from '../../components/useChatPaneUploads'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { store, type AppDispatch } from '../../store'
 import { openActivityPanel, switchSlot } from '../../store/chatSlice'
 import { openCrewSession } from './command-center/CrewWorkerList'
@@ -151,6 +153,12 @@ export function useChatPageResourcesController({
     snipSlotRef,
     setSnipFrame,
   } = capture
+  // An embedded pane offline declines a drop or paste before an upload that can
+  // only fail; the refusal goes once the pane is back.
+  const paneOnline = usePaneOnline()
+  useEffect(() => {
+    if (paneOnline) setUploadHint(prev => (prev === offlineUploadHint() ? '' : prev))
+  }, [paneOnline, setUploadHint])
   // Resolved here, inside the query provider, and handed to the strip model:
   // `usePanelTabs` stays provider-free so every other consumer of it does not
   // inherit a `QueryClientProvider` requirement.
@@ -860,6 +868,7 @@ export function useChatPageResourcesController({
     const requestSlot = targetSlot !== undefined ? targetSlot : activeSlotRef.current
     setUploadError('')
     setUploadHint('')
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return true }
     const refusal = localUploadRefusal(files)
     if (refusal) { setUploadHint(refusal); return true }
     setUploading(true)
@@ -920,7 +929,7 @@ export function useChatPageResourcesController({
     // The files were sent (a server-side refusal surfaces as an error above,
     // not a local pre-check hint), so no local-refusal hint was set.
     return false
-  }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure])
+  }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure, paneOnline])
 
   /** The overlay's crop: `uploadFiles` takes its own hold synchronously (before
    *  its first await) and only then is the snip's released, so Send is never

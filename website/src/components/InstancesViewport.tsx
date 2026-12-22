@@ -615,7 +615,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     for (const [id, w] of Object.entries(store.getState().instances.warm)) m.set(w.port, id)
     return m
   }, [store])
-  useRecoverFailedPaneLoads(currentPortToId, refreshToken)
+  // A failed load's recovery mint has to navigate the pane, so it drops any hold.
+  const recoverMint = useCallback((id: string) => { releaseKept(keptRefs, id); return refreshToken(id) }, [keptRefs, refreshToken])
+  useRecoverFailedPaneLoads(currentPortToId, recoverMint)
 
   // Drop relayed drag gaps for panes that are no longer warm, so the map cannot
   // grow without bound and a re-warmed pane starts from its own fresh report.
@@ -1632,7 +1634,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // time: its JSX branch fires on `showNonLoopbackCard`, and the two overlay
   // branches carry `&& !showNonLoopbackCard` so neither paints over it.
   const { keep: keepOfflinePane, showCard: showKeptCard } = keptPaneView(kept, activeId, {
-    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady,
+    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady, src: activeId ? srcCacheRef.current[activeId]?.src : undefined,
   })
   const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
   // Loading overlay: the active pane is warm and the backend says connected,

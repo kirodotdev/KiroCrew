@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, screen } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import InstancesViewport from '../components/InstancesViewport'
-import { setActiveId } from '../store/instancesSlice'
+import { setActiveId, setWarm } from '../store/instancesSlice'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
 
@@ -209,6 +209,20 @@ describe('InstancesViewport gives the pane in front the keyboard (#55285)', () =
       window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-pane-online', v: 1, online: true }, origin: 'http://127.0.0.1:7779' }))
     })
     expect(await screen.findByTestId('instances-viewport-kept-pane-tunnel')).toBeInTheDocument()
+  })
+
+  it('an automatic same-port reconnect does not navigate the kept page either', async () => {
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    await screen.findByTestId('instances-viewport-kept-pane-tunnel')
+    const before = frame('cd-2').getAttribute('src')
+    // The hub's own auto-connect writes a fresh token on the same port.
+    act(() => { store.dispatch(setWarm({ id: 'cd-2', conn: { port: 7779, token: 'tok-auto' } })) })
+    expect(frame('cd-2').getAttribute('src')).toBe(before)
+    expect(store.getState().instances.ready['cd-2']).toBe(true)
   })
 
   it('Reconnect on the same port re-mints the tunnel without navigating the kept page', async () => {

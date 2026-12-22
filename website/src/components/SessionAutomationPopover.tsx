@@ -421,7 +421,9 @@ export default function SessionAutomationPopover({
   }
 
   function writeMonitor() {
-    if (sessionModeUnsupported) return
+    // A popover left open as the pane went offline: its launcher is marked,
+    // Start is not, so refuse the write here.
+    if (sessionModeUnsupported || !paneOnline) return
     if (!editedMonitor && !creationReady) return
     if (editedMonitor && !hasDirtyFields) return
     const cadence = boundedInteger(draft.cadence, STRUCTURED_MONITOR_LIMITS.cadenceSecs)
@@ -932,7 +934,7 @@ export default function SessionAutomationPopover({
               </Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !creationReady || sessionModeUnsupported}
+                disabled={busy || !creationReady || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 {i18nT('components.sessionAutomationPopover.start_monitor')}
@@ -997,10 +999,10 @@ export default function SessionAutomationPopover({
             </>
           ) : (
             <>
-              <Btn type="button" danger disabled={busy} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported}
+                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 <Activity className="lucide-inline" aria-hidden />{' '}
