@@ -106,7 +106,8 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
         binding = autonudge.binding_key_for(key)
         if binding is not None:
             service = autonudge.get_instance()
-            if service is not None and service.get_by_slot(binding) is not None:
+            loop = None if service is None else service.get_by_slot(binding)
+            if loop is not None and loop.active:  # a finished one stays listed
                 return True
         return False
     except Exception:

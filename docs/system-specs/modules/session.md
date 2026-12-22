@@ -2770,7 +2770,7 @@ against sweep completeness, and are torn down at `close_all`.
   at 0 a session whose engine still works after the turn would be closed mid-work.
   A session that holds live work never hibernates (`session_hibernate.limit_for`,
   `keeps_resident`): one whose harness launched background work (any age; the
-  hold bounds only the ordinary expiry) or whose slot has an armed monitor loop
+  hold bounds only the ordinary expiry) or whose slot has an active monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
   too. So does a session bound to a remote workspace
   (`session_hibernate.workspace_hold`): its runtime holds the guest worker, relay
