@@ -373,14 +373,15 @@ async def test_an_answer_longer_than_a_control_frame_is_read_whole(short_sock_di
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", [{"type": "http-refused", "reason": "no listener"}, {}])
 async def test_a_regrant_a_front_not_serving_yet_refuses_keeps_the_record(
-    start_grants, monkeypatch  # noqa: F811 -- the fixture imported above
+    start_grants, monkeypatch, first  # noqa: F811 -- the fixture imported above
 ):
     record = http_session._Granted(_SOCK, {"pid": ME, "servers": {}}, 4242, 1)
     monkeypatch.setitem(http_session._GRANTED, "stub-r", record)
     monkeypatch.setattr(http_session, "_PASS_TOLD", {})
     answers: list[dict[str, Any]] = [
-        {"type": "http-refused", "reason": "no listener"},
+        first,  # refused as not serving, or closed unanswered
         {"type": "http-granted", "port": 4242, "daemon_pid": 77},
         {"type": "http-regrant-done"},
         {"type": "http-handshakes", "handshakes": []},

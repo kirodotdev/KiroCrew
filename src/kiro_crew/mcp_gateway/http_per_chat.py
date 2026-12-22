@@ -559,8 +559,8 @@ class PerChatCopy:
     async def _progress(self, msg: dict[str, Any]) -> None:
         """A call's progress, to the session that made it alone, under its own token.
 
-        Two sessions may pick the same token, so each call goes to the server under its
-        copy-side id. Progress naming no call in flight is late and reaches no session.
+        Two sessions may pick the same token, so the second call goes to the server under
+        its copy-side id. Progress naming no call in flight is late and reaches no session.
         """
         params = msg.get("params")
         token = params.get("progressToken") if isinstance(params, dict) else None
@@ -761,9 +761,12 @@ class PerChatCopy:
             return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
         out = dict(msg, id=inner)
         token = _progress_token(msg)
+        # A harness's token is the id of its tool call, which an approval is keyed by
+        # (``backend_wire._carry_tool_call_id``): kept unless another call here holds it.
+        named = token if isinstance(token, str) and token not in self._progress_to else inner
         if token is not None:
-            self._progress_to[inner] = (session, token)
-            meta = dict(msg["params"]["_meta"], progressToken=inner)
+            self._progress_to[named] = (session, token)
+            meta = dict(msg["params"]["_meta"], progressToken=named)
             out["params"] = dict(msg["params"], _meta=meta)
         callers = getattr(virtual, "request_callers", None)
         if callers is not None and session.caller is not None:
@@ -781,7 +784,7 @@ class PerChatCopy:
         finally:
             if callers is not None:
                 callers.pop(inner, None)
-            self._progress_to.pop(inner, None)
+            self._progress_to.pop(named, None)
             self.last_activity = time.monotonic()
         if method in _LIST_METHODS:
             digest = _list_digest(reply)

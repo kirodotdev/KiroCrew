@@ -128,13 +128,14 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _next_event,
     call_event,
 )
+from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 
 logger = logging.getLogger(__name__)
 
 #: The loopback address the listener binds. Nothing else is ever bound.
 LOOPBACK = "127.0.0.1"
-#: Largest request body read, the same bound a stub frame has.
-_MAX_BODY_BYTES = 64 * 1024 * 1024
+#: Largest request body or frame read: a stub's bound, which an operator can raise.
+_MAX_BODY_BYTES = max(64 * 1024 * 1024, READ_BUFFER_LIMIT_BYTES)
 #: The name of the task that drains a closed session's socket (:func:`_read_to_eof`).
 _DRAIN_TASK = "mcp-http-drain"
 #: How long a closed session waits for the daemon's serve task to end on its own.

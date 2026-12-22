@@ -141,6 +141,28 @@ async def test_progress_reaches_the_session_that_asked_for_it_under_its_own_toke
     assert copy._progress_to == {}
 
 
+async def test_a_harness_token_goes_up_as_it_is_unless_a_call_holds_it(servers):
+    """An approval names the call by it, and two chats may still pick the same one."""
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    calls = [_call(chat, 1, "hold", token="tooluse_a"), _call(agent, 1, "hold", token="tooluse_a")]
+    await async_wait_until(lambda: len(server.calls()) == 2)
+    first, second = [m["params"]["_meta"]["progressToken"] for m in server.calls()]
+    assert first == "tooluse_a" and second != first
+    params = {"progressToken": second, "progress": 1}
+    server.events.put_nowait(
+        {"jsonrpc": "2.0", "method": "notifications/progress", "params": params}
+    )
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert agent.events.get_nowait()["params"]["progressToken"] == "tooluse_a"
+    assert chat.events.empty()
+    server.release.set()
+    for call in calls:
+        await await_until(call, what="a held call")
+    assert copy._progress_to == {}
+
+
 async def test_a_request_named_by_the_copys_id_reaches_the_session_whose_call_it_is(servers):
     server = servers[0]
     copy = _copy(servers)

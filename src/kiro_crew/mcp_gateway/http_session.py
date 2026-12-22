@@ -256,7 +256,7 @@ async def _grant(
 ) -> tuple[int, int, list[str] | None, list[str]]:
     """``(port, daemon_pid, served, per_chat)`` of the grant, or ``(0, 0, [], [])``.
 
-    ``ConnectionError`` from a daemon whose front is not serving: a session start keeps
+    ``ConnectionError`` from a daemon that closed unanswered or whose front is not serving: a session start keeps
     its stubs, and a re-grant keeps its record for the next pass.
 
     ``served`` is ``None`` from a daemon whose answer names no list; it served the
@@ -267,6 +267,8 @@ async def _grant(
     serve it whatever the rule says.
     """
     answer = await _ask(socket_path, frame)
+    if answer == {}:
+        raise ConnectionError("gatewayd closed the grant's connection unanswered")
     if isinstance(answer, dict) and answer.get("type") == "http-granted":
         port = answer.get("port")
         daemon_pid = answer.get("daemon_pid")
