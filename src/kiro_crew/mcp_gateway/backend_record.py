@@ -387,8 +387,9 @@ async def reap(path: Path, *, reason: str) -> int:
         gone = await _stop_scopes(units, per_chat_copy.stop_scope)
         stopped = sum(gone)
         failed = [unit for unit, ended in zip(units, gone) if not ended]
-        if failed and await asyncio.to_thread(_keep_units, path, failed):
-            failed = []
+        if failed:
+            kept = await asyncio.to_thread(_keep_units, path, failed)
+            failed = [] if kept else failed
     else:
         units = parse_units(raw)  # a dead on daemon's copies; main's records name none
         for unit in units:
