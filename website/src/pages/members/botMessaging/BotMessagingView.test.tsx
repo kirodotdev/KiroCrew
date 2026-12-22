@@ -366,8 +366,10 @@ describe('Bot messaging channel pane', () => {
   })
 
   it('a picker label is never bare: loading, then none, each says so', async () => {
+    // The resolver exists before render, whenever the owner check lets the read start.
     let answer: (u: Awaited<ReturnType<typeof botMessagingApi.listUsers>>) => void = () => {}
-    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(r => { answer = r }))
+    const users = new Promise<Awaited<ReturnType<typeof botMessagingApi.listUsers>>>(r => { answer = r })
+    vi.spyOn(botMessagingApi, 'listUsers').mockReturnValue(users)
     await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
     expect(await screen.findByTestId('bot-messaging-new-bot-empty')).toHaveTextContent('Loading…')
@@ -381,7 +383,8 @@ describe('Bot messaging channel pane', () => {
     vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({ me: 'owner', users: { owner: { name: '', kind: 'person' } } })
     await act(async () => { renderIn(<NewChannelDialog bot={null} />) })
     await act(async () => { botMessagingView.setNewOpen(true) })
-    expect(await screen.findByTestId('bot-messaging-new-person-empty')).toHaveTextContent('Nobody else to add.')
+    // Wait for the loaded line: the same row reads "Loading…" first.
+    expect(await screen.findByText('Nobody else to add.')).toHaveAttribute('data-testid', 'bot-messaging-new-person-empty')
     // An empty name is the owner's on a machine-named host: its row still reads "You".
     expect(screen.getByRole('checkbox', { name: 'You' })).toBeDisabled()
   })
