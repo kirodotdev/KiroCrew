@@ -93,9 +93,9 @@ def open_folder(
 
     Only a Kiro engine session makes one, because only that engine takes a value per
     session. A session of another harness still uses the one its parent chat made. A child
-    whose parent has none stays on *window*, where the parent works too. *recorded*: a
-    process starts for the session on the *window* it was recorded in, so with no folder
-    there its files are in *window* itself, and it stays. Blocking.
+    whose parent has none stays on *window*, where the parent works too. *recorded*: the
+    session was recorded in the *window* it gets, so with no folder there its files are in
+    *window* itself, and it stays. Blocking.
     """
     if not isinstance(window, Path) or not session_key:
         return None

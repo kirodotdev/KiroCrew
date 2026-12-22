@@ -6924,7 +6924,8 @@ The mechanism is one extra window plus one env value, applied at three seams:
   is of the chat's key, so a resume that is handed its recorded directory finds the
   folder again. A chat recorded on a directory it has no folder in (it worked there with
   the fabric off) keeps the directory itself, so its files stay where it left them:
-  `open_folder(recorded=True)`, asked by its own process's launch, puts a plain file at the
+  `open_folder(recorded=True)`, asked by its own process's launch or its join of one on
+  that directory, puts a plain file at the
   folder's name, and every later start reads that. A session that stays on the directory is
   sent it by name too, since the process's own environment holds the folder of the chat that
   started it (the ownership check below still hands back no directory two chats'
