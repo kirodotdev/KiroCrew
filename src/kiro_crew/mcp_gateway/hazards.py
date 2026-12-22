@@ -4,8 +4,8 @@ The gateway already detects two behaviours that PROVE a server is not safe to
 share, and today it only debug-logs them:
 
 * a server-initiated request with no ``relatedRequestId`` while more than one
-  stub is attached — unroutable without a cross-tenant leak, so the server is
-  answered with an error and each connection moves to a private backend;
+  stub is attached — unroutable without a cross-tenant leak, so the backend is
+  recycled;
 * a request-scoped notification that cannot be attributed to a pending call —
   dropped rather than broadcast.
 

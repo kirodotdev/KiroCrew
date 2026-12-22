@@ -454,10 +454,6 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     session's MCP report until the swap hands it over, so for that whole load the
     mark alone would say the old report is current. ``AcpProvider.mcp_reinject_pending``
     reads both, so a reader of a worker's report waits for the reloaded one.
-
-    With the runtime fabric on, a session the organization's sandbox rule hands back
-    to the engine is marked first (``mcp_gateway.http_rule.hand_back_at_turn``), so
-    this turn's reload sends its other servers as main's entries.
     """
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway import http_rule
