@@ -2449,7 +2449,10 @@ of it, of the end of the turn it was refused in, or of the first turn that ended
 for it, because an agent's next frame can open one before the caller has queued the text
 or its turn has begun. A later end does not start that time again. The next prompted turn
 ends the wait, and so does cancelling the last waiting message on the dashboard
-(`steer_retract.forget_refused_steer`).
+(`steer_retract.forget_refused_steer`). A refused message that a later try gets into the
+turn waits no more; any other refused one still does (`note_taken`). Known limit: who
+wrote a steer a turn accepted is not kept, so one of Crew's own that its turn did not run
+counts as a person's and can end one agent turn early.
 
 **A Stop in a turn Claude Code started** ends the whole Workflow: Claude Code reports each
 running one as `killed`, its agents' open calls get a rejected result, and no agent

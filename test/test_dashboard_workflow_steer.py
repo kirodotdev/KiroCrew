@@ -57,6 +57,7 @@ from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import METHOD_CANCEL
 from kiro_crew.dashboard import chat_handlers, chat_runner, deferred_steer
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard import steer_retract
 from kiro_crew.dashboard.chat_delivery import (
     STEER_UNAVAILABLE,
     queue_for_next_turn,
@@ -236,6 +237,17 @@ async def test_a_turn_ends_for_no_message_once_the_last_one_is_cancelled(
             assert not prompts
     assert sent == []
     await client._stop_idle_reader()
+
+
+def test_a_message_the_turn_still_holds_keeps_the_wait() -> None:
+    slot = _make_slot()
+    slot._acp_client = SimpleNamespace(forget_refused_steer=MagicMock())
+    slot._pending_steers.append(TEXT)
+    steer_retract.forget_refused_steer(slot)
+    slot._acp_client.forget_refused_steer.assert_not_called()
+    slot._pending_steers.clear()
+    steer_retract.forget_refused_steer(slot)
+    slot._acp_client.forget_refused_steer.assert_called_once_with()
 
 
 def _task(status: str) -> dict[str, Any]:

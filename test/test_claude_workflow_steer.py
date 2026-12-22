@@ -41,7 +41,9 @@ from test_claude_workflow_agent_calls import CALL, LATE, _append, _call, _result
 from kiro_crew.acp import client_transport, session_handle_dispatch
 from kiro_crew.acp import workflow_agent_calls as wac
 from kiro_crew.acp import workflow_steer as ws
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
 from kiro_crew.acp.client import AcpClient, AcpError, AcpProcessDied
+from kiro_crew.acp.liveness_tool_state import InFlightToolTracker
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -632,7 +634,13 @@ def test_what_a_frame_says_about_who_works(msg, root_worked, unproven) -> None:
     assert (state.root_worked, state.unproven) == (root_worked, unproven)
 
 
+def _said(caplog) -> list[str]:
+    """What the module under test logged, without another test's late record."""
+    return [r.getMessage() for r in caplog.records if r.name == ws.logger.name]
+
+
 def test_what_is_kept_is_bounded(monkeypatch, caplog) -> None:
+    caplog.set_level("WARNING", logger=ws.logger.name)
     monkeypatch.setattr(ws, "MAX_AGENT_CALLS", 2)
     monkeypatch.setattr(ws, "MAX_UNPROVEN", 1)
     state = ws.WorkflowSteer()
@@ -645,25 +653,65 @@ def test_what_is_kept_is_bounded(monkeypatch, caplog) -> None:
     for call_id in ("y", "z"):
         ws.note_agent_turn_frame(state, "s1", _frame(_call(call_id)))
         assert state.root_worked and not state.unproven
-    [said] = [r.getMessage() for r in caplog.records]
+    [said] = _said(caplog)
     assert "2 calls of one agent-started turn have no proven owner" in said
 
 
 def test_the_proof_of_an_open_call_is_dropped_last_and_said_once_per_look(
     monkeypatch, caplog
 ) -> None:
+    caplog.set_level("WARNING", logger=ws.logger.name)
     monkeypatch.setattr(ws, "MAX_AGENT_CALLS", 2)
     state = ws.WorkflowSteer()
     ws.prove(state, ["open1", "open2"], ["open1", "open2"])
     ws.prove(state, ["done"], ["open1", "open2"])
     assert list(state.agents) == ["open1", "open2"]
-    assert state.disowned == 0 and not caplog.records
+    assert state.disowned == 0 and not _said(caplog)
 
     ws.prove(state, ["open3", "open4"], ["open1", "open2", "open3", "open4"])
     assert list(state.agents) == ["open3", "open4"]
     assert state.disowned == 2
-    [said] = [r.getMessage() for r in caplog.records]
+    [said] = _said(caplog)
     assert "2 open over the 2 kept" in said
+
+
+def test_an_unanswered_question_keeps_the_turn(clock) -> None:
+    client, _reader, _sent = _steering_client()
+    state = _calls(client).steer
+    state.asked_at = clock.monotonic()
+    assert ws.may_end(client, state)
+    client._pending_elicitations["q1"] = {}
+    assert not ws.may_end(client, state)
+
+
+def test_a_call_dropped_from_the_open_ones_may_be_claudes_own() -> None:
+    client, _reader, _sent = _steering_client()
+    ws.prove(_calls(client).steer, [CALL])
+    client._active_tool_calls = InFlightIdSet(max_ids=1)
+    client._active_tool_calls.add(CALL)
+    assert not ws.client_root_call_open(client)
+    client._active_tool_calls.clear()
+    for call_id in (ROOT, CALL):
+        client._active_tool_calls.add(call_id)
+    assert list(client._active_tool_calls) == [ws.liveness_key(CALL)]
+    assert ws.client_root_call_open(client)
+
+
+def test_a_call_dropped_from_a_shared_sessions_open_ones_may_be_claudes_own(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    async def scenario(_rt, chat, _other, _stdout) -> None:
+        ws.prove(_calls(chat).steer, [CALL])
+        chat._tool_tracker = InFlightToolTracker(max_calls=1)
+        chat._tool_tracker.dispatch(CALL, object())
+        assert not ws.handle_root_call_open(chat)
+        chat._tool_tracker.clear()
+        for call_id in (ROOT, CALL):
+            chat._tool_tracker.dispatch(call_id, object())
+        assert list(chat._active_tool_calls) == [CALL]
+        assert ws.handle_root_call_open(chat)
+
+    _run(tmp_path, scenario)
 
 
 def test_a_call_with_too_long_an_id_is_not_proven_and_counted(caplog) -> None:
@@ -899,6 +947,45 @@ def test_a_cancelled_message_is_forgotten_behind_the_shared_sessions_provider(
     _run(tmp_path, scenario)
 
 
+def test_only_the_message_a_later_try_takes_stops_waiting(monkeypatch) -> None:
+    monkeypatch.setattr(ws, "MAX_REFUSED", 2)
+    client, _reader, _sent = _steering_client()
+    state = _calls(client).steer
+    for text in ("a", "b", "a"):
+        ws.note_refused(client, STEER_ORIGIN_USER, text)
+    ws.note_taken(client, "a")
+    ws.note_taken(client, "never refused")
+    assert state.asked_at is not None
+    ws.note_taken(client, "b")
+    assert state.asked_at is None
+    # Past the bound a text is not known, so no later try ends the wait for it.
+    for text in ("a", "b", "c"):
+        ws.note_refused(client, STEER_ORIGIN_USER, text)
+    for text in ("a", "b", "c"):
+        ws.note_taken(client, text)
+    assert state.asked_at is not None
+    # Nothing of it is left for the next refused message.
+    ws.forget_refused(client)
+    ws.note_refused(client, STEER_ORIGIN_USER, "d")
+    ws.note_taken(client, "d")
+    assert state.asked_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_message_now_held_waits_again_only_if_it_is_not_sent() -> None:
+    client, reader, sent = _steering_client()
+    turn = await _user_turn(client)
+    ws.note_refused(client, STEER_ORIGIN_USER, TEXT)
+    _feed(reader, _update(_call(ROOT)))
+    await async_wait_until(lambda: ROOT in client._active_tool_calls)
+    assert await client.steer(TEXT) is True
+    assert _calls(client).steer.asked_at is None
+    _feed(reader, _HUMAN_END, _PROMPT_END)
+    await await_until(turn, what="the user turn")
+    assert sent == [] and _calls(client).steer.asked_at is not None
+    await _stop_restarted_reader(client)
+
+
 @pytest.mark.asyncio
 async def test_the_messages_own_turn_settles_the_wait(clock) -> None:
     client, reader, _sent = _steering_client()
@@ -971,7 +1058,9 @@ def test_a_shared_steer_is_refused_at_once_until_the_open_call_is_proven(
         _feed(stdout, _on("s-a", _call()))
         await async_wait_until(lambda: CALL in chat._active_tool_calls)
         # The running turn's next read clears what the note sets, so the notes are kept.
-        monkeypatch.setattr(ws, "note_refused", lambda _reader, origin: refused.append(origin))
+        monkeypatch.setattr(
+            ws, "note_refused", lambda _reader, origin, _text: refused.append(origin)
+        )
         for origin in (STEER_ORIGIN_USER, STEER_ORIGIN_AUTOMATION):
             # Its first step is its last: it never gives the event loop a turn.
             with pytest.raises(StopIteration) as answer:
@@ -1018,6 +1107,43 @@ def test_a_message_refused_in_a_prompted_turn_ends_the_agents_turn_behind_it(
         await await_until(turn, what="the agent-started turn")
         assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "end_turn")
         assert steered == [] and LATE in _calls(chat).open
+
+    _run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("another_waits", [False, True])
+def test_a_refused_message_the_turn_then_took_ends_no_agents_turn(
+    tmp_path, harness, monkeypatch, another_waits  # noqa: F811
+) -> None:
+    async def scenario(rt, chat, _other, stdout) -> None:
+        steered = _shared(rt, chat)
+        prompt = await _prompt_turn(rt, chat, [])
+        _feed(stdout, _on("s-a", _call(ROOT)))
+        await async_wait_until(lambda: ROOT in chat._active_tool_calls)
+        for text in (TEXT, "and hurry") if another_waits else (TEXT,):
+            assert await chat.steer(text) is False
+        _feed(stdout, _on("s-a", _done(ROOT)))
+        await async_wait_until(lambda: ROOT not in chat._active_tool_calls)
+        # The caller tries again at the tool boundary, and the turn takes it.
+        assert await chat.steer(TEXT) is True
+        await async_wait_until(lambda: chat._steers_proven)
+        _feed(stdout, _SHARED_END)
+        events = await await_until(prompt, what="the prompted turn")
+        assert [TEXT] == steered and any(e.kind == EVENT_STEER_CONSUMED for e in events)
+
+        started: list[None] = []
+        assert chat.watch_agent_turns(lambda: started.append(None)) is True
+        _feed(stdout, _on("s-a", _call(LATE)))
+        await async_wait_until(lambda: started)
+        _append(_transcript(tmp_path, "s-a"), _use_row(LATE))
+        turn = asyncio.ensure_future(_collect(chat.stream_unsolicited(), []))
+        if not another_waits:
+            await async_wait_until(lambda: _proven(chat, LATE))
+            await _rounds(monkeypatch)
+            assert not turn.done()
+            _feed(stdout, _on("s-a", _AUTONOMOUS_END["params"]["update"]))
+        events = await await_until(turn, what="the agent-started turn")
+        assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "end_turn")
 
     _run(tmp_path, scenario)
 

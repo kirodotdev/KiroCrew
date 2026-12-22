@@ -737,7 +737,9 @@ async def steer(self: AcpClient, message: str, *, origin: str = STEER_ORIGIN_USE
             taken = await self._steer_via_steering_request(text, origin)
         finally:
             if not taken:
-                workflow_steer.note_refused(self, origin)
+                workflow_steer.note_refused(self, origin, text)
+        if taken:
+            workflow_steer.note_taken(self, text)
         return taken
     elif self.backend in ACP_BACKENDS_STEER_CONCURRENT_PROMPT:
         sent = await self._steer_via_concurrent_prompt(text)
@@ -1008,8 +1010,8 @@ async def _send_held_steers(self: AcpClient) -> None:
                 time.monotonic() - self._steers_held_since,
             )
             self._held_steer_unsent().update(text for _, text, _ in held)
-            for _, _, origin in held:
-                workflow_steer.note_refused(self, origin)
+            for _, text, origin in held:
+                workflow_steer.note_refused(self, origin, text)
             held.clear()
             return
         if workflow_steer.client_root_call_open(self) or self._parked_on_permission:
@@ -1032,7 +1034,7 @@ async def _send_held_steers(self: AcpClient) -> None:
             if getattr(exc, "ambiguous_delivery", False) is not True:
                 possibly_delivered.discard(text)
                 self._held_steer_unsent().add(text)
-            workflow_steer.note_refused(self, origin)
+            workflow_steer.note_refused(self, origin, text)
         else:
             logger.info(
                 "held steer sent: turn %s, %s, oldest held %.1fs",
@@ -1047,7 +1049,7 @@ async def _send_held_steers(self: AcpClient) -> None:
                 self._held_steer_unsent().add(text)
             if not delivered:
                 # Without an answer too: the caller queues it at the turn's end.
-                workflow_steer.note_refused(self, origin)
+                workflow_steer.note_refused(self, origin, text)
         # Read again: a turn that ended during the send started a new list.
         current = self._held_steers()
         if current and current[0] == steer:
@@ -1183,8 +1185,8 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
             time.monotonic() - self._steers_held_since,
             len(self._active_tool_calls),
         )
-        for _, _, origin in left:
-            workflow_steer.note_refused(self, origin)
+        for _, text, origin in left:
+            workflow_steer.note_refused(self, origin, text)
     self._held_steer_unsent().update(unsent)
     self._steers_held = []
     if self._steering_turn_req == req_id:

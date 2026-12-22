@@ -122,8 +122,9 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
                 sent = await self._steer_via_steering_request(text, idle_prompt_required=claude)
         finally:
             if not sent:
-                workflow_steer.note_refused(self, origin)
+                workflow_steer.note_refused(self, origin, text)
         if sent:
+            workflow_steer.note_taken(self, text)
             trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
         return sent
     wrapped = wrap_user_message(text)

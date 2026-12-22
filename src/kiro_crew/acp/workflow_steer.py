@@ -75,6 +75,8 @@ QUIET_SECS = 0.05
 #: caller queues its text after some awaits of its own, and an agent's next frame can
 #: start such a turn before that.
 ASK_CARRY_SECS = 10.0
+#: Texts of refused messages told apart. One past it waits as one of unknown text.
+MAX_REFUSED = 32
 #: How often a stopped agent-started turn is checked for its end.
 STOP_POLL_SECS = 0.2
 #: How long after the Workflow's end a stopped turn waits for the results of the agents'
@@ -102,6 +104,8 @@ class WorkflowSteer:
     #: Since when a person's refused message counts (monotonic, :data:`ASK_CARRY_SECS`);
     #: None once it was served or taken back.
     asked_at: float | None = None
+    #: The texts it counts for, at most :data:`MAX_REFUSED`; "" is one no steer names.
+    refused: set[str] = field(default_factory=set)
     #: A turn has ended for that message.
     gave_way: bool = False
     #: That message was refused in the turn being read, so it counts from that turn's end.
@@ -210,7 +214,7 @@ def start_dispatch(state: WorkflowSteer, *, prompted: bool) -> None:
     if prompted or (
         state.asked_at is not None and time.monotonic() - state.asked_at > ASK_CARRY_SECS
     ):
-        state.asked_at = None
+        _forget(state)
 
 
 def end_turn(reader: Any) -> None:
@@ -222,16 +226,17 @@ def end_turn(reader: Any) -> None:
     state = _state(reader)
     if state is None:
         return
-    for origin in {origin for _, _, origin in getattr(reader, "_steers_held", None) or ()}:
-        note_refused(reader, origin)
+    for _, text, origin in getattr(reader, "_steers_held", None) or ():
+        note_refused(reader, origin, text)
     if getattr(reader, "_steers_accepted", None):
         note_unrun(reader)
     if state.asked_here and state.asked_at is not None:
         state.asked_at = time.monotonic()
 
 
-def note_refused(reader: Any, origin: str) -> None:
-    """A steer did not get into the turn: a person's text now waits for that turn to end.
+def note_refused(reader: Any, origin: str, text: str = "") -> None:
+    """The steer *text* did not get into the turn: a person's now waits for that turn to
+    end, until a later try takes it (:func:`note_taken`).
 
     A notice of Crew's own waits as it did.
     """
@@ -240,6 +245,22 @@ def note_refused(reader: Any, origin: str) -> None:
         state.asked_at = time.monotonic()
         state.asked_here = True
         state.gave_way = False
+        known = text in state.refused or len(state.refused) < MAX_REFUSED
+        state.refused.add(text if known else "")
+
+
+def note_taken(reader: Any, text: str) -> None:
+    """The steer *text* got into the turn. If it was refused before, it waits no more, and
+    with no other refused message left, no turn has to end for one.
+
+    shortcut: two messages of the same text count as one, so a second one still queued
+    waits for the turn's own end; key them by id once ``steer`` is given one.
+    """
+    state = _state(reader)
+    if state is not None and text in state.refused:
+        state.refused.discard(text)
+        if not state.refused:
+            _forget(state)
 
 
 def note_unrun(reader: Any) -> None:
@@ -252,7 +273,12 @@ def forget_refused(reader: Any) -> None:
     """*reader*'s last waiting message was cancelled, so no turn has to end for it."""
     state = _state(reader)
     if state is not None:
-        state.asked_at = None
+        _forget(state)
+
+
+def _forget(state: WorkflowSteer) -> None:
+    state.asked_at = None
+    state.refused.clear()
 
 
 def note_agent_turn_frame(state: WorkflowSteer, session_id: str, msg: JsonRpcMessage) -> None:
