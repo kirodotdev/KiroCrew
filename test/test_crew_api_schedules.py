@@ -313,6 +313,24 @@ async def test_a_run_waiting_out_its_start_delay_is_the_next_run(client) -> None
 
 
 @pytest.mark.asyncio
+async def test_a_schedule_the_owner_set_to_the_local_zone_lists_no_timezone(client) -> None:
+    # The owner can set the cron store's "local" alias outside the API, which refuses it.
+    daily = {"cron": "0 9 * * *", "timezone": "Asia/Shanghai"}
+    _, created = await _create(client, {**ASK, "schedule": daily})
+    assert created["schedule"] == daily
+    job_id = created["id"].removeprefix("sch_")
+    await client.state.crons.update_job_async(job_id, timezone="Local")
+    response, listed = await _call(client, "GET", schedules.PATH)
+    assert response.status == 200, listed
+    _valid("ScheduleList", listed)
+    assert listed["data"][0]["schedule"] == {"cron": "0 9 * * *"}
+    echo = {"schedule": listed["data"][0]["schedule"]}
+    response, changed = await _call(client, "PATCH", _item(created["id"]), echo)
+    assert response.status == 200, changed
+    assert client.state.crons.get_job(job_id).timezone == "local"
+
+
+@pytest.mark.asyncio
 async def test_each_caller_reaches_only_its_own_schedules(client) -> None:
     _, mine = await _create(client)
     _, owners = await _create(client, {**ASK, "model": OWNER_MODEL}, headers=AS_OWNER)
@@ -529,6 +547,26 @@ async def test_a_retry_with_the_same_key_creates_one_schedule(client) -> None:
     second, two = await _create(client, headers=headers)
     assert (first.status, second.status) == (201, 201)
     assert one["id"] == two["id"]
+    assert len(client.state.crons.list_jobs(include_disabled=True)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_create_replays_after_its_conversation_is_deleted(client) -> None:
+    # The conversation is looked up only for a create about to run. Another key or no
+    # key finds it gone.
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    asked = {**ASK, "conversation": conversation["id"]}
+    keyed = {**_as_grant(), "Idempotency-Key": "conv-1"}
+    first, one = await _create(client, asked, headers=keyed)
+    assert first.status == 201, one
+    response, deleted = await _call(client, "DELETE", f"/v1/conversations/{conversation['id']}")
+    assert response.status == 200, deleted
+    again, two = await _create(client, asked, headers=keyed)
+    assert again.status == 201, two
+    assert two == one
+    for headers in ({**_as_grant(), "Idempotency-Key": "conv-2"}, _as_grant()):
+        response, body = await _create(client, asked, headers=headers)
+        _error(response, body, 400, "invalid_request", "conversation")
     assert len(client.state.crons.list_jobs(include_disabled=True)) == 1
 
 

@@ -1297,7 +1297,7 @@ export default function ChatPane({
             TranscriptScrollShell for the style contract it enforces. */}
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
           <ChatRunsHereCtx.Provider value={paneChatRunsHere}>
-          <RunInTerminalOriginSlot.Provider value={crewmate ? slotKey : null}>
+          <RunInTerminalOriginSlot.Provider value={slotKey}>
           <JumpRevealContext.Provider value={quoteJump.reveal}>
           <SearchHighlightContext.Provider value={historyHighlight}>
           {/* Read only, a code block keeps Copy and offers no Run in terminal. */}

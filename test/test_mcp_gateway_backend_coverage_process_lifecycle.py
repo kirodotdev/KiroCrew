@@ -16,6 +16,7 @@ raises on an error, a non-object result or EOF. The rest is liveness and teardow
 (a refused pid reported not recycled, a failed tree kill falling back to a pid kill, an already-dead
 backend left alone, a signal neither kill delivered audited as failed), ``_cancel_background_tasks``
 clears both pumps, ``shutdown`` closes stdin and escalates to a tree kill and then a process kill,
+and on Windows drains the tree a root that already exited left behind, again after a failed pass,
 and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id only
 while a request is in flight and treats a failed ping write, or a closed stdin with nothing in
 flight, as a liveness failure. A topic of the
@@ -41,7 +42,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Optional, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
@@ -61,7 +62,7 @@ from kiro_crew.mcp_gateway.backend import (
     send_initialize,
     spawn_backend,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 # --- Cancellation / recycle / shutdown -------------------------------------
 
@@ -260,6 +261,77 @@ class TestBackgroundTasksAndShutdown:
         cast(Any, backend.stdin).close.assert_not_called()
         # Nothing saw the process go before this, so the early return records
         # its own exit, never a shutdown reason.
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "drain_error",
+        [None, OSError("tree unconfirmed"), ValueError("root handle identity mismatch")],
+    )
+    async def test_windows_shutdown_of_exited_root_ends_the_tree_it_left(
+        self, monkeypatch: pytest.MonkeyPatch, drain_error: Optional[Exception]
+    ) -> None:
+        # The root exited while npx's cmd.exe and node still ran. No group
+        # outlives a Windows root, so the stop drains from its pinned identity; a
+        # drain that fails does not stop the rest of the teardown. A zero budget
+        # leaves no time to retry, so a failing drain is tried once.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        drain = MagicMock(return_value=True, side_effect=drain_error)
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=0)
+        drain.assert_called_once_with(
+            backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL
+        )
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    async def test_windows_shutdown_of_exited_root_retries_a_drain_a_vanished_helper_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A helper vanished between the scan and its handle open while its child
+        # was still listed, so the first pass raised with every pinned handle
+        # kept. The stop drains again on the same pinned identity.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        vanished = OSError("Windows descendant ancestry incomplete: vanished unopened parents")
+        drain = MagicMock(side_effect=[vanished, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned, pinned]
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin_pending", "passes"), [(True, 2), (False, 1)])
+    async def test_windows_shutdown_of_exited_root_retries_while_its_retirement_is_pending(
+        self, monkeypatch: pytest.MonkeyPatch, pin_pending: bool, passes: int
+    ) -> None:
+        # A sharing violation kept the drained tree's PID file from being
+        # rewritten, so the pass returned False with every pinned handle kept: the
+        # stop drains again on the same identity. A False with no pin pending is a
+        # root that could not be verified, left untouched.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        drain = MagicMock(side_effect=[False, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        pending = MagicMock(return_value=pin_pending)
+        monkeypatch.setattr(backend_mod.platform_compat, "windows_tree_cleanup_pending", pending)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned] * passes
+        pending.assert_called_once_with(backend.process.pid, "133797")
+        assert backend._stdout_task is None
         assert backend.dead_reason == "exit rc=0"
 
     @pytest.mark.asyncio
