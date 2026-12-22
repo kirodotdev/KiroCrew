@@ -69,6 +69,9 @@ SESSION_FIELDS: tuple[str, ...] = (
     "mcp_servers",
 )
 
+#: A retried item's session from an earlier start, beside its stored spec (:func:`last_made`).
+MADE_FIELD = "made"
+
 #: The stored template of each batch, under the conductor's board.
 BATCH_DIR = "dispatch"
 
@@ -100,10 +103,9 @@ def note_made(board: Path, item_id: str, worker: str) -> None:
     append_line(board / BATCH_DIR / STARTS_FILE, f"{item_id} {worker}", fsync=True)
 
 
-def last_made(board: Path, item_id: str) -> str:
-    """The session *item_id*'s last recorded start opened; ``""`` for none. BLOCKING."""
-    made = [k.partition(" ")[2] for k in start_counts(board) if k.startswith(f"{item_id} ")]
-    return made[-1] if made else ""
+def last_made(starts: Counter[str]) -> dict[str, str]:
+    """``{item: the session its last recorded start opened}`` of :func:`start_counts`."""
+    return {item: worker for item, _, worker in (k.partition(" ") for k in starts) if worker}
 
 
 def start_counts(board: Path) -> Counter[str]:
@@ -693,7 +695,9 @@ async def start_items(
             while True:
                 # Outside the lane: one conductor at its own cap must not hold every
                 # other conductor's starts.
-                seated = await _wait_for_a_seat(state, key)
+                # A start that binds the session an earlier one opened needs no new seat.
+                made = _unseeded_slot(state, str(spec.get(MADE_FIELD) or ""))
+                seated = not made and await _wait_for_a_seat(state, key)
                 async with STARTS.lane():
                     # Another start of this creator may have taken the seat while this
                     # one queued for the lane: a busy seat is waited for, not refused.
@@ -892,7 +896,9 @@ async def _start_one(
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
     await sc.prewarm_enabled_check()
-    worker = await asyncio.to_thread(fabric.batch_made, key, item_id)
+    worker = str(spec.get(MADE_FIELD) or "")
+    if worker and not await asyncio.to_thread(fabric.serves_none, worker):
+        worker = ""
     if not _unseeded_slot(state, worker):
         worker = ""
     try:  # filed in the caller's folder, as a one-item create is; a failed read files none

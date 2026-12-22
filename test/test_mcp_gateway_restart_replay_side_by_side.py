@@ -59,6 +59,8 @@ def restart(monkeypatch):
         return port, ME, [], []
 
     async def _ask(_path: str, frame: dict) -> dict:
+        if frame.get("handshakes"):  # asked once the pass is over (``keep_handshakes``)
+            return {"type": "http-handshakes", "handshakes": []}
         log["marker"].append((frame.get("regrant_done"), len(log["grants"])))
         return {"type": "http-regrant-done"}
 

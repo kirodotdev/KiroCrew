@@ -413,3 +413,6 @@ async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> No
             throttled = _meta(row).get(cu.TRANSIENT_NOTICE_META_KEY) == _ROWS[(True, False)][0]
             person = _meta(row).get(PERSON_META_KEY) is True
             _schedule(wr.recovery(state), slot, _try_of(row), throttled, person)
+            # A Stop pressed since the start found no wait to drop: it drops this one.
+            if wr.notes(slot).stop_turns == getattr(slot, "_turns_started", 0):
+                stop(wr.recovery(state), slot)

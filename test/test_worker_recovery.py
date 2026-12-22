@@ -1115,7 +1115,7 @@ def test_a_dead_turn_whose_item_cannot_be_read_is_tried_again(monkeypatch) -> No
     monkeypatch.setattr(wl, "read_work_item", read)
     rec._ensure_running = lambda: None  # type: ignore[method-assign]
     turn = _turn(WORKER, state=rec.state, slot=slot)
-    assert wr._may_resume(WORKER), "a start keeps a worker whose item it cannot read"
+    assert wr._start_reason(WORKER) == "restart", "a start keeps an item it cannot read"
     asyncio.run(rec.on_dead_turn(turn, "runtime_died", "", "chat_stopped_error"))
     assert slot.key in rec.due and rung == []
 
@@ -1171,7 +1171,7 @@ def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
 
     monkeypatch.setattr(mgr, "record_gateway_report", record)
     monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
-    monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)
+    monkeypatch.setattr(wr, "backoff_secs", lambda _n: 0.0)  # flake-ok: no wait between tries
 
     async def main() -> int:
         told = await wr.report_orphans(state)
@@ -1181,3 +1181,62 @@ def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
     assert asyncio.run(main()) == 0 and len(tasks) == 1
     item = wl.read_work_item(CONDUCTOR, owes[1])
     assert item.status == "blocked" and item.summary.startswith(wr.ORPHAN_SUMMARY)
+
+
+def test_work_handed_back_by_a_fail_verdict_is_resumed_and_told(monkeypatch) -> None:
+    """``done``, ruled ``fail``: the correction's turn is the worker's again. The verdict
+    leaves the status, so the recovery and its reports read the verdict beside it."""
+    item_id = _bound_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="did it")
+    assert wr.open_item(WORKER) is None and wr._start_reason(WORKER) == ""
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="fail", fails=1)
+    rec, resumed, _filed = _counting_harness(monkeypatch)
+    assert wr._start_reason(WORKER) == "restart"
+    asyncio.run(rec._resume("w", "restart", ""))
+    assert len(resumed) == 1
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "progress" and wr.tries_spent(item.summary) == 1
+
+
+def test_a_start_leaves_a_parked_worker_to_the_sign_in_probe(monkeypatch) -> None:
+    """Every parked worker would start on the engine that is still signed out."""
+    from kiro_crew.dashboard import chat_resume_all as cra
+    from kiro_crew.dashboard import transient_resume
+
+    item_id = _bound_item()
+    wl.apply_recovery_report(
+        CONDUCTOR, item_id, summary=wr.RECOVERY_SIGN_IN_WAIT, wake_at=wr._iso_in(60)
+    )
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    state = rec.state
+    setattr(state, wr._ATTR, rec)
+    rec._ensure_running = lambda: None  # type: ignore[method-assign]
+
+    async def nothing(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cra, "_memory_preparation_settled", nothing)
+    monkeypatch.setattr(
+        cra, "collect_interrupted_idle", lambda *_a, **_k: [("w", state._slots["w"])]
+    )
+    monkeypatch.setattr(transient_resume, "reschedule_after_start", nothing)
+    monkeypatch.setattr(wr, "report_orphans", nothing)
+    monkeypatch.setattr("kiro_crew.dashboard.work_dispatch_batch.restart_unstarted", nothing)
+    monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    asyncio.run(wr.resume_after_start(state))
+    assert rec.signed_out == {"w"} and "w" not in rec.due
+
+
+@pytest.mark.parametrize("gone", ["chat", "item"])
+def test_a_canary_that_sent_no_turn_tests_nothing(monkeypatch, gone) -> None:
+    """Its chat or its item closed while it was parked: the sign-in is still unknown."""
+    item_id = _bound_item()
+    rec, resumed, _filed = _counting_harness(monkeypatch)
+    rec.signed_out, rec.canary, rec.noticed_sign_out = {"other"}, "w", True
+    if gone == "chat":
+        del rec.state._slots["w"]
+    else:
+        wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    asyncio.run(rec._resume("w", "signed_out", ""))
+    assert resumed == [] and rec.canary == ""
+    assert rec.noticed_sign_out and rec.signed_out == {"other"}

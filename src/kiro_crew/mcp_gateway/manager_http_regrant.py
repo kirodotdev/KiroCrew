@@ -93,8 +93,7 @@ async def _replay_on(self: GatewayManager) -> None:
         clock = asyncio.get_running_loop().time
         for token in first:
             asked = clock()
-            await claim_once(token)
-            if clock() - asked >= _claim._CLAIM_TIMEOUT_SECS:
+            if not await claim_once(token) and clock() - asked >= _claim._CLAIM_TIMEOUT_SECS:
                 break  # the daemon did not answer: no further claim waits out its timeout
         else:
             if rest:
