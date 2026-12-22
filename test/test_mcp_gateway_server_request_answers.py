@@ -26,6 +26,9 @@ from kiro_crew.mcp_gateway import backend_wire
 from kiro_crew.mcp_gateway.backend import Backend, _PendingRequest
 
 _ANSWER: dict[str, Any] = {"action": "accept", "content": {"answer": "yes"}}
+#: ``backend_wire._SERVER_REQUEST_ID_MAX_CHARS``, spelled out so this module collects on
+#: a tree without it.
+_ID_MAX_CHARS = 256
 
 
 async def _ask(backend: Backend, inbox: Any, server_id: Any, method: str, **params: Any) -> Any:
@@ -189,9 +192,7 @@ async def test_a_request_past_the_cap_is_refused_and_every_open_one_kept(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "server_id", ["x" * (backend_wire._SERVER_REQUEST_ID_MAX_CHARS + 1), True, {"a": 1}, [1]]
-)
+@pytest.mark.parametrize("server_id", ["x" * (_ID_MAX_CHARS + 1), True, {"a": 1}, [1]])
 async def test_a_request_whose_id_cannot_be_kept_is_refused(server_id: Any) -> None:
     backend = _make_backend()
     inbox = await backend.attach_stub("s1")
@@ -208,7 +209,8 @@ async def test_a_request_whose_id_cannot_be_kept_is_refused(server_id: Any) -> N
 async def test_an_id_at_the_length_bound_is_kept() -> None:
     backend = _make_backend()
     inbox = await backend.attach_stub("s1")
-    server_id = "x" * backend_wire._SERVER_REQUEST_ID_MAX_CHARS
+    assert backend_wire._SERVER_REQUEST_ID_MAX_CHARS == _ID_MAX_CHARS
+    server_id = "x" * _ID_MAX_CHARS
     seen = await _ask(backend, inbox, server_id, "elicitation/create")
     await backend.forward_from_stub("s1", {"jsonrpc": "2.0", "id": seen, "result": {}})
     assert _answers(backend) == [{"jsonrpc": "2.0", "id": server_id, "result": {}}]
