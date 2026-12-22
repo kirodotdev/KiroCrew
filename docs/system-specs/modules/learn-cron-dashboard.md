@@ -663,12 +663,15 @@ after it, so a Stop in that await is found too:
 - a release that raised (`_missed`) keeps the handler through its item read; a Stop in that
   read takes it, and no new hold is set.
 A told Stop marks the dead turn's newest row with meta
-after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
+after its newest turn opener (`meta.recovery_stop_told`: the reason, the item, and that
+item's `last_report_at` before the tell, set in `_Recovery._stopped` and
 saved before the bell by `save_now`, a strict `save_slot_off_loop`), and it is read at one
 place, `_resume`,
 for every reason: a turn whose rows after its opener carry the mark sends nothing and
 says nothing more, not on a timer, not when the sign-in returns, not after a gateway
-start. The Stop answers only once the row that carries it is saved: that mark, or an unbound
+start; except that a gateway start which finds no report on the marked item since the mark
+(the gateway stopped between the mark and the report) files that report, and still
+starts no turn. The Stop answers only once the row that carries it is saved: that mark, or an unbound
 chat's give-up row (`transient_resume.stop`). The drop itself happens at once, in memory. A
 save that fails leaves the slot dirty for the periodic flush, and the Stop answers
 `stop_not_saved` (`ok: false`, the shape of a cron pause that did not save): the worker is
