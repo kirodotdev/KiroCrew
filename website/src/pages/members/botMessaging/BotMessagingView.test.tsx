@@ -456,6 +456,19 @@ describe('Bot messaging channel pane', () => {
     expect(notice).toHaveTextContent('Ask whoever manages that policy, then restart Kiro Crew.')
   })
 
+  it('a new message still shows while the people list hangs', async () => {
+    let poll: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { poll = cb; return () => {} })
+    vi.spyOn(botMessagingApi, 'listUsers').mockImplementation(() => new Promise(() => {}))
+    const reply: Msg = { id: 8, by: 'momo', ts: 1600, text: 'a new reply from momo', reacts: {} }
+    const list = vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({})])
+    renderPane()
+    expect(await screen.findByText('hi')).toBeInTheDocument()
+    list.mockResolvedValue([msg({}), reply])
+    await act(async () => { poll(); await new Promise(r => { setTimeout(r, 0) }) })
+    expect(await screen.findByText('a new reply from momo')).toBeInTheDocument()
+  })
+
   it('a failed read says so', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockRejectedValue(new Error('offline'))
     renderPane()

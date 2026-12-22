@@ -74,15 +74,23 @@ function useLive() {
   const on = useBotMessagingOn()
   useEffect(() => {
     if (!on) return undefined
+    const lists = [keys.users, keys.conversations]
+    const isList = (k: readonly unknown[]) => lists.some(l => l.length === k.length && l.every((part, i) => part === k[i]))
     return botMessagingApi.subscribe(() => {
-      // A people or channel read still out is left alone, not owed a follow-up: one
-      // started the moment a slow refusal lands would clear its error before any
-      // notice saw it. The next tick reads again. Other reads (a channel's messages,
-      // the status) do not hold the poll.
-      // shortcut: a people or channel read that never answers pauses the poll until
-      // it does; bound the reads with lib/withDeadline if a hung gateway read shows up.
-      if ([keys.users, keys.conversations].some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) return
-      const blocked = [keys.users, keys.conversations].some(k => isBotMessagingBlocked(qc.getQueryState(k)?.error))
+      // While the people or channel read is still out, the lists are left alone, not
+      // owed a follow-up: one started the moment a slow refusal lands would clear its
+      // error before any notice saw it, and the next tick reads them again. Every
+      // other read (a channel's messages, the status) still refreshes on this tick.
+      // shortcut: a people or channel read that never answers keeps the lists from
+      // re-reading until it does; bound the reads with lib/withDeadline if a hung
+      // gateway read shows up.
+      if (lists.some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) {
+        for (const q of qc.getQueryCache().findAll({ queryKey: KEY })) {
+          if (!isList(q.queryKey)) refreshDashboardReads(qc, q.queryKey)
+        }
+        return
+      }
+      const blocked = lists.some(k => isBotMessagingBlocked(qc.getQueryState(k)?.error))
       const now = Date.now()
       // Only a refusal slows the poll: once the settled reads say anything else (the
       // policy lifted, a restart still under way), it re-reads every tick again.
