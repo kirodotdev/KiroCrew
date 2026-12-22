@@ -13,7 +13,7 @@ import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
 from app_backend_helpers import _make_app_with_backend
 
-from kiro_crew import limits_off, platform_compat, sandbox_slice
+from kiro_crew import limits_off, platform_compat, sandbox
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.apps.manager import install_app
 
@@ -23,13 +23,13 @@ def scoped_host(monkeypatch):
     """A KAS gateway whose chats share, on a host where every scope can be made."""
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: backend == ACP_BACKEND_KAS)
-    monkeypatch.setattr(sandbox_slice, "_probe_cgroup_scope", lambda: (True, "ok"))
-    monkeypatch.setattr(sandbox_slice, "_reconcile_slice_memory_high_off_thread", lambda: None)
-    monkeypatch.setattr(sandbox_slice, "_read_resource_limits", lambda: None)
+    monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: (True, "ok"))
+    monkeypatch.setattr(sandbox, "_reconcile_slice_memory_high_off_thread", lambda: None)
+    monkeypatch.setattr(sandbox, "_read_resource_limits", lambda: None)
     monkeypatch.setattr(
-        sandbox_slice, "_cgroup_limits_from_config", lambda _rl=None: (512, 10_000, 100, 0)
+        sandbox, "_cgroup_limits_from_config", lambda _rl=None: (512, 10_000, 100, 0)
     )
-    monkeypatch.setattr(sandbox_slice, "probe_scope_oom_policy", lambda *_a: False)
+    monkeypatch.setattr(sandbox, "probe_scope_oom_policy", lambda *_a: False)
     monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: f"/usr/bin/{name}")
 
 
@@ -66,5 +66,5 @@ def test_rf_row_36_an_app_backend_scope_keeps_mains_memory_high(
             bmod._lifecycle_generation.pop(name, None)
     assert "MemoryMax=10000M" in spawned[0] and "MemoryHigh=9000M" in spawned[0]
     # A chat engine's scope on the same gateway has none with the fabric on.
-    engine = sandbox_slice.cgroup_scope_argv(["engine"])
+    engine = sandbox.cgroup_scope_argv(["engine"])
     assert any(a.startswith("MemoryHigh=") for a in engine) is not fabric
