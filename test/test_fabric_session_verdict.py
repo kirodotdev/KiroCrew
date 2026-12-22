@@ -10,6 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 import kiro_crew
+
+# Loaded here, so it never binds a name of session_environment this file patches.
+import kiro_crew.coder.session_launch  # noqa: F401
 import kiro_crew.platform.context as platform_context
 from kiro_crew import fabric_session_verdict as verdict
 from kiro_crew import session_environment, session_hibernate, session_mounts
