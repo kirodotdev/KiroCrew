@@ -56,6 +56,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
 | `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
+| `config/sections_agent_capacity.py` | `CAPACITY_META`: the labels and help texts of the `AgentConfig` fields for runtime sharing, sub-agent limits, memory thresholds, admission, start limits and dependency waits. The fields and their defaults stay in `config/sections_agent.py`. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
 | `config/sections_limits.py` | The bounds constants the loader's clamps and the dashboard's write gate share, and `resource_limits`. |
@@ -347,11 +348,10 @@ start, never cached on the worker; a save that changes it reloads the Bot's
 workers so each reads it again soon (an idle one at once, a busy one at its turn
 end). On, each worker the Bot's own thread opens may conduct: it gets the
 thread's session-control mount, the conductor's ledger grants and rules, and its
-own `session_create` opens the Bot's worker. While it
-is on, the Bot's `agents.<name>.max_workers` always applies: 0 (no limit) reads
-as `BOT_MAX_WORKERS_CONDUCTING` (4, `config/sections_session.py`), read at each
-create, revive and fork; a limit the owner set is used as is, and with the
-switch off 0 still sets no limit. Owned by
+own `session_create` opens the Bot's worker. The switch sets no limit of its
+own: the Bot's `agents.<name>.max_workers` applies as it does with the switch
+off, so 0 sets no limit and a limit the owner set is used as is
+([decision](../../decisions/2026-12-22-conducting-bot-no-fixed-worker-cap.md)). Owned by
 [crew-mode](crew-mode.md#conductor-and-worker) ("A Bot's worker conducts only
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
@@ -1597,6 +1597,10 @@ object value is checked leaf by leaf; a rule with a clamp function is unchanged)
 because the loader answers such a value by clamping or replacing it, or by falling
 back to UTC.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
+The time zone check is `cron_service.schedule.timezone_setting_error`, which the
+`_TEXT_CHECKS` entry asks too: it lives in the scheduler's module, so
+`config set timezone` does not import `kiro_crew.dashboard.handlers`
+(`test/test_cli_config_set_timezone_import.py` holds that in a fresh interpreter).
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
 no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);

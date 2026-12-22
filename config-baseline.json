@@ -3240,7 +3240,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "sign_in_notice": true
+        "sign_in_notice": true,
+        "max_workers": 4
       }
     },
     {
@@ -3256,6 +3257,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "cron.max_workers",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron worker pool size",
+      "help": "How many script and command crons run at the same time; more wait in line. From 1 to 32: a value out of range is held to the nearest end, and anything that is not a whole number reads as the default, 4. Agent crons are not counted here. Takes effect at the next gateway start.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4,
+      "requiresRestart": true
     },
     {
       "path": "cron_history",
@@ -12871,34 +12887,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.usage_limit_windows",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: usage_limit_windows",
-      "help": "Turn on the 'usage_limit_windows' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.usage_limit_pause",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: usage_limit_pause",
-      "help": "Turn on the 'usage_limit_pause' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.visual_refresh",
       "kind": "core",
       "type": "boolean",
@@ -15480,7 +15468,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Workers at once",
-      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until enough of them are closed: one at the limit, more when more are already open than it allows (the refusal says how many). Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit while Workers can conduct is off; while it is on, 0 means at most 4. Otherwise 1 to 32, used as set.",
+      "help": "How many sessions that run as this Bot may be open at once: its worker sessions and the sessions they open, on any template or as the Bot, at any depth (not the Bot's own chat, a person's chats or sub-agent runs). A session_create, session_revive or session_fork past it is refused with bot_worker_cap_reached until enough of them are closed: one at the limit, more when more are already open than it allows (the refusal says how many). Set by the owner on the Bot's settings page; the Bot cannot change it. 0 (the default) sets no limit, whether or not Workers can conduct is on. Otherwise 1 to 32, used as set.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -15508,7 +15496,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Workers can conduct",
-      "help": "Off (the default): a worker this Bot opens does its task itself. On: each worker the Bot's own thread opens can split its task into tracked work-ledger items, open further workers of this Bot for them, follow them and check their results. Those workers keep the Bot's identity, memory, permissions and limits and count toward Workers at once. While this is on and Workers at once is 0, at most 4 of the Bot's workers are open at once. Set by the owner; the Bot cannot change it. A change reaches each worker at its next start: saving it reloads the Bot's workers, an idle one at once and a busy one when its turn ends.",
+      "help": "Off (the default): a worker this Bot opens does its task itself. On: each worker the Bot's own thread opens can split its task into tracked work-ledger items, open further workers of this Bot for them, follow them and check their results. Those workers keep the Bot's identity, memory, permissions and limits and count toward Workers at once. Set by the owner; the Bot cannot change it. A change reaches each worker at its next start: saving it reloads the Bot's workers, an idle one at once and a busy one when its turn ends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

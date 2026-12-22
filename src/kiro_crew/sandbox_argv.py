@@ -426,11 +426,17 @@ _LAUNCHER_INTERPRETER_FLAGS: tuple[str, ...] = ("-I", "-S")
 def _launcher_script_of(launcher_argv: list[str]) -> str:
     """The generated launcher script inside a ``namespace_argv`` result.
 
-    Derived from the flag count rather than hardcoded, so adding a flag cannot
-    silently return a flag token where a path is expected — which would both leak
-    the tempfile and hand the caller ``"-I"`` to ``unlink``.
+    The token after the first run of the interpreter flags, found in the argv the builder
+    returned, not at a fixed index: the head is one interpreter or a dynamic loader with
+    its options and program (``supervised_tree.running_interpreter_prefix``), and a fixed
+    index would hand the caller that program or a flag to ``unlink``. ``ValueError`` for
+    an argv with no script there.
     """
-    return launcher_argv[1 + len(_LAUNCHER_INTERPRETER_FLAGS)]
+    flags = list(_LAUNCHER_INTERPRETER_FLAGS)
+    for index in range(1, len(launcher_argv) - len(flags)):
+        if launcher_argv[index : index + len(flags)] == flags:
+            return launcher_argv[index + len(flags)]
+    raise ValueError("not a namespace launcher argv")
 
 
 def _log_refusals(refusals: tuple[sandbox_plan.Refusal, ...] | list[sandbox_plan.Refusal]) -> None:
@@ -1635,9 +1641,11 @@ def namespace_argv(
 
     # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
     # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
-    # ``bin/python``, which the sandbox leaves writable.
-    interpreter = supervised_tree.running_interpreter_path()
-    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # ``bin/python``, which the sandbox leaves writable. Under a dynamic loader the head
+    # is the loader this process runs, by ``/proc/<this pid>/exe``, with its library
+    # options and that program (``supervised_tree.running_interpreter_prefix``).
+    interpreter = supervised_tree.running_interpreter_prefix()
+    return [*interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:

@@ -92,7 +92,7 @@ import {
   type SessionActions,
 } from './markdown/contexts'
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
-import { artifactSlugFromHref, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
+import { artifactSlugFromHref, authoredLinkLabel, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
 import { openInternalLink } from '../utils/internalNav'
 import { ClosedSessionNotice } from './markdown/ClosedSessionNotice'
@@ -538,7 +538,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (target && meta) {
     return keep(
-      <LinkChip meta={meta} href={target}>
+      <LinkChip meta={meta} href={target} authored={authoredLinkLabel(textOf(children), target)}>
         <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
       </LinkChip>,
     )
@@ -568,6 +568,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
         <FilePathMenu
           filePath={pathResolution.path}
           kind={pathMenuKind ?? undefined}
+          line={pathResolution.line}
           disabled={!pathMenuKind}
           onFileOpen={actions.onFileOpen && pathMenuKind ? () => activatePath(pathResolution.path, pathMenuKind, false, actions, reveal.onError, pathResolution.line, pathResolution.endLine) : undefined}
           onFolderOpen={actions.onFolderOpen}
@@ -712,7 +713,7 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
       />
     )
   }
-  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} />
+  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} authored={authoredLinkLabel(sole?.text, unfurl)} />
   // A paragraph holding a session reference draws a slot right after itself,
   // where that reference's closed-session notice renders (`ClosedSessionNotice`
   // portals into it). Below the paragraph, the notice leaves the sentence whole

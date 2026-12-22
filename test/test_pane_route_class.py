@@ -68,6 +68,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
         ("DELETE", "/api/members/{slug}/channels/{kind}"),
+        # Restarting a connection drops it for a moment: the same machine only.
+        ("POST", "/api/members/{slug}/channels/restart"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),

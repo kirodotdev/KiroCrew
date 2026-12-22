@@ -750,12 +750,12 @@ The `webapp` and `dashboard` kinds are not open to third parties.
 
 ## CreateBotRequest
 
-Create a helper Bot. The prompt and tools come from a template in the manifest that the user consented to; the request cannot carry prompt text or choose a model.
+Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `template` | string | yes | A template name in the manifest's bundle.bot_templates. |
-| `name` | string | no | Display name; the template's name when omitted. |
+| `template` | string | yes | The name of one of the App's own agents, as its agent file declares it. |
+| `name` | string | yes | The new Bot's name, held to the dashboard's Bot name rules. |
 
 ## CreateCommentRequest
 
@@ -1033,6 +1033,7 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 |---|---|---|---|
 | `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). |
 | `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). |
+| `app_created_ids` | array of string | no | With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed). |
 
 ## GrantList
 
@@ -1869,7 +1870,7 @@ Exactly one of these. at cannot be set by an update; delete the schedule and cre
 
 ## Usage
 
-Filled when token counts are known; otherwise the whole field is null, never 0.
+Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
