@@ -8,6 +8,16 @@ import type { InstanceBots, InstanceVersions, RemoteCrewApprovalState, RemoteCre
 import { toApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
+/** One step of a connected crew's own erase of its memory in the Kiro account
+ *  (`POST /api/instances/{id}/memory-erase`). `reason` is set when `state` is
+ *  'stopped': nothing more was deleted by that step. */
+export interface InstanceMemoryErase {
+  state: 'done' | 'more' | 'stopped'
+  deleted: number
+  remaining: number
+  reason: string
+}
+
 export interface InstanceTunnelStatus {
   instance_id: string
   state: 'disconnected' | 'connecting' | 'connected' | 'error' | 'stopped'
@@ -205,6 +215,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     updateInstance: (id: string, body: Partial<AddInstanceBody>, opts?: { signal?: AbortSignal }) =>
       patch('/api/instances/' + encodeURIComponent(id), body, undefined, opts?.signal).then(j) as Promise<InstanceView>,
     removeInstance: (id: string) => del('/api/instances/' + encodeURIComponent(id)).then(j),
+    // One bounded step of a connected crew's own erase of its memory in the Kiro
+    // account; the caller repeats it while `state` is 'more'.
+    eraseInstanceMemory: (id: string) =>
+      post('/api/instances/' + encodeURIComponent(id) + '/memory-erase', {}).then(j) as Promise<InstanceMemoryErase>,
     instanceStatus: (id: string, diagnose = false) =>
       get('/api/instances/' + encodeURIComponent(id) + '/status' + (diagnose ? '?diagnose=1' : '')).then(j) as Promise<InstanceTunnelStatus>,
     connectInstance: (id: string, opts?: { rebuild?: boolean; onlyIfConnected?: boolean }) =>
