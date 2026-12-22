@@ -95,14 +95,13 @@ def _snapshot(live: dict[str, Any]) -> dict:
     time. *live* is what the event loop read off the running services."""
     from kiro_crew.automations_inventory import collect
     from kiro_crew.config.paths import data_home
-    from kiro_crew.dashboard.handlers import resource_subscriptions
-    from kiro_crew.dashboard.handlers.hooks_webhook_intake import _legacy_hook_token
+    from kiro_crew.dashboard.handlers import hooks, resource_subscriptions
     from kiro_crew.memory import workspace_dir
 
     return collect(
         data_home(),
         workspace_dir(),
-        legacy_webhook_token=bool(_legacy_hook_token()),
+        legacy_webhook_token=bool(hooks._legacy_hook_token()),
         subscriptions_running=_subscriptions_running(resource_subscriptions._service()),
         bot_names=_bot_names(),
         **live,
