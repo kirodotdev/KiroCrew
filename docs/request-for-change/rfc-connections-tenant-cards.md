@@ -5,7 +5,7 @@ author: SimonePomata, with kirocrew agent session
 created: 2026-12-22
 last-audited: 2026-12-22
 audited-at: f9ad8f5342
-doc-pr: null
+doc-pr: 56795
 implementation-prs: [55933]
 tracking-issues: [55916]
 supersedes: []
