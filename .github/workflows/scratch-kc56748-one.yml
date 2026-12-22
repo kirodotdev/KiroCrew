@@ -1,0 +1,27 @@
+name: scratch single test macos
+on:
+  push:
+    branches: ["scratch/kc56748-*"]
+permissions:
+  contents: read
+jobs:
+  one:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+      - run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+      - name: Runner
+        run: |
+          sw_vers; uname -m; git rev-parse HEAD
+      - name: The test
+        run: |
+          python -m pytest -v -n0 --no-cov --timeout=180 -rA "test/test_cron_preview_cmd.py::TestCronPreviewNestedSandboxNote::test_a_real_nested_seatbelt_refusal_ends_the_preview_with_the_note"
