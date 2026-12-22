@@ -192,7 +192,7 @@ def build_session_context(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
     from kiro_crew.agent_files import is_kirocrew_default_agent
-    from kiro_crew.mate_worker import is_own_worker_execution
+    from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
 
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
@@ -234,6 +234,7 @@ def build_session_context(
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
             loads_project_memory=loads_project_memory,
+            own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
         )
 
@@ -413,7 +414,7 @@ def build_session_context(
             include_briefing=not blocks_reads,
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             dispatch_mounted=member_dispatch_mounted,
-            own_library=bool(execution_context and execution_context.member_id),
+            own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
         )
         if _member_section:

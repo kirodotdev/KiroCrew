@@ -10,7 +10,7 @@
     "conductor.briefing_item": "context_assembly/member.py:build_member_section, item 6 where briefings inject. No placeholders.",
     "conductor.briefing_item_no_file_tools": "context_assembly/member.py:build_member_section, item 6 for a Bot whose template writes no files (member_mate_tools.binding_has_file_write). No placeholders.",
     "conductor.briefing_item_unavailable": "context_assembly/member.py:build_member_section, item 6 where they do not. No placeholders.",
-    "conductor.knowledge_item": "context_assembly/member.py:build_member_section, right after conductor.crew_log_section, only for a Bot with a member id: without one a document goes to the Global library. No placeholders.",
+    "conductor.knowledge_item": "context_assembly/member.py:build_member_section, right after conductor.crew_log_section, or after the identity on a Bot's own turn away from its desk, only for a Bot with a member id: without one a document goes to the Global library. No placeholders.",
     "conductor.crew_log_section": "context_assembly/member.py:build_member_section, after [HOW YOU WORK] at the desk. Names every bot-only concept and tool (test_crewmate_prompts.py holds the list). No placeholders.",
     "conductor.dashboard_item": "context_assembly/member.py:build_member_section, item 7, the Dashboard tab. No placeholders.",
     "conductor.pinned_memory_item": "context_assembly/member.py:build_member_section, after [HOW YOU WORK], only while memory.pinned_memory is on. No placeholders.",

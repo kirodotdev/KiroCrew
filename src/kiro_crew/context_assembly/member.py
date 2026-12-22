@@ -434,8 +434,8 @@ def build_member_section(
     the identity carries (the Slack seat's brief), so the essentials cap can
     count it on top as it counts a conductor's charter.
 
-    ``own_library`` is false for a turn whose execution record carries no member id:
-    its documents go to the Global library whatever the config row says.
+    ``own_library`` is ``mate_worker.is_told_of_own_library`` for the turn: false when its
+    documents go to the Global library, and for a delegate on another template.
     ``own_worker`` is ``mate_worker.is_own_worker_execution`` for the turn.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
@@ -657,11 +657,9 @@ def build_member_section(
     # its documents go to the Global library, so it is told nothing of this.
     row_member_id = getattr(crew, "member_id", "")
     if own_library and row_member_id:
-        key = "worker.knowledge" if desk_withheld else "conductor.knowledge_item"
-        if own_worker or not desk_withheld:
-            parts.append(_prompt(key))
-            if crew_text_out is not None:
-                crew_text_out.append(parts[-1])
+        parts.append(_prompt("worker.knowledge" if own_worker else "conductor.knowledge_item"))
+        if crew_text_out is not None:
+            crew_text_out.append(parts[-1])
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
@@ -754,6 +752,7 @@ def build_v2_essentials(
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
     soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
     own_worker: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
@@ -827,7 +826,7 @@ def build_v2_essentials(
         briefing_out=briefing,
         soul_override=soul_override,
         crew_text_out=crew_text,
-        own_library=member_is_id,
+        own_library=own_library,
         own_worker=own_worker,
     )
     # A validation pass measures the largest envelope any harness can build,
