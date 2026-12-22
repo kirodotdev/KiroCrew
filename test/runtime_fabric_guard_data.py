@@ -583,6 +583,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.runtime_ownership", "authorize_runtime_kill"),
         ("kiro_crew.runtime_ownership", "table"),
         ("kiro_crew.session_background", "BackgroundSessionRuntime._empty_long_enough"),
+        ("kiro_crew.session_background", "BackgroundSessionRuntime.get_bg_session"),
         ("kiro_crew.session_background", "BackgroundSessionRuntime.reap_idle_stale_bg_runtime"),
         ("kiro_crew.session_lifecycle_parts.fleet", "close_all"),
         ("kiro_crew.session_lifecycle_parts.parent_end", "_cancel_parent_children"),

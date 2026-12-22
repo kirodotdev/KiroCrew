@@ -1252,6 +1252,8 @@ class BackgroundSessionRuntime:
                 # Pinned under the lock: use the selected object even if a later
                 # displacement changes the shared slot.
                 selected = self._bg_runtime if runtime_capable else None
+                if runtime_fabric_on():
+                    self._bg_empty_since = None  # in use: its empty time starts over
             if selected is None:
                 await self._owner._retire_stale_backend_bg_runtime()
                 return await self._owner._provider_backed_bg_session(start_priority)
