@@ -462,10 +462,13 @@ names none.
 
 The dashboard export is a backup of this install. It leaves out Kiro Crew's own
 credential files (`.env`, `.local_secret`, `sel_hmac.key`, `telemetry_salt`)
-wherever they sit, and never reads the secrets vault. Your settings, memory, the
-files in `workspace/`, `plan_memory/` and `skills/`, and the cron and hook lists
-are copied as written: a token typed into a setting, a cron job's `env` values
-and anything written into a job's or a hook's command go into the archive. To
+wherever they sit, and never reads the secrets vault. The match is by exact
+file name, so other credential files in your workspace folder, such as
+`.env.local`, `.aws/credentials` or `.ssh/id_rsa`, go into the archive.
+Your settings, memory, the files in `workspace/`, `plan_memory/` and
+`skills/`, and the cron and hook lists are copied as written: a token typed
+into a setting, a cron job's `env` values and anything written into a job's
+or a hook's command go into the archive. To
 keep a script job's secret out of it, save the secret in
 **Settings → Secrets** and approve the job's request for it on the Schedule page
 (`secret_env`). The grant holds only the secret's name. Approving it does not

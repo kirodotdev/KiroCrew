@@ -247,8 +247,9 @@ def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False
 
     An allow list makes only the as-written comparison (``_path_allowed``), so the fold
     admits nothing. The pattern is matched as written, by the anchored item twice. Once
-    with its loopback-share prefix folded to its drive, so ``\\\\localhost\\C$\\x`` meets a
-    rule naming ``C:\\x``, a relative item under a share CWD included. Once as written,
+    with the prefix of a share on this machine folded to its drive, so
+    ``\\\\localhost\\C$\\x`` or ``\\\\MYHOST\\C$\\x`` meets a rule naming ``C:\\x``, a relative
+    item under a share CWD included. Once as written,
     the comparison made without that fold, so a rule naming the share
     (``\\\\*\\C$\\x\\**``) meets everything it met before: the fold only adds matches.
     The share prefix is folded before anchoring as well: Win32 ``abspath`` reads a
@@ -259,15 +260,15 @@ def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False
     from Win32.
     """
     from kiro_crew.security.paths_resolver import (
-        _WIN_LOOPBACK_ADMIN_SHARE_RE,
         _fold_loopback_admin_share,
+        _local_admin_share,
     )
 
     spelling, norm = forms
     pre = _fold_loopback_admin_share(spelling)
     if pre != spelling:
         folded = _norm_expanded(pre)
-    elif _WIN_LOOPBACK_ADMIN_SHARE_RE.match(spelling):
+    elif _local_admin_share(spelling):
         folded = norm
     else:
         folded = _fold_loopback_admin_share(norm)

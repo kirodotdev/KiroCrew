@@ -524,6 +524,7 @@ if TYPE_CHECKING:
         SubagentManager,
         TaskRunner,
     )
+    from kiro_crew.dashboard.low_battery_notice import LowBatteryNotifier  # noqa: F401
     from kiro_crew.dashboard.ssm_gate import GateRef as SsmGateRef
     from kiro_crew.dashboard.tailnet_direct import DirectGate, GateRef  # noqa: F401
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
@@ -1704,10 +1705,6 @@ async def start_dashboard(
         idempotent, so the two paths need no branch between them.
         """
         _clear_override_derived_trust(state, source)
-        # A background job that ran under the grant that just ended stops too.
-        from kiro_crew.dashboard.background_tasks import on_timed_grant_expired
-
-        on_timed_grant_expired(state)
         state.broadcast_ws("yolo_expired", {"source": source})
         state.push_slots_update()
         # Slack notification (prevent GC with background_tasks set)

@@ -756,6 +756,73 @@ async def test_a_cancelled_first_load_keeps_the_file_lock_until_its_read_ends(cl
 
 
 @pytest.mark.asyncio
+async def test_a_prompt_answered_during_the_first_load_keeps_its_record(
+    client, tmp_path, monkeypatch
+):
+    load, entered, release = records.load, threading.Event(), threading.Event()
+    save, saves = records.save, []
+
+    def slow_load(path):
+        entered.set()
+        if not release.wait(60):
+            raise TimeoutError("the test never released the read")
+        return load(path)
+
+    def recorded_save(path, rows):
+        saves.append([row["state"] for row in rows])
+        save(path, rows)
+
+    monkeypatch.setattr(records, "load", slow_load)
+    monkeypatch.setattr(records, "save", recorded_save)
+    future = _native(client.state, "rid")
+    raising = asyncio.get_running_loop().create_task(approvals.record_raised(client.state, SLOT))
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the first read did not start")
+        # The owner answers on the dashboard while the file is first read.
+        future.set_result("approved")
+    finally:
+        release.set()
+    raised = await await_until(raising, what="the records to be written")
+    assert [(record["request_id"], waited) for record, waited in raised] == [("rid", future)]
+    assert raised[0][0]["id"].startswith("apr_")
+    # The row's first write already holds the answer: a gateway that stops after it
+    # cannot read the approval back as ended by the restart.
+    assert saves[:1] == [["allowed"]], saves
+    assert raised[0][0]["state"] == "allowed"
+    await async_wait_until(
+        lambda: _stored_states(tmp_path) == ["allowed"],
+        describe=lambda: f"the file holds {_stored_states(tmp_path)}",
+        off_loop=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_answered_during_the_first_load_is_raised_before_a_later_one(
+    client, monkeypatch
+):
+    load, entered, release = records.load, threading.Event(), threading.Event()
+
+    def slow_load(path):
+        entered.set()
+        if not release.wait(60):
+            raise TimeoutError("the test never released the read")
+        return load(path)
+
+    monkeypatch.setattr(records, "load", slow_load)
+    first = _native(client.state, "a")
+    raising = asyncio.get_running_loop().create_task(approvals.record_raised(client.state, SLOT))
+    try:
+        await async_wait_until(entered.is_set, describe=lambda: "the first read did not start")
+        # The owner answers A while the file is first read, and the turn then raises B.
+        first.set_result("approved")
+        _native(client.state, "b")
+    finally:
+        release.set()
+    raised = await await_until(raising, what="the records to be written")
+    assert [record["request_id"] for record, _ in raised] == ["a", "b"]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_store_whose_write_fails_still_reports_the_cancellation(
     client, monkeypatch, caplog
 ):
@@ -1270,7 +1337,9 @@ def test_the_record_keeps_its_pending_rows_and_drops_the_oldest_ended_ones(tmp_p
     index = approvals.ApprovalIndex()
 
     def live(name: str) -> approvals.LiveApproval:
-        return approvals.LiveApproval(("native", "s", name), name, Mock(), "t", "", "", None)
+        return approvals.LiveApproval(
+            ("native", "s", name), name, Mock(done=lambda: False), "t", "", "", None
+        )
 
     index.sync([live("a"), live("b")], {})
     index.sync([live("b"), live("c")], {})
@@ -1283,10 +1352,37 @@ def test_the_record_keeps_its_pending_rows_and_drops_the_oldest_ended_ones(tmp_p
     assert all(r["namespace"] == "default" for r in records.values())
 
 
+def test_the_record_keeps_an_ended_row_while_its_request_is_listed(monkeypatch):
+    # record_raised lists a prompt answered during the first read, and two of them can
+    # sync in turn: neither sync may drop the row the other returns.
+    monkeypatch.setattr(approvals, "MAX_RECORDS", 1)
+    index = approvals.ApprovalIndex(clock=lambda: 42)
+    waiting = approvals.LiveApproval(
+        ("native", "s", "a"), "a", Mock(done=lambda: False), "t", "", "", None
+    )
+    answered = Mock(
+        done=lambda: True, cancelled=lambda: False, exception=lambda: None, result=lambda: "ok"
+    )
+    listed = approvals.LiveApproval(("native", "s", "b"), "b", answered, "t", "", "", None)
+    index.sync([waiting], {})
+    index.sync([waiting, listed], {})
+    records = index.sync([waiting, listed], {})
+    assert [(r["instance"], r["state"]) for r in records.values()] == [
+        ("a", "pending"),
+        ("b", "allowed"),
+    ]
+    # Once it is not listed, it is trimmed as any other ended row.
+    assert [r["instance"] for r in index.sync([waiting], {}).values()] == ["a"]
+
+
 @pytest.mark.parametrize("outcome", ["allowed", "denied", "expired"])
 def test_a_stale_snapshot_never_mints_an_id_for_an_ended_target(tmp_path, outcome):
     index = approvals.ApprovalIndex(clock=lambda: 42)
-    live = [approvals.LiveApproval(("native", "s", "a"), "rid", Mock(), "t", "", "", None)]
+    live = [
+        approvals.LiveApproval(
+            ("native", "s", "a"), "rid", Mock(done=lambda: False), "t", "", "", None
+        )
+    ]
     (approval_id,) = index.sync(live, {})
     index.settle(approval_id, outcome, OWNER)
     records = index.sync(live, {})
@@ -1405,7 +1501,11 @@ async def test_a_failed_audit_does_not_change_the_decision_response(client, stat
 
 def test_a_missing_watched_ending_expires_as_timeout():
     index = approvals.ApprovalIndex(clock=lambda: 42)
-    live = [approvals.LiveApproval(("native", "s", "a"), "rid", Mock(), "t", "", "", None)]
+    live = [
+        approvals.LiveApproval(
+            ("native", "s", "a"), "rid", Mock(done=lambda: False), "t", "", "", None
+        )
+    ]
     (approval_id,) = index.sync(live, {})
     record = index.sync([], {})[approval_id]
     assert (record["state"], record["expired_reason"]) == ("expired", "timeout")

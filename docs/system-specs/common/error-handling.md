@@ -673,17 +673,21 @@ member's turn in `acp.failure_text_hold.hold_failure_text`:
   runtime sharing preview, off for claude by default) still shows the text as a
   reply.
 
-pi-acp writes nothing at all of a failed model call: the run settles and the
-prompt answers `end_turn` with no text, an empty reply. Crew's gate extension
+pi-acp 0.0.35 writes nothing at all of a failed model call: the run settles and
+the prompt answers `end_turn` with no text, an empty reply. pi-acp 0.0.36 answers
+it with a JSON-RPC error carrying pi's error text alone: an internal error
+(-32603), or authentication required (-32000) when that text reads as a refused
+credential. Crew's gate extension
 inside pi records the failure at `turn_end` (the assistant message's
 `provider`, `model` and `errorMessage`) and, when the run settles still failed
 and not aborted, notifies one `kiro-crew-model-error` envelope under the launch's
 gate nonce; a failure pi retried successfully reports nothing. pi runs on
 `AcpClient`, so each of its read loops (`_dispatch_events`, `send_message_stream`,
 `_read_prompt_response`; `acp/pi_steer_turn.model_error`) holds the envelope back
-from the turn's text and, when the prompt then answers `end_turn`, raises through
-`_raise_acp_error` with
-`pi's model call failed (<provider>/<model>): <error>`. pi is not a member of
+from the turn's text and, when the prompt then answers `end_turn` or the internal
+error (`pi_steer_turn.raise_prompt_error`), raises through `_raise_acp_error` with
+`pi's model call failed (<provider>/<model>): <error>`. The authentication-required
+answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a member of
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
 

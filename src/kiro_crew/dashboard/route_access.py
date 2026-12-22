@@ -342,9 +342,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.
-    # Contract test: test_crew_api_owner_bot_config.py.
+    # Contract test: test_crew_api_owner_bot_config.py; PUT (crew_api_owner_bot_register,
+    # the twin of POST /api/agents): test_crew_api_owner_bot_register.py.
     # Not `.read`: the roster it reads may record a Bot's config drift (reconcile_member_config).
     ("GET", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.resolve", PREVIEW),
+    ("PUT", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.register", PREVIEW),
     ("PATCH", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.update", PREVIEW),
     ("DELETE", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.delete", PREVIEW),
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
