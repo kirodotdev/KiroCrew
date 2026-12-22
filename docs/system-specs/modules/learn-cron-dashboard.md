@@ -725,7 +725,7 @@ restart does, from try 1, since `resume_after_start` then schedules every interr
 bound worker. The throttle hold below is not gated: a turn that had not begun is re-sent in
 both positions. Only a session bound to an open work item (a
 `work_dispatch` worker or a nested conductor: `work_ledger.read_binding`, item open,
-not `done`, no `reason`) is the recovery's; every other session keeps its Resume
+not `done` unless its verdict is `fail`, no `reason`) is the recovery's; every other session keeps its Resume
 button and dead-turn bell exactly as above (except the transient resume of an unbound
 chat, below), and so does a remotely dispatched worker,
 whose item is on a `hub:` mailbox board: its conductor holds no slot here. A failed start
@@ -745,7 +745,8 @@ land is a miss (below): it is tried again, and the bell rings from the
 - Gateway start (any stop, crash or watchdog exit): once memory preparation has
   settled, `resume_after_start` takes `collect_interrupted_idle(crew_mode=False,
   modes=None)` (any mode), keeps the bound ones and schedules each after 20 s plus
-  jitter.
+  jitter. One whose item reads the sign-in wait goes back to that wait instead, so one
+  worker tests the sign-in after a start too.
   Then `report_orphans` looks at every local binding whose open item (not `done`,
   not `blocked`, no `reason`) still names a worker with no live session while its
   conductor's session is live, twice 60 s apart, and

@@ -1514,3 +1514,26 @@ async def test_a_settle_never_lands_on_a_report_corrected_in_the_same_second(mon
     status, answer = await _record(CONDUCTOR_A, {**body, **write})
     assert status == 400 and "reported again" in answer["error"], answer
     assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_report_the_conductor_answered_is_not_the_conductors_to_act_on():
+    """A corrected ``done`` and a decided ``question`` are the worker's again."""
+    wl.ensure_conductor(CONDUCTOR_A, goal="fleet")
+    ids = []
+    for index, status in enumerate(("done", "question")):
+        item = wl.apply_conductor_action(
+            CONDUCTOR_A, "create", title="t", acceptance={"kind": "human_approval"}
+        )["item"]
+        worker = f"chat-w{index}"
+        _dispatched(worker, CONDUCTOR_A)
+        wl.apply_conductor_action(
+            CONDUCTOR_A, "bind", item_id=item.item_id, worker_session_key=worker
+        )
+        wl.apply_worker_report(CONDUCTOR_A, item.item_id, status=status, summary="s")
+        ids.append(item.item_id)
+    assert (await _read("?summary=true"))["needs_you_total"] == 2
+    wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=ids[0], verdict="fail", fails=1)
+    wl.apply_conductor_action(CONDUCTOR_A, "decide", item_id=ids[1], decision="use b")
+    page = await _read("?summary=true")
+    assert page["needs_you"] == [] and page["reconcile"]["open_working"] == 2

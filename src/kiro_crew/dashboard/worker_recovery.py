@@ -282,8 +282,8 @@ def max_tries() -> int:
 def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any] | None:
     """``(conductor_key, item_id, item)`` when the binding's item may be resumed.
 
-    ``None`` when unbound, closed, ``done`` (waiting on its acceptance) or holding a
-    reason (a person must act), and for a remotely dispatched worker: its conductor
+    ``None`` when unbound, closed, ``done`` (waiting on its acceptance; one ruled
+    ``fail`` is back with the worker) or holding a reason (a person must act), and for a remotely dispatched worker: its conductor
     is on a hub (a ``hub:`` mailbox board), no slot here, so it keeps the bell.
     With ``strict`` a present file that cannot be read raises instead of reading as
     closed. Blocking IO: call off the loop.
@@ -295,18 +295,27 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     if is_mailbox(conductor_key):
         return None
     item = work_ledger.read_work_item(conductor_key, item_id, strict=strict)
-    if item is None or item.is_terminal or item.status == "done" or item.reason is not None:
+    if item is None or item.is_terminal or _accepting(item) or item.reason is not None:
         return None
     return conductor_key, item_id, item
 
 
-def _may_resume(session_key: str) -> bool:
-    """Whether a bound session's item may be resumed; one that cannot be read may, since
-    ``_resume`` reads it again and tries later. BLOCKING."""
+def _accepting(item: Any) -> bool:
+    """Whether *item*'s ``done`` still waits on its acceptance."""
+    return bool(item.status == "done" and item.verdict != "fail")
+
+
+def _start_reason(session_key: str) -> str:
+    """Why a start resumes a bound session: ``restart``, or ``signed_out`` for one that
+    was parked until the sign-in; ``""`` when its item may not be resumed. One that cannot
+    be read may, since ``_resume`` reads it again and tries later. BLOCKING."""
     try:
-        return open_item(session_key, strict=True) is not None
+        found = open_item(session_key, strict=True)
     except Exception:  # noqa: BLE001 - see the docstring
-        return True
+        return "restart"
+    if found is None:
+        return ""
+    return "signed_out" if found[2].summary == RECOVERY_SIGN_IN_WAIT else "restart"
 
 
 def holding(state: Any, slot: Any) -> bool:
@@ -500,8 +509,9 @@ class _Recovery:
         self._ensure_running()
 
     def _left_sign_in_wait(self, name: str) -> None:
-        """*name* left the sign-in wait by a Stop, which says nothing of the sign-in: a
-        stopped canary tests nothing, and the sign-out ends with its last worker."""
+        """*name* left the sign-in wait with no turn sent (a Stop, its chat or its item
+        closed), which says nothing of the sign-in: such a canary tests nothing, and the sign-out ends with its last worker.
+        """
         if self.canary == name:
             self.canary = ""
         if not self.signed_out and not self.canary:
@@ -691,10 +701,12 @@ class _Recovery:
         state = self.state
         slot = state._slots.get(name)
         if slot is None:
+            self._left_sign_in_wait(name)  # its chat or item closed: it tested nothing
             return
         session_key = _session_key(slot)
         found = await asyncio.to_thread(open_item, session_key, strict=True)
         if found is None:
+            self._left_sign_in_wait(name)
             return
         await load_window_off_loop(slot)  # the rows the Stop's report is read against
         # ``meta.recovery_stop_told`` on a row of the turn: the gateway told a Stop on it.
@@ -727,6 +739,7 @@ class _Recovery:
             return await self._stopped(bell, note, found, reason, detail, saved, rung)
         conductor_key, item_id, item = found
         if not _conductor_live(state, conductor_key):
+            self._left_sign_in_wait(name)
             await self._file_gone_conductor(session_key, conductor_key, item_id, item)
             return
         notes(slot).start_taken = False  # the start it took is being resumed now
@@ -1326,9 +1339,16 @@ async def resume_after_start(state: Any) -> None:
         ),
     )
     if bound:
-        eligible = await asyncio.to_thread(lambda: [n for n, key in bound if _may_resume(key)])
+        eligible = await asyncio.to_thread(
+            lambda: {n: why for n, key in bound if (why := _start_reason(key))}
+        )
         rec = recovery(state)
-        for name in eligible:
+        for name, why in eligible.items():
+            if why == "signed_out":  # one of them tests the sign-in, as before the stop
+                rec.signed_out.add(name)
+                rec.stops_before.setdefault(name, session_stops(state, state._slots.get(name)))
+                rec._ensure_running()
+                continue
             rec.schedule(name, "restart", "", STARTUP_DELAY_SECS + random.uniform(0, 10))
         logger.info(
             "worker recovery: %d interrupted worker(s) to resume after the start", len(eligible)
@@ -1419,7 +1439,8 @@ def _orphan(worker: str, live: set[str]) -> tuple[str, str] | None:
     if (
         item is None
         or item.is_terminal
-        or item.status in ("done", "blocked")
+        or item.status == "blocked"
+        or _accepting(item)
         or item.reason is not None
         or item.worker_instance_id
         or _worker_key(item.worker_session_key or "") != _worker_key(worker)

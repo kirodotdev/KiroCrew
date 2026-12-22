@@ -223,7 +223,7 @@ def step_execution(
 def run_dir(runner: Any, picked: str, spec_path: str | Path) -> str:
     """Where a task run's steps start, as ``TaskRunner.run`` picks it: the run's own
     workspace *picked*, the configured one, else the runner's folder for the spec."""
-    base = picked or runner._workspace_dir or runner._work_dir / Path(spec_path).stem
+    base = picked.strip() or runner._workspace_dir or runner._work_dir / Path(spec_path).stem
     return str(Path(base).expanduser())
 
 

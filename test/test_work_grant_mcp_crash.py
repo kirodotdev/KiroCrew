@@ -526,3 +526,25 @@ async def test_a_grant_asked_again_after_a_failed_reload_is_delivered_again(recs
     assert (first["delivery"], again["delivery"]) == (grant.NOT_DELIVERED, grant.NOW)
     assert again["servers_added"] == [] and again["already_granted"] == ["puppeteer"]
     assert "delivery" not in third and told == [grant.granted_text(["puppeteer"])] * 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        ({"delivery": "now"}, "delivered again: it reaches the worker now"),
+        ({"delivery": "not_delivered", "note": "tell the worker yourself"}, "tell the worker"),
+        ({"delivery": "not_delivered"}, "it was not told"),
+        ({}, "nothing changed"),
+    ],
+)
+def test_the_tool_says_how_a_grant_asked_again_was_delivered(answer, says) -> None:
+    from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
+    from kiro_crew.mcp_tools.table import Caller, ToolContext
+    from kiro_crew.mcp_work_grant_mcp import run_work_grant_mcp
+
+    reply = {"item_id": "it_0000abcd", "servers_added": [], "already_granted": ["slack"], **answer}
+    dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: reply})
+    ctx = ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
+    out = run_work_grant_mcp({"item_id": "it_0000abcd", "servers": ["slack"]}, ctx)
+    assert says in out and "slack" in out
+    assert ("nothing changed" in out) is (not answer)

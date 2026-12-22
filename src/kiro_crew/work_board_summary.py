@@ -103,23 +103,26 @@ def steer_pending(events: Iterable[Any]) -> bool:
 def needs_of(row: dict[str, Any], *, steer: bool, active: bool = True) -> list[str]:
     """Every reason an OPEN row is the conductor's to act on, in :data:`NEEDS` order.
 
-    *active* is whether the row's worker has a turn running or queued.
+    *active* is whether the row's worker has a turn running or queued. A report the
+    conductor has answered (``handed_back``: a decision after it, or a ``done`` it ruled
+    ``fail``) is the worker's to act on again; ``stale`` brings it back.
     """
     if row.get("state") != "open":
         return []
     status = row.get("status")
+    waits = None if row.get("handed_back") else status
     bound = bool(row.get("worker_session_key"))
     found = {
-        "question": status == "question",
-        "reply": status == "reply",
-        "blocked": status == "blocked",
+        "question": waits == "question",
+        "reply": waits == "reply",
+        "blocked": waits == "blocked",
         "steer": steer,
         "report_undelivered": bool(row.get("report_undelivered")),
         "orphaned": bool(row.get("orphaned")),
         "unbound": not bound,
         "silent": bound and not status and not active and not row.get("report_undelivered"),
         "stale": bool(row.get("stale")),
-        "done": status == "done",
+        "done": waits == "done",
         "pending_overdue": bool(row.get("pending_overdue")),
         "not_concrete": row.get("acceptance_concrete") is False,
     }

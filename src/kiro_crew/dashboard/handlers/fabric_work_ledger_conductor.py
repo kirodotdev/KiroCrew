@@ -283,7 +283,8 @@ async def retry_unbound_as(
     closed = frozenset(item.item_id for item in items if item.is_terminal)
     batch.unfinished(key, closed=closed)  # a closed item's goes
     stored = await asyncio.to_thread(batch.stored_specs, board, closed)
-    starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
+    starts = await asyncio.to_thread(batch.start_counts, board)
+    made = batch.last_made(starts)
     # Read after the last await and added before the next, so two choosers running
     # together never both queue one item.
     queued = batch.queued_item_ids(key)
@@ -322,6 +323,7 @@ async def retry_unbound_as(
         stored_session, stored_spec = stored[item_id]
         tag = json.dumps(stored_session, sort_keys=True)
         sessions[tag] = stored_session
+        stored_spec = {**stored_spec, batch.MADE_FIELD: made.get(item_id, "")}
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
@@ -364,7 +366,7 @@ def batch_note_start(key: str, item_id: str) -> bool:
 
 def batch_note_made(key: str, item_id: str, worker: str) -> None:
     """Record the session a start of *item_id* opened, before its bind. BLOCKING; a
-    record that fails costs only :func:`batch_made`'s answer."""
+    record that fails costs only a second session after a restart."""
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
     try:
@@ -373,18 +375,12 @@ def batch_note_made(key: str, item_id: str, worker: str) -> None:
         logger.warning("batch dispatch: the session of item %r was not recorded", item_id)
 
 
-def batch_made(key: str, item_id: str) -> str:
-    """The session the last start of *item_id* opened, when it still serves no item;
-    ``""`` for none, or one that cannot be told. BLOCKING."""
-    from kiro_crew.dashboard import work_dispatch_batch as batch
-
-    lk = session_ledger.ledger_key
+def serves_none(worker: str) -> bool:
+    """Whether *worker* is bound to no item; an unreadable binding is a no. BLOCKING."""
     try:
-        worker = batch.last_made(work_ledger.conductor_dir(lk(key)), item_id)
-        free = worker and work_ledger.read_binding(lk(worker), strict=True) is None
+        return work_ledger.read_binding(session_ledger.ledger_key(worker), strict=True) is None
     except (WorkLedgerError, OSError, ValueError):
-        return ""
-    return worker if free else ""
+        return False
 
 
 def batch_board_ready(key: str) -> bool:
