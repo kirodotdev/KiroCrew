@@ -354,6 +354,7 @@ async def test_a_kas_companion_keeps_process_settings(
     from kiro_crew.acp.kas_approve_for_me import CLASSIFIER_MODE_ENV, CLASSIFIER_MODE_ON
     from kiro_crew.acp.runtime import AcpRuntime
     from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.agent_discovery import expand_skill_uri
     from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
 
     key = "dashboard:kas-companion"
@@ -370,6 +371,10 @@ async def test_a_kas_companion_keeps_process_settings(
     parent._extra_env = parent_env
     parent._mcp_gateway_overlay = str(tmp_path / "overlay")
     parent._mcp_gateway_socket = str(tmp_path / "gateway.sock")
+    parent._work_dir = tmp_path / "project"
+    parent._governance_scope = (key, "sample-app")
+    parent._crew_agent = "sample-crew"
+    parent._member_context = True
 
     class Runtime:
         def __init__(self, **kwargs):
@@ -395,6 +400,16 @@ async def test_a_kas_companion_keeps_process_settings(
         assert companion.kwargs["mcp_gateway_overlay"] == parent._mcp_gateway_overlay
         assert companion.kwargs["mcp_gateway_socket"] == parent._mcp_gateway_socket
         assert companion.kwargs["acp_backend"] == "kas"
+        assert companion.kwargs["work_dir"] == parent._work_dir
+        assert companion.kwargs["governance_scope"] == (key, "sample-app")
+        assert companion.kwargs["crew_agent"] == "sample-crew"
+        assert companion.kwargs["member_context"] is True
+        assert expand_skill_uri(
+            "skill://skills/*/SKILL.md",
+            tmp_path / "agent.json",
+            project_dir=companion.kwargs["work_dir"],
+        ) == str(parent._work_dir / "skills" / "*" / "SKILL.md")
+        provider.disown_work_dir.assert_called_once_with()
         assert companion.sandbox_mode == "strict"
         assert parent._extra_env == snapshot
         assert await manager.get_subagent_runtime(key) is companion

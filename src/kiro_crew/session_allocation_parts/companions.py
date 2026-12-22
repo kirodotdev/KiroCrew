@@ -78,6 +78,10 @@ def _collect_parent_runtime_kwargs(
     launch = getattr(client, "runtime", None) or client
     kwargs: dict[str, Any] = {}
     for attribute, key in (
+        ("_work_dir", "work_dir"),
+        ("_crew_agent", "crew_agent"),
+        ("_member_context", "member_context"),
+        ("_governance_scope", "governance_scope"),
         ("_sandbox_mode", "sandbox_mode"),
         ("_extra_env", "extra_env"),
         ("_mcp_gateway_overlay", "mcp_gateway_overlay"),
@@ -86,6 +90,10 @@ def _collect_parent_runtime_kwargs(
         value = getattr(launch, attribute, None)
         if value is not None:
             kwargs[key] = value
+    if "work_dir" in kwargs:
+        # shortcut: the reclaim probe sees no companions; leave residue to the
+        # predecessor sweep until work-dir claims cover companion runtimes too.
+        provider.disown_work_dir()
     if "extra_env" in kwargs:
         # The companion hosts other sessions, not the chat that opted in.
         kwargs["extra_env"] = kas_approve_for_me.session_env("", kwargs["extra_env"])

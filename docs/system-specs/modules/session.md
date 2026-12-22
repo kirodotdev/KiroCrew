@@ -3588,9 +3588,17 @@ and never the harness.
   `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
   `agent.sandbox`; each is killed and replaced. A companion follows a configured
   tier stricter than its parent's launch tier, or the default when there is no
-  parent tier to mirror. The mirror reads
-  launch settings from the client's runtime when it wraps one: sandbox tier,
-  caller environment (including the project AWS profile), MCP overlay and socket.
+  parent tier to mirror. The mirror reads launch settings from the client's
+  runtime when it wraps one: work directory, crew identity, member-context flag,
+  governance scope, sandbox tier, caller environment (including the project AWS
+  profile), MCP overlay and socket. The child still supplies its own session key,
+  agent, memory mode and cwd; the inherited directory resolves project resources,
+  the crew identity supplies watchdog and hook defaults, and the governance scope
+  preserves the parent process's folder masks without adopting its MCP identity.
+  Before sharing the work directory, the parent disowns its shutdown reclaim:
+  the claim probe sees registered providers, not companion runtimes, so a
+  disposable directory's residue waits for the predecessor-gateway sweep instead
+  of disappearing under a live companion.
   It drops the parent's session-specific approve-for-me engine switch. The chat
   floor can raise the copied tier, never lower it; a raised tier that needs
   per-chat MCP backends adds their environment marker without changing the parent.
