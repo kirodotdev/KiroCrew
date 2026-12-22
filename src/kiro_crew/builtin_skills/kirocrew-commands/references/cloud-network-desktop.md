@@ -17,7 +17,7 @@ resolved by the `aws` CLI and never stored by Kiro Crew. All verbs accept
 | `kirocrew cloud launch --new` | Create a separate new instance instead of resuming the saved one |
 | `kirocrew cloud launch --keep-on-failure` | On bootstrap failure keep the instance for inspection |
 | `kirocrew cloud list` | List your Kiro Crew cloud instances |
-| `kirocrew cloud status` | Show one instance's state |
+| `kirocrew cloud status` | Show one instance's state, and what its setup reported when the launch has not finished or failed |
 | `kirocrew cloud connect` | Open the dashboard over an SSM tunnel |
 | `kirocrew cloud tunnel` | Open the dashboard SSM tunnel (standalone alias of connect) |
 | `kirocrew cloud connect --local-port N --no-browser` | Forward to a specific local port, no browser |

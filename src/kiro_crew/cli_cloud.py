@@ -256,6 +256,9 @@ def _cloud_status(args: argparse.Namespace) -> int:
     state = (st.get("instance_state") or "gone") if instance_id else st.get("stack_status", "")
     ui.detail(f"instance: {instance_id or '(id unknown)'} [{state}]")
     ui.detail(f"region:   {st.get('region', region)}")
+    if not instance_id:
+        for line in wizard.unfinished_setup_report(tag, profile, region):
+            ui.detail(line)
     return 0
 
 

@@ -240,8 +240,13 @@ class TestListStatus:
 
     def test_status_says_when_the_instance_id_is_unknown(self, monkeypatch, capsys):
         monkeypatch.setattr(ec2, "describe", lambda *a, **k: {"exists": True, "instance_id": ""})
+        monkeypatch.setattr(
+            cli_cloud.wizard, "unfinished_setup_report", lambda tag, *_a: [f"setup report of {tag}"]
+        )
         assert cli_cloud._cloud_status(_args(profile="", region="", tag="kc-1")) == 0
-        assert "instance: (id unknown)" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "instance: (id unknown)" in out
+        assert "setup report of kc-1" in out
 
     @pytest.mark.parametrize(
         ("instance", "line"),
@@ -255,6 +260,7 @@ class TestListStatus:
     ):
         st = {"exists": True, "stack_status": "CREATE_IN_PROGRESS", **instance}
         monkeypatch.setattr(ec2, "describe", lambda *a, **k: st)
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *a, **k: [])
         assert cli_cloud._cloud_status(_args(profile="", region="", tag="kc-1")) == 0
         assert line in capsys.readouterr().out
 

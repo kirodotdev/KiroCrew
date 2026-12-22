@@ -23,7 +23,7 @@ from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam, instance_types, login, sizes
+from kiro_crew.cloud import ec2, ec2_failure, iam, instance_types, login, sizes
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.login_target import KiroLoginTarget
 
@@ -353,10 +353,14 @@ class RealLaunchEngine:
                 halt()
         status = stack.get("stack_status") or "not found"
         if status not in ec2._COMPLETE_STATES or not stack.get("instance_id"):
-            raise AWSError(
+            lead = (
                 f"Kiro Crew restarted during this setup, and the stack {ec2.stack_name(tag)} "
-                f"did not finish creating ({status})."
+                f"did not finish creating ({status})"
             )
+            cause = ec2_failure.silent_instance(ec2.get_stack_failures(tag, profile, region))
+            if cause:
+                raise AWSError(f"{lead}: {cause}.", summary=f"{lead}: {cause}")
+            raise AWSError(f"{lead}.")
         return str(stack["instance_id"])
 
     def begin_signin(

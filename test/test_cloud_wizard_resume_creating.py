@@ -118,6 +118,10 @@ def test_a_stack_that_fails_while_waited_on_is_named_and_kept(launched, monkeypa
     monkeypatch.setattr(
         ec2, "find_stack", lambda *_a, **_k: {"StackStatus": "ROLLBACK_IN_PROGRESS"}
     )
+    reason = "WaitCondition timed out. Received 0 conditions when expecting 1"
+    silent = {"resource": "WaitCondition", "status": "CREATE_FAILED", "reason": reason}
+    monkeypatch.setattr(ec2, "get_stack_failures", lambda *_a, **_k: [silent])
+    monkeypatch.setattr(wizard, "unfinished_setup_report", lambda *_a: ["Instance i-1 is gone"])
 
     assert wizard.launch(profile="dev", region="us-west-2", assume_yes=True) == 1
 
@@ -125,6 +129,8 @@ def test_a_stack_that_fails_while_waited_on_is_named_and_kept(launched, monkeypa
     assert LaunchState.load().last_tag == "kc-old"
     out = capsys.readouterr().out
     assert "did not finish creating (ROLLBACK_IN_PROGRESS)" in out
+    assert "The new instance did not report back within 25 minutes." in out
+    assert "Instance i-1 is gone" in out
     assert f"kirocrew cloud destroy --tag kc-old {_SCOPE}" in out
 
 

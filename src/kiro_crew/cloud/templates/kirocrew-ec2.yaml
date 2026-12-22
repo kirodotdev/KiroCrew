@@ -844,6 +844,7 @@ Resources:
     Properties:
       Handle: !Ref WaitHandle
       # 25 min: cold boot + dnf + NodeSource + npm build (vite) + pip install.
+      # ec2_failure.SETUP_WAIT_SECS states this to the user; keep the two equal.
       Timeout: "1500"
       Count: 1
 

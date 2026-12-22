@@ -800,19 +800,22 @@ class TestLaunchResume:
         assert save_calls == [("dev", "us-west-2", "kc-new")]
 
     @pytest.mark.parametrize(
-        ("status", "missing_action", "keep", "bills"),
+        ("status", "missing_action", "keep", "created", "bills"),
         [
             (
                 "ROLLBACK_COMPLETE",
                 "iam:PassRole",
                 False,
+                True,
                 "It holds no instance, so it does not bill.",
             ),
-            ("CREATE_FAILED", "", True, "It may still be billing until you remove it."),
+            ("ROLLBACK_COMPLETE", "", False, True, "It holds no instance, so it does not bill."),
+            ("CREATE_FAILED", "", True, True, "It may still be billing until you remove it."),
+            ("CREATE_FAILED", "", True, False, "It may still be billing until you remove it."),
         ],
     )
     def test_a_failed_deploy_names_the_stack_it_left_and_how_to_remove_it(
-        self, monkeypatch, capsys, status, missing_action, keep, bills
+        self, monkeypatch, capsys, status, missing_action, keep, created, bills
     ):
         """The line names the tag, Region and profile the stack is in, so it reaches the
         stack even when the launch record could not be written."""
@@ -823,6 +826,10 @@ class TestLaunchResume:
         monkeypatch.setattr(wizard, "_new_tag", lambda: "kc-new")
         monkeypatch.setattr(ec2, "list_stacks", lambda *_a, **_k: [])
         monkeypatch.setattr(ec2, "get_stack_failures", lambda *_a, **_k: [])
+        event = {"resource": "Instance", "physical_id": "i-1" if created else ""}
+        event |= {"id": "e1", "status": "CREATE_COMPLETE", "reason": ""}
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *_a, **_k: [event])
+        monkeypatch.setattr(wizard, "_fetch_bootstrap_log", lambda *_a: [])
         looked_up: list[tuple] = []
         monkeypatch.setattr(
             ec2,
@@ -839,6 +846,8 @@ class TestLaunchResume:
         out = capsys.readouterr().out
         assert f"The stack kirocrew-kc-new is still in your account ({status}). {bills}" in out
         assert "kirocrew cloud destroy --tag kc-new --region us-west-2 --profile dev" in out
+        look = "kirocrew cloud status --tag kc-new --region us-west-2 --profile dev"
+        assert (look in out) is (created and not missing_action)
 
     def test_a_record_that_cannot_be_written_does_not_abort_the_launch(self, monkeypatch, capsys):
         """A pointer is never worth failing a launch over.

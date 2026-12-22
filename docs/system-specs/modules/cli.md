@@ -1391,7 +1391,8 @@ launched). `connect`, `tunnel` and `login` take `--no-browser`. `launch` also ta
 AL2023-compatible image of the size tier's architecture), `--extra-packages`
 (comma-separated dnf packages; a missing one is skipped with a warning),
 `--ssm-kms-key` (the org's Session Manager KMS key ARN), `--keep-on-failure`
-(keep the instance on a bootstrap failure), `--identity-provider` and
+(keep the instance on a bootstrap failure; `cloud status` then shows what its
+setup reported), `--identity-provider` and
 `--idp-region` (IAM Identity Center sign-in, also on `login`),
 `--no-inherit-identity` (do not reuse this machine's Kiro sign-in) and
 `--no-login` (skip the Kiro sign-in on the new crew; sign in later from its

@@ -22,6 +22,29 @@ _CAPACITY_MARK = "do not have sufficient"
 _CAPACITY_CODE = "InsufficientInstanceCapacity"
 _ZONE_MARK = "Availability Zone you requested ("
 
+# How long the template's WaitCondition waits for the instance to report back, and how
+# long a setup usually takes (the dashboard's "about 6 minutes").
+SETUP_WAIT_SECS = 1500
+SETUP_USUAL_SECS = 360
+# CloudFormation's reason when the instance signalled neither success nor failure:
+# "WaitCondition timed out. Received 0 conditions when expecting 1".
+_SILENT_MARK = "Received 0 conditions"
+NO_INTERNET = (
+    "no route from its subnet to the internet (check the route table, the network ACL "
+    "and VPC Block Public Access)"
+)
+
+
+def silent_instance(failures: list[dict[str, str]]) -> str:
+    """The plain-words cause and next step when the instance never reported back, else ``""``."""
+    if not any(f["resource"] == "WaitCondition" and _SILENT_MARK in f["reason"] for f in failures):
+        return ""
+    return (
+        f"the new instance did not report back within {SETUP_WAIT_SECS // 60} minutes. The "
+        f"likeliest cause is {NO_INTERNET}; a setup slower than that ends the same way. Fix "
+        "the network, or pick another subnet (the Subnet ID field, or `--subnet`), and retry"
+    )
+
 
 def capacity_zone(failures: list[dict[str, str]]) -> Optional[str]:
     """The zone of an EC2 out-of-capacity refusal in ``failures``.
@@ -141,6 +164,8 @@ def deploy_error(
             plain = refusal
         elif capacity_zones:
             plain = capacity_refusal(tier, capacity_zones, explicit_subnet=explicit_subnet)
+        else:
+            plain = silent_instance(failures)
     cause = f"{plain} — {raw}" if plain else raw
     return aws.AWSError(
         f"cloudformation deploy failed: {cause}{detail}",

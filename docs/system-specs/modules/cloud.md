@@ -362,6 +362,24 @@ AWS confirms. The match is on EC2's message because CloudFormation's resource
 handler drops EC2's error code from the reason. `missing_action` stays unset.
 `ec2_failure.py` owns this cause text; `ec2.deploy` raises the error it builds.
 
+An instance that never signals (the WaitCondition event's "Received 0
+conditions") gets a plain cause in that place too (`ec2_failure.silent_instance`):
+it did not report back within the template's 25 minutes, most likely because its
+subnet has no route to the internet, and what to check. A stack resumed after a
+gateway restart (`resume_provision`) or by a rerun of `launch` names the same
+cause. While `cloud launch` waits at the WaitCondition, `_stream_progress` says once
+what it waits for, how long that usually takes and when AWS gives up; its
+elapsed-time line adds that the instance has sent no completion signal yet; and
+`SETUP_USUAL_SECS` (6 minutes) after the WaitCondition's own event time, if no
+setup line was read, it warns once and prints
+`wizard.setup_report`: the instance's state, whether it reached Systems Manager,
+or the last lines of its setup. `kirocrew cloud status` prints the same report
+for a stack with no `InstanceId` output (still creating, or failed), taking the
+instance id from the stack events, and a failed launch points at it. It calls an
+unconnected instance normal in the first 6 minutes, and a likely network fault after.
+During a rollback it says the instance is being removed and still reads what it can;
+after one the instance is gone, so a failed setup's log then needs `--keep-on-failure`.
+
 When EC2 has no capacity for the size in the zone the launch used (EC2's
 "do not have sufficient ... capacity in the Availability Zone you requested
 (<zone>)" message, or `InsufficientInstanceCapacity`), a **new** stack on a

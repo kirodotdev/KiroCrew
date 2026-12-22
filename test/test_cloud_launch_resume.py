@@ -223,6 +223,7 @@ def test_resume_waits_for_a_stack_still_creating_and_never_deploys(monkeypatch):
 def test_resume_raises_when_no_stack_holds_an_instance(monkeypatch):
     _describe_answers(monkeypatch, {"tag": "kc-abc123", "exists": False})
     monkeypatch.setattr(le.ec2, "wait_for_create", lambda *_a, **_kw: pytest.fail("nothing waits"))
+    monkeypatch.setattr(le.ec2, "get_stack_failures", lambda *_a, **_kw: [])
 
     with pytest.raises(AWSError, match=r"kirocrew-kc-abc123 did not finish creating \(not found\)"):
         le.RealLaunchEngine().resume_provision(tag="kc-abc123", profile="dev", region="eu-west-1")

@@ -102,7 +102,8 @@ here, and opens the dashboard — all from your laptop.
    or non-interactive, e.g. `kirocrew cloud launch --size power --region us-west-2
    --profile dev -y`. Useful flags: `--new` (a separate box instead of resuming
    your saved one) and `--keep-on-failure` (disable CloudFormation rollback to
-   inspect a failed bootstrap). To customize a **new** box: `--extra-packages
+   inspect a failed bootstrap; `kirocrew cloud status` then shows the last steps
+   of its setup, or that the instance never reached AWS). To customize a **new** box: `--extra-packages
    gh,jq` installs extra dnf packages after the stock set (a name dnf cannot
    find is skipped with a warning in `/var/log/kirocrew-setup.log`; names are
    letters, digits and `. _ + -`, at most 256 characters in total), and

@@ -1696,6 +1696,7 @@ class TestStackEventsAndFailures:
                 "PhysicalResourceId": "i-0abc",
                 "ResourceStatus": "CREATE_COMPLETE",
                 "ResourceStatusReason": "",
+                "Timestamp": "2026-01-01T00:00:00Z",
             },
             {
                 "EventId": "e1",
@@ -1712,6 +1713,7 @@ class TestStackEventsAndFailures:
         assert [e["id"] for e in evs] == ["e1", "e2", "e3"]  # reversed to oldest-first
         assert evs[-1]["status"] == "CREATE_FAILED"
         assert [e["physical_id"] for e in evs] == ["", "i-0abc", ""]
+        assert [e["timestamp"] for e in evs] == ["", "2026-01-01T00:00:00Z", ""]
 
     def test_get_stack_failures_surfaces_bootstrap_reason(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, json.dumps(self._EVENTS), ""))

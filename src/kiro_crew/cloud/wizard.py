@@ -19,14 +19,16 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional
 
 from kiro_crew.cloud import connect as connect_mod
-from kiro_crew.cloud import ec2, iam, login, sizes, ssm, ui
-from kiro_crew.cloud.aws import AWSError
+from kiro_crew.cloud import ec2, ec2_failure, iam, login, sizes, ssm, ui
+from kiro_crew.cloud.aws import AWSError, CloudActionDenied
 from kiro_crew.cloud.config import DEFAULT_REGION
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
+from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.validation import ValidationError
 
 _TOTAL_STEPS = 6
@@ -35,9 +37,10 @@ _TOTAL_STEPS = 6
 _PROGRESS_POLL_SECS = 8
 # A launch quiet for this long prints the elapsed time, so the wait never looks hung.
 _HEARTBEAT_SECS = 30
-# Indirections so tests can stub the poll sleep and the clock.
+# Indirections so tests can stub the poll sleep and the clocks.
 _sleep = time.sleep
 _now = time.monotonic
+_wall_now = time.time
 
 
 def _deploy_with_progress(
@@ -140,6 +143,15 @@ def _terminate_deploy(proc: object) -> None:
             pass
 
 
+def _event_age(ev: dict[str, str]) -> float:
+    """Seconds since *ev* happened; 0 when its time is missing, unreadable or in the future."""
+    try:
+        at = datetime.fromisoformat(ev.get("timestamp", "").replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return max(0.0, _wall_now() - at.timestamp())
+
+
 def _stream_progress(
     worker: "threading.Thread",
     tag: str,
@@ -151,6 +163,10 @@ def _stream_progress(
 ) -> None:
     """Poll + print stack events and on-box bootstrap log until the worker ends."""
     started = last_output = _now()
+    # The stack is at its WaitCondition: all that is left is the instance reporting back.
+    waiting = announced = warned = False
+    waiting_since: Optional[float] = None
+    wait_age = 0.0  # how old the wait already was when its event was read (a rerun joins late)
     while worker.is_alive():
         printed = False
         # 1) New stack resource events.
@@ -171,6 +187,16 @@ def _stream_progress(
                 # InstanceId output only exists once the WaitCondition completes.
                 if ev["resource"] == "Instance" and ev["physical_id"]:
                     instance_id = ev["physical_id"]
+                if ev["resource"] == "WaitCondition":
+                    waiting = ev["status"] == "CREATE_IN_PROGRESS"
+                    if waiting and not announced:
+                        announced = True
+                        wait_age = _event_age(ev)
+                        ui.detail(
+                            "      Waiting for the instance to install Kiro Crew and report back: "
+                            f"usually about {ec2_failure.SETUP_USUAL_SECS // 60} minutes. AWS gives "
+                            f"up {ec2_failure.SETUP_WAIT_SECS // 60} minutes after this step starts."
+                        )
         except AWSError:
             pass
         # 2) On-box bootstrap phase lines (once the instance is up + SSM-managed).
@@ -187,11 +213,27 @@ def _stream_progress(
                 ui.detail(f"      [box] {logln.strip()[:180]}")
                 printed = True
         now = _now()
+        # An unreadable log looks the same, so the text claims only what the stack shows.
+        silent = waiting and not seen_log_lines
+        if waiting_since is None and waiting:
+            waiting_since = now - wait_age
+        waited = now - waiting_since if waiting_since is not None else 0.0
+        if silent and not warned and waited >= ec2_failure.SETUP_USUAL_SECS:
+            warned = printed = True
+            ui.warn(
+                "AWS still has no completion signal from the instance after "
+                f"{ec2_failure.SETUP_USUAL_SECS // 60} minutes, longer than a setup usually "
+                "takes, and no setup step could be read from it."
+            )
+            for line in setup_report(instance_id, profile, region) if instance_id else []:
+                ui.detail(f"  {line}")
+            ui.detail("  Still waiting; press Ctrl+C to stop waiting.")
         if printed:
             last_output = now
         elif now - last_output >= _HEARTBEAT_SECS:
             mins, secs = divmod(int(now - started), 60)
-            ui.detail(f"  still working… {mins}:{secs:02d} elapsed")
+            nothing = "; no completion signal from the instance yet" if silent else ""
+            ui.detail(f"  still working… {mins}:{secs:02d} elapsed{nothing}")
             last_output = now
         _sleep(_PROGRESS_POLL_SECS)
 
@@ -382,7 +424,62 @@ def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[st
         return []
     if not res.ok:
         return []
-    return [ln for ln in (res.stdout or "").splitlines() if ln.strip()]
+    return [safe_terminal_line(ln) for ln in (res.stdout or "").splitlines() if ln.strip()]
+
+
+_REPORT_LINES = 10  # how many of the setup's last phase lines a report shows
+
+
+def setup_report(instance_id: str, profile: str, region: str) -> list[str]:
+    """What can be read about an instance whose setup has not finished, in plain words."""
+    state = ec2._instance_state(instance_id, profile, region)
+    if state not in ("running", "unknown"):
+        return [f"Instance {instance_id} is {state or 'gone'}, so its setup log cannot be read."]
+    ping = ssm.managed_node_ping_status(instance_id, profile, region)
+    if ping is None:
+        return [f"Could not read from AWS whether instance {instance_id} is reachable."]
+    if ping != "Online":
+        return [
+            f"Instance {instance_id} is not connected to AWS Systems Manager, so its setup log "
+            f"cannot be read. In a setup's first {ec2_failure.SETUP_USUAL_SECS // 60} minutes that "
+            f"can be normal; after that, the likeliest cause is {ec2_failure.NO_INTERNET}."
+        ]
+    try:
+        lines = _fetch_bootstrap_log(instance_id, profile, region)
+    except CloudActionDenied:
+        return [f"The setup log of instance {instance_id} cannot be read from an agent session."]
+    if not lines:
+        return [
+            f"AWS Systems Manager shows instance {instance_id} online, but no setup steps were "
+            "returned from its setup log."
+        ]
+    return [
+        f"Setup log of instance {instance_id}, last steps "
+        "(full log: /var/log/kirocrew-setup.log on the instance):",
+        *(f"  {ln.strip()[:180]}" for ln in lines[-_REPORT_LINES:]),
+    ]
+
+
+def _last_instance_event(tag: str, profile: str, region: str) -> Optional[dict[str, str]]:
+    """The newest stack event that names the instance, or None when none was created."""
+    events = reversed(ec2.list_stack_events(tag, profile, region))
+    return next((e for e in events if e["resource"] == "Instance" and e["physical_id"]), None)
+
+
+def unfinished_setup_report(tag: str, profile: str, region: str) -> list[str]:
+    """:func:`setup_report` for a stack with no ``InstanceId`` output, or ``[]``.
+
+    A stack still creating, or one that failed, has no outputs; its events name the instance.
+    """
+    ev = _last_instance_event(tag, profile, region)
+    if ev is None:
+        return []
+    # EC2 soon forgets a deleted instance, which would then read as one with no network.
+    if ev["status"] == "DELETE_COMPLETE":
+        return [f"CloudFormation removed instance {ev['physical_id']}; its log cannot be read."]
+    lead = [f"CloudFormation is removing instance {ev['physical_id']}."]
+    report = setup_report(ev["physical_id"], profile, region)
+    return lead + report if ev["status"] == "DELETE_IN_PROGRESS" else report
 
 
 @dataclass(frozen=True)
@@ -697,6 +794,11 @@ def launch(
                         "To keep a failed instance for inspection instead of rolling it back, "
                         "re-run with --keep-on-failure (`kirocrew cloud launch --keep-on-failure`)."
                     )
+                if _last_instance_event(tag, profile, region):
+                    ui.detail(
+                        "See what is known about this instance: "
+                        f"kirocrew cloud status --tag {tag}{_cli_scope(profile, region)}"
+                    )
             _name_stack_left_behind(tag, profile, region)
             return 1
         ui.ok(f"Instance {result.instance_id} is up and KiroCrew is healthy.")
@@ -714,6 +816,11 @@ def launch(
                 f"{result.stack_name} did not finish creating "
                 f"({settled.status if settled else 'not found'})."
             )
+            failures = ec2.get_stack_failures(tag, profile, region)
+            if cause := ec2_failure.silent_instance(failures):
+                ui.detail(f"{cause[0].upper()}{cause[1:]}.")
+            for line in unfinished_setup_report(tag, profile, region):
+                ui.detail(line)
             _name_stack_left_behind(tag, profile, region)
             return 1
         result = settled
