@@ -336,6 +336,74 @@ async def test_a_companion_process_starts_at_its_parent_chats_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tier,floor,retiring,configured",
+    [
+        ("auto", "strict", False, "auto"),
+        ("strict", "standard", False, "auto"),
+        ("strict", "", True, "auto"),
+        ("auto", "cc", False, "strict"),
+    ],
+)
+async def test_a_kas_companion_keeps_process_settings(
+    tmp_path, monkeypatch, tier, floor, retiring, configured
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.kas_approve_for_me import CLASSIFIER_MODE_ENV, CLASSIFIER_MODE_ON
+    from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
+
+    key = "dashboard:kas-companion"
+    manager = session_manager()
+    parent_env = {"AWS_PROFILE": "sample-project", "LOCAL_OPTION": "kept"}
+    if tier == "strict":
+        parent_env[PER_CHAT_ENV] = "1"
+    expected_env = {**parent_env, PER_CHAT_ENV: "1"}
+    parent_env[CLASSIFIER_MODE_ENV] = CLASSIFIER_MODE_ON
+    snapshot = dict(parent_env)
+    parent = AcpRuntime.__new__(AcpRuntime)
+    parent._sandbox_mode = tier
+    parent._acp_backend = "kas"
+    parent._extra_env = parent_env
+    parent._mcp_gateway_overlay = str(tmp_path / "overlay")
+    parent._mcp_gateway_socket = str(tmp_path / "gateway.sock")
+
+    class Runtime:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.sandbox_mode = kwargs["sandbox_mode"]
+            self.spawn = AsyncMock()
+            self.kill = AsyncMock()
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr("kiro_crew.session._load_bg_runtime_types", lambda: (Runtime, OSError))
+    try:
+        provider, _, _ = await manager.get_or_create(key)
+        manager.release(key)
+        provider.client = AcpSessionProvider(SimpleNamespace(), parent, session_key=key)
+        manager._sessions[key].retire_on_identity_change = retiring
+        manager._cfg.agent.sandbox = configured
+        if floor:
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, floor)
+        companion = await manager.get_subagent_runtime(key)
+        assert companion.kwargs["extra_env"] == expected_env
+        assert companion.kwargs["mcp_gateway_overlay"] == parent._mcp_gateway_overlay
+        assert companion.kwargs["mcp_gateway_socket"] == parent._mcp_gateway_socket
+        assert companion.kwargs["acp_backend"] == "kas"
+        assert companion.sandbox_mode == "strict"
+        assert parent._extra_env == snapshot
+        assert await manager.get_subagent_runtime(key) is companion
+    finally:
+        manager._subagent_runtimes.clear()
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize(
     "tier,floor,retiring,companion",

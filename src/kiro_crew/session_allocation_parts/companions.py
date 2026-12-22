@@ -72,17 +72,26 @@ def _collect_parent_runtime_kwargs(
     client = getattr(provider, "client", None) or getattr(provider, "_client", None)
     if client is None:
         return {}
+    from kiro_crew.agent_sdk import kas_approve_for_me
+
+    # A started session adapter keeps launch settings on its shared process.
+    launch = getattr(client, "runtime", None) or client
     kwargs: dict[str, Any] = {}
     for attribute, key in (
         ("_sandbox_mode", "sandbox_mode"),
         ("_extra_env", "extra_env"),
         ("_mcp_gateway_overlay", "mcp_gateway_overlay"),
         ("_mcp_gateway_socket", "mcp_gateway_socket"),
-        ("backend", "acp_backend"),
     ):
-        value = getattr(client, attribute, None)
+        value = getattr(launch, attribute, None)
         if value is not None:
             kwargs[key] = value
+    if "extra_env" in kwargs:
+        # The companion hosts other sessions, not the chat that opted in.
+        kwargs["extra_env"] = kas_approve_for_me.session_env("", kwargs["extra_env"])
+    backend = getattr(client, "backend", None)
+    if backend is not None:
+        kwargs["acp_backend"] = backend
     # The MCP Tool Search choice rides the runtime constructor on a wire-settings
     # host, so a companion runtime built without it would run with the setting
     # left to the host's default rather than the explicit value the parent sent.
@@ -209,15 +218,14 @@ async def get_subagent_runtime(
                 continue
             existing = self._subagent_runtimes.get(parent_session_key)
             kwargs = self._owner._parent_runtime_kwargs(parent_session_key)
-            # With no tier to mirror, a stricter configured tier than the default
-            # is the one a fresh runtime spawns under.
+            # A companion keeps a stricter parent tier and follows a gateway raise.
             configured = self._owner._cfg.agent.sandbox
-            if "sandbox_mode" not in kwargs and sandbox_tier_tightened(
-                _SANDBOX_MODE_FALLBACK, configured
+            if sandbox_tier_tightened(
+                kwargs.get("sandbox_mode", _SANDBOX_MODE_FALLBACK), configured
             ):
                 kwargs["sandbox_mode"] = configured
             if floor_for(parent_session_key):
-                from kiro_crew.acp.types import ACP_BACKEND_KIRO
+                from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
                 from kiro_crew.mcp_gateway.session_confinement import (
                     PER_CHAT_ENV,
                     uses_shared_backends,

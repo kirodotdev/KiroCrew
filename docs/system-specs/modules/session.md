@@ -3586,9 +3586,15 @@ and never the harness.
 - **A shared runtime.** `get_subagent_runtime` does not reuse a live companion
   runtime spawned looser than a fresh one would be, and
   `_get_or_bootstrap_run_runtime` does not reuse a run runtime looser than
-  `agent.sandbox`; each is killed and replaced. A companion with no parent tier to
-  mirror spawns at a configured tier stricter than the default. Before the
-  companion's kill, the runs on it are stopped through the same stop step and
+  `agent.sandbox`; each is killed and replaced. A companion follows a configured
+  tier stricter than its parent's launch tier, or the default when there is no
+  parent tier to mirror. The mirror reads
+  launch settings from the client's runtime when it wraps one: sandbox tier,
+  caller environment (including the project AWS profile), MCP overlay and socket.
+  It drops the parent's session-specific approve-for-me engine switch. The chat
+  floor can raise the copied tier, never lower it; a raised tier that needs
+  per-chat MCP backends adds their environment marker without changing the parent.
+  Before the companion's kill, the runs on it are stopped through the same stop step and
   origin as a claim's recycle. A task step mid-turn on the old run runtime holds a
   tenancy, so that kill is refused until the turn ends, and the last tenant to
   leave completes it (`runtime_ownership`).
