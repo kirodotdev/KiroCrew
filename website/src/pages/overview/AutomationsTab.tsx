@@ -25,6 +25,7 @@ import { api, type AutomationRow, type AutomationStore, type AutomationsResponse
 import { Badge } from '../../components/ui'
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { fmtDateTimeNumeric, fmtNumber, fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
@@ -96,7 +97,7 @@ function saveTab(tab: GroupId): void {
  *  wraps. A word this build does not know shows as sent, quiet. */
 const STATE_WORDS: Record<string, { label: () => string; tone: 'ok' | 'warn' | 'muted' }> = {
   on: { label: () => i18nT('pages.automationsPage.state_on'), tone: 'ok' },
-  waiting: { label: () => i18nT('pages.automationsPage.state_waiting'), tone: 'ok' },
+  waiting: { label: () => i18nT('pages.automationsPage.state_waiting'), tone: 'muted' },
   paused: { label: () => i18nT('pages.automationsPage.state_paused'), tone: 'warn' },
   'auto-paused': { label: () => i18nT('pages.automationsPage.state_auto_paused'), tone: 'warn' },
   held: { label: () => i18nT('pages.automationsPage.state_held'), tone: 'warn' },
@@ -171,7 +172,9 @@ function TriggerItem({ row }: { row: AutomationRow }) {
     [i18nT('pages.automationsPage.col_target'), row.target || '—'],
     [i18nT('pages.automationsPage.col_next'), row.next_fire ? fmtDateTimeNumeric(row.next_fire * 1000) : '—'],
     [i18nT('pages.automationsPage.col_last'), row.last_fire ? fmtDateTimeNumeric(row.last_fire * 1000) : '—'],
-    [i18nT('pages.automationsPage.col_state'), row.state],
+    // The chip's word, then the gateway's reason (not translated: it names a
+    // stored value, such as who stopped a loop).
+    [i18nT('pages.automationsPage.col_state'), row.state.includes(' (') ? `${chip.label} (${row.state.split(' (').slice(1).join(' (')}` : chip.label],
   ]
   return (
     <li data-testid={`automation-row-${row.source}-${row.id}`}>
@@ -227,7 +230,8 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
         <ErrorNotice
           className="mt-2"
           variant="inline"
-          message={i18nT('pages.automationsPage.store_unreadable', { error: store.error })}
+          message={i18nT('pages.automationsPage.store_fix', { file: store.path.split(/[\\/]/).pop() || store.path })}
+          actions={store.error ? <InfoTip text={store.error} /> : undefined}
           testId={`automations-${section.id}-unreadable`}
           askAgent
         />
@@ -264,7 +268,7 @@ export default function AutomationsTab() {
         {partial && (
           <span className="inline-flex items-center gap-1 text-warn-text" data-testid="automations-partial">
             <AlertTriangle size={13} aria-hidden />
-            {i18nT('pages.automationsPage.partial')}
+            {i18nT('pages.automationsPage.partial_files')}
           </span>
         )}
       </p>

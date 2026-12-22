@@ -107,7 +107,10 @@ describe('AutomationsTab', () => {
     const events = screen.getByTestId('automations-tab-events')
     expect(events).toHaveAttribute('data-state', 'active')
     // An unreadable store says so; the rest of the tab still renders.
-    expect(screen.getByTestId('automations-webhook_source-unreadable')).toHaveTextContent('not valid JSON')
+    // It names the file to fix; the raw error waits in a hint.
+    const notice = screen.getByTestId('automations-webhook_source-unreadable')
+    expect(notice).toHaveTextContent('Fix webhooks.json, then reload this page.')
+    expect(notice).not.toHaveTextContent('not valid JSON')
     const subs = screen.getByTestId('automations-resource_subscription')
     expect(within(subs).getByText('file:///notes.md')).toBeInTheDocument()
     await openRow(user, 'automation-row-resource_subscription-r1')
@@ -175,7 +178,7 @@ describe('Automations state chip and kind words', () => {
     ['not running (AutoNudge is not running)', 'Not running', 'warn'],
     ['held (approval)', 'Held', 'warn'],
     ['stopped (owner stopped it)', 'Stopped', 'muted'],
-    ['waiting', 'Waiting', 'ok'],
+    ['waiting', 'Waiting', 'muted'],
     ['something new', 'something new', 'muted'],
   ])('%s -> %s, %s', (state, label, tone) => {
     // The chip is one short word: the full reason stays in the details, where it wraps.

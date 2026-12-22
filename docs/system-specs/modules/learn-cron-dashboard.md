@@ -2937,7 +2937,10 @@ never share one row's open details; a
 stored time that is not a positive finite number (`1e999` decodes to infinity)
 is dropped, so one bad value cannot make the response invalid JSON. MCP
 events subscriptions have no store (the channel host computes them at boot) and
-are not listed. An unreadable store shows its error in its own section; a failed
+are not listed. An unreadable store's section names the file to fix (`store_fix`, the store
+path's file name) and keeps the raw error in a hint; an Open link whose decoded
+text redaction would change is dropped for every row (`_safe_link`), since it is
+built from the stored identifier the row shows redacted; a failed
 read of the route shows one `ErrorNotice`; both offer **Ask the agent**. An
 unreadable store also marks its sub-tab and the page total incomplete, so a
 failed read never reads as an empty tab before the tab is opened. The tab
