@@ -2563,7 +2563,7 @@
       "approve_for_me_line": "Le modèle décide. Demande en cas de doute.",
       "trust_line": "Ne demande que pour les actions risquées.",
       "yolo_line": "Approuve tout, règles de blocage comprises.",
-      "how_approvals_work_link": "Fonctionnement des approbations",
+      "how_approvals_work_link": "Voir le détail des modes",
       "change_default_mode_link": "Changer le mode par défaut"
     },
     "appstore": {

@@ -300,11 +300,11 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await ownerAnswered()
     open('Normal')
     expect(modeRows().map(rowName)).toEqual(['Normal', 'Reads', 'Approve for me', 'Trust'])
-    expect(screen.getByTestId('approval-mode-how-link')).toHaveTextContent('How approvals work')
+    expect(screen.getByTestId('approval-mode-how-link')).toHaveTextContent('View mode details')
     expect(screen.getByTestId('approval-mode-default-link')).toHaveTextContent('Change default mode')
   })
 
-  it('"How approvals work" opens Settings > Security at the Approval modes section', async () => {
+  it('"View mode details" opens Settings > Security at the Approval modes section', async () => {
     renderScoped()
     await ownerAnswered()
     open('Normal')

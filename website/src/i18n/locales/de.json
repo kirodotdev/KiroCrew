@@ -2512,7 +2512,7 @@
       "approve_for_me_line": "Das Modell entscheidet. Fragt, wenn es unsicher ist.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
       "yolo_line": "Genehmigt alles, auch Sperrregeln.",
-      "how_approvals_work_link": "So funktionieren Genehmigungen",
+      "how_approvals_work_link": "Modusdetails ansehen",
       "change_default_mode_link": "Standardmodus ändern"
     },
     "appstore": {

@@ -1184,7 +1184,7 @@
       "approve_for_me_line": "Model decides. Asks when unsure.",
       "trust_line": "Asks only for risky actions.",
       "yolo_line": "Approves everything, deny rules included.",
-      "how_approvals_work_link": "How approvals work",
+      "how_approvals_work_link": "View mode details",
       "change_default_mode_link": "Change default mode"
     },
     "appstore": {

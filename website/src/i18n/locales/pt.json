@@ -2563,7 +2563,7 @@
       "approve_for_me_line": "O modelo decide. Pergunta quando não tem certeza.",
       "trust_line": "Só pergunta em ações arriscadas.",
       "yolo_line": "Aprova tudo, inclusive regras de bloqueio.",
-      "how_approvals_work_link": "Como funcionam as aprovações",
+      "how_approvals_work_link": "Ver detalhes dos modos",
       "change_default_mode_link": "Mudar o modo padrão"
     },
     "appstore": {

@@ -134,7 +134,7 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
  *  A row sets this chat's mode, and only this chat's. The mode new chats start
  *  on (`dashboard.default_approval_mode`) is set in Settings > Chat > Sessions,
  *  which the "Change default mode" link at the bottom opens (the owner's, local
- *  chats only). "How approvals work" opens the full text of every mode.
+ *  chats only). "View mode details" opens the full text of every mode.
  *
  *  YOLO is set in Settings > Security. Per chat, a red YOLO row under a
  *  separator turns it on for this chat (Settings already asked the YOLO

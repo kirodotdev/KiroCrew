@@ -2153,7 +2153,7 @@
       "approve_for_me_line": "Model karar verir. Emin değilse sorar.",
       "trust_line": "Yalnızca riskli eylemlerde sorar.",
       "yolo_line": "Engelleme kuralları dahil her şeyi onaylar.",
-      "how_approvals_work_link": "Onaylar nasıl işler",
+      "how_approvals_work_link": "Mod ayrıntılarını gör",
       "change_default_mode_link": "Varsayılan modu değiştir"
     },
     "approvalSubagent": {

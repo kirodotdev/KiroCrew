@@ -2401,7 +2401,7 @@
       "approve_for_me_line": "モデルが判断します。迷うときは確認します。",
       "trust_line": "危険な操作だけ確認します。",
       "yolo_line": "拒否ルールも含め、すべて承認します。",
-      "how_approvals_work_link": "承認のしくみ",
+      "how_approvals_work_link": "モードの詳細を見る",
       "change_default_mode_link": "デフォルトのモードを変更"
     },
     "appstore": {

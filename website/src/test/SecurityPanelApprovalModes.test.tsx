@@ -1,6 +1,6 @@
 /**
  * Settings ▸ Security ▸ How approvals work ▸ Approval modes: the full text of
- * every mode, at the anchor the chat menu's "How approvals work" link opens.
+ * every mode, at the anchor the chat menu's "View mode details" link opens.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'

@@ -2461,7 +2461,7 @@
       "approve_for_me_line": "由模型判断，不确定时询问。",
       "trust_line": "只在有风险的操作时询问。",
       "yolo_line": "批准一切，包括拒绝规则。",
-      "how_approvals_work_link": "审批如何运作",
+      "how_approvals_work_link": "查看模式详情",
       "change_default_mode_link": "更改默认模式"
     },
     "appstore": {

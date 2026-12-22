@@ -2401,7 +2401,7 @@
       "approve_for_me_line": "모델이 판단합니다. 확실하지 않으면 물어봅니다.",
       "trust_line": "위험한 작업만 물어봅니다.",
       "yolo_line": "차단 규칙까지 모두 승인합니다.",
-      "how_approvals_work_link": "승인이 작동하는 방식",
+      "how_approvals_work_link": "모드 자세히 보기",
       "change_default_mode_link": "기본 모드 변경"
     },
     "appstore": {

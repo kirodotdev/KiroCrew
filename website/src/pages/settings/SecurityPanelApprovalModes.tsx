@@ -41,8 +41,10 @@ export function ApprovalModesSection() {
   return (
     <div id={APPROVAL_MODES_ANCHOR} ref={ref} className="scroll-mt-4">
       <SettingsSection title={i18nT('pages.settings.securityPanel.approvalFlow.title')}>
-        <h3 className="text-[14px] font-semibold text-text-strong m-0 mb-2">{i18nT('pages.settings.securityPanel.approvalFlow.modes_title')}</h3>
-        <div data-settings-box className="rounded-lg border border-border bg-card divide-y divide-border max-w-[720px] mb-6">
+        {/* Room under the page's own title, so "Approval modes" reads as its first part. */}
+        <h3 className="text-[14px] font-semibold text-text-strong m-0 mt-4 mb-2">{i18nT('pages.settings.securityPanel.approvalFlow.modes_title')}</h3>
+        {/* mx-4: the card's edge lines up with the titles above it, which the section insets by px-4. */}
+        <div data-settings-box className="mx-4 rounded-lg border border-border bg-card divide-y divide-border max-w-[720px] mb-6">
           {modes().map(m => (
             <div key={m.key} className="flex gap-3 px-4 py-3" data-testid={`approval-modes-${m.key}`}>
               <span className={`mt-0.5 shrink-0 ${m.danger ? 'text-danger' : 'text-text'}`} aria-hidden="true">{m.icon}</span>

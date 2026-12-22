@@ -2512,7 +2512,7 @@
       "approve_for_me_line": "मॉडल तय करता है। पक्का न हो तो पूछता है।",
       "trust_line": "सिर्फ़ जोखिम वाले कामों के लिए पूछता है।",
       "yolo_line": "रोक के नियमों समेत सब कुछ मंज़ूर करता है।",
-      "how_approvals_work_link": "मंज़ूरी कैसे काम करती है",
+      "how_approvals_work_link": "मोड का ब्योरा देखो",
       "change_default_mode_link": "डिफ़ॉल्ट मोड बदलो"
     },
     "appstore": {
