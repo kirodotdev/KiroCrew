@@ -142,3 +142,87 @@ def test_a_file_under_a_fenced_location_is_still_left_out(tmp_path, monkeypatch)
     assert screened == set()
     assert unlisted == set()
     assert unseen_real == set()
+
+
+def _stall_only(monkeypatch, stalled: str) -> None:
+    """The gate answers a stall for the one resolved path *stalled*, nothing else."""
+    from kiro_crew.knowledge import folder_watcher
+    from kiro_crew.security import UNVERIFIABLE_PATH_PREFIX
+
+    monkeypatch.setattr(
+        folder_watcher,
+        "sensitive_path_refusal",
+        lambda p, *a: f"{UNVERIFIABLE_PATH_PREFIX} (stalled): {p}" if p == stalled else None,
+    )
+
+
+def test_a_stalled_file_is_not_resolved_a_second_time(tmp_path, monkeypatch):
+    """The walk already resolved the file; noting it unseen must not touch the mount again."""
+    import os
+
+    doc = tmp_path / "doc.md"
+    doc.write_text("# Doc\n", encoding="utf-8")
+    _stall_only(monkeypatch, os.path.realpath(doc))
+    real = os.path.realpath
+    calls: list[str] = []
+
+    def _counting(path, *args, **kwargs):
+        calls.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", _counting)
+    unseen_real: set[str] = set()
+    FolderWatcher(MagicMock(), MagicMock())._walk(
+        str(tmp_path), unlisted=set(), unlisted_real=unseen_real, **walk_filters({})
+    )
+    monkeypatch.setattr(os.path, "realpath", real)
+
+    assert calls.count(str(doc)) <= 1
+    assert os.path.normcase(real(doc)) in unseen_real
+
+
+def test_a_stalled_link_outside_the_root_is_left_out_not_kept(tmp_path, monkeypatch):
+    """Confinement reads only the resolved string, so it still excludes during a stall."""
+    import os
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Out\n", encoding="utf-8")
+    try:
+        (root / "link.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available on this host")
+    _stall_only(monkeypatch, os.path.realpath(outside))
+    unlisted: set[str] = set()
+
+    found = FolderWatcher(MagicMock(), MagicMock())._walk(
+        str(root), unlisted=unlisted, unlisted_real=set(), **walk_filters({"confine_to_root": True})
+    )
+
+    assert found == []
+    assert unlisted == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_includer_drops_text_from_a_target_the_walk_excluded(
+    tmp_path, monkeypatch, opened
+):
+    import os
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    guide = folder / "guide.adoc"
+    (folder / "part.adoc").write_text("PART secret words\n", encoding="utf-8")
+    guide.write_text("= Guide\n\ninclude::part.adoc[]\n", encoding="utf-8")
+    store = opened(KnowledgeStore(str(tmp_path / "knowledge.db")))
+    source_id = store.add_source("folder", "local_folder", str(folder))
+    watcher = FolderWatcher(store, _pipeline(store))
+    await watcher.scan_source(_source(store, source_id))
+    assert _group(store, source_id, str(guide))
+
+    (folder / ".kiroignore").write_text("part.adoc\n", encoding="utf-8")
+    _stall_only(monkeypatch, os.path.realpath(guide))
+    await watcher.scan_source(_source(store, source_id))
+
+    assert _group(store, source_id, str(guide)) == []

@@ -575,7 +575,10 @@ class FolderWatcher:
             targets = records.get(fp, [])
             return targets is None or not all(_target_present(t) for t in targets)
 
-        gone = sorted(fp for fp in existing if fp in all_discovered_paths and _targets_gone(fp))
+        # An includer the walk could not see is checked too: its own row stays,
+        # but text it inlined from a target this walk excluded must not.
+        gone = sorted(fp for fp in existing
+                      if (fp in all_discovered_paths or _unseen(fp)) and _targets_gone(fp))
         if gone:
             # The stale text leaves now, in this sweep, as the removed file's own
             # items do below, whatever the chunk budget, a pause or a failed
@@ -917,14 +920,16 @@ class FolderWatcher:
             except OSError:
                 return []
 
-        def _note_unseen(path: str) -> None:
+        def _note_unseen(path: str, resolved: str | None = None) -> None:
             # Resolved here, in the walk's worker thread: realpath touches the
-            # filesystem, and a stalled mount must not stall the event loop.
+            # filesystem, and a stalled mount must not stall the event loop. A
+            # caller that already resolved *path* passes it, so a mount that
+            # stalled after that resolution is not touched again.
             if unlisted is not None:
                 unlisted.add(path)
             if unlisted_real is not None:
-                unlisted_real.add(
-                    os.path.normcase(strip_extended_length_prefix(os.path.realpath(path))))
+                real = resolved if resolved is not None else os.path.realpath(path)
+                unlisted_real.add(os.path.normcase(strip_extended_length_prefix(real)))
 
         def _unlistable(err: OSError) -> None:
             # A directory that vanished after its parent was listed is gone, not
@@ -990,13 +995,16 @@ class FolderWatcher:
                 # the file. A stall is evidence about the mount, so report the file
                 # unseen (as an unlistable one) and let the caller keep the row and
                 # items it already has, instead of taking the skip as a deletion.
+                # Confinement first: it reads only the resolved string, so a file
+                # known to be outside the root is excluded (and its row removed)
+                # even while the resolver is stalled over its prefix.
+                if confine_to_root and not _within(resolved, root_real):
+                    logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
+                    continue
                 refusal = sensitive_path_refusal(resolved)
                 if refusal is not None:
                     if is_unverifiable_path_refusal(refusal):
-                        _note_unseen(full_path)
-                    continue
-                if confine_to_root and not _within(resolved, root_real):
-                    logger.debug("Skipping %s: resolves outside %s", full_path, root_real)
+                        _note_unseen(full_path, resolved)
                     continue
                 try:
                     st = os.stat(full_path)
