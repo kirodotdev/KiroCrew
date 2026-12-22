@@ -13,7 +13,9 @@ main has none.
 A session arriving on a backend whose chats do not share (a Bot pinned to Claude, a
 ``spawn_run backend=codex`` child, a crewmate pin) keeps main's limits even on a
 gateway whose chats share: :func:`arriving` names its backend for the guards it
-passes, and that can only take a default lift away (:func:`_arrival_keeps`).
+passes, and that can only take a default lift away (:func:`_arrival_keeps`). So does a
+session its placement refused to share (``fabric_session_verdict.JOIN_REFUSALS``): it
+runs one engine alone, which is what main's limits were sized for.
 A limit sized for the whole gateway reads :func:`gateway_lifted`.
 
 Only memory and concurrency limits are here. The cgroup layer's soft memory ceilings
@@ -179,16 +181,18 @@ UNLIMITED: Final = 1_000_000
 _reentry = threading.local()
 
 
-#: The backend of the session arriving here, in a one-item list emptied when its
+#: The backend and join refusal of the session arriving here, in a list emptied when its
 #: :func:`arriving` block ends, so a copy a task, timer or thread took inside reads
 #: nothing afterwards.
 _ARRIVING = contextvars.ContextVar[list | None]("limits_off_arriving", default=None)
 
 
 @contextlib.contextmanager
-def arriving(backend: str | None) -> Iterator[None]:
+def arriving(backend: str | None, refusal: str = "") -> Iterator[None]:
     """Judge the default lifts read inside this block for a session on *backend*
-    (``None``: unknown, which keeps main's limits).
+    (``None``: unknown, which keeps main's limits). *refusal*: the code that keeps the
+    session on an engine of its own, ``""`` for one that shares or is not placed yet; a
+    refused session keeps main's limits too.
 
     Every caller's block is synchronous or awaits only a thread hop, so nothing else
     runs inside it; a task or timer it starts runs after it has closed and reads the
@@ -197,7 +201,7 @@ def arriving(backend: str | None) -> Iterator[None]:
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    arrival = [backend]
+    arrival = [backend, refusal]
     token = _ARRIVING.set(arrival if runtime_fabric_on() else None)
     try:
         yield
@@ -209,11 +213,12 @@ def arriving(backend: str | None) -> Iterator[None]:
 def _arrival_keeps() -> bool:
     """Whether the session arriving here, if any, may take the gateway's default lifts:
     none is arriving, or its backend is one whose chats share by default (KAS, by
-    positive identity, ``chat_runtime_sharing.SHARING_ON_BY_DEFAULT``)."""
+    positive identity, ``chat_runtime_sharing.SHARING_ON_BY_DEFAULT``) and no refusal
+    keeps it on an engine of its own."""
     from kiro_crew.agent_sdk.chat_runtime_sharing import SHARING_ON_BY_DEFAULT
 
     arrival = _ARRIVING.get()
-    return not arrival or arrival[0] in SHARING_ON_BY_DEFAULT
+    return not arrival or (arrival[0] in SHARING_ON_BY_DEFAULT and not arrival[1])
 
 
 def gateway_lifted(name: str, dotted_key: str = "") -> bool:

@@ -119,7 +119,9 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     positive identity, an origin the chat placement pools, and a gateway whose KAS
     engine the placement refuses by structure (``limits_off.refused_by_structure``,
     asked for the session's own pin: below the sharing floor, registry mode, or no KAS
-    start has read that pin's engine as sharing yet). The operator's switches off are
+    start has read that pin's engine as sharing yet), or a session a fact in memory
+    refuses (``fabric_session_verdict.join_refusal``: a working directory of its own, a
+    remote workspace). The operator's switches off are
     not structure: with them off a session weighs one slot, a Bot pinned to KAS
     included. Memory only, on the loop."""
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -139,8 +141,19 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     return (
         backend == ACP_BACKEND_KAS
         and telemetry_channel_of(session_key) in crs.SHAREABLE_ORIGINS
-        and limits_off.refused_by_structure(ACP_BACKEND_KAS, unknown_ready=False, pin=pin)
+        and (
+            limits_off.refused_by_structure(ACP_BACKEND_KAS, unknown_ready=False, pin=pin)
+            or _refused_by_a_fact(session_key)
+        )
     )
+
+
+def _refused_by_a_fact(session_key: str) -> bool:
+    from kiro_crew import fabric_session_verdict, session_environment
+
+    remote = session_environment.remote_workspace_for(session_key) is not None
+    facts = fabric_session_verdict.facts_in_memory(session_key, remote_workspace=remote)
+    return bool(fabric_session_verdict.join_refusal(facts))
 
 
 def _rules_out_lean(session_key: str, backend_override: str | None) -> bool:

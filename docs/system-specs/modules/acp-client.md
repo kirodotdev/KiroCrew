@@ -7168,6 +7168,13 @@ that demuxes frames by `params.sessionId` into per-session queues (no
 **`AcpSessionProvider`** adapts a handle to the `LLMProvider` interface so it is
 a drop-in replacement for `AcpClient`.
 
+With the runtime fabric on, sessions of different session trees share a runtime, except
+where the edition hides or seals directories for a session: the masks belong to the
+process, so such a session shares only inside its own tree, and one whose masks cannot be
+read gets a runtime of its own ([runtime-ownership](runtime-ownership.md), "The session
+verdict"). A KAS session whose engine would start MCP servers itself (its agent opts in to
+`mcp.json`, for one) gets a runtime of its own too: such a server has no per-chat scope.
+
 Both transports share one parser — `acp/_dispatch.py` and its owners in
 `acp/_dispatch_parts/` (`parse_session_update`, `build_permission_event`,
 `parse_usage_update`, …) — so they cannot drift. `AcpRuntime.load_session()` mirrors `AcpClient`'s resume

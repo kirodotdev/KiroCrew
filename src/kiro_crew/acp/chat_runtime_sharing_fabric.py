@@ -562,6 +562,12 @@ class ChatRuntimeKey:
         (:func:`agent_pins_tool_surface`: Tool Search on, spec grants no loader).
         Such a session keys ``agent`` and ``spec_generation`` even on KAS, so it
         neither joins another spec's process nor lets another spec join its own.
+    ``mask_tree``
+        The session tree of a session its edition hides or seals a directory for
+        (``fabric_session_verdict.mask_tree``), ``""`` for one with no masks. The masks
+        are the process's, resolved once for its founder, so a session of another tree
+        would run under the founder's folders. Every process this key places honours
+        it: a live one, a launch in flight and a warm spare (``runtime_spare``).
 
     On KAS, ``agent``, ``model``, ``reasoning_effort``, ``spec_generation`` and
     ``launch_agent`` are left EMPTY (:data:`KAS_PER_SESSION_FIELDS`). Each reason
@@ -618,6 +624,7 @@ class ChatRuntimeKey:
     tool_surface_pinned: bool = False
     project_seal: tuple[str, ...] = ()
     kas_code_intelligence: bool = True
+    mask_tree: str = ""
 
     @classmethod
     def build(
@@ -646,6 +653,7 @@ class ChatRuntimeKey:
         spawn_sandbox_mode: str | None = None,
         project_seal: tuple[str, ...] = (),
         kas_code_intelligence: bool = True,
+        mask_tree: str = "",
     ) -> "ChatRuntimeKey":
         """Build the key from the values a caller is about to spawn with.
 
@@ -692,6 +700,7 @@ class ChatRuntimeKey:
             trust_scope=trust_scope or ("", "", ""),
             tool_surface_pinned=bool(tool_surface_pinned),
             kas_code_intelligence=bool(kas_code_intelligence),
+            mask_tree=mask_tree,
         )
 
 
