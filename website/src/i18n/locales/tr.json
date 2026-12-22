@@ -22738,7 +22738,7 @@
       "defaultApprovalMode": {
         "label": "Varsayılan Onay Modu",
         "description": "Yalnızca yeni sohbetlere uygulanır. Her sohbet kendi modunu yine değiştirebilir.",
-        "changed": "Yeni sohbetler {{mode}} ile başlar. Açık sohbetlerin kendi modunu korur.",
+        "changed": "Açık sohbetlerin kendi modunu korur.",
         "use_in_open_chats": "Açık sohbetlerde de kullan",
         "use_in_open_chats_tip": "Kendi seçimi olan sohbetler dahil, açık sohbetlerini kullanabildikleri yerde {{mode}} yapar. Yeni sohbetler zaten varsayılanı kullanır.",
         "applied": "Tamam. Açık sohbetlerin, kullanabildikleri yerde {{mode}} kullanıyor.",

@@ -22254,7 +22254,7 @@
       "defaultApprovalMode": {
         "label": "Mode d’approbation par défaut",
         "description": "S’applique seulement aux nouvelles conversations. Chaque conversation peut toujours changer son propre mode.",
-        "changed": "Les nouvelles conversations démarrent en {{mode}}. Tes conversations ouvertes gardent leur mode.",
+        "changed": "Tes conversations ouvertes gardent leur mode.",
         "use_in_open_chats": "Utiliser aussi dans les conversations ouvertes",
         "use_in_open_chats_tip": "Met tes conversations ouvertes en {{mode}} quand elles peuvent l’utiliser, y compris celles qui ont leur propre choix. Les nouvelles conversations utilisent déjà le mode par défaut.",
         "applied": "C’est fait. Tes conversations ouvertes utilisent {{mode}} quand elles le peuvent.",

@@ -21222,7 +21222,7 @@
       "defaultApprovalMode": {
         "label": "默认审批模式",
         "description": "只适用于新聊天。每个聊天仍可更改自己的模式。",
-        "changed": "新聊天以{{mode}}开始。已打开的聊天保留原模式。",
+        "changed": "已打开的聊天保留原模式。",
         "use_in_open_chats": "也用于已打开的聊天",
         "use_in_open_chats_tip": "把可用的已打开聊天设为{{mode}}，包括自己选过模式的聊天。新聊天已经使用默认模式。",
         "applied": "已完成。已打开的聊天在可用时使用{{mode}}。",

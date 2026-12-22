@@ -22254,7 +22254,7 @@
       "defaultApprovalMode": {
         "label": "Modo de aprovação padrão",
         "description": "Vale só para chats novos. Cada chat ainda pode mudar o próprio modo.",
-        "changed": "Chats novos começam em {{mode}}. Seus chats abertos mantêm o modo deles.",
+        "changed": "Seus chats abertos mantêm o modo deles.",
         "use_in_open_chats": "Usar também nos chats abertos",
         "use_in_open_chats_tip": "Coloca seus chats abertos em {{mode}} onde puderem usá-lo, inclusive chats com escolha própria. Chats novos já usam o padrão.",
         "applied": "Pronto. Seus chats abertos usam {{mode}} onde podem.",

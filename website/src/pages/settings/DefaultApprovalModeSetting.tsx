@@ -135,16 +135,16 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const note = blocked
     ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) })
     : done
-      ? applied.saved
-        ? i18nT('settings.chat.defaultApprovalMode.applied', { mode: modeLabel(current) })
-        : i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { mode: modeLabel(current) })
+      // A press the disk did not keep is an error notice below, not a receipt.
+      ? applied.saved ? i18nT('settings.chat.defaultApprovalMode.applied', { mode: modeLabel(current) }) : ''
       // At rest, what the button reaches, in view and not only in its tip: a
       // touch press gets no hover first.
       : !picked ? i18nT('settings.chat.defaultApprovalMode.reach_note')
         // Approve for me reaches only a new chat that can hold it; the rest start on Normal.
         : current === 'approve_for_me'
           ? i18nT('settings.chat.defaultApprovalMode.changed_afm')
-          : i18nT('settings.chat.defaultApprovalMode.changed', { mode: modeLabel(current) })
+          // The field shows the mode; the line says only what it does not.
+          : i18nT('settings.chat.defaultApprovalMode.changed')
 
   return (
     // data-tip-within: the button's tip stays inside this row, so inside the card.
@@ -198,6 +198,12 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           )}
           {/* No hand-off, for the same New Session Folders draft as the save notice. */}
           {applyFailed && <div className="basis-full"><ErrorNotice variant="inline" message={applyFailed} /></div>}
+          {/* No hand-off, for the same draft. The chats changed; only the save did not. */}
+          {done && !applied.saved && (
+            <div className="basis-full">
+              <ErrorNotice variant="inline" impact="partial" message={i18nT('settings.chat.defaultApprovalMode.applied_not_saved', { mode: modeLabel(current) })} />
+            </div>
+          )}
           {gatewayYolo && !applyFailed && (
             <span className="basis-full text-[12px] text-muted">
               {i18nT('settings.chat.defaultApprovalMode.gateway_yolo')}{' '}

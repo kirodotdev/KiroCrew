@@ -88,7 +88,7 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting()
     fireEvent.change(await select(), { target: { value: 'trust_reads' } })
     await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('New chats start on Reads. Your open chats keep their mode.')
+    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Your open chats keep their mode.')
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
@@ -159,7 +159,10 @@ describe('DefaultApprovalModeSetting', () => {
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Your open chats use Trust now, but Kiro Crew could not save it. Press “Use in open chats too” again.')
+    // A partial error notice, not the muted receipt: the chats changed, the save did not.
+    const notice = await screen.findByText('Your open chats use Trust now, but Kiro Crew could not save it. Press “Use in open chats too” again.')
+    expect(screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')).toHaveTextContent(/^$/)
+    expect(notice).toBeInTheDocument()
   })
 
   it('says so when another window changed the default since this page read it', async () => {
@@ -234,7 +237,7 @@ describe('DefaultApprovalModeSetting', () => {
   it('the button\'s tip, on keyboard focus and on hover, says it reaches chats with their own pick', async () => {
     renderSetting()
     fireEvent.change(await select(), { target: { value: 'trust' } })
-    await waitFor(() => expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent('New chats start on Trust. Your open chats keep their mode.'))
+    await waitFor(() => expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent('Your open chats keep their mode.'))
     const button = await screen.findByTestId('default-approval-mode-use-open')
     const tipText = 'Sets your open chats to Trust where they can use it, including chats with their own pick. New chats already use the default.'
     expect(screen.queryByRole('tooltip')).toBeNull()

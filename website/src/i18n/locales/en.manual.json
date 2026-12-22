@@ -12046,7 +12046,7 @@
       "defaultApprovalMode": {
         "label": "Default Approval Mode",
         "description": "Applies to new chats only. Each chat can still change its own mode.",
-        "changed": "New chats start on {{mode}}. Your open chats keep their mode.",
+        "changed": "Your open chats keep their mode.",
         "use_in_open_chats": "Use in open chats too",
         "applied": "Done. Your open chats use {{mode}} where they can.",
         "apply_failed": "Could not change the open chats. Try again.",

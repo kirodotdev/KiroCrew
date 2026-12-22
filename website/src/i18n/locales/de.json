@@ -21738,7 +21738,7 @@
       "defaultApprovalMode": {
         "label": "Standard-Genehmigungsmodus",
         "description": "Gilt nur für neue Chats. Jeder Chat kann seinen eigenen Modus weiter ändern.",
-        "changed": "Neue Chats starten mit {{mode}}. Deine offenen Chats behalten ihren Modus.",
+        "changed": "Deine offenen Chats behalten ihren Modus.",
         "use_in_open_chats": "Auch in offenen Chats nutzen",
         "use_in_open_chats_tip": "Setzt deine offenen Chats auf {{mode}}, wo sie es nutzen können, auch Chats mit eigener Wahl. Neue Chats nutzen den Standard bereits.",
         "applied": "Fertig. Deine offenen Chats nutzen {{mode}}, wo sie es können.",
