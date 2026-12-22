@@ -473,14 +473,15 @@ class GooseHarness(MembershipHarness):
         """Seed the required mode; leave the goose home the operator chose.
 
         ``GOOSE_MODE`` outranks goose's config file, so an operator's ``auto`` there
-        cannot defeat it. With the runtime fabric on the plan then builds the process a
-        goose home of its own (``goose_session_fabric.build_shared_goose_home``). With
-        it off this process runs on the operator's goose home, where
+        cannot defeat it. This process runs on the operator's goose home, where
         ``permission.yaml`` can pre-approve a tool and ``delegate`` is served, which
         the per-chat client avoids with a home of its own
         (:func:`build_session_goose_root`). That is why goose must not join
-        ``ACP_BACKENDS_ACP_RUNTIME`` (``test_goose_session_home``).
+        ``ACP_BACKENDS_ACP_RUNTIME`` before this process gets one too
+        (``test_goose_session_home``).
         """
+        # With the runtime fabric on it gets one: the plan's ``private_state_build``
+        # (:meth:`resolve_spawn`) runs after this and replaces ``GOOSE_PATH_ROOT``.
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)

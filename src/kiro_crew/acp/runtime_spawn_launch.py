@@ -256,10 +256,9 @@ def _seed_private_state(env: dict[str, str], plan: SpawnPlan, scratch: Path | No
 
     Runs only when the plan names both a private-state variable and a seed, the
     process has scratch, and nobody already chose a location for the variable:
-    an operator's value means the child uses that directory, not scratch. A plan
-    that builds its private state (``SpawnPlan.private_state_build``) runs that instead,
-    whatever the variable says.
+    an operator's value means the child uses that directory, not scratch.
     """
+    # A plan that builds its private state runs that instead, whatever the variable says.
     if plan.private_state_build is not None:
         plan.private_state_build(env, scratch)
         return
