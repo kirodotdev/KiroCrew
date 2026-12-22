@@ -10,6 +10,7 @@ so both measure here. A Connection call also sends these bytes; a Kiro call send
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 
@@ -24,11 +25,36 @@ def compact_json(value: Any) -> bytes:
     )
 
 
-def json_size(value: Any) -> int:
-    """The byte count of *value* for a log line.
+def parse_reply(raw: bytes) -> tuple[Any, bool]:
+    """A vendor's JSON and whether every number in it is finite.
 
-    For a vendor's parsed answer, which may hold what :func:`compact_json` refuses: a
-    number for the log must never fail a call that succeeded.
+    ``json.loads`` accepts ``NaN`` and ``Infinity`` and turns ``1e400`` into infinity,
+    and none of them can be written back as JSON. The caller finds its answer first and
+    refuses it by the flag, so another message's bad number does not end the call.
+    Raises ``ValueError`` for text that is not JSON and ``RecursionError`` for a deep one,
+    which ends the call whichever message it is: its id cannot be read.
     """
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return len(text.encode("utf-8", "surrogatepass"))
+    finite = True
+
+    def constant(name: str) -> float:
+        nonlocal finite
+        finite = False
+        return float(name)
+
+    def number(text: str) -> float:
+        nonlocal finite
+        value = float(text)
+        finite = finite and math.isfinite(value)
+        return value
+
+    return json.loads(raw, parse_constant=constant, parse_float=number), finite
+
+
+def answer_size(value: Any) -> int:
+    """The bytes *value* takes as the route's JSON answer; raises when it has no such form.
+
+    Escaped, as ``web.json_response`` writes it, so half of a surrogate pair in a
+    vendor's text is a valid ``\\udXXX`` escape and passes. ``ValueError`` for a number
+    that is not finite, ``RecursionError`` for a value nested too deep to write.
+    """
+    return len(json.dumps(value, allow_nan=False))

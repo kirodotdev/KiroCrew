@@ -79,7 +79,7 @@ describe('AppDetailPage — refused Connection tool approval', () => {
     renderDetail()
     await screen.findByTestId('app-icon')
     getApp.mockResolvedValue(installedApp({ connectionCallsGrant: { approved: [], staged: [ENTRY], grants: { atlassian: 'g-new' } } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve Atlassian · getJiraIssue' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(getApp).toHaveBeenCalledTimes(2))
     expect(await screen.findByText(/The sign-in for this Connection changed/)).toBeTruthy()

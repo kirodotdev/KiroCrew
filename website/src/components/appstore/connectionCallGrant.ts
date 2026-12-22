@@ -14,6 +14,8 @@ export type ConnectionCallsGrant = {
   staged: string[]
   /** The id of the sign-in Crew holds per Connection; `null` when none is held. */
   grants?: Record<string, string | null>
+  /** Connections whose held sign-in the vendor refused: Reconnect replaces it. */
+  refused?: string[]
   /** Connections whose sign-in could not be read this time. */
   unreadable?: string[]
 }

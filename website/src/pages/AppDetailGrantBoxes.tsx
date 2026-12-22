@@ -1,4 +1,4 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
+import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
 import { connectionCardHref } from './connections/connectionsLinks'
 import { Link } from 'react-router-dom'
@@ -360,7 +360,8 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
   const waiting = (grant?.staged || []).filter(e => !connectionCallSelectable(grant, e))
   const slugs = [...new Set(waiting.map(connectionSlugOf))]
   const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
-  const notConnected = slugs.filter(slug => !unreadable.includes(slug))
+  const refused = slugs.filter(slug => !unreadable.includes(slug) && (grant?.refused || []).includes(slug))
+  const notConnected = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
   return (
     <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
       <div className="flex items-start gap-2 text-text">
@@ -370,14 +371,15 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
           <div className="flex flex-wrap gap-1">
             {entries.map(e => (
               <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
+                {grant?.approved.includes(e) && <Check size={11} role="img" aria-label={i18nT('pages.appDetailPage.grant_approved')} className="mr-1 inline-block align-[-1px] text-ok" />}
                 {connectionCallLabel(e)}{grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
               </code>
             ))}
           </div>
-          {notConnected.map(slug => (
-            <span key={slug} data-testid={`connection-calls-not-connected-${slug}`} className="text-[11px] text-muted">
+          {[...notConnected, ...refused].map(slug => (
+            <span key={slug} data-testid={`connection-calls-${refused.includes(slug) ? 'refused' : 'not-connected'}-${slug}`} className="text-[11px] text-muted">
               <Trans
-                i18nKey="pages.appDetailPage.connection_calls_not_connected"
+                i18nKey={refused.includes(slug) ? 'pages.appDetailPage.connection_calls_refused' : 'pages.appDetailPage.connection_calls_not_connected'}
                 values={{ name: connectionName(slug) }}
                 components={{ connect: <Link to={connectionCardHref(slug)} className="text-accent underline" /> }}
               />

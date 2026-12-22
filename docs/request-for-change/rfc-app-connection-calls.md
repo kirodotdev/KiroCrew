@@ -78,7 +78,7 @@ The app never sees the token.
 
 ```
 1. App author   declares in the manifest: "atlassian: getJiraIssue, searchJiraIssuesUsingJql"
-2. Owner        sees the list on install and approves each tool on the app's page
+2. Owner        sees the list on install and approves some or all of the tools on the app's page
 3. App          asks Crew: "call atlassian / getJiraIssue with these arguments"
 4. Crew         checks the approval, adds the sign-in, calls the vendor's MCP server
 5. App          receives the tool's result as JSON, and nothing else
@@ -94,7 +94,8 @@ app's tool, and the app's handler makes the Connection call.
 - **The token never leaves the gateway.** The app gets results, never the access
   token, the refresh token or the client secret.
 - **Nothing is approved by default.** Installing an app approves no Connection
-  tool. The owner ticks each one. An update that adds a tool waits for a new
+  tool. The owner ticks the ones they want and can approve the rest later in the
+  same place; none starts ticked. An update that adds a tool waits for a new
   approval. Turning the app off, uninstalling it or a Disconnect stops the next
   call (a control that unticks one tool is not built yet).
 - **Approval is by exact tool name.** No wildcards and no prefixes. Names compare
@@ -339,7 +340,7 @@ is 401, because an app client renews its app token on a 401.
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
-| Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+| Reply too large, nested too deep, not JSON-RPC, or holding a number JSON cannot carry | 502 | `connection_bad_reply` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›

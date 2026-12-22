@@ -3791,7 +3791,7 @@ the one-time import first, so the import's lock is the only lock needed.
   for each group, and tags them "not approved" on the Permissions card. When
   only the families an install leaves to the owner wait (Bot scopes, `browserSites`,
   `browser`, `kiroOperations`, `connectionCalls`, `browserRecipes`, `agentTools`) and none of the entries
-  they declare is approved, the page words it as a first approval (`stagedGrantsOf`'s
+  they declare is approved, or only `connectionCalls` entries wait, the page words it as a first approval (`stagedGrantsOf`'s
   `firstApproval`; the agent tools an install card listed, approved at install, count
   only while another tool waits): "asks for these permissions" and "Approve these
   permissions", with no "This version" and no "the permissions you already approved"
@@ -18964,7 +18964,16 @@ holds it while the approved ones keep working, an automatic update refuses one
 page (`connection_call_routes.connection_call_consent_refusal`, called from
 `POST /api/apps/{name}/enable`: 403 `owner_only`), since every call spends the host
 owner's sign-in. The page reads `connectionCallsGrant` on the app row
-(`connection-calls` card, `staged-connection-calls` list). Turning the app off,
+(`connection-calls` card, `staged-connection-calls` list). The owner may approve some
+tools and leave the rest: in the banner each waiting tool has a checkbox, the button sends
+only the ticked entries and is off while none is ticked and nothing else waits, and an
+unticked tool stays held and is offered again in the same place
+(`website/src/pages/AppDetailConnectionTools.tsx`). Every checkbox starts unticked, because
+no source Kiro Crew trusts says a tool only reads: `connections/registry.json` has no such
+field, and `readOnlyHint` is the vendor's own claim. A tool waiting alone has no checkbox and
+the button names it; beside other permissions, which are approved together as before, it has
+one. While only Connection tools wait the banner uses the first-approval words
+(`stagedGrantsOf`'s `onlyConnectionCalls`), since a tool left unticked is not new. Turning the app off,
 uninstalling it or an update that drops the tool stops the next call.
 
 **An approval is for one sign-in.** Every pair Crew holds carries a grant id
@@ -18977,7 +18986,7 @@ that keeps losing, is `grant_unreadable`, "try again", never "not connected"). E
 the revision a refresh needs, and a refresh that loses its commit returns the winner's
 pair whole, never its own token under the winner's id. The owner approves a Connection's
 tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
-(`{slug: id | null}`) and `unreadable`, a tool whose Connection is not connected has no
+(`{slug: id | null}`), `refused` and `unreadable`, a tool whose Connection is not connected has no
 checkbox and links to its Connections card, and Approve sends `connectionCallGrants` back
 (`connection_call_grants.connection_consent_bindings`, checked in full before anything is
 written: 409 `connection_not_connected`, 409 `connection_grant_changed` for a stale page or
@@ -18991,7 +19000,7 @@ the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approva
 new grant, and one that names a dead grant is inert. A call whose grant the vendor or
 its token endpoint refused marks that revision dead, as the Connection proxy does
 (`connect_card_raise.mark_dead_grant`, which also refreshes the open dashboard's MCP rows); `held_grant_id` then reads it as not connected,
-so the app's page links to the provider's card, which offers Reconnect, and nothing binds to it until a new sign-in. A new sign-in to the same account
+the row lists its Connection in `refused`, so the app's page says Reconnect and links to the provider's card, which offers it, and nothing binds to it until a new sign-in. A new sign-in to the same account
 asks again (a stated limit: the account id is not signature-checked).
 `test_connection_grant_ids.py` pins the ids and fails when any other code writes or deletes
 a grant entry; `test_connection_call_grant_binding.py` pins the approval. Phase 1 has no
@@ -19051,8 +19060,14 @@ tool list is cached per Connection with the grant it was read under, and reread 
 another. `tools/list` is followed 10 pages at most; a list still continuing is cached as
 partial, and a tool missing from it is 502 `connection_tool_list_truncated`, never 404
 `connection_tool_missing`. The OS proxy settings are read once per call, off the event loop. A vendor JSON-RPC error or other HTTP error is 502
-`connection_call_failed` with `upstream: {status, type, message}`; a reply too large or not
-JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vendor tool
+`connection_call_failed` with `upstream: {status, type, message}`; a reply too large, nested too deep, not
+JSON-RPC, or holding a number JSON cannot carry (`NaN`, `Infinity`, or `1e400`, which Python
+reads as infinity) 502 `connection_bad_reply`, from the JSON and the event-stream reader alike
+(`call_json.parse_reply`). Another stream message's bad number is passed over; one nested too
+deep ends the call, since its id cannot be read. The answer is redacted and written as JSON once
+(`call_json.answer_size`) before `success` is recorded, so a recorded success is one the
+caller can read. Half a surrogate pair in vendor text passes: the route writes it as a
+`\udXXX` escape. A tool's own `isError: true` is a 200. Vendor tool
 annotations are never an authorization input.
 
 **The token stays in the gateway.** It is in no answer, error body, log line or audit row.
@@ -19086,9 +19101,11 @@ Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
-`website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailContent.tsx`.
+`website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailConnectionTools.tsx`,
+`website/src/pages/AppDetailContent.tsx`.
 Tests: `test/test_app_connection_calls.py`, `test/test_connections_disconnect_crew_oauth.py`,
-`website/src/test/TrustAppModalConnectionCalls.test.tsx`.
+`website/src/test/TrustAppModalConnectionCalls.test.tsx`,
+`website/src/test/AppDetailPage.connectionToolChoice.test.tsx`.
 
 ## Windows stale-backend cleanup capacity
 

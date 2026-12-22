@@ -889,3 +889,8 @@ def test_an_enabled_app_with_no_manifest_holds_nothing(monkeypatch: pytest.Monke
     monkeypatch.setattr("kiro_crew.apps.manager.get_app_manifest", lambda _n: None)
     assert kiro_operations.app_kiro_operations(APP) == frozenset()
     assert kiro_operations.declared_kiro_operations(APP) == frozenset()
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+def test_an_output_number_json_cannot_carry_is_null(number: float) -> None:
+    assert kiro_calls.jsonable({"score": [number, 1.5]}) == {"score": [None, 1.5]}

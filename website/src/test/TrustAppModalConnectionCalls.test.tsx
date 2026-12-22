@@ -88,6 +88,9 @@ describe('Connection tools in the permissions card', () => {
     const box = within(screen.getByTestId('connection-calls'))
     expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe('Atlassian · getJiraIssue')
     expect(box.getByTestId(`connection-call-${WRITE}`).textContent).toContain('pages.appDetailPage.grant_not_approved')
+    // The approved one carries the check mark, with its word for a screen reader.
+    expect(within(box.getByTestId(`connection-call-${READ}`)).getByRole('img', { name: 'pages.appDetailPage.grant_approved' })).toBeTruthy()
+    expect(within(box.getByTestId(`connection-call-${WRITE}`)).queryByRole('img')).toBeNull()
     // On a narrow screen the entry may break at the separator, never mid-name, and the
     // status sits on its own line.
     expect(box.getByTestId(`connection-call-${READ}`).className).toContain('break-words')
@@ -115,6 +118,20 @@ describe('Connection tools in the permissions card', () => {
     expect(within(box.getByTestId('connection-calls-unreadable-notion')).getAllByRole('button').length).toBeGreaterThan(0)
   })
 
+  it('says Reconnect for a sign-in the provider refused', () => {
+    render(
+      <MemoryRouter>
+        <ConnectionCallsBox grant={{ approved: [], staged: [READ, NOTION], grants: { atlassian: null, notion: null }, refused: ['atlassian'] }} />
+      </MemoryRouter>,
+    )
+    const box = within(screen.getByTestId('connection-calls'))
+    const line = box.getByTestId('connection-calls-refused-atlassian')
+    expect(line.textContent).toBe('Reconnect Atlassian, then approve these tools here.')
+    expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections?provider=atlassian')
+    expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
+    expect(box.getByTestId('connection-calls-not-connected-notion').textContent).toBe('Connect Notion, then approve these tools here.')
+  })
+
   it('renders nothing when the app declares none', () => {
     const { container } = render(<ConnectionCallsBox grant={undefined} />)
     expect(container.innerHTML).toBe('')
@@ -122,14 +139,19 @@ describe('Connection tools in the permissions card', () => {
 })
 
 describe('Connection tools on the app page', () => {
-  it('offers a fresh install as a first approval and an update as more', () => {
+  it('asks for waiting tools in first-time words, also after some were approved', () => {
     const first = { name: 'jira-board', connectionCallsGrant: { approved: [], staged: [READ], grants: HELD } } as unknown as AppInfo
     const staged = stagedGrantsOf(first)
     expect(staged.stagedConnectionCalls).toEqual([READ])
     expect(staged.hasStagedGrants).toBe(true)
     expect(staged.firstApproval).toBe(true)
     const update = { name: 'jira-board', connectionCallsGrant: { approved: [READ], staged: [WRITE], grants: HELD } } as unknown as AppInfo
-    expect(stagedGrantsOf(update).firstApproval).toBe(false)
+    // The owner may have left this one unticked, so it is not announced as new.
+    expect(stagedGrantsOf(update).firstApproval).toBe(true)
+    expect(stagedGrantsOf(update).onlyConnectionCalls).toBe(true)
+    const mixed = { ...update, crewApiGrant: { approved: [], staged: ['sessions'] } } as unknown as AppInfo
+    expect(stagedGrantsOf(mixed).firstApproval).toBe(false)
+    expect(stagedGrantsOf(mixed).onlyConnectionCalls).toBe(false)
   })
 
   it('offers only tools whose Connection is connected, and sends back the grant id shown', () => {

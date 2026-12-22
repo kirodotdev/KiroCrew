@@ -17,7 +17,7 @@ import asyncio
 import dataclasses
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -216,7 +216,13 @@ def test_install_approves_nothing_the_owner_approves_and_an_added_tool_waits(
     read, write = f"{SLUG}/{TOOL}", f"{SLUG}/{WRITE}"
     _install(tmp_path, [TOOL])
     assert grants.app_connection_calls(APP) == frozenset()
-    assert _row() == {"approved": [], "staged": [read], "grants": {SLUG: GRANT_A}, "unreadable": []}
+    assert _row() == {
+        "approved": [],
+        "staged": [read],
+        "grants": {SLUG: GRANT_A},
+        "refused": [],
+        "unreadable": [],
+    }
     assert _approve([read]).ok
     assert grants.app_connection_calls(APP) == {read}
     assert grants.connection_call_bindings(APP) == {read: GRANT_A}
@@ -301,6 +307,8 @@ class FakeMcp:
         #: When set, every ``tools/list`` page names a next page.
         self.next_cursor: str | None = None
         self.delay = 0.0
+        #: Rewrites the text of a ``tools/call`` answer, for one ``json.dumps`` cannot write.
+        self.rewrite: Callable[[str], str] = str
         #: Set when a ``tools/call`` arrives; while ``hold`` is set the answer waits on it.
         self.called = asyncio.Event()
         self.hold: asyncio.Event | None = None
@@ -341,16 +349,18 @@ class FakeMcp:
             if self.error is not None:
                 return web.json_response({"jsonrpc": "2.0", "id": msg["id"], "error": self.error})
             result = self.result
-        answer = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
+        text = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+        if method == "tools/call":
+            text = self.rewrite(text)
         headers = {"Mcp-Session-Id": "sess-1"} if method == "initialize" else {}
         if self.stream:
             resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", **headers})
             await resp.prepare(request)
             await resp.write(b": keep-alive\n\n")
             await resp.write(b'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n')
-            await resp.write(b"data: " + json.dumps(answer).encode() + b"\n\n")
+            await resp.write(b"data: " + text.encode() + b"\n\n")
             return resp
-        return web.json_response(answer, headers=headers)
+        return web.Response(text=text, content_type="application/json", headers=headers)
 
     def methods(self) -> list[str]:
         return [s["method"] for s in self.seen]
@@ -1422,16 +1432,134 @@ async def test_the_argument_limit_counts_utf8_bytes_on_both_paths(
         assert fake.seen[-1]["params"]["arguments"] == args
 
 
+#: Vendor text that is not JSON a caller can read, put where the marker stands. ``1e400``
+#: is valid text that Python reads as infinity.
+_BAD_NUMBERS = ["NaN", "Infinity", "-Infinity", "1e400"]
+_MARK = "@@"
+
+
+def _raw_answer(fake: FakeMcp, marked: Any, raw: str) -> None:
+    """Have the vendor's ``tools/call`` answer carry *raw* where *marked* holds the marker."""
+    fake.result = marked
+    fake.rewrite = lambda text: text.replace(f'"{_MARK}"', raw)
+
+
+@pytest.mark.parametrize("path", ["route", "hook"])
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "event-stream"])
+@pytest.mark.parametrize(
+    "raw", [*_BAD_NUMBERS, "[" * 100_000 + "]" * 100_000], ids=[*_BAD_NUMBERS, "too-deep"]
+)
+@pytest.mark.asyncio
+async def test_an_answer_json_cannot_carry_is_a_bad_reply_and_never_a_success(
+    gateway: tuple[TestClient, FakeMcp],
+    monkeypatch: pytest.MonkeyPatch,
+    raw: str,
+    stream: bool,
+    path: str,
+) -> None:
+    client, fake = gateway
+    fake.stream = stream
+    _raw_answer(fake, {"content": [], "structuredContent": {"score": _MARK}}, raw)
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    )
+    if path == "route":
+        resp = await client.post(
+            _PATH,
+            json={"tool": TOOL, "arguments": ARGS},
+            headers={"X-Test-Caller": "app", "X-Test-App": APP},
+        )
+        got = (resp.status, (await resp.json())["code"])
+    else:
+        with pytest.raises(calls.ConnectionCallError) as err:
+            await AppContext(name=APP, data_dir=Path(".")).connection_call(SLUG, TOOL, dict(ARGS))
+        got = (err.value.status, err.value.code)
+    assert got == (502, "connection_bad_reply")
+    assert [(r["outcome"], r["error"]) for r in rows] == [("error", "connection_bad_reply")]
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-async def test_a_vendor_answer_no_utf8_body_can_carry_does_not_fail_the_call(
+async def test_another_messages_bad_number_does_not_end_the_call(
     mcp: tuple[FakeMcp, FakeSeams],
 ) -> None:
-    """The answer's size is only a number for the log line."""
     fake, _seams = mcp
-    fake.result = {"content": [{"type": "text", "text": "half \ud83d"}], "score": float("nan")}
-    out = await _call()
-    assert out["content"] == fake.result["content"]
+    fake.stream = True
+    fake.rewrite = lambda text: (
+        '{"jsonrpc":"2.0","method":"notifications/progress","params":{"p":NaN}}\n\ndata: ' + text
+    )
+    assert await _call() == RESULT
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "event-stream"])
+@pytest.mark.asyncio
+async def test_half_a_surrogate_pair_in_an_answer_reaches_the_app_as_valid_json(
+    gateway: tuple[TestClient, FakeMcp], stream: bool
+) -> None:
+    """The route writes it as an escape, which every JSON reader accepts."""
+    client, fake = gateway
+    fake.stream = stream
+    fake.result = {"content": [{"type": "text", "text": "half \ud83d"}]}
+    resp = await client.post(
+        _PATH,
+        json={"tool": TOOL, "arguments": ARGS},
+        headers={"X-Test-Caller": "app", "X-Test-App": APP},
+    )
+    body = await resp.read()
+    assert resp.status == 200 and b"half \\ud83d" in body
+    assert json.loads(body) == fake.result
+    hook = AppContext(name=APP, data_dir=Path("."))
+    assert await hook.connection_call(SLUG, TOOL, dict(ARGS)) == fake.result
+
+
+@pytest.mark.asyncio
+async def test_a_vendor_error_with_half_a_surrogate_pair_is_valid_json(
+    gateway: tuple[TestClient, FakeMcp],
+) -> None:
+    client, fake = gateway
+    fake.error = {"code": -32000, "message": "half \ud83d"}
+    resp = await client.post(
+        _PATH,
+        json={"tool": TOOL, "arguments": ARGS},
+        headers={"X-Test-Caller": "app", "X-Test-App": APP},
+    )
+    assert resp.status == 502
+    assert json.loads(await resp.read())["code"] == "connection_call_failed"
+
+
+@pytest.mark.parametrize("raw", _BAD_NUMBERS)
+@pytest.mark.asyncio
+async def test_a_request_number_json_cannot_carry_is_refused(
+    gateway: tuple[TestClient, FakeMcp], raw: str
+) -> None:
+    client, fake = gateway
+    body = f'{{"tool": "{TOOL}", "arguments": {{"issueIdOrKey": {raw}}}}}'
+    resp = await client.post(
+        _PATH, data=body.encode(), headers={"X-Test-Caller": "app", "X-Test-App": APP}
+    )
+    assert (resp.status, (await resp.json())["code"]) == (400, "invalid_json")
+    assert fake.seen == []
+
+
+@pytest.mark.usefixtures("home", "held")
+@pytest.mark.asyncio
+async def test_only_the_approved_one_of_two_tools_runs_until_the_other_is_approved(
+    mcp: tuple[FakeMcp, FakeSeams], tmp_path: Path
+) -> None:
+    """The stored approval decides the call: nothing about the grant is faked here."""
+    fake, _seams = mcp
+    await asyncio.to_thread(_install, tmp_path, [TOOL, WRITE])
+    assert (await asyncio.to_thread(_approve, [f"{SLUG}/{TOOL}"])).ok
+    assert await _call() == RESULT
+    fake.seen.clear()
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call(tool=WRITE, args={})
+    assert (err.value.status, err.value.code) == (403, "connection_call_not_approved")
+    assert fake.seen == []
+    assert (await asyncio.to_thread(_approve, [f"{SLUG}/{WRITE}"])).ok
+    assert await _call(tool=WRITE, args={}) == RESULT
+    assert await _call() == RESULT
 
 
 @pytest.mark.asyncio

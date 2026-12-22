@@ -49,7 +49,7 @@ from typing import Any
 
 import aiohttp
 
-from kiro_crew.apps.call_json import compact_json, json_size
+from kiro_crew.apps.call_json import answer_size, compact_json, parse_reply
 from kiro_crew.apps.connection_call_grants import (
     app_connection_calls,
     connection_call_bindings,
@@ -235,8 +235,8 @@ def _depth_ok(value: Any, depth: int = 0) -> bool:
     return True
 
 
-def check_arguments(arguments: Any) -> dict[str, Any]:
-    """*arguments* when they are a JSON object within the bounds; else ConnectionCallError."""
+def _argument_bytes(arguments: Any) -> int:
+    """The size of *arguments*, a JSON object within the bounds; else ConnectionCallError."""
     if not isinstance(arguments, dict):
         raise ConnectionCallError(400, "invalid_json", "The arguments must be a JSON object.")
     if not _depth_ok(arguments):
@@ -249,7 +249,14 @@ def check_arguments(arguments: Any) -> dict[str, Any]:
         ) from None
     if size > MAX_REQUEST_BYTES:
         raise ConnectionCallError(413, "body_too_large", "The arguments are too large.")
-    return arguments
+    return size
+
+
+def check_arguments(arguments: Any) -> dict[str, Any]:
+    """*arguments* when they are a JSON object within the bounds; else ConnectionCallError."""
+    _argument_bytes(arguments)
+    checked: dict[str, Any] = arguments
+    return checked
 
 
 def parse_call_body(raw: bytes) -> tuple[str, dict[str, Any]]:
@@ -285,6 +292,12 @@ def _bad_reply(what: str) -> ConnectionCallError:
     return ConnectionCallError(502, "connection_bad_reply", f"The Connection's reply {what}.")
 
 
+def _finite(message: dict[str, Any], finite: bool) -> dict[str, Any]:
+    if not finite:
+        raise _bad_reply("holds a number JSON cannot carry")
+    return message
+
+
 def _sse_message(buffer: bytes, want_id: int) -> tuple[dict[str, Any] | None, bytes]:
     """The JSON-RPC message with *want_id* among the complete events in *buffer*, and the rest."""
     text_events = buffer.replace(b"\r\n", b"\n").split(b"\n\n")
@@ -296,11 +309,13 @@ def _sse_message(buffer: bytes, want_id: int) -> tuple[dict[str, Any] | None, by
         if not data:
             continue
         try:
-            message = json.loads(data)
+            message, finite = parse_reply(data)
+        except RecursionError:
+            raise _bad_reply("is nested too deep") from None
         except ValueError:
             continue  # a non-JSON event is not the answer
         if isinstance(message, dict) and message.get("id") == want_id:
-            return message, b""
+            return _finite(message, finite), b""
     return None, rest
 
 
@@ -327,12 +342,14 @@ async def _read_reply(resp: aiohttp.ClientResponse, want_id: int) -> dict[str, A
             raise _bad_reply("held no answer")
         return message
     try:
-        message = json.loads(bytes(raw))
-    except (ValueError, UnicodeDecodeError):
+        message, finite = parse_reply(bytes(raw))
+    except RecursionError:
+        raise _bad_reply("is nested too deep") from None
+    except ValueError:
         raise _bad_reply("is not JSON-RPC") from None
     if not isinstance(message, dict) or message.get("id") != want_id:
         raise _bad_reply("is not JSON-RPC")
-    return message
+    return _finite(message, finite)
 
 
 class _Session:
@@ -720,10 +737,9 @@ async def call_connection_tool(
         # the token) is not attached as its context.
         sent.clear()
         raise failure
-    audit_connection_call(app, slug, tool, caller, "success")
-    redacted: dict[str, Any] = remove_sent(result, sent)
     sent.clear()
-    return redacted
+    audit_connection_call(app, slug, tool, caller, "success")
+    return result
 
 
 def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCallError:
@@ -747,7 +763,7 @@ async def _call(
     approved = await asyncio.to_thread(app_connection_calls, app)
     if not (is_connection_slug(slug) and is_tool_name(tool)) or entry(slug, tool) not in approved:
         raise _Refused(await _refuse_unapproved(app, slug, tool), "not approved")
-    arguments = check_arguments(arguments)
+    size_in = _argument_bytes(arguments)
     if _in_flight.get(app, 0) >= MAX_IN_FLIGHT:
         raise _Refused(
             ConnectionCallError(
@@ -758,7 +774,6 @@ async def _call(
     _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
     status: int | str = "-"
-    size_in = json_size(arguments)
     size_out = 0
     try:
         state = await asyncio.to_thread(seams.sign_in_state, slug)
@@ -783,7 +798,12 @@ async def _call(
             raise ConnectionCallError(
                 504, "connection_unreachable", "The Connection did not answer in time."
             ) from None
-        size_out = json_size(result)
+        # Before success is recorded: an answer that cannot be handed on is a bad reply.
+        try:
+            result = remove_sent(result, sent)
+            size_out = answer_size(result)
+        except (ValueError, RecursionError):
+            raise _bad_reply("cannot be written as JSON") from None
     finally:
         left = _in_flight.get(app, 1) - 1
         if left > 0:

@@ -104,6 +104,7 @@ def test_an_approval_binds_each_tool_to_the_grant_the_page_showed(tmp_path: Path
         "approved": [],
         "staged": [READ, NOTION],
         "grants": {SLUG: GRANT_A, "notion": None},
+        "refused": [],
         "unreadable": [],
     }
     assert _approve([READ], {SLUG: GRANT_A}).ok
@@ -276,6 +277,35 @@ def test_a_grant_a_call_found_dead_reads_as_not_connected(
     )
     monkeypatch.setattr(connect_card_raise, "grant_needs_auth", lambda _slug: True)
     assert grants.held_grant_id(SLUG) is None
+
+
+@pytest.mark.usefixtures("home", "held")
+def test_the_row_tells_a_refused_sign_in_from_one_that_was_never_made(
+    tmp_path: Path, held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import connect_card_raise
+
+    _installed(tmp_path)
+    held[SLUG] = None
+    monkeypatch.setattr(connect_card_raise, "grant_needs_auth", lambda slug: slug == SLUG)
+    row = _row()
+    assert row["grants"] == {SLUG: None, "notion": None}
+    assert row["refused"] == [SLUG] and row["staged"] == [READ, NOTION]
+
+
+@pytest.mark.usefixtures("home")
+def test_the_owner_approves_some_tools_now_and_another_later(
+    tmp_path: Path, held: dict[str, Any]
+) -> None:
+    held["notion"] = GRANT_B
+    _installed(tmp_path)
+    assert _approve([NOTION], {"notion": GRANT_B}).ok
+    assert _stored() == ({NOTION}, {NOTION: GRANT_B})
+    assert (_row()["approved"], _row()["staged"]) == ([NOTION], [READ])
+    # The later approval keeps the first one and its sign-in.
+    assert _approve([READ], {SLUG: GRANT_A}).ok
+    assert _stored() == ({READ, NOTION}, {READ: GRANT_A, NOTION: GRANT_B})
+    assert _row()["staged"] == []
 
 
 @pytest.mark.parametrize(

@@ -126,13 +126,17 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   // count only while another tool waits.
   const stagedBots = stagedBotScopes(app)
   const ownerStaged = stagedBots.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedHarnessRequirements.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
-  const firstApproval = ownerStaged > 0 && ownerStaged === stagedCount + stagedBots.length && !stagedFlag
+  // Only Connection tools wait. The owner approves some of them and leaves the rest, so a
+  // tool that waits here is not news from an update: the page asks for it in the same words
+  // as the first time, whatever was approved before.
+  const onlyConnectionCalls = stagedConnectionCalls.length > 0 && stagedConnectionCalls.length === stagedCount + stagedBots.length && !stagedFlag
+  const firstApproval = onlyConnectionCalls || ownerStaged > 0 && ownerStaged === stagedCount + stagedBots.length && !stagedFlag
     && ![app?.approvedGrants?.bots, app?.browserSitesGrant?.approved, app?.kiroOperationsGrant?.approved, app?.connectionCallsGrant?.approved, app?.harnessRequirementsGrant?.approved, app?.browserRecipesGrant?.approved, app?.browserGrant?.approved,
       ...(stagedAgentTools.length ? [app?.agentToolsGrant?.approved, app?.agentToolsGrant?.revoked] : [])].some(a => (a || []).length > 0)
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval, onlyConnectionCalls,
   }
 }

@@ -344,7 +344,9 @@ Name each tool on each Connection in the manifest:
 ```
 
 Installing approves none of them: the trust prompt lists each `<connection>/<tool>` entry,
-and the owner approves them on the app's detail page. An approval is standing: an approved
+and the owner approves them on the app's detail page. They tick the tools they want, so
+expect some approved and others not: a tool left out answers `connection_call_not_approved`
+until they approve it there later. An approval is standing: an approved
 tool runs without a prompt, a tool that changes data included, until the app is turned
 off or uninstalled, or the Connection's sign-in ends (a Disconnect, an expired sign-in that
 cannot be renewed, or a new sign-in), which withdraws the approval.
@@ -390,7 +392,7 @@ agent.
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
 | `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
 | `connection_unreachable` | 502 / 504 | Network error, no answer in 60 seconds, or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
-| `connection_bad_reply` | 502 | The reply is past 8 MiB or not JSON-RPC |
+| `connection_bad_reply` | 502 | The reply is past 8 MiB, nested too deep, not JSON-RPC, or holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`) |
 
 ## Embedded Chat
 

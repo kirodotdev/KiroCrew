@@ -215,8 +215,9 @@ def held_grant_id(slug: str) -> str | None:
     """The id of the grant Crew holds for *slug*, minted once if it has none. Blocking.
 
     ``None`` when Crew confirms it holds no grant for *slug* (or does not hold
-    sign-ins for it at all), or holds one a call found dead (``grant_needs_auth``). Raises :class:`HeldGrantUnreadable` when a stored pair
-    cannot be read or given an id: that is not "not connected".
+    sign-ins for it at all), or holds one a call found dead (``grant_needs_auth``).
+    Raises :class:`HeldGrantUnreadable` when a stored pair cannot be read or given an
+    id: that is not "not connected".
     """
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
 
@@ -234,6 +235,17 @@ def held_grant_id(slug: str) -> str | None:
 
     # A grant a call found dead is held but unusable: not connected, so Connect is offered.
     return None if grant_needs_auth(slug) else held[0].grant
+
+
+def _grant_refused(slug: str) -> bool:
+    """Whether Crew holds a sign-in for *slug* that the vendor refused. Blocking."""
+    from kiro_crew.dashboard.connect_card_raise import grant_needs_auth  # noqa: PLC0415
+
+    try:
+        return grant_needs_auth(slug)
+    except Exception:  # noqa: BLE001 - the row then says Connect, which leads to the same card
+        logger.warning("could not tell whether a Connection sign-in was refused", exc_info=True)
+        return False
 
 
 #: The HTTP status of each refused approval of Connection tools: the page reloads (409)
@@ -301,8 +313,9 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     ``approved`` lists the declared entries the owner approved for the sign-in Crew
     holds now; ``staged`` the declared ones that wait for approval. ``grants`` maps
     each declared Connection to the id of the held grant, ``null`` when none is
-    held, and the page sends it back with an approval; ``unreadable`` names the
-    Connections whose sign-in could not be read this time.
+    held, and the page sends it back with an approval; ``refused`` names the Connections
+    whose held sign-in the vendor refused, so the page says Reconnect; ``unreadable``
+    names the ones whose sign-in could not be read this time.
     """
     permissions = (
         manifest.get("permissions")
@@ -313,6 +326,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     if not declared:
         return {}
     grants: dict[str, str | None] = {}
+    refused: list[str] = []
     unreadable: list[str] = []
     for value in declared:
         slug = value.partition("/")[0]
@@ -322,6 +336,9 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
             grants[slug] = held_grant_id(slug)
         except HeldGrantUnreadable:
             unreadable.append(slug)
+            continue
+        if grants[slug] is None and _grant_refused(slug):
+            refused.append(slug)
     bound = connection_call_bindings(name)
     approved = [
         e
@@ -335,6 +352,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
             "approved": approved,
             "staged": staged,
             "grants": grants,
+            "refused": refused,
             "unreadable": unreadable,
         }
     }
