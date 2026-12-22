@@ -61,6 +61,17 @@ async def start_place(
             place_sem().release(place)
 
 
+async def join(sessions: Any, allowance: int) -> bool:
+    """Admit a pre-warm that joins a shared process: it takes no place of *allowance*,
+    but the critical band's zero still ends every idle pre-warm. Always True."""
+    if allowance <= 0:
+        from kiro_crew.dashboard import chat_runner
+
+        # The runner binds the name at run time, over its own registry.
+        await cast(Any, chat_runner)._evict_prefetches_beyond(sessions, 0)
+    return True
+
+
 async def _start_place(priority: StartPriority) -> bool:
     """Wait until this pre-warm may start; True when it joins a shared process.
 

@@ -1153,9 +1153,8 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            if runtime_fabric_on() and joins_shared and allowance <= 0:
-                await _evict_prefetches_beyond(sessions, 0)  # the critical band keeps no idle one
-            admitted = joins_shared or await _admit_prefetch(  # on, a joiner takes no place
+            joined = joins_shared and await chat_eager_spawn_fabric.join(sessions, allowance)
+            admitted = joined or await _admit_prefetch(  # on, a joiner takes no place
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (
