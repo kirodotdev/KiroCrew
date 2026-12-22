@@ -9,6 +9,7 @@ call fails with "stopped being shared", as on main.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,45 @@ async def test_a_withdrawn_server_keeps_its_target_for_the_stubs_already_attache
             assert sorted(p.name for p in boot.rglob("*srv*.json")) == sidecars
         else:
             assert _targets_running(after, _APPROVED_CMD) == []
+
+
+def test_a_crewmates_withdrawn_server_keeps_its_target(tmp_path, monkeypatch, fabric):
+    from kiro_crew import mate_config
+    from kiro_crew.mcp_gateway import mate_overlays, rewriter
+
+    agents, mates = tmp_path / "agents", tmp_path / "mates" / "agents"
+    overlay = tmp_path / "crew" / "mcp-gateway" / "agents"
+    for folder in (agents, mates):
+        folder.mkdir(parents=True)
+    (agents / "kirocrew.json").write_text(json.dumps({"name": "kirocrew", "mcpServers": {}}))
+    jira = {"command": sys.executable, "args": ["-V"], "env": {"JIRA_MODE": "kept"}}
+    (mates / "pixel.json").write_text(
+        json.dumps({"name": "pixel", "tools": ["*"], "mcpServers": {"jira": jira}})
+    )
+    monkeypatch.setattr(mate_config, "crewmate_file_on_record", lambda mate_id: mate_id == "pixel")
+
+    def _pass() -> tuple[dict[str, str], bool, list[str]]:
+        _results, targets = rewriter.rewrite_agents(
+            source_dir=agents,
+            overlay_dir=overlay,
+            socket_path=tmp_path / "gw.sock",
+            work_dir=tmp_path / "work",
+            stub_servers=frozenset({"jira"}),
+            pooling_enabled=True,
+            mate_source_dir=mates,
+        )
+        mate = json.loads((mate_overlays.mate_overlay_dir(overlay) / "pixel.json").read_text())
+        stubbed = mate["mcpServers"]["jira"].get(rewriter._WRAPPER_MARKER) is True
+        return targets, stubbed, sorted(p.name for p in overlay.parent.rglob("*jira*.json"))
+
+    targets, stubbed, sidecars = _pass()
+    assert targets and stubbed and sidecars
+
+    _saw_roots(tmp_path / "gw.sock", "jira")
+
+    after, stubbed, kept = _pass()
+    assert not stubbed, "a new worker session runs its own copy"
+    assert (after, kept) == ((targets, sidecars) if fabric else ({}, []))
 
 
 def test_a_server_another_rule_keeps_per_chat_gets_no_target() -> None:

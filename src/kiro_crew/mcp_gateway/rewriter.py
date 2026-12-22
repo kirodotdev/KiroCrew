@@ -1314,26 +1314,26 @@ def rewrite_agents(
             # very content this rewrite admits.
             withhold_vault_launches(approvals, spec)
             try:
+                mate_kwargs: dict[str, Any] = {
+                    "stubs_dir": stubs_dir,
+                    "socket_path": socket_path,
+                    "work_dir": work_dir,
+                    "sandbox_mode": sandbox_mode,
+                    "approval_mode": approval_mode,
+                    "stub_servers": configured_stub_set,
+                    "roots_excluded": roots_excluded,
+                    "pooling_enabled": pooling_enabled,
+                    "forward_env": forward_env,
+                    "identity_keys": identity_keys,
+                    "read_buffer_limit": read_buffer_limit,
+                    "target_env": target_env,
+                    "sidecars_written": written_sidecars,
+                    "notes": notes,
+                    "approvals": approvals,
+                    "scope_muted": scope_muted,
+                }
                 new_spec, wrapped = _rewrite_single_spec(
-                    spec,
-                    stubs_dir=stubs_dir,
-                    socket_path=socket_path,
-                    work_dir=work_dir,
-                    sandbox_mode=sandbox_mode,
-                    approval_mode=approval_mode,
-                    stub_servers=configured_stub_set,
-                    roots_excluded=roots_excluded,
-                    pooling_enabled=pooling_enabled,
-                    forward_env=forward_env,
-                    identity_keys=identity_keys,
-                    read_buffer_limit=read_buffer_limit,
-                    inject_servers={},
-                    target_env=target_env,
-                    sidecars_written=written_sidecars,
-                    notes=notes,
-                    approvals=approvals,
-                    scope_muted=scope_muted,
-                    spec_path=source,
+                    spec, **mate_kwargs, inject_servers={}, spec_path=source
                 )
                 # A crewmate gets no Crew-added stubs; a key its file carries is dropped.
                 new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
@@ -1358,24 +1358,6 @@ def rewrite_agents(
                     return None
                 _collect_target_env(new_spec.get("mcpServers", {}), target_env, target_key_owners)
                 if runtime_fabric_on():
-                    mate_kwargs = {
-                        "stubs_dir": stubs_dir,
-                        "socket_path": socket_path,
-                        "work_dir": work_dir,
-                        "sandbox_mode": sandbox_mode,
-                        "approval_mode": approval_mode,
-                        "stub_servers": configured_stub_set,
-                        "roots_excluded": roots_excluded,
-                        "pooling_enabled": pooling_enabled,
-                        "forward_env": forward_env,
-                        "identity_keys": identity_keys,
-                        "read_buffer_limit": read_buffer_limit,
-                        "target_env": target_env,
-                        "sidecars_written": written_sidecars,
-                        "notes": notes,
-                        "approvals": approvals,
-                        "scope_muted": scope_muted,
-                    }
                     _collect_target_env(
                         attached.stubs(spec, mate_kwargs, spec_path=source, settings=False),
                         target_env,
