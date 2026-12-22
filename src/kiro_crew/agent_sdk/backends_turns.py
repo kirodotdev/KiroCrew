@@ -149,10 +149,11 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # awaiting the user is not cancelled by a steer (it is delivered at the SDK's
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
-# denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
-# steer except the ones a model cycle had already started on, which claude keeps
-# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
+# denial drops nothing. The steer is reported consumed while the turn runs, once a
+# model cycle has started on it (``acp.steering_wire.ClaudeSteerRuns``): claude then
+# has it in its conversation, so no later ending queues it, a refusal included. One
+# no cycle had started on is reported when the turn ends with ``end_turn`` and is
+# queued when the turn is cancelled or fails. claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.115.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
@@ -1065,9 +1066,9 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # gives. Membership lets ``AcpClient.stream_events`` hold the first chunk of each
 # message until the next event and, when a credential error ends the turn right
 # after it, put its text on that error instead of the reply
-# (``acp.failure_text_hold``). It is read only there, so a claude chat on the
-# shared runtime (Runtime Fabric chat sharing, off for claude by default)
-# still shows that text as a reply.
+# (``acp.failure_text_hold``). A claude chat on the shared runtime (Runtime
+# Fabric chat sharing, off for claude by default) reads membership only to keep
+# that text from marking a steer read, and still shows it as a reply.
 # codex is not a member: its failure text ends the turn on ``end_turn``
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.

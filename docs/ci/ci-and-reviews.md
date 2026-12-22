@@ -80,6 +80,7 @@ pull_request
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
   |-- docker-smoke.yml                 container contract (paths-filtered)
   |-- crew-image-build.yml             crew image recipes build (paths-filtered)
+  |-- helm-chart-ci.yml                Helm chart kind install (paths-filtered)
   |-- python-next.yml   "Python 3.14 (advisory)"  install/compile/import sweep; suite on a label
   |-- claude-review.yml "Opus 5.5 Review"     line-level, code-only, blocking
   |-- codex-review.yml  "GPT 6.1 Review"    line-level + PR intent, blocking
@@ -2576,8 +2577,9 @@ what starts them:
   `publish-cli.yml`'s `publish-cli`, `publish-docker.yml`'s `publish-docker`,
   `sign-and-notarize.yml`'s `sign` and `publish`, and `build-desktop.yml`'s
   `smoke-linux-packages` (also started by a manual dispatch)
-- a pull request or a merge group: `issue-gate.yml`'s `issue-gate` and
-  `merge-queue-readiness.yml`'s `readiness`
+- a pull request or a merge group: `issue-gate.yml`'s `issue-gate`,
+  `merge-queue-readiness.yml`'s `readiness`, and `helm-chart-ci.yml`'s
+  `install` (paths-filtered to the chart, also a manual dispatch)
 
 **`issue-gate` and the merge queue's `readiness` hold merges outright.**
 `pr-readiness.yml` carries `issue-gate.yml|Issue Gate` in its `workflow_specs`,
@@ -4260,6 +4262,14 @@ resolves lanes by workflow file and a lane reading "(not started)" freezes the v
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
 runs belongs to the aws-control app, so the workflow leaves the repository with that app;
 Kiro Crew core does not depend on it.
+
+**`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
+`.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then
+installs it on kind twice: with the defaults under the restricted Pod Security
+profile, and with the workload identity and the relay on, a SPIRE agent and the
+SPIFFE CSI driver standing in for the EKS Pod Identity agent. Each install runs
+`helm test`, the chart's sandbox detector. Like `docker-smoke.yml` it is absent
+from `pr-readiness.yml`'s lane list, for the same paths-filter reason.
 
 ## The AI review ladder
 

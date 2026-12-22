@@ -36,6 +36,7 @@ import sys as _sys
 import threading  # noqa: F401
 import time  # noqa: F401
 import types  # noqa: F401
+import weakref  # noqa: F401
 from asyncio import subprocess as aio_subprocess  # noqa: F401
 from ctypes import wintypes  # type aliases only; imports cleanly on every platform  # noqa: F401
 from pathlib import Path  # noqa: F401
@@ -391,9 +392,13 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _POST_KILL_DRAIN_SECS,
         _STDLIB_RUN,
         _STOP_POLL_SECS,
+        _TREE_JOBS,
+        _TREE_JOBS_LOCK,
         REAP_TIMEOUT_SECS,
+        _close_tree_job,
         _communicate_until_stopped,
         _discard_output_until_exit,
+        _end_tree_job,
         _end_windows_tree_survivors,
         _isolated_group_of_live_child,
         _killpg,
@@ -415,6 +420,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         pin_windows_process_tree,
         run_killing_tree_on_timeout,
         run_stopping_own_tree_on_timeout,
+        start_in_tree_job,
         stdlib_run_killing_tree_on_timeout,
         terminate_and_reap,
         terminate_and_reap_sync,
@@ -948,6 +954,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         duplicate_asyncio_process_handle,
         open_kill_on_close_job,
         open_process_termination_handle,
+        open_windows_tree_job,
         resume_process_main_thread,
         windows_lineage_tree_pids,
     )

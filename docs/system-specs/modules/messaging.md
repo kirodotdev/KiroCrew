@@ -7321,6 +7321,28 @@ production:
   (`DEDUPE_WINDOW = 1024`, deliberately larger than the buffer) is therefore
   required, not optional.
 
+**Busy notices are limited by interval.** A message that arrives while the
+session is busy is steered into the running turn or refused, and every one still
+is. `IMessageDispatcher` sends the "Folded into the reply in progress" notice and
+the "Still working on the previous message" notice at most once each per session
+key per `BUSY_NOTICE_INTERVAL_S` (30 seconds, on a monotonic clock), so a burst of
+messages gets a few notices instead of one each. The two kinds are limited
+separately, because a refused message is dropped and the person must be told even
+when a "folded" notice came just before. The time is recorded before the send. A
+send that fails before anything is written to the bridge, or that the bridge
+confirms never started, clears that write. If a concurrent message was silenced
+while that send was in flight, the dispatcher makes one replacement attempt
+before it stops; a second confirmed rejection clears the replacement write. A
+successful send or a failure with an unknown outcome keeps the interval limit,
+because the notice may have reached the person. Entries
+older than the interval are dropped on each write. No turn is tracked: a person
+told to resend who does so after the interval, with the session still busy, is told
+again. A second message of the same kind
+inside the interval gets no notice of its own, so the refusal notice asks the
+person to resend "in a minute", which is longer than the interval. The limit is kept for each handle,
+because a unified `dm_scope` gives every handle one session key and the notice goes
+to one handle.
+
 **Outbound.** `send` with a `to` handle. The result's `id`/`guid` are
 best-effort in the bridge's own contract, so their absence is treated as success
 with no id, never as failure.

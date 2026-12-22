@@ -692,6 +692,9 @@ member's turn in `acp.failure_text_hold.hold_failure_text`:
 - The hold is on `AcpClient` only: a claude chat on the shared runtime (the ACP
   runtime sharing preview, off for claude by default) still shows the text as a
   reply.
+- On both clients that text marks no mid-turn message read, whatever the error
+  (`hold_read_receipts`, [claude-code-provider](../modules/claude-code-provider.md)
+  "When a mid-turn message counts as read").
 
 pi-acp 0.0.35 writes nothing at all of a failed model call: the run settles and
 the prompt answers `end_turn` with no text, an empty reply. pi-acp 0.0.36 answers

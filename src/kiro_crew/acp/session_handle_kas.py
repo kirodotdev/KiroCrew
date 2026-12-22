@@ -513,9 +513,9 @@ def _keep_kas_advertised_commands(handle: AcpSessionHandle, update: object) -> N
     """The one writer of ``_advertised_commands``, KAS only.
 
     Kept, as the per-chat client keeps it, for the slash gate's advertised-prompt
-    forward (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``); nothing renders it. A
-    malformed frame keeps nothing and never raises: the pre-turn drain calls this
-    outside its turn guard.
+    forward (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``), so only the prompt rows
+    are kept; nothing renders it. A malformed frame keeps nothing and never raises:
+    the pre-turn drain calls this outside its turn guard.
     """
     if (
         getattr(handle._runtime, "acp_backend", None) in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
@@ -523,7 +523,7 @@ def _keep_kas_advertised_commands(handle: AcpSessionHandle, update: object) -> N
         and update.get("sessionUpdate") == UPDATE_AVAILABLE_COMMANDS
     ):
         handle._advertised_commands = tuple(
-            bounded_commands(handle._session_id, update.get("availableCommands"))
+            bounded_commands(handle._session_id, update.get("availableCommands"), prompts_only=True)
         )
 
 

@@ -140,7 +140,8 @@ _MAX_KIRO_SPAWN_WORKERS = 2
 
 # Cron jobs can run 300s (the default timeout) and several can be due in the
 # same tick, so they queue among themselves here instead of evicting the
-# maintenance sweeps.
+# maintenance sweeps.  The gateway replaces this default with the owner's
+# ``cron.max_workers`` at boot (:func:`size_cron_pool_for_gateway`).
 _MAX_CRON_WORKERS = 4
 
 # How long a cron call may sit in the queue before it is reported as
@@ -629,6 +630,18 @@ def cron_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _cron_pool
+
+
+def size_cron_pool_for_gateway(size: object) -> None:
+    """Give this process the owner's ``cron.max_workers``; call before :func:`cron_executor`.
+
+    The gateway calls it with the config it loaded at boot, so the size is read
+    off the event loop and once. Anything but a whole number of 1 or more keeps
+    the current size.
+    """
+    global _MAX_CRON_WORKERS
+    if isinstance(size, int) and not isinstance(size, bool) and size >= 1:
+        _MAX_CRON_WORKERS = size
 
 
 def cron_queue_depth() -> int:

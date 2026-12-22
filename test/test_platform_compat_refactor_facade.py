@@ -326,6 +326,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
         _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job windows_lineage_tree_pids
+        open_windows_tree_job
         """.split()),
     "kiro_crew.platform_compat_wintree": tuple("""
         _WINDOWS_TERMINATE_REFUSAL_WAIT_MS terminate_process_handle process_handle_active
@@ -353,7 +354,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
-        _STOP_POLL_SECS _communicate_until_stopped
+        _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
+        start_in_tree_job _close_tree_job _end_tree_job
         """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT
