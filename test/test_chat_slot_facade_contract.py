@@ -87,6 +87,7 @@ _TO_DICT_KEYS = (
     "waiting_for_input",
     "last_conv_role",
     "needs_input",
+    "own_needs_input",
     "needs_full_chat",
     "interrupted",
     "has_conversation",

@@ -2,7 +2,8 @@
 
 :func:`_settle_live_session` holds those steps in the turn's order: a model pick the
 chat owes is committed, a session started on another model than the one the chat
-inherits, on another harness or on another agent gets the session reset, a model
+inherits, on another harness or on another agent gets the session reset, a live Kiro
+Agent session whose workflows value disagrees with the switch is sent it again, a model
 pick deferred from a running turn lands, the owed reset is consumed, a session on a
 previous Kiro account is retired, the chat of a goal agent or dispatched worker over
 its context mark is trimmed, a session whose agent batch auto-approves what a
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
         _switch_background_compaction,
     )
     from kiro_crew.dashboard.chat_turn.context_cap import _cap_conductor_context
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _follow_workflows_switch
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _inherited_default_model,
         _live_session_off_slot_agent,
@@ -78,8 +80,8 @@ async def _settle_live_session(
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
     identity and default model, *cfg* the loaded config (None when unreadable),
-    *is_slash* whether the message is a slash command, and *person_projection*
-    whether to reset a scheduled run's batch for a person here
+    *is_slash* whether the message is a slash command, and
+    *person_projection* whether to reset a scheduled run's batch for a person here
     (:func:`_person_projection`): only the Kiro Workflows launch route asks, since a
     turn's claim re-projects the batch itself (``reproject_person_turn``).
     *require_binding* raises when the chat's bindings changed during the awaits; it
@@ -155,6 +157,10 @@ async def _settle_live_session(
         state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
     ):
         arm_model_switch_reset(state, slot)
+    # A live Kiro Agent session whose workflows value disagrees with the switch, because
+    # the call at the flip failed, is sent it again, so this turn runs with the switch's
+    # value on the same session (or, when this call fails too, with the old one).
+    await _follow_workflows_switch(state, session_key)
     # A model pick the picker took while a turn ran on this session, not yet
     # landed: normally the end of that turn lands it (``_end_turn_tail``), and
     # this is the backstop for a turn that ended without its tail or ran on a

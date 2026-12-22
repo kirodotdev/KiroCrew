@@ -83,6 +83,11 @@ _OUTCOME_LINES = {
     "failed": ("Workflow {name} failed after {duration}.", "Workflow {name} failed."),
     "aborted": ("Workflow {name} was stopped after {duration}.", "Workflow {name} was stopped."),
 }
+#: The line of a run Kiro Crew stopped because a Dashboard card's turn started it,
+#: in place of the plain stopped line.
+CARD_TURN_STOPPED_LINE = (
+    "Workflow {name} was stopped: a turn started by a Dashboard card cannot start a workflow."
+)
 #: A step note's prefix by severity.
 _NOTE_PREFIX = {"warning": "Waiting for you: ", "error": "Error: "}
 
@@ -96,6 +101,8 @@ def event_line(event: Mapping[str, Any]) -> str:
     structured meta instead, localized. Inputs are already redacted.
     """
     name = str(event.get("name") or "workflow")
+    if event.get("type") == "card_turn_stopped":
+        return CARD_TURN_STOPPED_LINE.format(name=name)
     if event.get("type") == "outcome":
         with_time, without = _OUTCOME_LINES.get(
             str(event.get("status")),

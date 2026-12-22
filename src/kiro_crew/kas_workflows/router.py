@@ -80,6 +80,7 @@ from kiro_crew.kas_workflows.mirror import (
     MAX_TERMINAL_RUNS,
     RunMirror,
 )
+from kiro_crew.kas_workflows.recipe_steps import definition_steps
 
 # Every name router_base defines, so ``router.<name>`` keeps resolving for the
 # callers and tests that read it there.
@@ -99,7 +100,6 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     BOOT_RECOVERY_SLACK_SECS,
     BOOT_RECOVERY_TURN_SECS,
     CONTROL_METHODS,
-    MARKER_TTL_SECS,
     MAX_CHAT_SESSIONS_LISTED,
     MAX_DEFINITION_BYTES,
     MAX_GRANT_SESSIONS,
@@ -121,16 +121,20 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     RECONNECT_MAX_TRIES,
     RECONNECT_REASON,
     STALE_RUNNING_PAUSE_REASON,
+    CardTurnReader,
     DashboardHooks,
     IdentityReader,
+    JobWakeReader,
     KasRuntime,
     KasWorkflowError,
     ModeReader,
     PendingApproval,
     RuntimeFactory,
+    SelfWakeReader,
     StepNotStarted,
     TurnChannelReader,
     TurnStarter,
+    UnattendedReader,
     WorkflowLaunch,
     _alive,
     _allow_once,
@@ -156,6 +160,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _tool_call_text,
     session_binding,
 )
+from kiro_crew.kas_workflows.router_dashboard_hooks import dashboard_hooks
 from kiro_crew.kas_workflows.step_identity import StepToolCalls
 from kiro_crew.kas_workflows.step_transcripts import StepTranscripts
 
@@ -223,8 +228,11 @@ class KasWorkflowRouter:
         name_grant: Callable[[str], Awaitable[Any]] = _name_grant_refusal,
         read_only: Callable[[str], bool] = _read_only,
         audit: Callable[..., None] = _audit_auto_approval,
+        workflows_on: Callable[[], bool] = _r_gate.workflows_on,
     ) -> None:
         self._query_factory = query_runtime_factory
+        #: Reads the switch per step request and before each allow, off the loop.
+        self._workflows_on = workflows_on
         self.mirror = mirror or RunMirror(clock=clock)
         self._screen = screen
         self._input_screen = input_screen
@@ -278,18 +286,37 @@ class KasWorkflowRouter:
         self._slot_identity: dict[str, IdentityReader] = {}
         #: Each chat's reader of its running turn's channel content (note_chat_session).
         self._slot_turn_channel: dict[str, TurnChannelReader] = {}
-        #: Whether channel content started each run, kept from the run's first
-        #: sighting for its whole life (``router_gate._note_run_origin``); a run
-        #: with no entry counts as one it started.
-        self._run_from_channel: dict[str, bool] = {}
+        #: What the turn that started each run had, kept from the run's start for its
+        #: whole life (``router_gate._note_run_start``); a run with no entry reads as
+        #: ``router_gate.UNKNOWN_RUN_START``.
+        self._run_starts: dict[str, _r_gate.RunStart] = {}
+        #: Each chat's reader of whether a Dashboard card's turn runs on it (note_chat_session).
+        self._slot_card_turn: dict[str, CardTurnReader] = {}
+        #: Each chat's reader of whether nobody drives its turns (note_chat_session).
+        self._slot_unattended: dict[str, UnattendedReader] = {}
+        #: Each chat's readers of whether its running turn is a monitor's self-wake, and
+        #: a background job's wake with no Trust or YOLO (note_chat_session).
+        self._slot_self_wake: dict[str, SelfWakeReader] = {}
+        self._slot_job_wake: dict[str, JobWakeReader] = {}
+        #: Runs a Dashboard card's turn started, to whether their stop was sent; their
+        #: steps' requests are refused (``router_gate._stop_card_run``).
+        self._card_runs: dict[str, bool] = {}
+        #: ``run_workflow`` calls whose first frame was read with no card mark, by session and
+        #: call id, to what that turn had (``router_gate._note_card_run_call``).
+        self._person_calls: dict[tuple[str, str], _r_gate.RunStart] = {}
+        #: Each chat session's current turn, decided at its first frame
+        #: (``router_gate._note_turn_boundary``); and the sessions a card run's end or
+        #: note was read for since their last turn boundary.
+        self._session_turns: dict[str, _r_gate.SessionTurn] = {}
+        self._card_wakes: dict[str, None] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
         #: Observe turns issued and not yet taken:
-        #: ``{token: (slot_key, createdAt, parentSessionId, runFromChannel)}``.
-        self._observes: dict[str, tuple[str, float, str, bool]] = {}
+        #: ``{token: (slot_key, createdAt, parentSessionId, runFromChannel, runFromCard)}``.
+        self._observes: dict[str, tuple[str, float, str, bool, bool]] = {}
         #: Runs whose end already scheduled an observe turn (insertion-ordered).
         self._observed_runs: dict[str, None] = {}
         self._turn_starter: TurnStarter | None = None
@@ -394,7 +421,7 @@ class KasWorkflowRouter:
         fresh_step = _r_gate._fresh_step_session(self, method, params)
         if self.mirror.apply_notification(method, params) is not None:
             self.revision += 1
-        if workflow_id and first_sight and workflow_id not in self._run_from_channel:
+        if workflow_id and first_sight and workflow_id not in self._run_starts:
             _r_gate._note_first_sight(self, workflow_id)
         if len(self.mirror) < held_before:
             # The mirror evicted ended runs: their routes go with them.
@@ -409,6 +436,7 @@ class KasWorkflowRouter:
             # run's parent once known (gap 29), so a conflicting
             # ``parentSessionId`` never moves it into another chat.
             self._route_run(workflow_id, runtime)
+            _r_gate._send_card_stop(self, workflow_id)
         if method == wire.NOTIFY_NODE_START:
             step = wire.as_str(params.get("sessionId"))
             if step and self.mirror.run_for_step_session(step) is not None:
@@ -520,6 +548,8 @@ class KasWorkflowRouter:
             "at": row.get("endedAt"),
             "durationSecs": _duration_secs(row.get("startedAt"), row.get("endedAt")),
         }
+        if status == wire.STATUS_ABORTED and workflow_id in self._card_runs:
+            event["type"] = "card_turn_stopped"  # the row says why it was stopped
         self._marked_ends[workflow_id] = None
         while len(self._marked_ends) > MAX_OBSERVED_RUNS:
             self._marked_ends.pop(next(iter(self._marked_ends)))
@@ -551,6 +581,16 @@ class KasWorkflowRouter:
                 "at": _now_iso(self._clock()),
             },
         )
+
+    def _mark_others_wrote(self, slot_key: str) -> None:
+        """Mark *slot_key*'s chat as reached by channel content (``DashboardHooks``)."""
+        mark = self._hooks.mark_others_wrote
+        if mark is None:
+            return
+        try:
+            mark(slot_key)
+        except Exception:  # noqa: BLE001 -- a hook that raises costs the mark, not the run
+            logger.warning("KAS workflow note did not mark %s", slot_key, exc_info=True)
 
     def _announce(self, key: str, ask: str, workflow_id: str, node_id: str) -> None:
         """Publish one bell note for an ask held for a person (gap 6). Never raises."""
@@ -781,9 +821,12 @@ class KasWorkflowRouter:
         # The chat turn's identity and checks, once, before the request can be
         # granted, auto-approved or held: every allow path starts here, a plan
         # handoff's included (router_gate).
-        refusal, gate_held, gate_event = await self._step_refusal(
+        # ``judged``, the chat's mode read once after its hooks, decides the rest.
+        refusal, gate_held, gate_event, soft_held, soft_confirm, judged = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
+        # The switch read again: the gate's hooks can run for seconds.
+        refusal = refusal or await _r_gate._run_refusal(self, owner[0])
         if refusal:
             logger.warning("workflow step refused (run %s, step %s)", owner[0], _rid(owner[1]))
             await self._reject_unheld(claim, params, owner, refusal, command)
@@ -792,25 +835,21 @@ class KasWorkflowRouter:
         # and no approval mode answers it. Nor does a call a held rule covers.
         hold = is_plan or resolved.unreadable
         grant_key = None if hold else _step_grant_key(gate_event, command)
-        if (
+        granted = (
             grant_key is not None
             and not gate_held
             and await self._apply_step_grant(
-                claim,
-                owner,
-                command,
-                options,
-                _redact(full_title),
-                grant_key,
-                gate_event,
+                claim, owner, command, options, _redact(full_title), grant_key, gate_event
             )
-        ):
+        )
+        if granted:
             return
         if (
-            not hold
+            granted is False  # None: the grant found the switch off, so it is held now
+            and not hold
             and not gate_held
             and await self._auto_approve(
-                claim, owner, command, options, _redact(full_title), gate_event
+                claim, owner, command, options, _redact(full_title), judged, gate_event
             )
         ):
             return
@@ -841,10 +880,12 @@ class KasWorkflowRouter:
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
             gate_held=gate_held,
+            soft_held=soft_held,
+            soft_confirm=soft_confirm,
             claim=claim,
         )
         self._pending[approval.key] = approval
-        self._decided_under[approval.key] = self._current_mode(owner[0])
+        self._decided_under[approval.key] = judged[0] if judged is not None else None
         self.revision += 1
         self._announce(approval.key, "plan" if is_plan else "approval", owner[0], owner[1])
 
@@ -872,10 +913,12 @@ class KasWorkflowRouter:
         command: str | None,
         options: tuple[Mapping[str, str], ...],
         title: str,
+        judged: tuple[str, str] | None,
         event: Any = None,
     ) -> bool:
         """Answer a screened step under its chat's approval mode, if that mode allows it.
 
+        *judged* is the mode read once after its hooks (``router_gate._step_refusal``).
         True when the request was answered here; False leaves it for a person.
         Every doubt -- an unknown chat, a reader that raises, no allow-once
         option, a command the name-grant check refuses, a log write that fails
@@ -883,14 +926,9 @@ class KasWorkflowRouter:
         """
         workflow_id, node_id = owner
         slot_key = self.slot_of(workflow_id)
-        reader = self._slot_mode.get(slot_key) if slot_key else None
-        if reader is None:
+        if judged is None or slot_key is None:
             return False
-        try:
-            mode, reason = reader(_r_gate._from_channel(self, workflow_id))
-        except Exception:  # noqa: BLE001 -- an unreadable mode asks
-            logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
-            return False
+        mode, reason = judged
         if mode == MODE_TRUST:
             pass
         elif mode == MODE_TRUST_READS:
@@ -912,27 +950,25 @@ class KasWorkflowRouter:
         if not await _r_gate._names_granted(self, command, event):
             logger.info("workflow step not auto-approved: the name-grant check refused it")
             return False
-        assert slot_key is not None  # a reader was found under it
         if claim is None or not claim.owed():
             return False  # stopped meanwhile: no approval row for it
+        row: dict[str, Any] = {
+            "session_key": slot_key,
+            "agent": "kas-workflow",
+            "source": "dashboard",
+            "tool_name": _redact(command or title),
+            "tool_kind": "workflow_step",
+            "outcome": "auto_approved",
+            "request_id": _r_answers.log_id(claim.request_id),
+            "metadata": {"reason": reason, "workflowId": workflow_id, "nodeId": _rid(node_id)},
+        }
         try:
-            await asyncio.to_thread(
-                self._audit,
-                session_key=slot_key,
-                agent="kas-workflow",
-                source="dashboard",
-                tool_name=_redact(command or title),
-                tool_kind="workflow_step",
-                outcome="auto_approved",
-                request_id=_r_answers.log_id(claim.request_id),
-                metadata={"reason": reason, "workflowId": workflow_id, "nodeId": _rid(node_id)},
-                # Audit-or-ask: only a critical write raises when the log fails.
-                critical=True,
-            )
+            # Audit-or-ask: only a critical write raises when the log fails.
+            await asyncio.to_thread(self._audit, critical=True, **row)
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step auto-approval not logged; asking", exc_info=True)
             return False
-        return await self._send(claim, {"outcome": {"outcome": "selected", "optionId": option_id}})
+        return bool(await _r_answers._send_allow(self, claim, option_id, row))
 
     async def _apply_step_grant(
         self,
@@ -943,14 +979,15 @@ class KasWorkflowRouter:
         title: str,
         grant_key: str,
         event: Any = None,
-    ) -> bool:
+    ) -> bool | None:
         """Answer a request the person already "always allowed" in this step (gap 21).
 
         The grant is Crew's, not KAS's: it covers exactly this step session and
         this command (or tool). The request has passed every admission check;
         each command it names (the request's and its identity event's) also
         passes the name-grant check, and every use is written to the security
-        event log. Any doubt asks the person again.
+        event log. Any doubt asks the person again. True when sent, False when
+        not granted here, None when the switch was off at the send: it is held.
         """
         if grant_key not in self._step_grants.get(claim.session_id, set()):
             return False
@@ -960,27 +997,26 @@ class KasWorkflowRouter:
         if not await _r_gate._names_granted(self, command, event) or not claim.owed():
             return False
         workflow_id, node_id = owner
+        row: dict[str, Any] = {
+            "session_key": self.slot_of(workflow_id) or "kas-workflow",
+            "agent": "kas-workflow",
+            "source": "dashboard",
+            "tool_name": _redact(command or title),
+            "tool_kind": "workflow_step",
+            "outcome": "auto_approved",
+            "request_id": _r_answers.log_id(claim.request_id),
+            "metadata": {
+                "reason": "step_always",
+                "workflowId": workflow_id,
+                "nodeId": _rid(node_id),
+            },
+        }
         try:
-            await asyncio.to_thread(
-                self._audit,
-                session_key=self.slot_of(workflow_id) or "kas-workflow",
-                agent="kas-workflow",
-                source="dashboard",
-                tool_name=_redact(command or title),
-                tool_kind="workflow_step",
-                outcome="auto_approved",
-                request_id=_r_answers.log_id(claim.request_id),
-                metadata={
-                    "reason": "step_always",
-                    "workflowId": workflow_id,
-                    "nodeId": _rid(node_id),
-                },
-                critical=True,
-            )
+            await asyncio.to_thread(self._audit, critical=True, **row)
         except Exception:  # noqa: BLE001 -- an approval that cannot be logged asks
             logger.warning("workflow step grant use not logged; asking", exc_info=True)
             return False
-        return await self._send(claim, {"outcome": {"outcome": "selected", "optionId": option_id}})
+        return await _r_answers._send_allow(self, claim, option_id, row)
 
     # ── Approvals ──
 
@@ -1026,9 +1062,11 @@ class KasWorkflowRouter:
         if allowed:
             # A person's allow meets every admission check again, as the sweep
             # does: a rule added while the step waited still refuses it.
-            refusal, _held = await self._recheck_refusal(approval)
+            refusal, _held, _mode = await self._recheck_refusal(approval)
             if self._pending.get(key) is not approval:
                 raise KasWorkflowError("That approval is no longer waiting.")
+            if refusal == _r_gate.SWITCHED_OFF_REFUSAL:  # not a refusal: the step waits
+                raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
             if refusal:
                 self._pending.pop(key, None)
                 self._decided_under.pop(key, None)
@@ -1045,12 +1083,21 @@ class KasWorkflowRouter:
                     "Kiro Crew's rules now refuse this step, so it was rejected."
                 )
         sent_id = option_id
-        if kind == "allow_always" and not approval.is_plan:
+        if kind == "reject_always" and approval.one_time_only:
+            # Such a request offers no Always (``PendingApproval.to_payload``): one
+            # that still arrives rejects it once.
+            sent_id = next(
+                (o["optionId"] for o in approval.options if o.get("kind") == "reject_once"),
+                option_id,
+            )
+        if kind == "allow_always":
             # Crew's Trust model (gap 21): a step's tool is only ever answered
             # allow-ONCE in KAS, so no rule persists in KAS that would skip Crew's
             # deny-rule screen. "Always" is Crew's own step grant, recorded only
             # when the call has a grant key; one without (a command it could not
             # read, or an input over its cap) is allowed this once and asks again.
+            # A plan's too: it offers approve once or reject, as the chat's own
+            # plan request does, so the step's next plan asks its person again.
             once = _allow_once(approval.options)
             if once is None:
                 # Left held: the person can still reject it.
@@ -1060,7 +1107,7 @@ class KasWorkflowRouter:
                 )
             sent_id = once
         try:
-            await self._audit_person_answer(
+            row = await self._audit_person_answer(
                 approval,
                 allowed,
                 _redact(sent_id)[:200],
@@ -1071,15 +1118,19 @@ class KasWorkflowRouter:
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
-        if kind == "allow_always" and not approval.is_plan and approval.grant_key:
+        # Sent while still on the waiting list: an allow the switch, read under the
+        # write lock, withholds stays there with nothing to put back.
+        sent = await self._send(
+            approval.claim, _r_answers._selected(sent_id), approval_row=row if allowed else None
+        )
+        if sent is None:
+            raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
+        if kind == "allow_always" and not approval.one_time_only and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
         self._pending.pop(key, None)
         self._decided_under.pop(key, None)
         self.revision += 1
         self._retire(key)
-        sent = await self._send(
-            approval.claim, {"outcome": {"outcome": "selected", "optionId": sent_id}}
-        )
         if not sent:
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
@@ -1096,14 +1147,29 @@ class KasWorkflowRouter:
         A question that cannot wait (a full queue, no answer to offer) is
         answered "no answer" in its request's own shape (``cancelled`` on the
         legacy bridge; on ``_kiro/userInput`` an ``answered`` whose text says no
-        person saw it): never a pick made on the person's behalf.
+        person saw it): never a pick made on the person's behalf. So is one
+        offering an answer the display redaction would change, as the chat's own
+        question path declines it, every question of a run a Dashboard card's
+        turn started, and every question while the switch is off
+        (``router_gate._run_refusal``).
         """
         runtime, request_id = claim.runtime, claim.request_id
         session_id, method = claim.session_id, claim.method
         if not claim.owed():
             return  # its step was stopped or its turn ended meanwhile: answered cancelled
+        refused = await _r_gate._run_refusal(self, owner[0])
+        if not claim.owed():
+            return  # stopped, or its turn ended, during the switch read
+        if refused:
+            await self._audit_question(claim, "decline", refused, owner)
+            await self._send(claim, asks.dismiss_result_for(method))
+            return
         if len(self._pending) + len(self._questions) >= self._max_pending:
             await self._audit_question(claim, "decline", "too many asks waiting", owner)
+            await self._send(claim, asks.dismiss_result_for(method))
+            return
+        if asks.offers_a_tainted_answer(params, method):
+            await self._audit_question(claim, "decline", "tainted_value", owner)
             await self._send(claim, asks.dismiss_result_for(method))
             return
         build = (
@@ -1208,6 +1274,10 @@ class KasWorkflowRouter:
         *,
         identity: IdentityReader,
         turn_channel: TurnChannelReader | None = None,
+        card_turn: CardTurnReader | None = None,
+        unattended: UnattendedReader | None = None,
+        turn_self_wake: SelfWakeReader | None = None,
+        turn_job_wake: JobWakeReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1221,6 +1291,14 @@ class KasWorkflowRouter:
         of its runs is judged under them. *turn_channel* is read once per run, when its
         first notification arrives, and its answer stays with the run; a chat
         that gave none counts every run its model starts as channel content's.
+        *card_turn* is read at the same moment: a run first seen while it says a
+        Dashboard card's turn runs is stopped (``router_gate._stop_card_run``).
+        *unattended* is read when a step asks: a step of a chat nobody drives does not
+        ask before a cloud command that cannot be undone, as its turn does not
+        (``router_gate._soft_confirm_asks``). *turn_self_wake* is read when a run is
+        first seen, and a run a monitor's self-wake started does not ask either.
+        *turn_job_wake* is read then too, with the frame's KAS session, and a run a job's
+        wake with no Trust or YOLO started has its steps judged as Normal (``RunStart``).
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1232,6 +1310,26 @@ class KasWorkflowRouter:
             self._slot_turn_channel[slot_key] = turn_channel
             while len(self._slot_turn_channel) > MAX_PARENT_SESSIONS:
                 self._slot_turn_channel.pop(next(iter(self._slot_turn_channel)))
+        if card_turn is not None:
+            self._slot_card_turn.pop(slot_key, None)
+            self._slot_card_turn[slot_key] = card_turn
+            while len(self._slot_card_turn) > MAX_PARENT_SESSIONS:
+                self._slot_card_turn.pop(next(iter(self._slot_card_turn)))
+        if unattended is not None:
+            self._slot_unattended.pop(slot_key, None)
+            self._slot_unattended[slot_key] = unattended
+            while len(self._slot_unattended) > MAX_PARENT_SESSIONS:
+                self._slot_unattended.pop(next(iter(self._slot_unattended)))
+        wake_readers: list[tuple[dict[str, Any], Any]] = [
+            (self._slot_self_wake, turn_self_wake),
+            (self._slot_job_wake, turn_job_wake),
+        ]
+        for readers, reader in wake_readers:
+            if reader is not None:
+                readers.pop(slot_key, None)
+                readers[slot_key] = reader
+                while len(readers) > MAX_PARENT_SESSIONS:
+                    readers.pop(next(iter(readers)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode
@@ -1241,7 +1339,9 @@ class KasWorkflowRouter:
         if binding is None:
             return
         session_id = binding[1]
-        self._slot_binding.pop(slot_key, None)
+        held = self._slot_binding.pop(slot_key, None)
+        if held is not None and (held[1] != session_id or held[0]() is not binding[0]):
+            _r_gate._forget_person_calls(self, held[1])  # a reset, or a new process
         self._slot_binding[slot_key] = (weakref.ref(binding[0]), session_id)
         while len(self._slot_binding) > MAX_PARENT_SESSIONS:
             self._slot_binding.pop(next(iter(self._slot_binding)))
@@ -1330,7 +1430,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError("Kiro Agent named the run by an id too long to keep.")
         self._route_run(workflow_id, weakref.ref(runtime))
         # A person's launch from the dashboard, whatever turn its chat runs.
-        _r_gate._note_run_origin(self, workflow_id, from_channel=False)
+        _r_gate._note_run_start(self, workflow_id, _r_gate.RunStart(from_channel=False))
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
             # The parent names the run's chat (slot_of): the session it started under.
@@ -1355,11 +1455,6 @@ class KasWorkflowRouter:
         """Install how a chat is sent an observe turn (the dashboard's chat slots)."""
         self._turn_starter = starter
 
-    def _expire_observes(self) -> None:
-        cutoff = self._clock() - MARKER_TTL_SECS
-        for token in [t for t, held in self._observes.items() if held[1] < cutoff]:
-            self._observes.pop(token, None)
-
     def prepare_observe(
         self,
         slot_key: str,
@@ -1368,20 +1463,28 @@ class KasWorkflowRouter:
         parent_session_id: str,
         *,
         from_channel: bool = True,
+        from_card: bool = False,
     ) -> str:
         """A single-use observe message for *slot_key*'s next turn.
 
         *parent_session_id* is the session KAS wakes; the turn reads it only if
         the chat's claimed session is still that one (:func:`observe_from_turn`).
         *from_channel* is whether channel content started the run the turn reads
-        (its kept origin, :func:`router_gate._from_channel`), which the turn
-        inherits (:meth:`observe_from_channel`).
+        (its kept origin, :func:`router_gate._from_channel`), and *from_card*
+        whether a Dashboard card's turn did; the turn inherits both
+        (:meth:`observe_from_channel`, :meth:`observe_from_card`).
         """
         self._expire_observes()
         while len(self._observes) >= MAX_PENDING_OBSERVES:
             self._observes.pop(next(iter(self._observes)))
         token = secrets.token_hex(16)
-        self._observes[token] = (slot_key, self._clock(), parent_session_id, from_channel)
+        self._observes[token] = (
+            slot_key,
+            self._clock(),
+            parent_session_id,
+            from_channel,
+            from_card,
+        )
         # The row the chat shows for this turn. Characters the chat would expand
         # (``$skill``, ``@prompt``) or that end the code span are dropped.
         label = re.sub(r"[`$@\n\r]", "", _redact(name)).strip()[:200] or "workflow"
@@ -1394,25 +1497,10 @@ class KasWorkflowRouter:
         match = _OBSERVE_RE.fullmatch(message or "")
         return match.group(1) if match else None
 
-    def observe_from_channel(self, message: str) -> bool:
-        """Whether channel content started the run whose end observe *message* reads.
-
-        Read by the observe turn before it spends the token (:func:`observe_from_turn`):
-        the turn inherits the run's origin, so a channel-started run's end, and a
-        run its model starts, keep the ``--approval yolo`` grant away as the run's
-        own steps do. True for a message this router holds no observe for.
-        """
-        held = self._observes.get(self.observe_token(message) or "")
-        return held is None or held[3] is not False
-
-    def take_observe(self, slot_key: str, token: str) -> str | None:
-        """Consume *token* and return the session it watches, only for *slot_key*."""
-        self._expire_observes()
-        held = self._observes.get(token)
-        if held is None or held[0] != slot_key:
-            return None
-        self._observes.pop(token, None)
-        return held[2]
+    observe_from_channel = _r_gate.observe_from_channel
+    observe_from_card = _r_gate.observe_from_card
+    _expire_observes = _r_gate._expire_observes
+    take_observe = _r_gate.take_observe
 
     def _schedule_observe(self, workflow_id: str, params: Mapping[str, Any]) -> None:
         """On a run's end, send its parent chat one observe turn. Never blocks.
@@ -1472,9 +1560,15 @@ class KasWorkflowRouter:
         slot_key = self._slot_for_run(workflow_id, parent)
         if slot_key is not None:
             self._mark_note(workflow_id, params, slot_key)
-        if self._turn_starter is None or severity not in wire.WAKING_NOTE_SEVERITIES:
-            return
-        self._queue_observe(workflow_id, parent, _NOTE_VERBS[severity], {})
+        woke = (
+            self._turn_starter is not None
+            and severity in wire.WAKING_NOTE_SEVERITIES
+            and self._queue_observe(workflow_id, parent, _NOTE_VERBS[severity], {})
+        )
+        if not woke and slot_key is not None and _r_gate._from_channel(self, workflow_id):
+            # No observe turn carries the run's origin to the chat, so the row does:
+            # channel content reached it (``handlers/kas_workflows._mark_running_turn``).
+            self._mark_others_wrote(slot_key)
 
     def _queue_observe(
         self, workflow_id: str, parent: str | None, verb: str, final: Mapping[str, Any]
@@ -1488,6 +1582,7 @@ class KasWorkflowRouter:
         session IS the one KAS woke, so a parent that is not the chat's current
         session shows a notice, not a read.
         """
+        _r_gate._note_card_wake(self, workflow_id, parent)
         starter = self._turn_starter
         if starter is None or not parent or len(parent) > asks.MAX_ID_CHARS:
             return False
@@ -1497,7 +1592,12 @@ class KasWorkflowRouter:
         row = self.mirror.row(workflow_id) or {}
         name = wire.as_str(final.get("workflowName")) or str(row.get("name") or workflow_id)
         message = self.prepare_observe(
-            slot_key, name, verb, parent, from_channel=_r_gate._from_channel(self, workflow_id)
+            slot_key,
+            name,
+            verb,
+            parent,
+            from_channel=_r_gate._from_channel(self, workflow_id),
+            from_card=workflow_id in self._card_runs,
         )
         token = self.observe_token(message)
         try:
@@ -1637,7 +1737,15 @@ class KasWorkflowRouter:
             definition = await asyncio.to_thread(_read_definition, path)
             if definition is not None:
                 available = True
-                steps = _definition_steps(definition)
+                # Each prompt redacted here, where the answer is built, then capped.
+                steps = [
+                    (
+                        {**step, "prompt": _redact_plan(step["prompt"])[:MAX_PROMPT_CHARS]}
+                        if step["prompt"]
+                        else step
+                    )
+                    for step in definition_steps(definition)
+                ]
         return {
             "recipe": recipe.to_payload(project),
             "steps": steps,
@@ -1729,38 +1837,6 @@ _MEMBER_OWNERS = frozenset(
 own_methods(KasWorkflowRouter, _MEMBER_OWNERS)
 
 
-def _definition_steps(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every step of a recipe definition with its agent and prompt text, in plan order."""
-    out: list[dict[str, Any]] = []
-
-    def walk(nodes: Any, depth: int) -> None:
-        if depth > wire.MAX_PLAN_DEPTH or len(out) >= MAX_PATHS_PER_DEFINITION:
-            return
-        for raw in wire.as_list(nodes):
-            node = wire.as_mapping(raw)
-            if node is None:
-                continue
-            node_id = wire.as_str(node.get("id")) or wire.as_str(node.get("nodeId"))
-            if wire.as_str(node.get("type")) == wire.NODE_TYPE_STEP and node_id:
-                prompt = wire.as_str(node.get("prompt"))
-                out.append(
-                    {
-                        "nodeId": node_id,
-                        "agent": wire.as_str(node.get("agent")),
-                        "prompt": (
-                            _redact_plan(prompt[: MAX_PROMPT_CHARS * 2])[:MAX_PROMPT_CHARS]
-                            if prompt
-                            else None
-                        ),
-                    }
-                )
-            for key in ("steps", "children", "branches"):
-                walk(node.get(key), depth + 1)
-
-    walk(definition.get("steps"), 0)
-    return out
-
-
 async def reconnect_from_turn(slot_key: str, message: str, provider: Any) -> str | None:
     """Reattach the chat's runs when *message* is a reconnect issued for *slot_key*.
 
@@ -1846,52 +1922,6 @@ def install_dashboard_hooks(hooks: DashboardHooks | None) -> None:
     _HOOKS = hooks
     if _ROUTER is not None:
         _ROUTER.set_dashboard_hooks(hooks)
-
-
-def dashboard_hooks(state: Any) -> DashboardHooks:
-    """The hooks a dashboard *state* gives the router: bell notes and marker rows.
-
-    - A held step ask becomes one ``system.approval`` note (critical, never
-      muted) that opens its chat; once the ask is gone the note is marked read.
-    - A run's outcome and its steps' notes become one ``notice`` row each in
-      the run's chat, when that chat is open.
-    """
-    from urllib.parse import quote
-
-    def notify(key: str, slot_key: str, title: str, body: str, meta: Mapping[str, Any]) -> None:
-        state.notify(
-            "approval",
-            title,
-            body,
-            meta={**dict(meta), "slot": slot_key, "kas_ask": key},
-            url=f"/chat?slot={quote(slot_key, safe='')}",
-            channel="system.approval",
-            publisher_session=slot_key,
-        )
-
-    def retire(key: str) -> None:
-        stamps = [
-            note.get("ts")
-            for note in list(getattr(state, "_notification_log", []) or [])
-            if note.get("kas_ask") == key and not note.get("acked")
-        ]
-        for ts in stamps:
-            if isinstance(ts, str) and ts:
-                try:
-                    asyncio.get_running_loop().create_task(state.ack_notification(ts))
-                except RuntimeError:  # no loop: nothing is watching the bell either
-                    return
-
-    def append_marker(slot_key: str, content: str, meta: Mapping[str, Any]) -> bool:
-        slot = state.get_slot(slot_key)
-        if slot is None:
-            return False
-        from kiro_crew.dashboard.state import append_and_surface
-
-        append_and_surface(state, slot, "notice", content, "msg msg-info", meta=dict(meta))
-        return True
-
-    return DashboardHooks(notify=notify, retire=retire, append_marker=append_marker)
 
 
 def install_turn_starter(starter: TurnStarter | None) -> None:

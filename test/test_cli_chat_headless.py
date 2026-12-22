@@ -701,6 +701,33 @@ def test_ask_by_question_card(monkeypatch):
     assert r.status == "asked" and r.ask_events[0]["text"] == "which?"
 
 
+def test_a_workflow_step_waiting_for_an_answer_is_an_ask(monkeypatch):
+    # Given: the turn started a Kiro workflow, replied and went idle, and a step of
+    # the run waits for an answer, so the row needs a person but has no question of its own
+    waiting = {"row": {"needs_input": True, "own_needs_input": False}, "text": "started it"}
+    gw = FakeGateway([BUSY, waiting])
+
+    # When: the headless run polls the chat
+    r = _run(_opts(), gw, monkeypatch)
+
+    # Then: it reports asked with exit code 3, not done
+    assert (r.status, r.to_json()["exit_code"]) == ("asked", 3)
+    assert [(e["kind"], e["slot"]) for e in r.ask_events] == [("question", ROOT)]
+
+
+def test_the_chats_own_question_is_an_ask_while_its_turn_runs(monkeypatch):
+    # Given: the chat's turn runs and holds its own question
+    own = {"row": {"running": True, "needs_input": True, "own_needs_input": True}}
+    gw = FakeGateway([own])
+
+    # When: the headless run polls the chat
+    r = _run(_opts(), gw, monkeypatch)
+
+    # Then: it reports the question and ends as asked
+    assert (r.status, r.ask_events[0]["kind"]) == ("asked", "question")
+    assert r.to_json()["exit_code"] == h.EXIT_ASKED
+
+
 def test_timeout(monkeypatch):
     gw = FakeGateway([BUSY])
     r = _run(_opts(caps={"timeout": 3}), gw, monkeypatch)

@@ -12,6 +12,9 @@ runs under the runtime's stdin write lock, in the same critical section as the
 write, and reads and sets the claim's own flags there. So:
 
 - a request is written to at most once, whichever writer gets the lock first;
+- an allow's ``withdrawal_check`` also reads the workflows switch there
+  (:func:`_switch_reads_on`), after the claim's own flags: an off switch leaves the
+  allow unwritten and its claim owed, so the request keeps waiting;
 - once a step is marked stopped (:func:`_mark_stopped`, synchronous, before Stop's
   ``session/cancel`` is even queued), every claim open on it is latched
   ``withdrawn``, and so is every claim read while it stays stopped: no allow and no
@@ -45,7 +48,7 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -91,6 +94,13 @@ class AnswerClaim:
 
 class _Withdrawn(Exception):
     """Raised under the write lock: this answer must not be written."""
+
+
+class _SwitchedOff(Exception):
+    """Raised under the write lock: the switch reads off, so this allow is not written.
+
+    Its claim stays owed (neither ``answered`` nor ``withdrawn``).
+    """
 
 
 def _digest(text: str) -> str:
@@ -240,13 +250,20 @@ async def _send(
     result: dict[str, Any],
     *,
     cancel: bool = False,
-) -> bool:
+    approval_row: Mapping[str, Any] | None = None,
+) -> bool | None:
     """Write *claim*'s one answer; True when it was written.
 
     The claim's own flags are read and set under the runtime's write lock, right
     before the frame is written: an answered claim is never written again, and a
     non-cancel answer for a withdrawn claim (or one whose step is stopped, which
     latches it withdrawn) is never written. No claim, no write.
+
+    An allow passes *approval_row*, the security-log row of its approval, just
+    written. Its switch is read under the same lock, after the claim's flags, so a
+    Stop wins whatever it reads. Read off, nothing is written, the claim stays owed,
+    a ``withheld`` row copied from *approval_row* names the same request
+    (:func:`_log_withheld`), and the result is None.
     """
     from kiro_crew.kas_workflows.router_base import _alive
 
@@ -266,6 +283,8 @@ async def _send(
                 owed.withdrawn = True
             if owed.withdrawn:
                 raise _Withdrawn
+        if approval_row is not None and not _switch_reads_on(self):
+            raise _SwitchedOff
         owed.answered = True
         _forget(self, owed)
 
@@ -273,10 +292,78 @@ async def _send(
         await live.send_response(owed.request_id, result, withdrawal_check=withdrawal_check)
     except _Withdrawn:
         return False
+    except _SwitchedOff:
+        if approval_row is not None:
+            await _log_withheld(self, approval_row)
+        return None
     except Exception:  # noqa: BLE001 -- a dead runtime fails every wait anyway
         logger.debug("workflow step answer not written", exc_info=True)
         return False
     return True
+
+
+def _selected(option_id: str) -> dict[str, Any]:
+    """The answer that picks *option_id*."""
+    return {"outcome": {"outcome": "selected", "optionId": option_id}}
+
+
+async def _switched_on(self: KasWorkflowRouter) -> bool:
+    """Whether the workflows switch is on now, read off the loop (``self._workflows_on``)."""
+    return bool(await asyncio.to_thread(self._workflows_on))
+
+
+def _switch_reads_on(self: KasWorkflowRouter) -> bool:
+    """Whether the workflows switch is on, read on the loop: it runs under the write lock.
+
+    A reader that raises reads as off.
+    """
+    try:
+        return bool(self._workflows_on())
+    except Exception:  # noqa: BLE001 -- an unreadable switch withholds the allow
+        logger.warning("workflows switch unreadable; step approval withheld", exc_info=True)
+        return False
+
+
+async def _log_withheld(self: KasWorkflowRouter, approval_row: Mapping[str, Any]) -> None:
+    """Log the ``withheld`` row of an allow the switch, read off, kept from being sent.
+
+    Copied from *approval_row*, that approval's security-log row, so it names the same
+    request (request id, run, step, tool, session key), with the switch's refusal as
+    its reason. Best effort, since nothing is sent either way and the request keeps
+    waiting for its Stop.
+    """
+    from kiro_crew.kas_workflows.router_gate import SWITCHED_OFF_REFUSAL
+
+    row = {
+        **approval_row,
+        "outcome": "withheld",
+        "metadata": {**approval_row["metadata"], "reason": SWITCHED_OFF_REFUSAL},
+    }
+    try:
+        await asyncio.to_thread(self._audit, **row)
+    except Exception:  # noqa: BLE001 -- nothing is sent whether or not the row lands
+        logger.warning("workflow step withheld approval not logged", exc_info=True)
+
+
+async def _send_allow(
+    self: KasWorkflowRouter,
+    claim: AnswerClaim | None,
+    option_id: str,
+    approval_row: Mapping[str, Any],
+) -> bool | None:
+    """Approve *claim* with the allow *option_id* unless the switch is off now.
+
+    *approval_row* is the security-log row of this approval, just written. True when
+    written; False when not (its claim gone, or the write failed); None when the
+    switch, read under the write lock (:func:`_send`), is off, so nothing was
+    written, a ``withheld`` row names the same request, and the claim is still owed.
+    Trust, Trust reads, YOLO and a step grant approve here, the mode sweep's
+    approvals included, so an approval judged before the owner turned the switch off
+    is not sent and the request keeps waiting, for a Stop to answer. A person's allow
+    is written the same way from ``router._answer``, while its request is still on
+    the waiting list.
+    """
+    return await _send(self, claim, _selected(option_id), approval_row=approval_row)
 
 
 async def _audit_cancels(self: KasWorkflowRouter, claims: list[AnswerClaim], cause: str) -> None:

@@ -63,6 +63,81 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
     return read
 
 
+def _kas_card_turn_reader(slot: Any) -> Callable[[], bool]:
+    """Whether a Dashboard card's turn runs on the chat's session, read when a run is first seen.
+
+    The mark the card's turn holds for its whole length (``card_send.card_turn``), on
+    the key its turns run on. The router stops a run first seen while it is set.
+    """
+    from kiro_crew.dashboard import card_send
+
+    def read() -> bool:
+        return card_send.card_turn_running(effective_session_key(slot))
+
+    return read
+
+
+def _kas_step_unattended_reader(slot: Any) -> Callable[[], bool]:
+    """Whether nobody drives the chat's turns, read when a KAS workflow step asks.
+
+    ``slot.unattended``, as this chat's own tool calls read it (``tool_approval``'s
+    soft confirm): an app's chat no person has opened runs a cloud command that
+    cannot be undone with an audit row instead of asking, and so does its step.
+    """
+
+    def read() -> bool:
+        return slot.unattended is True
+
+    return read
+
+
+def _kas_turn_self_wake_reader(slot: Any, *, self_wake: bool) -> Callable[[], bool]:
+    """Whether the chat's running turn is a monitor's self-wake, read when a run is first seen.
+
+    *self_wake* is the turn's ``_directive_self_wake``, which this chat's own tool calls
+    read beside ``slot.unattended`` (``tool_approval``'s soft confirm). The router keeps
+    the answer with each run the turn's model starts, and a step of such a run runs a
+    cloud command that cannot be undone with an audit row instead of asking, as the
+    turn does. False once no turn runs.
+    """
+
+    def read() -> bool:
+        return self_wake and getattr(slot, "turn_running", False) is True
+
+    return read
+
+
+def _kas_turn_job_wake_reader(slot: Any) -> Callable[[str], bool]:
+    """Whether a background job's wake with no Trust or YOLO runs on the chat's KAS session.
+
+    The rule this chat's own tool calls follow in such a turn (``tool_approval``): a
+    turn Kiro Agent started for a job takes neither unless
+    ``background_tasks.wake_follows_chat_mode`` holds, read when this is. The router
+    reads it on the reader loop when a run is first noted, usually at its
+    ``run_workflow`` call's first frame, with the KAS session that frame names, keeps
+    the answer with the run, and judges the run's steps as Normal.
+
+    The wake runs from the ``turn_start`` the job store took as one
+    (``kas_background_jobs.observe_frame``) to Kiro Agent's ``turn_end``
+    (``BackgroundTaskStore.in_wake_turn``), so a run started before the chat's turn
+    marks the wake, or after a Stop ended that turn while Kiro Agent's goes on, is
+    read as the wake's. The turn's own mark (``slot._turn_kas_wake_sid``, while the
+    turn runs) counts too, for a session the store has dropped.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks
+
+    def read(session_id: str) -> bool:
+        marked = getattr(slot, "turn_running", False) is True and bool(
+            getattr(slot, "_turn_kas_wake_sid", "")
+        )
+        if not marked and not (session_id and bt.STORE.in_wake_turn(session_id)):
+            return False
+        return not background_tasks.wake_follows_chat_mode(slot)
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

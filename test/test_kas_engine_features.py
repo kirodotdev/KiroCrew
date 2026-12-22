@@ -658,3 +658,33 @@ class TestPreviewOffBotStartClearsMountedRecord:
             "it and the fingerprint is never updated, so re-enabling the preview "
             "triggers no tool reload."
         )
+
+
+_MAJOR, _MINOR, _PATCH = features.KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
+
+
+@pytest.mark.parametrize(
+    ("version", "switches"),
+    [
+        (f"{_MAJOR}.{_MINOR}.{_PATCH}-node22.23.4", True),
+        (f"{_MAJOR}.{_MINOR}.{_PATCH}", True),
+        (f"{_MAJOR}.{_MINOR + 1}.0", True),
+        (f"{_MAJOR}.{_MINOR}.{_PATCH - 1}-node22.23.4", False),
+        ("", False),
+        ("not a version", False),
+        (None, False),
+    ],
+)
+def test_only_an_engine_at_the_workflows_minimum_switches_workflows(version, switches):
+    # Given: a Kiro Agent harness whose last spawned engine is *version*
+    harness = KasHarness()
+    harness.bundle_engine_version = version  # type: ignore[assignment]
+
+    # When / Then: only a readable version at or above the minimum counts
+    assert features.engine_switches_workflows(harness) is switches
+
+
+def test_another_backends_harness_does_not_switch_workflows():
+    # Given / When / Then: a harness that carries no engine version counts as older
+    assert features.engine_switches_workflows(object()) is False
+    assert features.engine_version_text(object()) == "unknown"

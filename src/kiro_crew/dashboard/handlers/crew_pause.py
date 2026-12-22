@@ -61,7 +61,8 @@ _PAUSABLE_KINDS = frozenset({ROOT_KIND_CREW, ROOT_KIND_MATE})
 
 
 def _waits_on_person(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("pending_approval") or row.get("needs_input"))
+    # The chat's own question, not a workflow run's wait: only the first blocks its turn.
+    return bool(row.get("pending_approval") or row.get("own_needs_input"))
 
 
 def _is_running(row: Mapping[str, Any]) -> bool:

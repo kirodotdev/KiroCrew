@@ -209,6 +209,11 @@ class StepGate:
     refusal: str | None = None
     #: A moved Bot's held rule covers the call: only a person may allow it.
     held: bool = False
+    #: Held only by the one question before a cloud command that cannot be undone
+    #: (``security.soft_confirm``): turning YOLO on may answer it.
+    soft_only: bool = False
+    #: That question is among the reasons it is held, whatever else holds it too.
+    soft_confirm: bool = False
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -314,7 +319,10 @@ async def step_gate(
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
     path fires them once and re-judges an overridden call on the gate alone, and
-    the unattended audit row was written once with them.
+    the unattended audit row was written once with them. A cloud command that
+    cannot be undone holds the call for a person too, as on the chat's own turn; a
+    call held by that alone is marked ``soft_only``, and the router decides from
+    the chat's mode, read once this returns, whether that hold stands.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -349,15 +357,20 @@ async def step_gate(
     from kiro_crew import person_ask
     from kiro_crew.security import soft_confirm
 
-    # A cloud command that cannot be undone is not a call a step holds for a
-    # person: it runs as before and leaves an audit row (``security.soft_confirm``).
+    # A cloud command that cannot be undone leaves an audit row
+    # (``security.soft_confirm``), and is held for the person here.
     # Written at admission only: a re-judgement gets a fresh copy of the event, so
     # the row's own once-per-call mark would not stop a second row.
     if fire_hooks:
         await soft_confirm.audit_unattended(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
-    return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
+    phrases = await person_ask.held_phrases(copy.copy(event), soft_confirm=True)
+    return StepGate(
+        held=held or bool(phrases),
+        soft_only=not held and phrases == [soft_confirm.HELD_PHRASE],
+        soft_confirm=soft_confirm.HELD_PHRASE in phrases,
+    )
 
 
 def deny_reason(command: str) -> str | None:

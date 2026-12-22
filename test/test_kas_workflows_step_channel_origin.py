@@ -150,7 +150,7 @@ def test_a_run_named_by_an_id_over_the_cap_gets_no_origin_kept(cli_yolo):
 
     # Then: the router keeps no origin for it, as the mirror keeps no row for it
     assert long_id not in router.mirror
-    assert long_id not in router._run_from_channel
+    assert long_id not in router._run_starts
 
 
 @pytest.mark.asyncio

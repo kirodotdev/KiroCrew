@@ -43,16 +43,26 @@ def _app(state) -> web.Application:
     return app
 
 
-@pytest.mark.parametrize(("mode", "approving"), [("trust", {"s1"}), ("trust_reads", set())])
+@pytest.mark.parametrize(
+    ("mode", "approving", "yolo_on"),
+    [("trust", {"s1"}, ()), ("trust_reads", set(), ()), ("yolo", {"s1", "s2"}, {"s1", "s2"})],
+)
 @pytest.mark.asyncio
-async def test_a_mode_change_rechecks_held_step_approvals(state, mode, approving):
+async def test_a_mode_change_rechecks_held_step_approvals(
+    state, monkeypatch, mode, approving, yolo_on
+):
+    from kiro_crew.dashboard import chat_yolo
+
+    if mode == "yolo":
+        # YOLO is on the whole gateway in Settings, so the picker's YOLO is not refused.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     state.get_or_create_slot("s1", origin=SlotOrigin.USER)
     state.get_or_create_slot("s2", origin=SlotOrigin.USER)
     with patch(_RECHECK, new=AsyncMock(return_value=0)) as recheck:
         async with TestClient(TestServer(_app(state))) as client:
             resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
             assert resp.status == 200
-    recheck.assert_awaited_once_with(approving)
+    recheck.assert_awaited_once_with(approving, yolo_on=yolo_on)
 
 
 @pytest.mark.asyncio

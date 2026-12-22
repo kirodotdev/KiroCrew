@@ -17,7 +17,7 @@ import { normalizeRunSessionKey } from '../../../components/workflows/runModel'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { ChevronLeft } from 'lucide-react'
 import { useCrewBack } from '../../../components/crew/useCrewBack'
-import { crewRouteNotServed, isWakeOf, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
+import { crewRouteNotServed, isWakeOf, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorkers, workerAsks } from '../../../lib/crewWorkers'
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
@@ -141,7 +141,7 @@ export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): st
         s.key, s.running ? 1 : 0, s.subagents_running ? 1 : 0, s.subagents_queued || 0,
         s.preparing ? 1 : 0, s.compacting ? 1 : 0, s.queue_depth || 0, s.queue_held_depth || 0,
         s.pending_approval ? 1 : 0, s.pending_approval_info?.request_id || '',
-        s.needs_input ? 1 : 0, s.title || '', s.last_turn_ts || '', s.parent?.slot || '', s.created_by || '',
+        workerAsks(s) ? 1 : 0, s.title || '', s.last_turn_ts || '', s.parent?.slot || '', s.created_by || '',
         s.crew_work ? JSON.stringify(s.crew_work) : '',
       ].join('|'))
     }

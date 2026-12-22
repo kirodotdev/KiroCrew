@@ -23,7 +23,10 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
     state they were made for. Any of them left by one test would answer a later test on
     the same worker with another test's runs, or send its bell notes to another test's
     dashboard. ``chat._ENABLED_CHATS`` names the chats started with workflows on,
-    and tests reuse chat keys, so one left behind would redirect a later test's chat.
+    and tests reuse chat keys, so one left behind would redirect a later test's chat;
+    ``chat._SWITCHABLE_CHATS`` and ``chat._UNSETTLED_CHATS`` name the chats the switch
+    is sent to, so one left behind would send a later test's chat a set it did not
+    expect, and ``chat._FLOOR_WARNED`` holds the engines already warned about.
     ``chat._DASHBOARD_WIRING`` is a gateway start's hooks install, a task of one test's
     loop that a later test's session start would wait for.
     ``router_answers._RUNTIME_SERIALS`` holds each live runtime's claim serial; the two
@@ -41,6 +44,11 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
         _floor_monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
         # ``raising=False``: a tree without the wiring (prove.py) has no such global.
         _floor_monkeypatch.setattr(chat, "_DASHBOARD_WIRING", None, raising=False)
+        # ``raising=False``: a tree without the workflows switch has none of these.
+        _floor_monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {}, raising=False)
+        _floor_monkeypatch.setattr(chat, "_UNSETTLED_CHATS", {}, raising=False)
+        if hasattr(chat, "_FLOOR_WARNED"):
+            _floor_monkeypatch.setattr(chat, "_FLOOR_WARNED", type(chat._FLOOR_WARNED)())
     answers = sys.modules.get("kiro_crew.kas_workflows.router_answers")
     if answers is not None:
         _floor_monkeypatch.setattr(answers, "_RUNTIME_SERIALS", type(answers._RUNTIME_SERIALS)())

@@ -4026,7 +4026,10 @@ raises `ConfigDeferred` for its paths, while an unparseable overlay contributes 
 the loader treats it; the watcher diffs the base view, so an edit to config.local.json alone
 reaches it only at restart),
 `dashboard.terminal.enabled` (→ `handlers/terminal_lifecycle.py::apply_terminal_enabled`, run
-off the cycle like the provider switch below, since ending a shell can outlast the bound), and
+off the cycle like the provider switch below, since ending a shell can outlast the bound),
+`agent.kas_workflows` (→ `kas_workflows/chat_switch.py::follow_switch`, run off the cycle for
+the same reason, since a chat's call waits for its session lock: each running Kiro Agent chat
+gets the switch for its next turn, and nothing runs while no Kiro Agent session has started), and
 `agent.model_context_tokens` (→ `model_registry.apply_operator_windows`, process state of
 the model registry rather than of any holder, so it is also installed once from the boot
 document: the first tick reports only what changed since boot). The log-level applier

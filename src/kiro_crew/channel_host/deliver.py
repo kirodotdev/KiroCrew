@@ -253,17 +253,21 @@ def _slot_trusted(slot: Any) -> bool:
     return bool(_slot_is_trusted(slot, granted=True))
 
 
-def _session_has_workflows(slot: Any) -> bool:
-    """Whether the session *slot*'s turns run on was started with the workflow tools.
+def _session_has_workflows(state: Any, slot: Any) -> bool:
+    """Whether the live session *slot*'s turns run on was started with the workflow tools.
 
     Asked by the key its turns claim (``effective_session_key``), which an entry's
-    own session key can differ from. The record lives in a module only a Kiro Agent
-    session start loads; not loaded, no session has the tools, and it stays unloaded.
+    own session key can differ from, with the live session under that key. The record
+    lives in a module only a Kiro Agent session start loads; not loaded, no session
+    has the tools, and it stays unloaded.
     """
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     chat = sys.modules.get("kiro_crew.kas_workflows.chat")
-    return chat is not None and bool(chat.has_kas_workflows(effective_session_key(slot)))
+    if chat is None:
+        return False
+    key = effective_session_key(slot)
+    return bool(chat.has_kas_workflows(key, state.sessions.get_provider(key)))
 
 
 def _idle_slot_admits_drain(state: Any, slot: Any) -> bool:
@@ -375,7 +379,7 @@ async def deliver_to_session(
     # takes no grant waits for one to end: a listed sender's turn follows the
     # grant itself, and a run it starts may follow it too.
     hold_under_grants = (
-        untrusted and not verified and (hold_under_grants or _session_has_workflows(slot))
+        untrusted and not verified and (hold_under_grants or _session_has_workflows(state, slot))
     )
     if hold_under_grants and state.is_yolo_active() and _yolo_holds(slot):
         logger.debug("channel host: the dashboard's YOLO grant is live; %r held", session_key)

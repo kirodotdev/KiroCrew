@@ -22,7 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+import weakref
+from typing import Any, NamedTuple
+
+from kiro_crew import platform_compat
+from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +124,10 @@ def _chat_id(session_key: str) -> str:
 async def wants_workflows(session_key: str) -> bool:
     """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    Records nothing: the session start decides whether its runtime can route the
-    runs and records what the session got (:func:`record_session_workflows`).
+    Asking changes no record: the session start decides whether its agent allows the
+    tools and its runtime can route the runs, and changes the record only once KAS
+    accepted the session (:func:`note_workflow_chat`, :func:`forget_workflow_chat`),
+    so a re-inject that keeps the running session keeps what that session has.
     Async because the config fallback reads disk: the caller is on the event loop,
     inside a session start. A session that starts while the gateway installs the
     router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
@@ -134,39 +140,132 @@ async def wants_workflows(session_key: str) -> bool:
     return await asyncio.to_thread(chat_workflows_enabled)
 
 
-def record_session_workflows(session_key: str, enabled: bool) -> None:
-    """Record whether the KAS session starting for *session_key* was sent the workflow tools.
+def forget_workflow_chat(session_key: str) -> None:
+    """Forget that *session_key*'s chat runs with workflows on, or can be switched.
 
-    Called by a session start or load with what it sent (``kas_workflows_on``, after
-    the sink check), so a session the router could not be built for is recorded
-    without them, and :func:`has_kas_workflows` answers as each session start or load
-    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
-    that keeps the running session still rewrites it, so on those two paths the record
-    can differ from what the chat's model holds. A key that names no dashboard chat
-    records nothing.
+    Called by a session load KAS accepted with them off and no workflow tool names
+    for the session the record names, so :func:`has_kas_workflows` and
+    :func:`takes_workflow_switch` answer no for it.
     """
-    if not is_chat_session_key(session_key):
-        return
-    chat_id = _chat_id(session_key)
-    _ENABLED_CHATS.pop(chat_id, None)
-    if enabled:
-        _ENABLED_CHATS[chat_id] = None
-        while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
-            _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
+    _ENABLED_CHATS.pop(_chat_id(session_key), None)
+    _SWITCHABLE_CHATS.pop(_chat_id(session_key), None)
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
 
 
-def has_kas_workflows(session_key: str) -> bool:
-    """Whether *session_key*'s current KAS session was started with workflows on.
+def note_workflow_chat(session_key: str, session_id: str) -> None:
+    """Record that *session_key*'s chat now runs on KAS session *session_id*, with workflows on.
 
-    In memory, by design: a gateway restart starts every chat's session again,
-    and that start records the answer anew.
+    Called by a session start or load once KAS accepted a frame that turned them on,
+    and by the switch once KAS accepted ``workflows: "on"`` for that session.
     """
-    return bool(session_key) and _chat_id(session_key) in _ENABLED_CHATS
+    _keep(_ENABLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
 
 
-#: Insertion-ordered set (dict keys) of chats whose session has the surface on.
-_ENABLED_CHATS: dict[str, None] = {}
+def note_switchable_chat(session_key: str, session_id: str) -> None:
+    """Record that *session_key*'s chat runs on KAS session *session_id* with workflows off.
+
+    The session's agent list names the workflow tools, so ``set_config_option``
+    with ``workflows`` can turn them on from its next turn. Called by a session
+    start or load KAS accepted with the names and workflows off, and by the switch
+    once KAS accepted ``workflows: "off"`` for that session.
+    """
+    _ENABLED_CHATS.pop(_chat_id(session_key), None)
+    _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
+
+
+def note_unsettled_switch(session_key: str, session_id: str) -> None:
+    """Record that a ``workflows`` set on *session_key*'s KAS session *session_id* failed.
+
+    KAS may have applied a set whose answer never came, so the record cannot say
+    what the session has: :func:`switch_unsettled` answers yes for that session, and
+    the switch is sent to it again even where the record agrees, until a start, a
+    load or a set KAS answered records the session anew.
+    """
+    _keep(_UNSETTLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
+
+
+def switch_unsettled(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, had a ``workflows`` set fail.
+
+    True for the very KAS session :func:`note_unsettled_switch` named, until a start,
+    a load or an answered set records it again.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    if binding is None or not session_key:
+        return False
+    return _UNSETTLED_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+
+
+def _keep(record: dict[str, str], chat_id: str, digest: str) -> None:
+    """Put *chat_id* last in *record* with *digest*, dropping the oldest past the bound."""
+    record.pop(chat_id, None)
+    record[chat_id] = digest
+    while len(record) > _MAX_ENABLED_CHATS:
+        record.pop(next(iter(record)))
+
+
+def takes_workflow_switch(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, can be switched with ``workflows``.
+
+    True only for the very KAS session whose agent list was sent the workflow tool
+    names (:func:`note_workflow_chat`, :func:`note_switchable_chat`): KAS places no
+    tool a custom agent's list does not name, so a set on any other session changes
+    nothing the model sees.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    if binding is None or not session_key:
+        return False
+    return _SWITCHABLE_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+
+
+def has_kas_workflows(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, has KAS's workflow tools.
+
+    True only while it runs on a harness that brings the engine (``session_binding``)
+    as the very session KAS last accepted workflows on for, at a start, a load or a
+    switch (:func:`note_workflow_chat`), so it has the tools from its next turn on. A
+    chat moved to another harness or onto another session answers no. In memory, by
+    design: a gateway restart starts every chat's session again, and that start
+    records the answer anew.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    return binding is not None and started_with_workflows(session_key, binding[1])
+
+
+def started_with_workflows(session_key: str, session_id: str) -> bool:
+    """Whether *session_key*'s chat was last started or loaded on KAS session *session_id*
+    with workflows on (:func:`note_workflow_chat`)."""
+    if not session_key or not session_id:
+        return False
+    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
+
+
+#: Chats whose session has the surface for its next turn (insertion-ordered,
+#: bounded), each with the digest of that KAS session's id.
+_ENABLED_CHATS: dict[str, str] = {}
+#: Chats whose session's agent list was sent the workflow tool names, so the switch
+#: can reach it (insertion-ordered, bounded the same way), each with that digest.
+_SWITCHABLE_CHATS: dict[str, str] = {}
+#: Chats whose session had a ``workflows`` set fail, so what it has is not known
+#: (bounded the same way), each with that session's digest.
+_UNSETTLED_CHATS: dict[str, str] = {}
 _MAX_ENABLED_CHATS = 1024
+
+
+def _session_key_of(session_id: str) -> str:
+    """A fixed-size key for *session_id*: the engine's id is kept by its digest, never whole."""
+    import hashlib
+
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
 
 
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
@@ -189,6 +288,102 @@ WORKFLOW_CHAT_TOOLS = (
 )
 
 
+class _StepTool(NamedTuple):
+    """One of Kiro Agent's tools, as its matcher sees it: an id and tags."""
+
+    id: str
+    #: Its tags in Kiro Agent (``tools/tool-tags.ts``), which an entry also matches.
+    tags: tuple[str, ...]
+
+
+#: The file writers a run's steps use whatever the chat agent's list says: Kiro
+#: Agent's step agents carry the shell (:func:`_step_shell`) and file writes. A
+#: chat agent whose list grants neither cannot start work it could not do itself.
+#: The ids and tags are Kiro Agent's: the file writers tagged ``write``
+#: (``fs_write``, ``str_replace``, ``fs_append``, the ones its
+#: ``workflow/agent-write-access.ts`` ``FILE_WRITER_PROBE_TOOLS`` counts, plus
+#: ``delete_file``). ``code`` is tagged ``write`` too but is not counted: Kiro
+#: Agent mounts it only with code intelligence on, so an agent whose only write
+#: tool is ``code`` gets no workflows.
+_STEP_WRITES = tuple(
+    _StepTool(i, ("write", "@builtin"))
+    for i in ("fs_write", "str_replace", "fs_append", "delete_file")
+)
+#: The tool that starts a run (``tools/run-workflow.ts``); a list naming it asks for runs.
+_RUN_TOOL = (_StepTool("run_workflow", ("@builtin",)),)
+#: The shell's two ids, which Kiro Agent's matcher pairs for an exact entry
+#: (``tools/tool-filter.ts`` ``PLATFORM_TOOL_ALIASES``).
+_PLATFORM_ALIASES = {"execute_bash": "execute_pwsh", "execute_pwsh": "execute_bash"}
+
+
+def _step_shell() -> tuple[_StepTool, ...]:
+    """The shell Kiro Agent mounts on this platform (``tools/default/execute-bash.ts``).
+
+    ``execute_pwsh`` on Windows, ``execute_bash`` elsewhere, read on every call as
+    ``acp.kas_agents`` reads it for a job's shell. A pattern meets only this id and
+    its tags; an exact entry of the other id still meets it (:data:`_PLATFORM_ALIASES`).
+    """
+    shell = "execute_pwsh" if platform_compat.IS_WINDOWS else "execute_bash"
+    return (_StepTool(shell, ("shell", "@builtin")),)
+
+
+def _matches(tool: _StepTool, pattern: str) -> bool:
+    """Kiro Agent's ``matchesPattern`` (``tools/tool-filter.ts``): *pattern* against *tool*.
+
+    Tool search's reading of an entry (:func:`_kas_pattern_matches`: a ``*`` or
+    ``?`` glob against the id or a tag whole, else the id or a tag exactly), plus
+    the shell's id pair for an exact entry. Nothing else: the list read is the
+    projected one Kiro Agent filters its tools with.
+    """
+    return (
+        _kas_pattern_matches(pattern, tool.id, tool.tags)
+        or _PLATFORM_ALIASES.get(pattern) == tool.id
+    )
+
+
+def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
+    """Whether *active_agent*'s projected definition in *agents* allows what a run's steps do.
+
+    True for a ``"*"`` list, a list matching ``run_workflow``, or one matching both
+    the shell Kiro Agent mounts on this platform (:func:`_step_shell`) and a write
+    tool, when no ``excludedTools`` entry matches that shell or
+    ``run_workflow`` and at least one write tool is left after them (Kiro Agent's
+    filter removes only the tools an exclusion matches); each entry read as Kiro
+    Agent's matcher reads it (:func:`_matches`). False for any other list, for a
+    definition with no list, and when *agents* holds no definition of
+    *active_agent*: such a chat starts with workflows off.
+    """
+    for definition in agents or ():
+        if not isinstance(definition, dict) or definition.get("id") != active_agent:
+            continue
+        excluded = _entries(definition.get("excludedTools"))
+        shell = _step_shell()
+
+        def dropped(tool: _StepTool) -> bool:
+            return any(_matches(tool, e) for e in excluded)
+
+        writes = tuple(t for t in _STEP_WRITES if not dropped(t))
+        if not writes or any(dropped(t) for t in (*shell, *_RUN_TOOL)):
+            return False
+        tools = definition.get("tools")
+        if tools == "*":
+            return True
+        entries = _entries(tools)
+
+        def granted(group: tuple[_StepTool, ...]) -> bool:
+            return any(_matches(t, e) for e in entries for t in group)
+
+        return granted(_RUN_TOOL) or (granted(shell) and granted(writes))
+    return False
+
+
+def _entries(value: Any) -> list[str]:
+    """The string entries of a ``tools`` or ``excludedTools`` *value*; none for a non-list."""
+    if not isinstance(value, list):
+        return []
+    return [e for e in value if isinstance(e, str)]
+
+
 def with_workflow_tools(
     agents: list[dict[str, Any]] | None, active_agent: str
 ) -> list[dict[str, Any]] | None:
@@ -208,6 +403,84 @@ def with_workflow_tools(
             definition = {**definition, "tools": [*tools, *missing]}
         out.append(definition)
     return out
+
+
+class WorkflowStart(NamedTuple):
+    """What a Kiro Agent session start or load sends for workflows (:func:`workflow_start`)."""
+
+    #: The active agent's list is sent the workflow tool names (:func:`with_workflow_tools`).
+    names: bool
+    #: The start states workflows on (:func:`workflow_settings`).
+    on: bool
+
+
+#: The runtimes whose engine was found older than the workflows minimum, each named
+#: in one warning line.
+_FLOOR_WARNED: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+async def workflow_start(
+    runtime: Any, session_key: str, agents: list[dict[str, Any]] | None, active_agent: str
+) -> WorkflowStart:
+    """What *runtime*'s start or load of *session_key*'s session sends for workflows.
+
+    A dashboard chat whose agent allows what a run's steps do
+    (:func:`agent_allows_workflows`), on an engine at Kiro Crew's minimum
+    (``kas_engine_features.engine_switches_workflows``), is sent the workflow tool
+    names whatever the switch, so the switch can turn them on later from its next
+    turn (``kas_workflows.chat_switch``). It starts with workflows on only while it
+    wants them (:func:`wants_workflows`) and the runtime's sink routes runs
+    (``workflow_sink.routes_runs``, asked only then, since it may build the router).
+    Below the minimum it gets neither, and a chat that wants them is named in one
+    warning line per process.
+    """
+    from kiro_crew.agent_sdk.kas_workflows_driver import engine_switches_workflows, routes_runs
+
+    wants = await wants_workflows(session_key)
+    if not is_chat_session_key(session_key) or not agent_allows_workflows(agents, active_agent):
+        return WorkflowStart(names=False, on=False)
+    harness = getattr(runtime, "_harness", None)
+    if not engine_switches_workflows(harness):
+        if wants:
+            _warn_below_floor(runtime, harness)
+        return WorkflowStart(names=False, on=False)
+    on = wants and routes_runs(getattr(runtime, "_workflow_sink", None))
+    return WorkflowStart(names=True, on=on)
+
+
+def _warn_below_floor(runtime: Any, harness: Any) -> None:
+    """Say once for *runtime*'s process that its engine is too old for workflows."""
+    from kiro_crew.agent_sdk.kas_workflows_driver import (
+        KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION,
+        engine_version_text,
+    )
+
+    if runtime in _FLOOR_WARNED:
+        return
+    _FLOOR_WARNED.add(runtime)
+    logger.warning(
+        "Kiro Workflows needs Kiro Agent %s or later, and this engine is %s: "
+        "its chats start with workflows off",
+        ".".join(str(part) for part in KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION),
+        engine_version_text(harness),
+    )
+
+
+def note_accepted_start(session_key: str, session_id: str, start: WorkflowStart) -> None:
+    """Record what KAS accepted for *session_key*'s session *session_id* (:func:`workflow_start`).
+
+    On: the session has the tools (:func:`note_workflow_chat`). Off with the names:
+    the switch can reach it (:func:`note_switchable_chat`). Neither: a record that
+    names this very session goes (:func:`forget_workflow_chat`).
+    """
+    if start.on:
+        note_workflow_chat(session_key, session_id)
+    elif start.names:
+        note_switchable_chat(session_key, session_id)
+    elif started_with_workflows(session_key, session_id) or (
+        session_key and _SWITCHABLE_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
+    ):
+        forget_workflow_chat(session_key)
 
 
 def workflow_settings(enabled: bool) -> dict[str, Any]:
@@ -348,14 +621,24 @@ __all__ = [
     "REWIND_UNREADABLE_MESSAGE",
     "RunsUnreadable",
     "WORKFLOW_CHAT_TOOLS",
+    "WorkflowStart",
+    "agent_allows_workflows",
+    "note_accepted_start",
     "workflow_settings",
+    "workflow_start",
     "chat_workflows_enabled",
     "dashboard_wired",
+    "forget_workflow_chat",
     "has_kas_workflows",
     "note_dashboard_wiring",
+    "note_switchable_chat",
+    "note_unsettled_switch",
+    "note_workflow_chat",
     "is_chat_session_key",
-    "record_session_workflows",
     "runs_since",
+    "started_with_workflows",
+    "switch_unsettled",
+    "takes_workflow_switch",
     "wants_workflows",
     "with_workflow_tools",
 ]

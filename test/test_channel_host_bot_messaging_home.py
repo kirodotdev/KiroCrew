@@ -352,7 +352,12 @@ async def test_only_a_trusted_message_steers_a_running_turn(
     monkeypatch.setattr(deliver_mod, "_resolve_slot", resolve)
     monkeypatch.setattr(session_deliver, "deliver", deliver)
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: False)
-    state = SimpleNamespace(flush_slot_now=lambda s: True, is_yolo_active=lambda: False)
+    # No live session under any key: the chat's session has no workflow tools.
+    state = SimpleNamespace(
+        flush_slot_now=lambda s: True,
+        is_yolo_active=lambda: False,
+        sessions=SimpleNamespace(get_provider=lambda key: None),
+    )
 
     def run(**k: Any) -> Any:
         return deliver_mod.deliver_to_session(lambda: state, OWN, "hi", lambda _s: True, **k)
@@ -412,7 +417,7 @@ async def test_a_verified_home_post_is_not_held_by_the_launch_flag(
     monkeypatch.setattr(deliver_mod, "_resolve_slot", resolve)
     monkeypatch.setattr(session_deliver, "deliver", deliver)
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda s: False)
-    monkeypatch.setattr(deliver_mod, "_session_has_workflows", lambda s: False)
+    monkeypatch.setattr(deliver_mod, "_session_has_workflows", lambda st, s: False)
     monkeypatch.setattr(deliver_mod, "_waiting_work", lambda s: False)
     monkeypatch.setattr(deliver_mod, "_idle_slot_admits_drain", lambda st, s: True)
     monkeypatch.setattr(deliver_mod, "_yolo_holds", lambda s: True)

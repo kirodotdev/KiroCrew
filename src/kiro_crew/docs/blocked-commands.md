@@ -457,6 +457,25 @@ project, terminating an instance, releasing an address, and similar commands for
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
   security log.
+- A step of Kiro Crew's own workflows runs the command as the line above says.
+  A step of a Kiro Agent workflow run, which `agent.kas_workflows` turns on,
+  asks you in its chat only where the chat's own turn would ask. Under YOLO, and
+  in a run that a monitor's wake-up turn started, it runs the command without
+  asking. Kiro Crew remembers which runs a wake-up turn started for as long as
+  the run goes on, until Kiro Crew restarts. A step of such a run that it no
+  longer remembers (after a restart, or when a long-finished run is run again)
+  asks you, as a step of a run you started does. A run that
+  starts in a turn after a background job ends, in a chat where that turn had no
+  Trust or YOLO (a cron job, an app, a channel, or any chat other than the one
+  that created it wrote in the chat, or Shared Crew is on), gets neither for its
+  steps: they ask you as in Normal
+  mode, also under YOLO, and turning YOLO on does not answer them. Kiro Crew
+  remembers these runs the same way; a step of such a run that it no longer
+  remembers follows your chat's mode again. If a step of
+  a Kiro Agent workflow run waits for you on such a command and you turn on YOLO
+  for the whole gateway, the step runs it only where YOLO covers its run and
+  nothing else made the step wait for you when it asked. Turning on a chat's own
+  YOLO in its approval picker does not release it: the step keeps waiting for you.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the

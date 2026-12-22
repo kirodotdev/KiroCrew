@@ -1306,7 +1306,11 @@ class TestDeliverLookups:
         monkeypatch.setattr(deliver, "FLUSH_RETRY_FIRST_SECS", 0.0)
         closes = iter([slot, None])
         state = SimpleNamespace(
-            is_yolo_active=lambda: False, flush_slot_now=flush, get_slot=get_slot
+            is_yolo_active=lambda: False,
+            flush_slot_now=flush,
+            get_slot=get_slot,
+            # No live session under any key: no chat's session has the workflow tools.
+            sessions=SimpleNamespace(get_provider=lambda key: None),
         )
         assert await deliver.deliver_to_session(lambda: state, "dashboard:s", "hi")
 

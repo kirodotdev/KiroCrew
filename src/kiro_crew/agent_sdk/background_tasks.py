@@ -718,6 +718,17 @@ class BackgroundTaskStore:
             sess.wake_open = 0
             sess.wake_frames.clear()
 
+    def in_wake_turn(self, session_id: str) -> bool:
+        """Whether a job's wake turn runs on *session_id* now, by the frames read so far.
+
+        ``wake_running`` (:meth:`note_wake_running`), as ``kas_background_jobs.observe_frame``
+        sets it: from the ``turn_start`` :meth:`note_wake_start` took as a job's wake to
+        the engine's ``turn_end``, a prompt's turn, the engine's exit or another session
+        taking the key, whether or not a chat turn reads it.
+        """
+        sess = self._records.get(session_id)
+        return sess is not None and sess.wake_running
+
     def note_turn_end(self, session_id: str, frame: object = None) -> None:
         """A ``turn_end`` *frame* reached *session_id*: the wake the reader received has ended.
 

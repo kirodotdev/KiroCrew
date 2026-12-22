@@ -1,0 +1,2 @@
++1
+security/soft_confirm.py: the module docstring says a chat turn, not every caller, passes soft_confirm=False while YOLO reaches the chat, and that a Kiro Workflows step's YOLO and unattended state are read once its hooks have run. Docstring only; no pattern, catalog row or check changes.

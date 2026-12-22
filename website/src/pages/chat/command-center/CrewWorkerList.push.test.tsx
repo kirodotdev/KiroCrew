@@ -73,6 +73,15 @@ describe('crewWorkersPushKey', () => {
     expect(crewWorkersRuntimePushKey(store.getState(), 'root')).not.toBe(workflow)
   })
 
+  it("moves with a worker's own question, not with its run's wait", () => {
+    const base = crewWorkersPushKey(SLOTS, 'root')
+    const w1As = (over: Partial<ChatSlot>) => SLOTS.map(s => (s.key === 'w1' ? { ...s, ...over } : s))
+    expect(crewWorkersPushKey(w1As({ needs_input: true, own_needs_input: false }), 'root')).toBe(base)
+    expect(crewWorkersPushKey(w1As({ needs_input: true, own_needs_input: true }), 'root')).not.toBe(base)
+    // A gateway that sends no own_needs_input: its needs_input counts.
+    expect(crewWorkersPushKey(w1As({ needs_input: true }), 'root')).not.toBe(base)
+  })
+
   it("moves with a sub-conductor's crew_work, not with another crew's", () => {
     const work = { open: 1, person: 0, person_workers: [], items: [] }
     const base = crewWorkersPushKey(SLOTS, 'root')

@@ -167,6 +167,31 @@ describe('live worker rows', () => {
   })
 })
 
+describe("a worker's own question and its run's wait", () => {
+  // The worker's turn runs while a workflow step it started waits on a person: the
+  // row's needs_input counts the run's wait, own_needs_input does not, and the
+  // worker list's status reads the second (crew_worker_status._status).
+  const runWait = { key: 'w', crew_root: 'r', mate_root: 'r', running: true, needs_input: true, own_needs_input: false }
+
+  it("reads a running worker whose run waits as working, as the worker list does", () => {
+    expect(crewWorkerGroupOfRow(runWait)).toBe('working')
+    expect(liveCrewWorkers([runWait], 'r')[0]).toMatchObject({ status: 'working', group: 'working' })
+    expect(liveMateWorkers([runWait], 'r')[0]).toMatchObject({ status: 'working', group: 'working' })
+  })
+
+  it('reads its own question as asking', () => {
+    const own = { ...runWait, own_needs_input: true }
+    expect(crewWorkerGroupOfRow(own)).toBe('with_conductor')
+    expect(liveCrewWorkers([own], 'r')[0]).toMatchObject({ status: 'asking', group: 'with_conductor' })
+  })
+
+  it('reads needs_input from a gateway that sends no own_needs_input', () => {
+    const older = { key: 'w', crew_root: 'r', running: true, needs_input: true }
+    expect(crewWorkerGroupOfRow(older)).toBe('with_conductor')
+    expect(liveCrewWorkers([older], 'r')[0]).toMatchObject({ status: 'asking', group: 'with_conductor' })
+  })
+})
+
 describe('app wake rows', () => {
   const wake = { key: 'resp-g-w1', agent: 'ada', running: true }
 

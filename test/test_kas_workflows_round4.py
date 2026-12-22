@@ -558,6 +558,7 @@ def _router(chat_rt: FakeRuntime | None = None, **kwargs) -> KasWorkflowRouter:
         audit=(lambda **f: audited.append(f)) if audited is not None else (lambda **f: None),
         clock=_clock,
         identity=kwargs.pop("identity", framed_identity),
+        workflows_on=lambda: True,
         **kwargs,
     )
 

@@ -24,7 +24,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
 ``_sandbox_wrapped_by_crew``, ``_session_label_elements``, ``_start_collect_timeout``,
-``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
+``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -94,7 +94,6 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
-from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -736,30 +735,28 @@ async def create_session(
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
-    # KAS's own workflow surface, for a dashboard chat the operator opted in
-    # (kiro_crew.kas_workflows.chat). Only a runtime whose workflow sink routes
-    # runs can route the ones it would start (``workflow_sink.routes_runs``, which
-    # builds the router for a runtime that has none yet, so it is asked only for
-    # such a chat and a router that fails to build leaves the setting off).
-    # The agent's allowlist filters KAS's native tools too, so the wire copy
-    # of the active agent names the workflow tools the setting turns on.
-    # Asked only on a harness that brings the engine (Kiro Agent): every other
-    # harness's start is the one it was without workflows (harness-parity H13).
+    # KAS's own workflow surface for a dashboard chat (kiro_crew.kas_workflows.chat):
+    # the agent's allowlist filters KAS's native tools too, so the wire copy of the
+    # active agent names the workflow tools whenever the switch could turn them on,
+    # and the setting says whether they are on (``chat.workflow_start``). Asked only
+    # on a harness that brings the engine (Kiro Agent): every other harness's start
+    # is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
     workflow_setting: dict[str, Any] | None = None
+    kas_workflow_start = None
     if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
-        kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
-        if kas_workflows_on:
+        kas_workflow_start = await kas_chat.workflow_start(
+            self, session_key, kas_agents, active_agent
+        )
+        if kas_workflow_start.names:
             wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
         if kas_chat.is_chat_session_key(session_key):
             # A chat's start states the setting, on or off: KAS saves it on the
             # session record and keeps it on any later load that states none.
-            workflow_setting = kas_chat.workflow_settings(kas_workflows_on)
+            workflow_setting = kas_chat.workflow_settings(kas_workflow_start.on)
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
@@ -955,6 +952,11 @@ async def create_session(
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
             raise AcpRuntimeError(f"session/new did not return sessionId: {resp}")
+        if kas_workflow_start is not None:
+            # Recorded once Kiro Agent accepted the session.
+            from kiro_crew.kas_workflows.chat import note_accepted_start
+
+            note_accepted_start(session_key, session_id, kas_workflow_start)
         record_start_sample(ok=True)
     except AcpRuntimeDead as exc:
         permit.release()

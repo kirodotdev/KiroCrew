@@ -427,22 +427,18 @@ async def test_while_kiro_workflows_is_switched_on_only_an_untrusted_message_wai
     untrusted turn may not start one under a grant, so its message waits; a listed
     sender's turn follows the grant itself and is delivered. The same holds with
     the switch off in a chat whose session was started with the workflow tools."""
-    from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.kas_workflows import chat as kas_chat
-
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
-    key = effective_session_key(slot)
-    kas_chat.record_session_workflows(key, not switch_on)
-    try:
-        async with _host_delivery(
-            monkeypatch, tmp_path, state, slot, workflows=switch_on
-        ) as host_deliver:
-            assert await host_deliver(_message(sender)) is delivered
-            await _turn_ended(slot)
-    finally:
-        kas_chat.record_session_workflows(key, False)
+    # With the switch off, the chat's live session is one started with the workflow
+    # tools; reading that record for the live session is pinned in
+    # test_channel_host_trust_delivery.py.
+    monkeypatch.setattr(deliver, "_session_has_workflows", lambda _state, _slot: not switch_on)
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, workflows=switch_on
+    ) as host_deliver:
+        assert await host_deliver(_message(sender)) is delivered
+        await _turn_ended(slot)
 
     assert len([m for m in slot.messages if m.get("role") == "user"]) == (1 if delivered else 0)
     assert client.approve_tool.await_count == (1 if delivered else 0)
@@ -791,7 +787,12 @@ class TestQueuedBehindWaitingWork:
 
         monkeypatch.setattr(deliver, "_resolve_slot", resolve)
         monkeypatch.setattr(session_deliver, "drain_behind_waiting", no_drain)
-        state = SimpleNamespace(flush_slot_now=lambda slot: True, is_yolo_active=lambda: False)
+        # No live session: the workflow tools record is asked for the live one.
+        state = SimpleNamespace(
+            flush_slot_now=lambda slot: True,
+            is_yolo_active=lambda: False,
+            sessions=SimpleNamespace(get_provider=lambda key: None),
+        )
         assert await deliver.deliver_to_session(
             lambda: state, "dashboard:chat-cov-1", "hi", trusted=trusted
         )
