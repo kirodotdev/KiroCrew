@@ -670,6 +670,12 @@ def _facts_of(provider: AcpProvider) -> SessionFacts | None:
     return facts if isinstance(facts, SessionFacts) else None
 
 
+def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
+    """Hand *runtime*, a start's own process, the refusal that kept it from sharing, so
+    its launch is judged by main's limits (``acp.launch_fabric``, ``limits_off.arriving``)."""
+    setattr(runtime, "_join_refusal", getattr(provider, "_join_refusal", ""))
+
+
 async def resolve_chat_share(
     provider: AcpProvider,
     *,
@@ -685,12 +691,14 @@ async def resolve_chat_share(
 ) -> ChatSharePlacement | None:
     """This start's placement, or ``None`` to spawn its own process as before.
 
+    A refusal is also kept on *provider* for its launch (:func:`carry_refusal`).
     ``None`` whenever the preview is off (one config read, nothing else), and for
     every start the eligibility rules refuse; a refusal is logged at WARNING only
     while the preview is on, naming the rule. Only an eligible start makes the
     placement reads (KAS engine readiness, spec generation, sandbox tier,
     forwarding consent), in one hop off the event loop.
     """
+    setattr(provider, "_join_refusal", "")
     _keep_facts(provider, None)
     try:
         from kiro_crew.config import live
@@ -739,6 +747,7 @@ async def resolve_chat_share(
             session_key,
         )
         main.record_refused(refusal, backend=backend)
+        setattr(provider, "_join_refusal", refusal)
         return None
     principal = share_principal_of(session_key)
     kas_ready = False
@@ -777,6 +786,7 @@ async def resolve_chat_share(
             session_key,
         )
         main.record_refused(refusal, backend=backend)
+        setattr(provider, "_join_refusal", refusal)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
     from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
@@ -877,4 +887,4 @@ async def _refuses_native_subagents(
     return await asyncio.to_thread(main.agent_spawns_native_subagents, work_dir, agent, backend)
 
 
-__all__ = ["ChatSharePlacement", "resolve_chat_share"]
+__all__ = ["ChatSharePlacement", "carry_refusal", "resolve_chat_share"]

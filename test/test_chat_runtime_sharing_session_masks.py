@@ -5,7 +5,7 @@ An edition may hide directories from a session's process, or hand some back read
 session it was started for, so with the runtime fabric's one pool a chat of another tree
 would run under the founder's folders. The placement therefore keys the tree beside the
 pool for a masked session, a warm spare included, and a session whose masks cannot be
-read keeps an engine of its own.
+read keeps an engine of its own. A session the placement refuses keeps main's limits.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from chat_runtime_sharing_helpers import _PlacementProvider
 
 import kiro_crew.platform.context as platform_context
 import kiro_crew.runtime_ownership as ro
+from kiro_crew import limits_off, session_environment, session_mounts, turn_class
+from kiro_crew.acp import launch_fabric
 from kiro_crew.acp.chat_runtime_sharing import set_share_tree_placement_reader
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.platform.interfaces import SessionMasks
@@ -210,6 +212,9 @@ def test_a_session_whose_masks_cannot_be_read_keeps_an_engine_of_its_own(edition
     # The next placement of the same provider reads the facts again.
     edition.masks = {}
     assert asyncio.run(gateway.resolve(provider)) is not None
+    runtime = SimpleNamespace()
+    chat_share_fabric.carry_refusal(provider, runtime)
+    assert runtime._join_refusal == ""
 
 
 @pytest.mark.parametrize("late", [_hidden("a"), OSError("unreadable")])
@@ -241,3 +246,64 @@ def test_the_masks_are_read_off_the_event_loop(edition, monkeypatch):
     monkeypatch.setattr(edition, "session_masks", session_masks, raising=False)
     asyncio.run(_Gateway().start(A1))
     assert on_loop and not any(on_loop)
+
+
+# -- a refused session keeps main's limits ------------------------------------------
+
+
+@pytest.fixture
+def kas_gateway(monkeypatch):
+    monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_KAS)
+    monkeypatch.setattr(limits_off, "_backend_refusal", lambda *_a, **_k: "")
+
+
+def test_a_refused_arrival_takes_no_default_lift(kas_gateway):
+    names = limits_off.OFF_BY_DEFAULT | limits_off.START_OFF_BY_DEFAULT
+    with limits_off.arriving(ACP_BACKEND_KAS):
+        assert all(limits_off.lifted(name) for name in names)
+    with limits_off.arriving(ACP_BACKEND_KAS, "session_workspace"):
+        assert not any(limits_off.lifted(name) for name in names)
+        assert limits_off.gateway_lifted(limits_off.HOST_MEMORY), "the gateway's own answer"
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_a_refused_start_s_own_engine_launches_under_main_s_limits(edition, kas_gateway, bound):
+    """The placement's refusal reaches the two launch reads (scope ceiling, xdist cap)."""
+    if bound:
+        workspace = session_mounts.SessionWorkspace(roots=("/r",), workdir="/r/w")
+        session_mounts.bind(A1, workspace)
+    seen = []
+
+    class _Host:
+        async def _to_thread_guarding_sandbox(self, fn, *args):
+            return await asyncio.to_thread(fn, *args)
+
+    def read(value):
+        seen.append(limits_off.lifted(limits_off.HOST_MEMORY))
+        return value
+
+    async def scenario():
+        provider, host = _Provider(A1), _Host()
+        assert (await _Gateway().resolve(provider) is None) is bound
+        chat_share_fabric.carry_refusal(provider, host)
+        await launch_fabric.scope_argv(host, ACP_BACKEND_KAS, read, ["kas"])
+        await launch_fabric.inject_xdist_auto_cap(host, ACP_BACKEND_KAS, read, {})
+
+    asyncio.run(scenario())
+    assert seen == [not bound] * 2
+
+
+@pytest.mark.parametrize("why", ["session_workspace", "session_environment"])
+def test_a_session_a_fact_refuses_is_priced_an_engine_of_its_own(kas_gateway, monkeypatch, why):
+    monkeypatch.setattr(
+        "kiro_crew.config.live.snapshot",
+        lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend=ACP_BACKEND_KAS)),
+    )
+    assert turn_class.own_scope(A1, ACP_BACKEND_KAS) is False
+    if why == "session_workspace":
+        monkeypatch.setattr(session_mounts, "confined", lambda key: key == A1)
+    else:
+        monkeypatch.setattr(
+            session_environment, "remote_workspace_for", lambda key: ("env", "/work")
+        )
+    assert turn_class.own_scope(A1, ACP_BACKEND_KAS) is True
