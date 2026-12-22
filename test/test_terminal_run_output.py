@@ -760,3 +760,19 @@ def test_a_child_too_quick_to_see_ends_on_the_prompt_drawn_again(instant, queued
     instant.append(True)
     _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
     assert "It finished." in queued[0][1] and "README.md" in queued[0][1]
+
+
+def test_bash_pwd_equal_to_its_prompt_keeps_its_line():
+    # bash turns paste on before it draws the next prompt, so the cut there
+    # already left that prompt out; the directory `pwd` printed stays.
+    prompt = ["/home/me/proj"]
+    raw = b"pwd\r\n\x1b[?2004l\r/home/me/proj\r\n\x1b[?2004h/home/me/proj"
+    text, _ = tro.clean_output(raw, done=True, prompt=prompt, command="pwd")
+    assert text == "/home/me/proj"
+
+
+def test_zsh_draws_its_prompt_before_the_mark_and_it_is_dropped():
+    prompt = ["host %"]
+    raw = b"ls\r\n\x1b[?2004l\rREADME.md\r\nhost % \x1b[?2004h"
+    text, _ = tro.clean_output(raw, done=True, prompt=prompt, command="ls")
+    assert text == "README.md"

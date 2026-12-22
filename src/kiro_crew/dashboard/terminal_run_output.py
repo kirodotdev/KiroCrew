@@ -171,6 +171,18 @@ _PASTE_ON = PASTE_ON
 _PASTE_OFF = PASTE_OFF
 
 
+def _prompt_after_cut(raw: bytes, prompt: list[str]) -> bool:
+    """Whether the line editor's last "on" mark opens a fresh line, so the next
+    prompt is drawn after it and the cut there already left it out (bash). When
+    the mark ends the prompt's own line (zsh draws the prompt, then the mark),
+    the prompt is still in the output and its frame must go."""
+    on = raw.rfind(_PASTE_ON)
+    if on < 0 or not prompt:
+        return False
+    before = _ESCAPES.sub("", raw[:on].decode("utf-8", errors="replace")).rstrip(" \t")
+    return before.endswith("\n")
+
+
 def _between_reads(raw: bytes, *, done: bool) -> bytes:
     """*raw* (from the first accepted line on) without the line editor's own reads.
 
@@ -246,8 +258,13 @@ def clean_output(
     """
     off = raw.find(_PASTE_OFF)
     prompt = run_prompt(raw, prompt)
+    frame_left = done
     if off >= 0:
-        raw = _between_reads(raw[off + len(_PASTE_OFF) :], done=done)
+        accepted = raw[off + len(_PASTE_OFF) :]
+        # The cut at the last "on" mark already left a prompt drawn after it out;
+        # dropping a frame again would take real output that looks like it.
+        frame_left = done and not _prompt_after_cut(accepted, prompt or [])
+        raw = _between_reads(accepted, done=done)
         lines = _plain_lines(raw.decode("utf-8", errors="replace"))
     else:
         lines = _drop_echo(_plain_lines(raw.decode("utf-8", errors="replace")), command)
@@ -255,7 +272,7 @@ def clean_output(
         lines.pop(0)
     while lines and not lines[-1].strip():
         lines.pop()
-    if done:
+    if frame_left:
         lines = _drop_prompt_frame(lines, prompt or [])
     # Scrubbed before it is cut, so a cut cannot split a secret from the marker
     # (a PEM header) the redactor finds it by.
