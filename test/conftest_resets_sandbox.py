@@ -115,15 +115,16 @@ def _hide_host_session_bus_from_plans():
     test of any of them calls the function it imported directly.
     """
     import kiro_crew.gh_keyring_handoff as gh_keyring_handoff
-    import kiro_crew.sandbox_argv as sandbox_argv
+    import kiro_crew.sandbox as sandbox
 
-    real_endpoints = sandbox_argv._session_service_endpoints
+    real_endpoints = sandbox._session_service_endpoints
     real_keyring = gh_keyring_handoff._keyring_token
-    sandbox_argv._session_service_endpoints = lambda uid, environ: ((), ())
+    # Through the facade: the plan in ``sandbox_argv`` reads its own binding of the name.
+    sandbox._session_service_endpoints = lambda uid, environ: ((), ())
     gh_keyring_handoff._keyring_token = lambda host, environ: ""
     try:
         with no_host_tmux_socket_dir():
             yield
     finally:
-        sandbox_argv._session_service_endpoints = real_endpoints
+        sandbox._session_service_endpoints = real_endpoints
         gh_keyring_handoff._keyring_token = real_keyring

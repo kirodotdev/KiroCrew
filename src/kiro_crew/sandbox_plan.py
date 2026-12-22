@@ -1771,7 +1771,7 @@ def user_runtime_root(uid: int) -> str:
 
     One spelling for both readers: :func:`namespace_payload` lists it as a stand-in
     root, and the live adapter probes the SAME path for a per-user manager
-    (``sandbox_argv._runtime_dir_is_durable``), so the two can never name different
+    (``sandbox_session_services._runtime_dir_is_durable``), so the two can never name different
     directories.
     """
     return f"/run/user/{uid}"
