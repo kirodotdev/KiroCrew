@@ -177,7 +177,8 @@ for (const theme of ['light', 'dark']) {
       const card = page.locator('[data-settings-card]').filter({ has: row }).first()
       const t = await tip.boundingBox()
       const c = await card.boundingBox()
-      const inside = t.x >= c.x && t.x + t.width <= c.x + c.width
+      // Inside the card, and no wider than its own 20rem (320px) cap: the card bound must not lift it.
+      const inside = t.x >= c.x && t.x + t.width <= c.x + c.width && t.width <= 321
       if (check(`use-open-tip-${width}-${theme}`, inside, `tip ${Math.round(t.x)}..${Math.round(t.x + t.width)} card ${Math.round(c.x)}..${Math.round(c.x + c.width)}`)) {
         const b = await useOpen.boundingBox()
         const y = Math.max(0, t.y - 120)
@@ -199,7 +200,7 @@ for (const theme of ['light', 'dark']) {
 
     // ---- the note after a press: done, not confirmed saved, refused
     for (const [scene, allChats, text] of [
-      ['applied', null, 'Done. 3 open chats changed.'],
+      ['applied', null, 'Done. Applied to 3 open chats.'],
       ['not-saved', 'not_saved', 'could not save the default'],
       ['apply-failed', 'fail', 'Could not change the open chats'],
       ['apply-changed', 'changed', 'Another window changed the default'],

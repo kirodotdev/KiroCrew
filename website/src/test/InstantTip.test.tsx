@@ -613,8 +613,9 @@ describe('InstantTip', () => {
       const left = parseFloat(screen.getByRole('tooltip').style.left)
       expect(left).toBe(32)
       expect(left + 300).toBeLessThanOrEqual(374 - 16)
-      // Never wider than the box: 374 - 16 - (16 + 16) = 326.
-      expect(screen.getByRole('tooltip').style.maxWidth).toBe('326px')
+      // Never wider than the box (374 - 16 - (16 + 16) = 326), nor than the
+      // consumer's `--tip-cap`: an inline bound must not lift the class cap.
+      expect(screen.getByRole('tooltip').style.maxWidth).toBe('min(var(--tip-cap, 100vw), 326px)')
       // A resize can narrow the box under the bubble: it closes.
       act(() => { window.dispatchEvent(new Event('resize')) })
       expect(screen.queryByRole('tooltip')).toBeNull()

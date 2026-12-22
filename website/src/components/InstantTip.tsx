@@ -621,8 +621,14 @@ export function InstantTip({ tip, tipId, className = '', arrow = false, children
       data-placement={placement}
       {...trustRoot}
       className={`fixed z-[9999] ${edge}rounded-lg border border-border-strong bg-bg-elevated px-2.5 py-1.5 text-[11px] leading-snug shadow-lg pointer-events-none ${className}`}
-      // Never wider than its [data-tip-within] box, so a position inside the box exists.
-      style={{ top: fit?.top ?? tip.top, left: fit?.left ?? tip.left, ...(tip.within ? { maxWidth: tip.within.right - tip.within.left } : {}) }}
+      // Never wider than its [data-tip-within] box, so a position inside the box exists,
+      // nor than the consumer's own cap: an inline max-width beats a class, so a
+      // consumer with a cap also sets it as `--tip-cap` (e.g. `[--tip-cap:20rem]`).
+      style={{
+        top: fit?.top ?? tip.top,
+        left: fit?.left ?? tip.left,
+        ...(tip.within ? { maxWidth: `min(var(--tip-cap, 100vw), ${tip.within.right - tip.within.left}px)` } : {}),
+      }}
     >
       {children}
       {/* A rotated square astride the edge that faces the anchor, painted in
