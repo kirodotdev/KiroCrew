@@ -291,7 +291,9 @@ class AgentConfig:
             "Bot ACP backend",
             "Legacy backend for bot DM sessions and their workers. Omitted or '': "
             "Bots follow agent.acp_backend, or run on 'kas' when that is a harness "
-            "bots cannot run on. A stored value (claude, codex, kas, ...) still wins "
+            "bots cannot run on; where a policy denies 'kas', on the harness a bot "
+            "pinned to that one lands on, or the first selectable harness when none "
+            "can carry a bot. A stored value (claude, codex, kas, ...) still wins "
             "over agent.acp_backend; a bot's own agents.<name>.acp_backend wins over "
             "both. Bots run on KAS as their Kiro backend, so 'kiro' here also "
             "selects KAS. Members dispatch work into worker sessions through "
