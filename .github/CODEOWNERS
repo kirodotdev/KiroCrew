@@ -11,7 +11,8 @@
 # team.
 #
 # @KiroCrewCaptain (the maintainers' automation account, repo Write access)
-# is a co-owner so its approval satisfies "Require review from Code Owners".
+# is a co-owner so its approval satisfies "Require review from Code Owners",
+# except on the two people-only paths at the end of this file.
 
 *                                   @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
 
@@ -30,3 +31,9 @@ docs/request-for-change/                @kirodotdev/kirocrew-pr-review @KiroCrew
 
 # Decision records are product decisions and still need a human review.
 docs/decisions/                         @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
+
+# The approval rules both automated approvers read, and this file itself, are
+# owned by people only. @KiroCrewCaptain is left out on purpose, so a bot
+# approval cannot meet code owner review on the rules that govern bot approvals.
+/.github/approval-rules.yml             @zedmor @bolichen97 @iamwhatever @CrysisDeu @buluoray @chenmingwei23
+/.github/CODEOWNERS                     @zedmor @bolichen97 @iamwhatever @CrysisDeu @buluoray @chenmingwei23

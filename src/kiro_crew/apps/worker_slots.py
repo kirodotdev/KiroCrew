@@ -29,9 +29,12 @@ Bounds built in:
   approval policy for subagents. It is a ``SafetyOverride`` scoped grant
   (``slot._trust_scope``): SEL-audited fail-closed before it exists, re-checked
   on every approval, and never cached as a session policy. ``trusted_patterns``
-  are audited fail-closed the same way before they are added. Both are withdrawn
-  when the lease is released or after ``trust_ttl_secs``, whichever is first,
-  and the TTL cannot exceed :data:`MAX_TRUST_TTL_SECS`.
+  are audited fail-closed the same way before they are added, as the chat's
+  timed command grants (``slot._trusted_pattern_deadlines``), so every approval
+  judges their end on the wall clock as well as the awake clock and they stop
+  approving on time also when the host sleeps through the TTL. Both are
+  withdrawn when the lease is released or after ``trust_ttl_secs``, whichever is
+  first, and the TTL cannot exceed :data:`MAX_TRUST_TTL_SECS`.
 
 Usage, from an app backend that holds the dashboard ``state``::
 
@@ -50,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -57,6 +61,7 @@ from kiro_crew.apps.audit_sdk import AuditSDK
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
+from kiro_crew.trust_patterns import GrantDeadline
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +196,8 @@ class WorkerSlotLease:
     _state: Any = field(default=None, repr=False)
     _scope: str = ""
     _granted_patterns: frozenset[str] = frozenset()
+    _patterns_deadline: GrantDeadline | None = None
+    _prior_deadlines: dict[str, GrantDeadline] = field(default_factory=dict)
     _expiry: asyncio.TimerHandle | None = None
     _released: bool = False
     _audit: AuditSDK | None = field(default=None, repr=False)
@@ -223,11 +230,19 @@ class WorkerSlotLease:
             safety_override().deactivate_scope(self._scope)
             if getattr(self.slot, "_trust_scope", "") == self._scope:
                 self.slot._trust_scope = ""
-        patterns = getattr(self.slot, "_trusted_patterns", None)
-        if isinstance(patterns, set):
-            patterns.difference_update(self._granted_patterns)
+        timed = self.slot._trusted_pattern_deadlines
+        for pattern in self._granted_patterns:
+            # Another deadline there is a grant of the chat's own, made since.
+            if timed.get(pattern) is self._patterns_deadline:
+                prior = self._prior_deadlines.get(pattern)
+                if prior is None:
+                    del timed[pattern]
+                else:
+                    timed[pattern] = prior
         self._scope = ""
         self._granted_patterns = frozenset()
+        self._patterns_deadline = None
+        self._prior_deadlines = {}
         if self._audit is not None:
             self._audit.record(
                 "worker_slot_trust", "revoked", resources=f"{self.key} reason={reason}"
@@ -297,10 +312,21 @@ def _grant_trust(
     if not isinstance(existing, set):
         existing = set()
         slot._trusted_patterns = existing
-    added = frozenset(patterns - existing)
+    timed: dict[str, GrantDeadline] = slot._trusted_pattern_deadlines
+    deadline = GrantDeadline(wall=time.time() + ttl, mono=time.monotonic() + ttl)
+    # A timed grant of the chat's own that outlasts the lease stays the chat's.
+    added = frozenset(
+        p
+        for p in patterns - existing
+        if p not in timed or timed[p].ended(wall=deadline.wall, mono=deadline.mono)
+    )
     if added and _audit_patterns_fail_closed(app, key, len(added), ttl):
-        existing.update(added)
+        for pattern in added:
+            if pattern in timed:
+                lease._prior_deadlines[pattern] = timed[pattern]
+            timed[pattern] = deadline
         lease._granted_patterns = added
+        lease._patterns_deadline = deadline
     if lease._scope or lease._granted_patterns:
         lease._expiry = asyncio.get_running_loop().call_later(ttl, lease._on_trust_expired)
 

@@ -122,6 +122,9 @@ class _ChatTurn:
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
     _card_origin: "bool"
+    _from_composer: "bool"
+    # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
+    _cron_fork_offered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
@@ -427,6 +430,7 @@ class _ChatTurn:
     _turn_thought: "bool"
     _turn_tool_calls: "int"
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
+    _turn_usage_noted: "bool"
     _turn_usage_persisted: "bool"
     _user_authority_text: "str"
     # A consumed user steer was dropped from ``_user_authority_text`` by its size
@@ -517,6 +521,7 @@ class _ChatTurn:
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
         _card_origin: "bool",
+        _from_composer: "bool" = False,
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
         _goal_checkin: "bool" = False,
@@ -571,6 +576,8 @@ class _ChatTurn:
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
         self._card_origin = _card_origin
+        self._from_composer = _from_composer
+        self._cron_fork_offered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin

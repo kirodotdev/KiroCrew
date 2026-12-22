@@ -94,6 +94,13 @@ class Origin:
     #: the steer it makes, in memory, so the wake mark can tell the chat's verified
     #: creator (``background_tasks.creator_vouches``); never a queue entry.
     caller_key: str = ""
+    #: The host owner's own words, verified by the gateway that posted them for the
+    #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
+    #: turn it starts now, or the running turn it steers, carries the owner's
+    #: provenance, as text the owner types into the chat does, so it follows the
+    #: chat's own approval mode. A queue entry carries no such mark, so its drain
+    #: runs it as any peer's.
+    owner: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -111,6 +118,7 @@ def peer(
     untrusted: bool = False,
     start_only: bool = False,
     caller_key: str = "",
+    owner: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -123,6 +131,7 @@ def peer(
     *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
+    *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -135,6 +144,7 @@ def peer(
         untrusted=untrusted,
         start_only=start_only,
         caller_key=caller_key,
+        owner=owner,
     )
 
 
@@ -510,8 +520,10 @@ async def _deliver_peer(
             state,
             slot,
             text,
-            user_origin=False,
-            automation_origin=True,
+            # The owner's own words keep the owner's running turn as typed text does.
+            user_origin=origin.owner,
+            owner_origin=origin.owner,
+            automation_origin=not origin.owner,
             admission=admission,
             relay_meta=relay_meta,
             author=author,
@@ -533,6 +545,15 @@ async def _deliver_peer(
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
         if origin.untrusted:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+        elif origin.owner:
+            # The owner's own words: a turn of the chat's mode, as a typed send's.
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _directive_user_origin=True,
+                _directive_owner_origin=True,
+            )
         else:
             # Only this run arm hands the sender on: a queued entry is drained without
             # it, so a creator's queued send marks the chat as anyone's does.

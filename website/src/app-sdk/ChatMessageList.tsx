@@ -185,6 +185,11 @@ export interface ChatMessageListProps {
    *  `collapseAllSteps`), as the Sessions chat does; default false, so an
    *  embedded chat keeps showing every step. */
   collapseAllSteps?: boolean
+  /** The session these rows belong to, for a host that shows the Computer Use live
+   *  card (it needs the dashboard's query client): each turn that drives the desktop
+   *  draws that card as the chat page does (TurnBlock's `desktopLiveSessionKey`).
+   *  Absent, a turn renders as before. */
+  liveSessionKey?: string
   /** Tell each row its index in `messages`, so a Find in chat the host runs
    *  (its own `SearchHighlightContext` over this list) can mark the current
    *  match. Set only by a host that supplies that context: under another
@@ -235,17 +240,18 @@ export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
  *  draws from has moved, so a streaming flush or a keystroke in the host's
  *  composer re-renders only the row that changed. Produces no DOM of its own:
  *  the measured `data-display-index` wrapper around it is VirtualTranscript's. */
-const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps }: {
+const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps, liveSessionKey }: {
   item: DisplayItem
   index: number
   renderItem: (item: TurnItem, i: number) => React.ReactNode
   collapseAllSteps: boolean
+  liveSessionKey?: string
 }) {
   // Every row draws translated text and app-language dates, and a language
   // switch reaches a memo boundary only through its own subscription.
   useLanguageGeneration()
   return item.kind === 'turn'
-    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
+    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} />
     : <>{renderItem(item, index)}</>
 })
 
@@ -279,6 +285,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   hiddenRow,
   unreadRun,
   collapseAllSteps = false,
+  liveSessionKey,
   searchRows = false,
   transcript,
 }: ChatMessageListProps, ref) {
@@ -596,7 +603,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   const renderDisplayItem = useCallback((item: DisplayItem, i: number) => {
     const key = rowKeys[i]
     const node = item.kind === 'turn'
-      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
+      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} />
       : renderItem(item, i)
     if (!indexRows) return <React.Fragment key={key}>{node}</React.Fragment>
     const hidden = hiddenRow != null && (hiddenRow.ts != null
@@ -613,7 +620,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         {node}
       </div>
     )
-  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, rowKeys])
+  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, liveSessionKey, rowKeys])
 
   // Layout effect, not passive: see `onDisplayItems`.
   useLayoutEffect(() => { onDisplayItems?.(displayItems) }, [displayItems, onDisplayItems])
@@ -624,8 +631,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // streaming row and across a keystroke in the host's composer (see
   // `versioned`), so every other mounted row bails out of the redraw.
   const renderRowContent = useCallback((item: DisplayItem, i: number) => (
-    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} />
-  ), [renderItem, collapseAllSteps])
+    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} liveSessionKey={liveSessionKey} />
+  ), [renderItem, collapseAllSteps, liveSessionKey])
   const isRowHidden = useCallback((item: DisplayItem, i: number) => (
     hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)

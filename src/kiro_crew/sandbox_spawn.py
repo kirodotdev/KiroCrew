@@ -367,10 +367,10 @@ def remember_namespace_launcher(
     Called by the agent spawn with the pid it created, the argv ``wrap_argv``
     returned and the cleanup path ``wrap_argv`` returned beside it. Records only
     when that path is a launcher script the wrap just generated AND the argv runs
-    exactly it (``<this interpreter> -I -S <that script> ...``). Both values come
-    from the wrap's own return, never from a configured command: an argv token
-    that merely looks like a launcher name, with no generated script behind it,
-    records nothing.
+    exactly it (``<this interpreter> -I -S <that script> ...``, the interpreter head
+    being ``supervised_tree.running_interpreter_prefix()``). Both values come from the
+    wrap's own return, never from a configured command: an argv token that merely
+    looks like a launcher name, with no generated script behind it, records nothing.
 
     Entries whose process is gone or replaced are dropped on each call, so the
     record stays as small as the live set. Never raises: a spawn must not fail on
@@ -385,7 +385,7 @@ def remember_namespace_launcher(
         ):
             return
         expected = [
-            supervised_tree.running_interpreter_path(),
+            *supervised_tree.running_interpreter_prefix(),
             *_LAUNCHER_INTERPRETER_FLAGS,
             launcher_script,
         ]

@@ -891,6 +891,9 @@ async def background_turn(
     """
     from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
 
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
+
     key = session_key or BACKGROUND_KEY
     # Pinned before the first suspension point: the owning slot can be reset or
     # recycled while this turn runs, and its successor is a different ledger unit.
@@ -1051,7 +1054,9 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        # The caller collects this turn's reply for its own work (a memory pass, its
+        # judges, a channel chat's title), so no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:

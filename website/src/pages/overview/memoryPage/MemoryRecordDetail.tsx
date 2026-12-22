@@ -6,7 +6,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
-import { Btn, IconButton } from '../../../components/ui'
+import { Badge, Btn, IconButton } from '../../../components/ui'
 import Modal from '../../../components/Modal'
 import { fmtDateTimeNumeric } from '../../../i18n/format'
 import type { MemoryRecord } from '../../../types/memoryEditing'
@@ -21,12 +21,12 @@ export function memoryRecordTitle(t: TFunction, row: MemoryRecord): string {
   return lesson ? t('memoryPage.lesson_category', { kind: t(MEMORY_RECORD_LABELS.directive), category: facetLabel('category', lesson.category) }) : t(MEMORY_RECORD_LABELS[row.kind])
 }
 
-/** Edit and Forget for one record. */
+/** Edit and Forget for one record. A removed one is changed only through its proposal. */
 export function MemoryRecordActions({ row, onEdit, onForget }: { row: MemoryRecord; onEdit: () => void; onForget: () => void }) {
   const { t } = useTranslation()
   return <div className="flex flex-wrap gap-2">
-    <Btn className="min-h-11" disabled={!row.revision} onClick={onEdit}>{t('memoryV2.edit_action')}</Btn>
-    <Btn danger className="min-h-11" disabled={!row.revision} onClick={onForget}>{t('memoryV2.forget')}</Btn>
+    <Btn className="min-h-11" disabled={!row.revision || row.removed} onClick={onEdit}>{t('memoryV2.edit_action')}</Btn>
+    <Btn danger className="min-h-11" disabled={!row.revision || row.removed} onClick={onForget}>{t('memoryV2.forget')}</Btn>
   </div>
 }
 
@@ -64,6 +64,7 @@ export function MemoryRecordDetail({ store, row, phone, inSheet = false, topic, 
   if (row.created_at) fields.push([t('memoryPage.field_created'), fmtDateTimeNumeric(row.created_at)])
   if (row.updated_at && row.updated_at !== row.created_at) fields.push([t('memoryPage.field_updated'), fmtDateTimeNumeric(row.updated_at)])
   const body = <div className="space-y-4">
+    {row.removed && <Badge variant="warn">{t('memoryEditing.removed_record')}</Badge>}
     {lesson?.scope === SCOPE_UNUSABLE && <p className="rounded-lg bg-warn-subtle px-3 py-2.5 text-[13px] leading-5 text-warn-text">{t('pages.overview.memoryTab.scope_unusable_hint')}</p>}
     <p className={`whitespace-pre-wrap break-words leading-6 text-text [overflow-wrap:anywhere] ${row.kind === 'fact' ? 'rounded-lg bg-bg-hover px-3 py-2.5 text-[14px]' : 'text-[15px]'}`}>{memoryRecordBody(row)}</p>
     {lesson?.negative && <p className="text-[13px] leading-5 text-muted">{t('memoryPage.lesson_dont', { text: lesson.negative })}</p>}

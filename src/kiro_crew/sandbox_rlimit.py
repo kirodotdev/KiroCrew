@@ -437,8 +437,9 @@ def spawn_shim_argv(
     stderr onto that descriptor.
 
     Returns an empty tuple when there is nothing for a shim to do -- on Windows
-    (no POSIX rlimits), for a profile that asks for nothing and no *ctty_fd*, or
-    if the shim source could not be captured. An empty result on a profile that
+    (no POSIX rlimits), for a profile that asks for nothing and no *ctty_fd*, if
+    the shim source could not be captured, or if ``sys.executable`` is empty with
+    no loader start recorded. An empty result on a profile that
     DOES carry policy means the caller must fall back to ``preexec_fn`` rather
     than drop it. A caller that asked for *ctty_fd* must NOT fall back that way:
     reintroducing the fork is the defect the request exists to avoid, so it spawns
@@ -451,7 +452,7 @@ def spawn_shim_argv(
     cached = _SHIM_ARGV_CACHE.get(key)
     if cached is not None:
         return cached
-    if not _SPAWN_SHIM_CODE or not sys.executable:
+    if not _SPAWN_SHIM_CODE or not all(supervised_tree._started_from()):
         if not _SHIM_UNAVAILABLE_LOGGED:
             _SHIM_UNAVAILABLE_LOGGED = True
             logger.warning(
@@ -471,8 +472,9 @@ def spawn_shim_argv(
         return ()
     # The program the gateway runs, never the path it was started from: the caller
     # execs this prefix itself, and in a virtual environment that path is its
-    # ``bin/python``, which the sandbox leaves writable.
-    argv = [supervised_tree.supervisor_interpreter(), "-I", "-S", "-c", _SPAWN_SHIM_CODE]
+    # ``bin/python``, which the sandbox leaves writable. Under a dynamic loader it is the
+    # loader's start (``supervised_tree.supervisor_interpreter_prefix``).
+    argv = [*supervised_tree.supervisor_interpreter_prefix(), "-I", "-S", "-c", _SPAWN_SHIM_CODE]
     if spec:
         argv.append(f"--rlimits={spec}")
     if bias:
@@ -1067,23 +1069,27 @@ def _is_transient_interpreter_enoent(exc: OSError, cmd: "Sequence[str]") -> bool
     Deliberately narrow, because ENOENT from ``Popen`` is ambiguous: it is raised
     for a missing ``cwd`` and for a missing program alike, and a genuinely absent
     user binary MUST still fail on the first attempt rather than after a delay.
-    So the only retryable shape is an ENOENT whose ``filename`` IS ``cmd[0]`` and
-    whose ``cmd[0]`` is this process's own ``sys.executable``. A missing-``cwd``
+    So the only retryable shape is a ``cmd`` that starts with ``sys.executable`` or
+    with the shim's head, and an ENOENT whose ``filename`` is a path this process was
+    started from or a non-empty ``sys.executable``. A missing-``cwd``
     ENOENT names the directory and a missing user binary names that binary, so
     both fall through untouched. Where the shim runs the program this process runs
-    (``supervised_tree.supervisor_interpreter``, on Linux), ``cmd[0]`` is that
-    program and the ENOENT is the one :func:`_fail_as_a_removed_interpreter` raises,
-    which names ``sys.executable`` all the same.
+    (``supervised_tree.supervisor_interpreter_prefix``, on Linux), ``cmd`` starts with
+    that program, or with the loader start under a dynamic loader, and the ENOENT is the
+    one :func:`_fail_as_a_removed_interpreter` raises, which names a path this process
+    was started from (``supervised_tree._started_from``).
 
     ``filename`` being populated is not guaranteed, so when it is absent fall
-    back to a live check that the interpreter really is gone from disk -- an
+    back to a live check that one of those paths really is gone from disk -- an
     observation, rather than an assumption that this ENOENT must be ours.
     """
-    if not cmd or cmd[0] not in (sys.executable, supervised_tree.supervisor_interpreter()):
+    head = supervised_tree.supervisor_interpreter_prefix()
+    if not cmd or (cmd[0] != sys.executable and list(cmd[: len(head)]) != head):
         return False
+    started = supervised_tree._started_from()
     if exc.filename is not None:
-        return exc.filename == sys.executable
-    return not os.path.exists(sys.executable)
+        return exc.filename in started or (bool(sys.executable) and exc.filename == sys.executable)
+    return not all(os.path.exists(path) for path in started)
 
 
 def _fail_as_a_removed_interpreter(cmd: "Sequence[str]") -> None:
@@ -1091,20 +1097,20 @@ def _fail_as_a_removed_interpreter(cmd: "Sequence[str]") -> None:
 
     Where :func:`spawn_shim_argv` puts ``sys.executable`` at ``cmd[0]``, a start whose
     install tree is mid-rebuild, or was removed, dies with ENOENT naming that path. On
-    Linux the shim runs the program this process runs instead, which no removal takes
-    away, so the start would go ahead with the rest of the install gone. This raises
-    that same ENOENT before the spawn, so the retry still rides out a rebuild and a
-    removed install still reads as one (``acp.install_removed``). It only checks that
-    the path is there; nothing at it runs.
+    Linux the shim runs the program this process runs instead (under a dynamic loader,
+    the loader with that program), which no removal takes away, so the start would go
+    ahead with the rest of the install gone. This raises that same ENOENT before the
+    spawn, naming the first path this process was started from
+    (``supervised_tree._started_from``) that is missing, so the retry still rides out a
+    rebuild and a removed install still reads as one (``acp.install_removed``). It only
+    checks that those paths are there; nothing at them runs.
     """
-    if (
-        cmd
-        and sys.executable
-        and cmd[0] != sys.executable
-        and cmd[0] == supervised_tree.supervisor_interpreter()
-        and not os.path.exists(sys.executable)
-    ):
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), sys.executable)
+    head = supervised_tree.supervisor_interpreter_prefix()
+    started = supervised_tree._started_from()
+    if cmd and all(started) and cmd[0] != sys.executable and list(cmd[: len(head)]) == head:
+        for path in started:
+            if not os.path.exists(path):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 
 
 def _retry_interpreter_enoent(exc: OSError, cmd: "Sequence[str]", delay: float) -> bool:
@@ -1132,10 +1138,14 @@ def _retry_interpreter_enoent(exc: OSError, cmd: "Sequence[str]", delay: float) 
         return False
     # Log every retry: a silently-absorbed spawn failure would hide an install
     # tree that has genuinely stopped converging.
+    absent = exc.filename
+    if absent is None:
+        started = supervised_tree._started_from()
+        absent = next((path for path in started if not os.path.exists(path)), sys.executable)
     logger.warning(
         "sandbox launcher interpreter %r is absent; retrying spawn in "
         "%.2fs (its install tree is probably mid-rebuild)",
-        sys.executable,
+        absent,
         delay,
     )
     return True

@@ -1,8 +1,11 @@
 /**
  * The app detail page's "Bots this app can reach" card: the Bot scopes the
  * manifest declares (`permissions.bots`) in plain words, and one checkbox per
- * Bot. A ticked Bot is the only kind the app can see or wake; a fresh install
- * reaches none. Shown only for an installed app that declares a Bot scope, in
+ * Bot. The app reaches the ticked Bots and, with `bots:create` in
+ * `permissions.crewApi`, the ones it made itself, which are a read-only group with
+ * no checkbox. Such a Bot has a checkbox too when `permissions.bots` declares a scope,
+ * which still needs the tick, or when it holds a tick the owner may want to remove. A
+ * fresh install reaches none. Shown only for an installed app that declares a Bot scope, in
  * `permissions.bots` or as `bots:chat` / `bots:read` in `permissions.crewApi`.
  *
  * Owner only, like every app setting: `PUT /api/apps/{name}/bot-grants` refuses
@@ -53,7 +56,20 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
     queryKey: ['apps', appName, 'bot-grants'],
     queryFn: () => api.getAppBotGrants(appName),
     enabled: shown,
+    refetchOnMount: 'always',
   })
+  // The app can make a Bot at any time, and its switch or an approval changes what
+  // it reaches: read the grants again when the roster or the app changed. Unsaved
+  // ticks are separate state and stay.
+  const { refetch } = grants
+  const rosterReadAt = roster.dataUpdatedAt
+  useEffect(() => { if (shown && rosterReadAt) void refetch() }, [shown, rosterReadAt, refetch])
+  useEffect(() => {
+    if (!shown) return
+    const reread = () => { void refetch() }
+    window.addEventListener('mc:apps-changed', reread)
+    return () => window.removeEventListener('mc:apps-changed', reread)
+  }, [shown, refetch])
   // Each read's last error, held through the re-read that clears `error` (a
   // failed read with nothing cached re-reads every 30s), so the notice holds.
   const grantsRead = useHeldReadError(grants)
@@ -69,8 +85,18 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
   const current = ticked ?? grants.data?.bots ?? []
   const approved = grants.data?.scopes ?? []
   const bots = [...(roster.data ?? [])].sort((a, b) => compareText(crewDisplayName(a), crewDisplayName(b)))
+  // Bots the app made: it can use them through the Crew API with no tick.
+  const made = grants.data?.appCreatedBots ?? []
+  const madeNames = made.map(name => {
+    const bot = bots.find(b => b.name === name)
+    return bot ? crewDisplayName(bot) : name
+  })
+  const storedTicks = grants.data?.bots ?? []
+  const pickable = bots.filter(b => scopes.length > 0 || !made.includes(b.name) || current.includes(b.slug) || storedTicks.includes(b.slug))
   // With no Bot to tick, the card points at creating one instead of a Save that can never apply.
   const noBots = Boolean(roster.data) && bots.length === 0
+  // With every Bot made by the app there is nothing to tick, so no hint and no Save.
+  const showPicker = !noBots && (pickable.length > 0 || madeNames.length === 0)
   const toggle = (slug: string) => {
     setSaved(false)
     setTicked(current.includes(slug) ? current.filter(s => s !== slug) : [...current, slug])
@@ -112,16 +138,27 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
         ))}
         {crewApiBots && <li data-testid="bots-scope-crew-api">{i18nT('pages.appDetailPage.bots_scope_crew_api')}</li>}
       </ul>
+      {madeNames.length > 0 && (
+        <section className="mt-3" aria-labelledby={`bots-made-${appName}`} data-testid="bots-made-by-app">
+          <h3 id={`bots-made-${appName}`} className="text-[13px] font-semibold text-text">{i18nT('pages.appDetailPage.bots_made_title')}</h3>
+          <div className="text-[12px] text-muted">{i18nT('pages.appDetailPage.bots_made_hint')}</div>
+          <ul className="mt-1 text-[13px] text-text list-disc pl-5">
+            {madeNames.map((name, i) => <li key={made[i]}>{name}</li>)}
+          </ul>
+        </section>
+      )}
       {noBots ? (
         <div className="mt-3 text-[13px] text-muted">
           {i18nT('pages.appDetailPage.bots_none')}{' '}
           <Link to="/members?create=1" className="text-accent hover:underline">{i18nT('pages.membersPage.add_member')}</Link>
         </div>
-      ) : (
-        <div className="mt-3 text-[12px] text-muted">{i18nT('pages.appDetailPage.bots_pick_hint')}</div>
+      ) : showPicker && (
+        <div className="mt-3 text-[12px] text-muted">{madeNames.length > 0
+          ? i18nT('pages.appDetailPage.bots_pick_hint_made')
+          : i18nT('pages.appDetailPage.bots_pick_hint')}</div>
       )}
       <div className="mt-2 grid gap-1">
-        {bots.map(bot => {
+        {pickable.map(bot => {
           const id = `bot-grant-${appName}-${bot.slug}`
           const label = crewDisplayName(bot)
           return (
@@ -141,7 +178,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
           <ErrorNotice message={error || String(queryError?.message ?? '')} variant="inline" />
         )
       )}
-      {!noBots && (
+      {showPicker && (
         <div className="mt-3 flex items-center gap-2">
           <Btn onClick={save} disabled={!grants.data || saving || ticked === null}>{i18nT('pages.appDetailPage.bots_save')}</Btn>
           {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.bots_saved')}</span>}

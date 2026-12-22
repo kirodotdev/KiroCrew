@@ -305,7 +305,11 @@ async def drive_client(turn_s: float = 120.0) -> dict:
     client = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     rec: dict = {}
     try:
-        await asyncio.wait_for(client.ensure_ready(), timeout=240)
+        # No timer of the driver's own, in any of the probe drivers: ``ensure_ready``
+        # bounds each request and retries a silent start once on a fresh process, and
+        # a second timer can end the run before that retry. ``_run``'s ``run_s`` is
+        # the lost-run ceiling.
+        await client.ensure_ready()
         await wait_for_mounts()
         if os.environ.get("PROBE_NO_TURN") != "1":
             try:
@@ -457,7 +461,7 @@ async def drive_claude_resume(turn_s: float = 120.0) -> dict:
     CLAUDE_MODE.write_text("record", encoding="utf-8")
     first = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     try:
-        await asyncio.wait_for(first.ensure_ready(), timeout=240)
+        await first.ensure_ready()
         await asyncio.wait_for(first.send_message("Say hi.", timeout=turn_s), timeout=150)
         sid = first._session_id
     finally:
@@ -468,7 +472,7 @@ async def drive_claude_resume(turn_s: float = 120.0) -> dict:
     second = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
     second.set_resume_session_id(sid)
     try:
-        await asyncio.wait_for(second.ensure_ready(), timeout=240)
+        await second.ensure_ready()
         rec.update(resumed=second._resumed, resumed_session=second._session_id)
         await asyncio.wait_for(second.send_message("Say hi.", timeout=turn_s), timeout=150)
     finally:

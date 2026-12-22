@@ -99,7 +99,7 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
         # MCP-only, for the attested session. No browser caller.
         "/api/crew-api/turn-result",
-        # Computer use: the live-view (PiP) frame ingress. STRICT for the same
+        # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
         # ever posts to it. The handler re-asserts loopback itself because a
@@ -251,6 +251,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.

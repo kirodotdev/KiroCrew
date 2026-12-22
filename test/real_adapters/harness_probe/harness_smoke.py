@@ -177,9 +177,7 @@ async def run_scenarios() -> dict:
     version = ""
     sid = ""
     try:
-        await asyncio.wait_for(
-            client.ensure_ready(), timeout=240
-        )  # flake-ok: bounds a harness process, not a test wait
+        await client.ensure_ready()
         version = client.agent_version
         sid = client._session_id or ""
         if NO_TURN:
@@ -244,9 +242,7 @@ async def run_scenarios() -> dict:
             results["resume"] = {"status": "fail", "detail": "no session id to restore"}
         else:
             again.set_resume_session_id(sid)
-            await asyncio.wait_for(
-                again.ensure_ready(), timeout=240
-            )  # flake-ok: bounds a harness process, not a test wait
+            await again.ensure_ready()
             detail: dict = {"resumed": bool(again._resumed), "same_id": again._session_id == sid}
             ok = detail["resumed"] and detail["same_id"]
             if not NO_TURN:

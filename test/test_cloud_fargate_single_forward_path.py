@@ -110,16 +110,19 @@ def test_no_module_defines_a_fargate_forward_in_the_cloud_lane():
         assert not hasattr(connect, name), f"cloud.connect still exposes {name}"
 
 
-def test_the_gated_spawner_has_exactly_the_two_ec2_callers():
-    """Two callers reach the spawner that carries the human-action gate.
+def test_the_gated_spawner_has_exactly_the_three_ec2_callers():
+    """Three callers reach the spawner that carries the human-action gate.
 
-    The instances layer's supervised forwarder spawns its own child and is pinned by the
+    The dashboard tunnel, the device-code callback tunnel and the dashboard token's
+    hand-over forward (``ssm_handout.take``, used by both SSM token mints). The
+    instances layer's supervised forwarder spawns its own child and is pinned by the
     argv census instead. That these callers cannot address an ECS task is asserted
     separately.
     """
     assert _call_census("open_port_forward") == {
         ("cloud/connect.py", "connect"),
         ("cloud/login.py", "_start_callback_login"),
+        ("cloud/ssm_handout.py", "take"),
     }
 
 

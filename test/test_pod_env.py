@@ -330,9 +330,10 @@ class TestPodConfigWrite:
 class TestSeedPodOsHome:
     """``_seed_pod_os_home`` -- builds a pod's OS-home credential tree.
 
-    The ``.aws/sso/cache`` corridor is created (the pod's kiro-cli writes MCP OAuth
-    grants there) and left empty: a copied host bearer token would be readable by any
-    agent shell in the pod, and sign-in comes from ``_runtime_auth_store_mappings()``.
+    The ``.aws/sso/cache`` corridor is created (the pod's MCP OAuth grants land
+    there) and left empty: a copied host bearer token would be readable by any agent
+    shell in the pod. No identity store is staged either
+    (``test_pod_runtime_auth_store.py``).
 
     ``Path.home()`` here is the per-test ``HOME`` pin of ``_isolate_pod_host_state``
     (``pod_helpers.py``); tests fill its ``.aws/sso/cache`` as "the real host".

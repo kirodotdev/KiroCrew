@@ -660,6 +660,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.executors", "_temp_copy_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_stt_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_governance_pool"): "lazy thread pool",
+    ("kiro_crew.executors", "_channel_settings_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_cron_gate_pool"): "lazy thread pool",
     ("kiro_crew.executors", "_tool_gate_pool"): "lazy thread pool",
     ("kiro_crew.hook_fire_timing", "_pool"): "lazy thread pool",

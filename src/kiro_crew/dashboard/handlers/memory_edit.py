@@ -158,6 +158,8 @@ async def api_memory_records(request: web.Request) -> web.Response:
             facets=want_facets == "1",
             meaning=mode == "meaning",
             weak=want_weak == "1",
+            # The owner's list also shows a removed record that holds a pending proposal.
+            reviewable=True,
         )
     except memory_edit.MemoryEditError as exc:
         return _error(exc)
@@ -203,6 +205,7 @@ async def api_memory_records_refresh(request: web.Request) -> web.Response:
             tier,
             body.get("items"),
             selection=body.get("selection"),
+            reviewable=True,
         )
     except memory_edit.MemoryEditError as exc:
         return _error(exc)

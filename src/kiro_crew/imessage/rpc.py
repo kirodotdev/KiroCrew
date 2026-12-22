@@ -59,6 +59,10 @@ class RpcTransportError(Exception):
     """The child is gone, never started, or stopped answering."""
 
 
+class RpcNotSentError(RpcTransportError):
+    """The request failed before any bytes were written to the child."""
+
+
 class JsonRpcPeer:
     """A child process speaking newline-framed JSON-RPC 2.0 on stdio.
 
@@ -184,12 +188,13 @@ class JsonRpcPeer:
     ) -> dict[str, Any]:
         """Send a request and await its result.
 
-        Raises :class:`RpcError` for an error response and
-        :class:`RpcTransportError` when the child is unusable or silent.
+        Raises :class:`RpcError` for an error response,
+        :class:`RpcNotSentError` when no request was written, and
+        :class:`RpcTransportError` when the child fails after a write may have begun.
         """
         proc = self._proc
         if proc is None or proc.stdin is None or proc.returncode is not None:
-            raise RpcTransportError("bridge is not running")
+            raise RpcNotSentError("bridge is not running")
         self._next_id += 1
         req_id = self._next_id
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}

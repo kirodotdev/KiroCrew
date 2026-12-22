@@ -60,6 +60,7 @@ import importlib as _importlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys as _sys
 import time
@@ -803,6 +804,18 @@ class CardStore:
         before: dict[str, Any],
         context: dict[str, Any],
     ) -> None:
+        # The hook records a step only on a hooked route. A step on any other route
+        # would run, answer 2xx and leave the card applying, so the card is refused.
+        for i, s in enumerate(preview["apply"]):
+            path = s["path"].partition("?")[0]
+            if not any(
+                method == s["method"]
+                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
+                for method, template in catalog.HOOKED_ROUTES
+            ):
+                raise CardError(
+                    400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
+                )
         rec.update(derived_fields(rec["kind"], preview, context))
         rec["plan"] = {"apply": preview["apply"], "undo": None}
         rec["undo_unavailable_reason"] = preview.get("undo_unavailable_reason")

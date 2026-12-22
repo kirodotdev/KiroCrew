@@ -785,6 +785,8 @@ class ComputerUseService:
             if policy.check_app(app, cfg, verify_anchor=verify_anchor) is not None:
                 return live_source.held(live_source.REASON_DENIED_APP)
             result = self.backend.live_frame(app, req)
+            if not result.ok and result.text == live_source.TICK_YIELDED:
+                return live_source.LiveFrame(yielded=True)
             if not result.ok or result.snapshot is None:
                 return live_source.held(result.text if not result.ok else "")
             snap = floors.harden_snapshot(result.snapshot)

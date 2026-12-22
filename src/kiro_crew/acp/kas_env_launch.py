@@ -145,10 +145,12 @@ def inherited_auth_env(forward_ssh_auth_sock: bool) -> dict[str, str]:
       tail applied to the running engine's own environment (``acp.launch``, as
       :func:`kiro_crew.sandbox.wrap_argv` re-judged it), never one re-derived
       now, after a config or governance change. A server never gets a socket
-      its engine was denied.
+      its engine was denied. Off Windows, a path that is not there is left
+      out, so the server keeps the socket its engine's spawn found in its place.
 
     Both name where a credential lives; neither is one, and the cache file and
-    the socket stay behind the same sandbox. Blocking: it stats the cache.
+    the socket stay behind the same sandbox. Blocking: it stats the cache and
+    the socket.
     """
     # Call-time, like the config loader below: this leaf keeps the env resolver
     # off its import graph.
@@ -160,7 +162,7 @@ def inherited_auth_env(forward_ssh_auth_sock: bool) -> dict[str, str]:
     if krb5.get("KRB5CCNAME"):
         out["KRB5CCNAME"] = krb5["KRB5CCNAME"]
     sock = os.environ.get("SSH_AUTH_SOCK", "")
-    if sock and forward_ssh_auth_sock:
+    if sock and forward_ssh_auth_sock and (platform_compat.IS_WINDOWS or os.path.exists(sock)):
         out["SSH_AUTH_SOCK"] = sock
     return out
 

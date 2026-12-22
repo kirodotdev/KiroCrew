@@ -752,13 +752,12 @@ describe('CrewProfileSettings Workers can conduct', () => {
     expect(within(row).getByText(SWITCH)).not.toHaveClass('truncate')
   })
 
-  it('names the limit of 4 that applies while Workers at once has no limit', async () => {
+  it('names no fixed limit of its own', async () => {
     setup(member())
     await screen.findByTestId('crew-profile-worker-conducts')
     expect(screen.getByText(
       "On: each worker oncall opens can split its task into tracked items, open further workers of oncall for them, follow them and check their results. " +
       "Those workers keep oncall's identity, memory, permissions and limits and count toward Workers at once. " +
-      "While this is on and Workers at once has no limit, at most 4 of oncall's workers are open at once. " +
       'Off (the default): a worker does its task itself.',
     )).toBeInTheDocument()
   })
@@ -1248,38 +1247,27 @@ describe('CrewProfileSettings workers at once', () => {
     expect(checked('max_workers')).toHaveAccessibleName('5')
   })
 
-  // While Workers can conduct is on, the record's 0 holds the Bot to 4
-  // (BOT_MAX_WORKERS_CONDUCTING), so neither the row nor that choice says No limit.
-  it('reads the 4 that Workers can conduct sets when the record sets no limit', () => {
+  // Workers can conduct sets no limit of its own (an owner decision in
+  // docs/decisions): the record's 0 is No limit with the switch on too.
+  it('reads No limit when the record sets none, with Workers can conduct on', () => {
     setup(member({ worker_conducts: true }))
-    expect(rowValue('max_workers')).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    expect(rowValue('max_workers')).toHaveTextContent(/^No limit$/)
     open('max_workers')
-    expect(checked('max_workers')).toHaveAccessibleName('4 (Workers can conduct is on)')
-    expect(within(page('max_workers')).queryByRole('radio', { name: 'No limit' })).toBeNull()
+    expect(checked('max_workers')).toHaveAccessibleName('No limit')
   })
 
-  it.each([[true], [false]])('reads a limit the owner set as set, and names what its 0 choice holds to (switch on: %s)', (on) => {
+  it.each([[true], [false]])('reads a limit the owner set as set, and offers No limit for 0 (switch on: %s)', (on) => {
     setup(member({ max_workers: 3, worker_conducts: on }))
     expect(rowValue('max_workers')).toHaveTextContent(/^3$/)
     open('max_workers')
     expect(checked('max_workers')).toHaveAccessibleName('3')
-    expect(within(page('max_workers')).getByRole('radio', { name: on ? '4 (Workers can conduct is on)' : 'No limit' })).toBeInTheDocument()
+    expect(within(page('max_workers')).getByRole('radio', { name: 'No limit' })).toBeInTheDocument()
   })
 
-  it('still sends that choice as 0', async () => {
+  it('sends No limit as 0 with the switch on', async () => {
     setup(member({ max_workers: 3, worker_conducts: true }))
-    pick('max_workers', '4 (Workers can conduct is on)')
+    pick('max_workers', 'No limit')
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
-  })
-
-  // That 4 is a count, so it is written in the reader's numerals: Bengali has its own digits.
-  it('writes that 4 in the reader\'s numerals, on the row and on its choice', async () => {
-    onTestFinished(() => i18next.changeLanguage('en'))
-    await i18next.changeLanguage('bn')
-    setup(member({ worker_conducts: true }))
-    expect(rowValue('max_workers').textContent).toMatch(/^৪ \(/)
-    open('max_workers')
-    expect(checked('max_workers').textContent).toMatch(/^৪ \(/)
   })
 
   // So is every other number, on the row and on each choice; a pick still saves the plain number.
@@ -1325,17 +1313,18 @@ describe('CrewProfileSettings workers at once', () => {
     ])
   })
 
-  it('follows the switch as it is flipped', async () => {
+  it('keeps No limit as the switch is flipped', async () => {
     setupRosterBacked(member())
     const value = () => screen.getByTestId('crew-profile-setting-max_workers-value')
     expect(value()).toHaveTextContent(/^No limit$/)
     const flip = () => screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" })
     fireEvent.click(flip())
-    await waitFor(() => expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/))
-    // That reads the flip while its save runs, and a busy switch takes no press: wait for the save.
+    // A busy switch takes no press: wait for the save.
     await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
-    expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { worker_conducts: true })
+    expect(value()).toHaveTextContent(/^No limit$/)
     fireEvent.click(flip())
-    await waitFor(() => expect(value()).toHaveTextContent(/^No limit$/))
+    await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
+    expect(value()).toHaveTextContent(/^No limit$/)
   })
 })

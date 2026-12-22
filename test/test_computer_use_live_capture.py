@@ -53,7 +53,6 @@ from kiro_crew.computer_use import (
 from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.index import SnapshotIndex
-from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
@@ -197,6 +196,17 @@ class TestOneTick:
     def test_a_passing_frame_leaves_the_service_as_a_jpeg(self, live, desk):
         frame = _tick(_service())
         assert (frame.reason, frame.jpeg, frame.width, frame.height) == ("", _JPEG, 960, 640)
+
+    def test_a_backend_that_yields_leaves_the_service_as_a_yielded_tick(
+        self, live, desk, monkeypatch
+    ):
+        monkeypatch.setattr(
+            MacOSBackend,
+            "live_frame",
+            lambda self, app, req: DriverResult(ok=False, app=app, text=ls.TICK_YIELDED),
+        )
+        frame = _tick(_service())
+        assert (frame.yielded, frame.reason, frame.jpeg) == (True, "", b"")
 
     def test_the_backend_asks_for_a_model_capture_before_it_streams(self, live):
         assert MacOSBackend.live_capture_needs_consent is True
@@ -464,6 +474,48 @@ class TestTheKeptWalk:
         walks.keep(_APP, _REQ, _walked(window_title="new"))
         kept = walks.take(_APP, _REQ)
         assert kept is not None and kept.window_title == "new"
+
+    def test_each_window_keeps_its_own_walk(self):
+        walks = floors.LiveWalks(_Clock())
+        other = dataclasses.replace(_APP, window_id=_WINDOW_ID + 1)
+        walks.keep(_APP, _REQ, _walked())
+        walks.keep(other, _REQ, _walked(app=other))
+        assert walks.take(_APP, _REQ) == _walked()
+        assert walks.take(other, _REQ) == _walked(app=other)
+        assert walks.take(_APP, _REQ) is None
+
+    def test_a_take_for_one_window_leaves_another_windows_walk(self):
+        walks = floors.LiveWalks(_Clock())
+        other = dataclasses.replace(_APP, pid=_OTHER_PID)
+        walks.keep(_APP, _REQ, _walked())
+        assert walks.take(other, _REQ) is None
+        assert walks.take(_APP, _REQ) == _walked()
+
+    def test_walks_are_kept_for_at_most_as_many_windows_as_streams_run(self):
+        walks = floors.LiveWalks(_Clock())
+        apps = [
+            dataclasses.replace(_APP, window_id=_WINDOW_ID + n)
+            for n in range(ls.MAX_LIVE_STREAMS + 1)
+        ]
+        for app in apps:
+            walks.keep(app, _REQ, _walked(app=app))
+        # The oldest window kept is the one dropped.
+        assert walks.take(apps[0], _REQ) is None
+        for app in apps[1:]:
+            assert walks.take(app, _REQ) == _walked(app=app)
+
+    def test_a_window_kept_again_is_the_newest(self):
+        walks = floors.LiveWalks(_Clock())
+        apps = [
+            dataclasses.replace(_APP, window_id=_WINDOW_ID + n)
+            for n in range(ls.MAX_LIVE_STREAMS + 1)
+        ]
+        for app in apps[:-1]:
+            walks.keep(app, _REQ, _walked(app=app))
+        walks.keep(apps[0], _REQ, _walked(app=apps[0]))
+        walks.keep(apps[-1], _REQ, _walked(app=apps[-1]))
+        assert walks.take(apps[0], _REQ) == _walked(app=apps[0])
+        assert walks.take(apps[1], _REQ) is None
 
 
 class TestTheSession:
@@ -1073,9 +1125,7 @@ def _streaming_service(
 
 
 class TestTheSeam:
-    @pytest.mark.parametrize(
-        "cls", [UnsupportedBackend, FakeComputerUseBackend, LinuxBackend, CuaBackend]
-    )
+    @pytest.mark.parametrize("cls", [UnsupportedBackend, FakeComputerUseBackend, CuaBackend])
     def test_a_backend_that_does_not_stream_inherits_the_refusal(self, cls) -> None:
         assert cls.live_frame is ComputerUseBackend.live_frame
 

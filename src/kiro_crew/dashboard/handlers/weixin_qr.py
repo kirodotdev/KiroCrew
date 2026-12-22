@@ -51,6 +51,7 @@ from kiro_crew.config.loader import (
     read_env_text,
     update_config_locked,
 )
+from kiro_crew.dashboard.channel_config_read import run_channel_read
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -589,7 +590,7 @@ async def weixin_config_get(request: web.Request) -> web.Response:
         return cfg.weixin, bool(creds.get(CRED_WEIXIN_TOKEN, "") or cfg.weixin.token)
 
     # Off-loop: both config.json and the .env credential store are read from disk.
-    wx, has_cred = await asyncio.to_thread(_load)
+    wx, has_cred = await run_channel_read(_load)
     state = request.app.get("state")
     return web.json_response(
         {

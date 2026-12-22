@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew.apps import worker_slots
 from kiro_crew.apps.worker_slots import (
+    DEFAULT_TRUST_TTL_SECS,
     DEFAULT_WORKER_SLOT_LIMIT,
     MAX_TRUST_TTL_SECS,
     WorkerSlotTimeout,
@@ -21,6 +22,7 @@ from kiro_crew.apps.worker_slots import (
 )
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.trust_patterns import GrantDeadline, live_trusted_patterns
 
 
 class _Slot:
@@ -31,6 +33,7 @@ class _Slot:
         self._trust = False
         self._trust_scope = ""
         self._trusted_patterns: set[str] = set()
+        self._trusted_pattern_deadlines: dict[str, GrantDeadline] = {}
 
 
 class _State:
@@ -288,11 +291,58 @@ async def test_patterns_are_audited_before_grant_and_withdrawn_on_release(_env):
         state, "demo", "demo-1", project="/w", trusted_patterns=["npm test"]
     )
     slot = state.slots["demo-1"]
-    assert slot._trusted_patterns == {"npm test"}
+    assert set(slot._trusted_pattern_deadlines) == {"npm test"}
+    assert slot._trusted_patterns == set(), "a lease's pattern is never a chat-long grant"
     assert _env.sel.log_api_access.call_args.kwargs["critical"] is True
     await lease.release()
+    assert slot._trusted_pattern_deadlines == {}
     assert slot._trusted_patterns == set()
     assert [c.args[1] for c in _env.record.call_args_list] == ["revoked"]
+
+
+@pytest.mark.asyncio
+async def test_patterns_end_on_the_wall_clock_when_the_host_sleeps_through_the_ttl(_env):
+    state = _State()
+    lease = await acquire_worker_slot(
+        state, "demo", "demo-1", project="/w", trusted_patterns=["npm test"]
+    )
+    slot = state.slots["demo-1"]
+    # A chat-long pattern ends only on release or the awake-time TTL timer, however
+    # long the host slept.
+    assert "npm test" not in slot._trusted_patterns
+    end = slot._trusted_pattern_deadlines["npm test"]
+
+    def live(wall: float, mono: float) -> set[str]:
+        """What an approval at (``wall``, ``mono``) matches against."""
+        return live_trusted_patterns(
+            slot._trusted_patterns, slot._trusted_pattern_deadlines, wall=wall, mono=mono
+        )
+
+    assert live(wall=end.wall - 1, mono=end.mono - 1) == {"npm test"}
+    # A suspend stops time.monotonic() but not time.time(), so the wall clock
+    # reaches the end while the awake clock is still short of it.
+    assert live(wall=end.wall, mono=end.mono - DEFAULT_TRUST_TTL_SECS) == set()
+    await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_a_lease_leaves_the_chats_own_timed_grants_as_it_found_them(_env):
+    state = _State()
+    slot = state.get_or_create_slot("demo-1")
+    ended = GrantDeadline(wall=0.0, mono=0.0)  # over, not yet pruned by an approval
+    longer = GrantDeadline(wall=1e12, mono=1e12)
+    slot._trusted_pattern_deadlines = {"ls": ended, "make": longer}
+    lease = await acquire_worker_slot(
+        state, "demo", "demo-1", project="/w", trusted_patterns=["ls", "make", "npm test"]
+    )
+    timed = slot._trusted_pattern_deadlines
+    # The lease covers what would end before it; the longer grant stays the chat's.
+    assert timed["ls"] is timed["npm test"] is lease._patterns_deadline
+    assert timed["make"] is longer
+    made_since = GrantDeadline(wall=1.0, mono=1.0)
+    timed["npm test"] = made_since
+    await lease.release()
+    assert slot._trusted_pattern_deadlines == {"ls": ended, "make": longer, "npm test": made_since}
 
 
 @pytest.mark.asyncio
@@ -303,6 +353,7 @@ async def test_pattern_grant_is_refused_when_its_audit_fails(_env):
         state, "demo", "demo-1", project="/w", trusted_patterns=["npm test"]
     )
     assert state.slots["demo-1"]._trusted_patterns == set()
+    assert state.slots["demo-1"]._trusted_pattern_deadlines == {}
     await lease.release()
 
 
@@ -326,6 +377,7 @@ async def test_trust_expiry_is_scheduled_at_the_ttl_and_withdraws(_env):
     lease._on_trust_expired()
     assert slot._trust_scope == ""
     assert slot._trusted_patterns == set()
+    assert slot._trusted_pattern_deadlines == {}
     assert not lease.trust_granted
     await lease.release()
 
@@ -358,6 +410,7 @@ async def test_release_keeps_grants_the_lease_did_not_make(_env):
     await lease.release()
     assert slot._trust is True
     assert slot._trusted_patterns == {"git status"}
+    assert slot._trusted_pattern_deadlines == {}
 
 
 @pytest.mark.asyncio

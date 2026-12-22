@@ -70,7 +70,7 @@ its Bot, its Conductor or the bare `!channel` status line.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
-| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. A command only while the **Kiro Agent background jobs** Feature Preview is on. While it is off, `!jobs` is not a command: it gets the reply any unrecognized `!` command gets from that sender, except in a thread linked to a dashboard chat, where the text goes to that chat the way any other message in the thread does. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
 | `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
 | `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
@@ -213,7 +213,7 @@ steer, a `!stop` is still settling, the channel is in `review` mode, an earlier
 message is already queued, or the reply ended just as the message arrived. In a
 single-session DM, a message in another thread, or at the root while a thread's
 reply runs, is queued so it is answered where you sent it. A
-`!` command, a message with `!temporary` or `!incognito`, a keyword
+`!` command other than `!stop` and `!jobs`, a message with `!temporary` or `!incognito`, a keyword
 command (`status`, `sessions`, `spawn`, `cron`) and a message a hook answers are
 queued too, so they run as commands after the reply instead of reaching the
 agent as text. If a failed steer into the thread's own session may already have

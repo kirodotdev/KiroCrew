@@ -39,6 +39,7 @@ from kiro_crew.apps.manager import (
     uninstall_app,
     update_app,
 )
+from kiro_crew.testing.links import make_dir_link
 
 APP = "guarded-app"
 OLD_API = "/api/sessions"
@@ -292,7 +293,7 @@ def test_a_failed_uninstall_keeps_the_approvals_and_the_disable(tmp_path, app_ho
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     assert not uninstall_app(APP, keep_data=True).ok
 
@@ -378,7 +379,7 @@ def test_a_disable_during_a_failed_uninstall_keeps_its_record(tmp_path, app_home
         data.rmdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    data.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(data, elsewhere)
 
     reached = threading.Event()
     real_hold = manager_records.hold_app_record_lock

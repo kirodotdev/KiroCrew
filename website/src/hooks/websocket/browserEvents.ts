@@ -45,11 +45,11 @@ export function emitCronHistory(detail: unknown): void {
   window.dispatchEvent(new CustomEvent('cron_history', { detail }))
 }
 
-/** Computer-use PiP frame: the downscaled JPEG the agent's own
+/** A relayed Computer Use screenshot: the downscaled JPEG the agent's own
  *  computer_get_state call already captured, relayed by the gateway (owner
  *  sockets only; suppressed for secure windows and under a
- *  screenshot-denying ceiling). Window-event routing, so ComputerUseLiveView
- *  needs no Redux slice. */
+ *  screenshot-denying ceiling). Window-event routing, so the chat's live
+ *  desktop card (useComputerUseFrame) needs no Redux slice. */
 export function emitComputerUseFrame(detail: unknown): void {
   window.dispatchEvent(new CustomEvent('kirocrew-computer-use-frame', { detail }))
 }

@@ -113,6 +113,12 @@ def take_inbound() -> Inbound | None:
     return value
 
 
+def inbound_override() -> str | None:
+    """The ``!queue`` / ``!steer`` prefix of the message being routed; None without one."""
+    value = _INBOUND.get()
+    return value.override if value is not None else None
+
+
 def mark_addressed() -> None:
     """The message being routed is for the agent whatever it mentions: a thread's first goal."""
     value = _INBOUND.get()

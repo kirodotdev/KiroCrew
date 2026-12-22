@@ -3,10 +3,12 @@
 An install manager such as Builder Toolbox puts each version in its own folder
 and deletes the previous one after an update, while a gateway started from that
 folder keeps running. Every agent start runs through the spawn shim
-(``sandbox_rlimit.spawn_shim_argv``), so once ``sys.executable`` is gone each start
-fails with ``[Errno 2] No such file or directory`` naming it: where the shim runs
-that path its exec fails, and on Linux, where the shim runs the program this
-process runs, the spawn wrapper raises the same error itself
+(``sandbox_rlimit.spawn_shim_argv``), so once a path this process was started from
+is gone (``supervised_tree._started_from``: ``sys.executable``, or under a recorded
+loader start the program it names, as given and as resolved, and an ``--argv0`` file)
+each start fails with ``[Errno 2] No such file or directory`` naming it: where the
+shim runs that path its exec fails, and on Linux, where the shim runs the program
+this process runs, the spawn wrapper raises the same error itself
 (``sandbox_rlimit._fail_as_a_removed_interpreter``). The spawn wrapper has already
 waited out a tree that is only being rebuilt in place by then, and a respawn meets
 the same missing file.
@@ -24,8 +26,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sys
 
+from kiro_crew import supervised_tree
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -37,19 +39,22 @@ _RESTART_PROBE_TIMEOUT_S = 2.0
 def is_own_install_removed(exc: BaseException) -> bool:
     """True when *exc* is a spawn failure on this process's own interpreter, now gone.
 
-    The error must be a ``FileNotFoundError`` that names ``sys.executable``, or
-    names no file at all, and the interpreter must be missing from disk right
-    now. A missing agent binary or working directory names its own path, so it
-    never matches.
+    The interpreter is the paths ``supervised_tree._started_from`` gives:
+    ``sys.executable``, or under a recorded loader start the program it names, as given
+    and as resolved, and an ``--argv0`` name that named a file when this process started.
+    The error must be a ``FileNotFoundError`` that names one of them that is missing
+    from disk, or names no file at all while one of them is missing. A missing agent
+    binary or working directory names its own path, so it never matches.
     """
     if not isinstance(exc, FileNotFoundError):
         return False
-    executable = sys.executable
-    if not executable:
+    started = supervised_tree._started_from()
+    if not all(started):
         return False
-    if exc.filename is not None and os.fsdecode(exc.filename) != executable:
-        return False
-    return not os.path.exists(executable)
+    if exc.filename is not None:
+        name = os.fsdecode(exc.filename)
+        return name in started and not os.path.exists(name)
+    return not all(os.path.exists(path) for path in started)
 
 
 def install_removed_message(*, restart: bool) -> str:

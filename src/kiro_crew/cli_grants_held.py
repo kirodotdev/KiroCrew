@@ -93,7 +93,10 @@ def _until(expires_at: Any, now: float) -> str:
 
 def _bots(row: dict[str, Any]) -> list[str]:
     bots = row.get("bots")
-    return _names(bots.get("ids")) if isinstance(bots, dict) else []
+    if not isinstance(bots, dict):
+        return []
+    # An installed App's own Bots are listed apart from the ones the owner ticked.
+    return _names(bots.get("ids")) + _names(bots.get("app_created_ids"))
 
 
 def _app_name(row: dict[str, Any]) -> str:

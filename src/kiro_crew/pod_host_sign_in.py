@@ -24,10 +24,6 @@ LTS build (``edition_locks.preview_on``). It covers the bundle route only.
 No secret is written into the pod: the pod is recognised by its process, so
 ``pod down`` (which stops the unit) ends its access with nothing to revoke.
 
-Not covered: the relay route. A pod whose KAS runs through kiro-cli keeps signing
-in from the identity store ``pod.runtime_home._stage_runtime_auth_store`` copies
-in, exactly as before, whether or not this preview is on.
-
 Stdlib only at import: the pod side is read on the KAS spawn path, which must not
 load ``cryptography`` (see :mod:`kiro_crew.acp.kas_host_auth`).
 """

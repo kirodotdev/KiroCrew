@@ -2,8 +2,8 @@
 
 claude-agent-acp runs one adapter per session, so ``AcpClient`` speaks the request
 for it. The turn's own read loop reads the answer; ``injected`` is an acceptance,
-and the steer is reported consumed only when the turn ends with ``end_turn``. A
-steer that reaches the adapter after its turn settled is answered
+and the steer is reported consumed once a model cycle runs on it (see also
+``test_claude_steer_read_mark``) or when the turn ends with ``end_turn``. A steer that reaches the adapter after its turn settled is answered
 ``promptRequired`` (the request opts into it) and the caller queues the text. A
 steer that arrives while a tool call runs is held and sent once no call is open.
 """
@@ -1143,7 +1143,8 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
 
         events = await await_until(turn, what="the turn")
         kinds = [e.kind for e in events]
-        assert kinds[-2:] == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
+        assert kinds.count(EVENT_STEER_CONSUMED) == 1
+        assert kinds[-1] == EVENT_COMPLETE
         assert events[-1].stop_reason == "end_turn"
         assert "STUB-OK" in "".join(e.text or "" for e in events if e.kind == EVENT_TEXT_CHUNK)
 
@@ -1263,7 +1264,7 @@ async def test_a_steer_the_model_answered_before_a_stop_is_reported_consumed():
 @pytest.mark.asyncio
 async def test_a_cancelled_stop_reason_alone_reports_the_steer_the_model_answered():
     events = await _stopped_turn([_cycle_result(), _answer_text()], "cancelled", cancelled=False)
-    assert [e.kind for e in events][-2:] == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
+    assert [e.kind for e in events] == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_COMPLETE]
 
 
 @pytest.mark.asyncio
@@ -1296,7 +1297,7 @@ async def test_a_stop_before_a_cycle_started_on_the_steer_reports_nothing(frames
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
 @pytest.mark.asyncio
-async def test_other_unclean_endings_still_report_nothing(stop_reason):
+async def test_other_unclean_endings_report_the_steer_a_cycle_ran_once(stop_reason):
     async with _Tasks() as spawned:
         client = _client()
         wire = _Wire(client)
@@ -1307,9 +1308,8 @@ async def test_other_unclean_endings_still_report_nothing(stop_reason):
         wire.inbound.put_nowait(_answer_text())
         assert await await_until(steer, what="the steer") is True
         wire.end_turn(stop_reason)
-        assert EVENT_STEER_CONSUMED not in [
-            e.kind for e in await await_until(turn, what="the turn")
-        ]
+        kinds = [e.kind for e in await await_until(turn, what="the turn")]
+        assert kinds == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_COMPLETE]
 
 
 @pytest.mark.asyncio
@@ -1356,7 +1356,6 @@ async def test_a_held_steer_the_model_answered_before_a_stop_is_reported_consume
         wire.answer(await wire.next_steering_id(), "injected")
         wire.inbound.put_nowait(_cycle_result())
         wire.inbound.put_nowait(_answer_text())
-        await async_wait_until(lambda: client._steers_accepted)
         await async_wait_until(lambda: wire.inbound.empty())
         client._cancelled = True
         wire.end_turn("cancelled")
@@ -1400,8 +1399,10 @@ def test_claude_steer_runs_matches_each_ran_steer_once():
     runs.landed("a")
     runs.observe({"update": {"sessionUpdate": "agent_thought_chunk"}}, "s")
     # The second "a" landed after the cycle result, so no cycle has started on it.
-    assert runs.take(["a", "a"]) == ["a"]
-    assert runs.take(["a"]) == []
+    accepted = ["a", "a"]
+    assert runs.take(accepted) == ["a"]
+    assert accepted == ["a"]
+    assert runs.take(accepted) == []
 
 
 _CLIENT_LOGGER = "kiro_crew.acp.client"

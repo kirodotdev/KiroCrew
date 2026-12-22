@@ -442,6 +442,8 @@ def rebuilt(response: dict[str, Any], stream: dict[str, Any] | None = None) -> l
         "output": [],
         "error": None,
         "incomplete_details": None,
+        # A turn that has just started was billed nothing yet.
+        "usage": None,
     }
     if stream is None:
         events = Events(output[0]["id"] if output else "")

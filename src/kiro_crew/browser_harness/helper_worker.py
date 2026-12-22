@@ -226,7 +226,9 @@ class _PinnedOpen:
     The gateway resolved the URL's host name and vetted every answer; dialing those
     addresses, not the name, keeps a second lookup from landing somewhere else. With
     none approved, the connection makes its own one lookup and checks it. The
-    TLS name check still uses the host name. A request through a proxy
+    TLS name check still uses the host name. The direct connection, its ``Host``
+    header and its TLS name carry only the URL's host (and port), never its user and
+    password (a caller's own ``Host`` is kept). A request through a proxy
     (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
     """
 
@@ -234,6 +236,9 @@ class _PinnedOpen:
 
     def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
         if not (req.has_proxy() or req._tunnel_host):
+            req.host = req.host.rpartition("@")[2]
+            if "Host" not in req.headers:
+                req.add_unredirected_header("Host", req.host)
             http_class = functools.partial(_pinned_conn, http_class, self.addresses)
         return super().do_open(http_class, req, **kwargs)  # type: ignore[misc]
 

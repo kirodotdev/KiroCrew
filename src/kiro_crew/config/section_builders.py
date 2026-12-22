@@ -137,6 +137,8 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CRON_MAX_WORKERS_MAX,
+    CRON_MAX_WORKERS_MIN,
     CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
@@ -220,7 +222,12 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
-    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+    return CronConfig(
+        sign_in_notice=section.read("sign_in_notice", _safe_bool),
+        max_workers=section.read(
+            "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
+        ),
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:

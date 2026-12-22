@@ -571,12 +571,11 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # seeds keep the existing config-only path.
         runtime_home.write_pod_config(home_dir, seed)
     # Independent of the scenario/directory-seed split above: every pod, seeded
-    # or blank, gets its own OAuth-grant-cache home, with the runtime identity
-    # store snapshotted in so the harness can resolve its access token (see
-    # ``_seed_pod_os_home`` and ``build_pod_env``'s ``KIROCREW_OS_HOME``
-    # docstring). The host's SSO cache is NOT copied -- ``.aws/sso/cache`` is
-    # created EMPTY and holds only grants this pod itself mints. Create-only per
-    # file, so re-running boot against an already-seeded home is a no-op.
+    # or blank, gets its own OAuth-grant-cache home (see ``_seed_pod_os_home`` and
+    # ``build_pod_env``'s ``KIROCREW_OS_HOME`` docstring). Nothing from the host is
+    # copied in -- ``.aws/sso/cache`` is created EMPTY and holds only grants this
+    # pod itself mints -- and an old kiro-cli sign-in copy is removed. Re-running
+    # boot against an existing home leaves its grants alone.
     #
     # A REFUSAL here is fatal, not skippable. This directory becomes the pod
     # child's ``HOME``; if a component is a planted symlink, booting anyway hands

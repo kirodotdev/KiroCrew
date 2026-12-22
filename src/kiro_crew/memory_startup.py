@@ -130,10 +130,30 @@ def damaged_database_remedy(path: object, error: BaseException) -> str:
     where = f" ({path})" if path else ""
     return (
         f"The memory database file{where} is damaged; it was left untouched. Stop the "
-        "gateway, copy that file and any -wal/-shm file beside it somewhere safe, then "
+        "gateway, copy that file and any -wal, -shm or -journal file beside it somewhere "
+        "safe, then "
         "rename them (for example to memory.db.corrupt) so a new one is created, and "
         "restart. Do not delete it."
     )
+
+
+def exit_if_memory_db_damaged(path: object, exc: BaseException) -> None:
+    """Exit 1 with one error line and the repair advice when *exc* says memory.db is damaged.
+
+    The boundary ``kirocrew memory`` and ``kirocrew learn`` have: SQLite's own error on
+    a damaged file names no file as a traceback. Any other error returns, for the caller
+    to raise as before. The file is left as it was.
+    """
+    import sys
+
+    from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
+
+    remedy = damaged_database_remedy(path, exc)
+    if not remedy:
+        return
+    print(f"Error: {_TERMINAL_CTRL_RE.sub('', str(exc))}", file=sys.stderr)
+    print(remedy, file=sys.stderr)
+    sys.exit(1)
 
 
 def global_memory_remedy(path: object) -> str:

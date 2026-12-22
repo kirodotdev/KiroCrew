@@ -19,7 +19,7 @@
  * the card's header whenever the card and what follows it fill the view.
  */
 
-import { chromeQueryAll } from './appChrome'
+import { chromeClosest, chromeQueryAll } from './appChrome'
 
 export const TOP_OVERLAY_ATTR = 'data-transcript-top-overlay'
 
@@ -28,6 +28,17 @@ const TOP_OVERLAY_SELECTOR = '[data-transcript-top-overlay],[data-testid="pinned
 
 /** Space kept between the overlay's lower edge and the card's top, in px. */
 export const CLEARANCE_GAP_PX = 8
+
+/** The split-view pane that holds `el`, or null on the single-chat page. */
+export function chatPane(el: Element): HTMLElement | null {
+  return chromeClosest(el, '[data-chat-pane]')
+}
+
+/** Where the overlays that can cover `el` live: its own split-view pane, or the page
+ *  when it has none. Another pane's pinned prompt never covers it. */
+export function overlayScope(el: Element): ParentNode {
+  return chatPane(el) ?? document
+}
 
 /** The overlay's elements (the title row's root and the pinned-prompt card),
  *  in `scope` (one split-view pane, say) or the whole document. Never one inside
@@ -53,19 +64,19 @@ export function overlayBottom(scope: ParentNode = document, inside?: Node): numb
   return Number.isFinite(bottom) ? bottom : null
 }
 
-/** How far (px) the card's top sits under the transcript's top overlay; 0 when clear. */
+/** How far (px) the card's top sits under its own pane's top overlay; 0 when clear. */
 export function overlayOverlap(card: HTMLElement, gap = CLEARANCE_GAP_PX): number {
-  const bottom = overlayBottom()
+  const bottom = overlayBottom(overlayScope(card))
   if (bottom === null) return 0
   return Math.max(0, Math.ceil(bottom + gap - card.getBoundingClientRect().top))
 }
 
 /**
- * How much of the scroller's visible height the overlay covers from its top, in
+ * How much of the scroller's visible height its own pane's overlay covers from its top, in
  * px: what a card that must fit in view can NOT use. 0 with no overlay.
  */
 export function overlayInset(scroller: HTMLElement, gap = CLEARANCE_GAP_PX): number {
-  const bottom = overlayBottom()
+  const bottom = overlayBottom(overlayScope(scroller))
   if (bottom === null) return 0
   return Math.max(0, Math.ceil(bottom + gap - scroller.getBoundingClientRect().top))
 }

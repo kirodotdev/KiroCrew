@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, renderHook, screen } from '@testing-library/react'
-import { createElement } from 'react'
+import { Fragment, createElement } from 'react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import '../i18n/all'
 
-import ComputerUseLiveView, { panelCaption } from '../components/ComputerUseLiveView'
+import ComputerUseLiveCard from '../pages/chat/ComputerUseLiveCard'
+import { cardCaption } from '../pages/chat/computerUseLiveCaption'
 import { api } from '../api/client'
 import { encodeLiveFrame } from '../live/liveFrame'
 import {
@@ -25,11 +26,11 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { createTestStore, renderWithProviders } from './helpers'
 
 /**
- * The owner's live view of the driven window: the socket store, the panel's
- * visibility posts and heartbeats, painting and acks, the footer's closed set of
+ * The owner's live view of the driven window: the socket store, the chat card's
+ * visibility posts and heartbeats, painting and acks, the caption's closed set of
  * reasons, the settings save that keeps the frame rate, and what `useWebSocket`
  * tells the store about each socket (a close drops what it said, an open lets a
- * later socket ask every watching panel to join again).
+ * later socket ask every watching card to join again).
  */
 
 const RELAY_KEY = 'dashboard:s1'
@@ -47,19 +48,43 @@ function pushRelayFrame(sessionKey = RELAY_KEY, app?: string) {
   )
 }
 
+/** The observer the card uses for on-screen; tests fire it by hand. */
+let observed: { cb: IntersectionObserverCallback; el: Element }[] = []
+class FakeIO {
+  constructor(private cb: IntersectionObserverCallback) {}
+  observe(el: Element) { observed.push({ cb: this.cb, el }) }
+  disconnect() { observed = observed.filter(o => o.cb !== this.cb) }
+  unobserve() {}
+  takeRecords() { return [] }
+  root = null
+  rootMargin = ''
+  thresholds = []
+}
+function intersect(visible: boolean) {
+  for (const o of observed) o.cb([{ isIntersecting: visible, target: o.el } as IntersectionObserverEntry], o as unknown as IntersectionObserver)
+}
+
 let ctx: { drawImage: ReturnType<typeof vi.fn> }
 let visibility: ReturnType<typeof vi.fn>
 let ack: ReturnType<typeof vi.fn>
+/** The client id each visibility post named, in post order. */
+let clients: (string | undefined)[]
 
 beforeEach(() => {
   localStorage.clear()
   computerUseLiveStore.__resetForTests()
+  observed = []
+  vi.stubGlobal('IntersectionObserver', FakeIO)
   ctx = { drawImage: vi.fn() }
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ close: vi.fn() })))
   visibility = vi.fn(async (_key: string, visible: boolean) => ({ ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 }))
   ack = vi.fn(async () => ({ ok: true, acked: true }))
-  vi.spyOn(api, 'computerUseLiveVisibility').mockImplementation(visibility as typeof api.computerUseLiveVisibility)
+  clients = []
+  vi.spyOn(api, 'computerUseLiveVisibility').mockImplementation(((key: string, visible: boolean, client?: string) => {
+    clients.push(client)
+    return visibility(key, visible)
+  }) as typeof api.computerUseLiveVisibility)
   vi.spyOn(api, 'computerUseLiveAck').mockImplementation(ack as typeof api.computerUseLiveAck)
 })
 afterEach(() => {
@@ -70,11 +95,25 @@ afterEach(() => {
 })
 
 const settle = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve() })
-const dot = () => screen.getByTestId('cu-live-dot')
+const badge = () => screen.queryByTestId('cu-live-badge')
+const relayed = () => screen.queryByTestId('cu-live-relayed')
+const app = () => screen.getByTestId('cu-live-app').textContent
+const card = (sessionKey = RELAY_KEY) => createElement(ComputerUseLiveCard, { sessionKey, anchorKey: 'call:c1', running: true })
+type Shown = ReturnType<typeof renderWithProviders>
+/** The running turn's card, on screen. */
+async function show(ui = card()): Promise<Shown> {
+  const view = renderWithProviders(ui)
+  await act(async () => { intersect(true) })
+  await settle()
+  return view
+}
+const scrollOff = async () => { await act(async () => { intersect(false) }); await settle() }
+const scrollBack = async () => { await act(async () => { intersect(true) }); await settle() }
 const canvasHidden = () => (screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className.includes('hidden')
 const at = (seconds: number) => Date.UTC(2026, 0, 1, 9, 0, seconds)
 
-/** Relay a screenshot at 9:00:00, then paint one live frame at 9:00:30. */
+/** Relay a screenshot at 9:00:00, then paint one live frame at 9:00:30. The card must
+ *  have mounted at 9:00:00 or before, so the screenshot is its turn's. */
 async function paintOneLiveFrame(now: ReturnType<typeof vi.spyOn>) {
   now.mockReturnValue(at(0))
   await act(async () => { pushRelayFrame() })
@@ -101,8 +140,6 @@ function holdAnswers() {
   }
 }
 
-const minimize = () => screen.getByLabelText('Minimize live desktop view to corner').click()
-const reopen = () => screen.getByLabelText('Show live desktop view').click()
 async function setTabHidden(hidden: boolean) {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(hidden ? 'hidden' : 'visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
@@ -185,7 +222,7 @@ describe('the socket store', () => {
     expect(store.reopens()).toBe(1)
   })
 
-  it('keeps the newest frame of each session while a panel joins, for that session only', () => {
+  it('keeps the newest frame of each session while a card joins, for that session only', () => {
     const store = new ComputerUseLiveStore()
     store.join()
     store.applyBinary(liveFrame(1))
@@ -213,7 +250,7 @@ describe('the socket store', () => {
     expect(second).not.toHaveBeenCalled()
   })
 
-  it('keeps no frame while no panel joins, and drops what waits once the last one leaves', () => {
+  it('keeps no frame while no card joins, and drops what waits once the last one leaves', () => {
     const store = new ComputerUseLiveStore()
     store.applyBinary(liveFrame(1))
     const early = vi.fn()
@@ -234,7 +271,7 @@ describe('the socket store', () => {
     expect(late).not.toHaveBeenCalled()
   })
 
-  it('keeps a frame for a panel that joins after one that left only once the store was reset', () => {
+  it('keeps a frame for a card that joins after one that left only once the store was reset', () => {
     const store = new ComputerUseLiveStore()
     const leaveEarlier = store.join()
     store.__resetForTests()
@@ -273,32 +310,32 @@ describe('the socket store', () => {
   })
 })
 
-describe('the desktop view', () => {
-  it('says it watches when it opens, beats every heartbeat_s, and stops when it collapses', async () => {
+describe('the desktop card', () => {
+  it('says it watches while on screen, beats every heartbeat_s, and stops once scrolled off', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     expect(visibility.mock.calls).toEqual([[RELAY_KEY, true]])
     await act(async () => { vi.advanceTimersByTime(10_000) })
     await settle()
     expect(visibility.mock.calls).toEqual([[RELAY_KEY, true], [RELAY_KEY, true]])
-    await act(async () => { screen.getByLabelText('Minimize live desktop view to corner').click() })
-    await settle()
+    await scrollOff()
     expect(visibility.mock.calls.at(-1)).toEqual([RELAY_KEY, false])
     await act(async () => { vi.advanceTimersByTime(30_000) })
     await settle()
     expect(visibility.mock.calls.filter(c => c[1] === true)).toHaveLength(2)
   })
 
+  it('says nothing before it is on screen', async () => {
+    renderWithProviders(card())
+    await settle()
+    expect(visibility).not.toHaveBeenCalled()
+  })
+
   it('sends the closing post only once the open one was answered, so it lands last', async () => {
     let answer: (v: unknown) => void = () => {}
     visibility.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
-    await act(async () => { screen.getByLabelText('Minimize live desktop view to corner').click() })
-    await settle()
+    await show()
+    await scrollOff()
     expect(visibility.mock.calls).toEqual([[RELAY_KEY, true]])
     await act(async () => { answer({ ok: true, session_key: LIVE_KEY, visible: true, heartbeat_s: 10 }) })
     await settle()
@@ -308,9 +345,7 @@ describe('the desktop view', () => {
   it('stops asking once the gateway says this page is not the owner', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     visibility.mockImplementation(async () => ({ ok: false, code: 'owner_only' }))
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { vi.advanceTimersByTime(60_000) })
     await settle()
     expect(visibility.mock.calls.filter(c => c[1] === true)).toHaveLength(1)
@@ -319,9 +354,7 @@ describe('the desktop view', () => {
   it('keeps asking while the view is only turned off, so turning it on needs no reload', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     visibility.mockImplementation(async () => ({ ok: false, code: 'live_off' }))
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { vi.advanceTimersByTime(10_000) })
     await settle()
     expect(visibility.mock.calls.filter(c => c[1] === true)).toHaveLength(2)
@@ -333,13 +366,9 @@ describe('the desktop view', () => {
       visibility.mockImplementation(async (_key: string, visible: boolean) => visible
         ? { ok: false, code }
         : { ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 })
-      const { unmount } = renderWithProviders(<ComputerUseLiveView />)
-      await act(async () => { pushRelayFrame() })
-      await settle()
-      await act(async () => { minimize() })
-      await settle()
-      await act(async () => { reopen() })
-      await settle()
+      const { unmount } = await show()
+      await scrollOff()
+      await scrollBack()
       unmount()
       await settle()
       expect(visibility.mock.calls).toEqual([
@@ -349,9 +378,7 @@ describe('the desktop view', () => {
   )
 
   it('stops watching while the tab is hidden', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     await settle()
@@ -363,9 +390,7 @@ describe('the desktop view', () => {
   })
 
   it('paints a live frame for the session the gateway named, then acks it', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(3)) })
     await settle()
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
@@ -373,13 +398,13 @@ describe('the desktop view', () => {
     const canvas = screen.getByTestId('cu-live-canvas') as HTMLCanvasElement
     expect(canvas.width).toBe(640)
     expect(canvas.className).not.toContain('hidden')
-    expect(screen.queryByAltText('Live desktop view')).toBeNull()
+    expect(relayed()).toBeNull()
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
   })
 
   it('paints nothing for another session and nothing before the gateway answered', async () => {
     visibility.mockImplementation(async () => ({ ok: false, code: 'live_off' }))
-    renderWithProviders(<ComputerUseLiveView />)
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
@@ -387,14 +412,12 @@ describe('the desktop view', () => {
     await settle()
     expect(ctx.drawImage).not.toHaveBeenCalled()
     expect(ack).not.toHaveBeenCalled()
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
+    expect(relayed()).toBeInTheDocument()
   })
 
   it('paints and acks a frame that came before the visibility answer, once it comes', async () => {
     const answer = holdAnswers()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
     expect(ctx.drawImage).not.toHaveBeenCalled()
@@ -404,14 +427,12 @@ describe('the desktop view', () => {
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
   })
 
-  it('paints a frame that came after the answer but before the panel listened', async () => {
+  it('paints a frame that came after the answer but before the card listened', async () => {
     let send: () => void = () => {}
     visibility.mockImplementationOnce((_key: string, visible: boolean) => new Promise(resolve => {
       send = () => resolve({ ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 })
     }))
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => {
       send()
       for (let i = 0; i < 5; i += 1) await Promise.resolve()
@@ -422,23 +443,20 @@ describe('the desktop view', () => {
   })
 
   it.each([
-    ['opens again from its chip', LIVE_KEY, async () => { await act(async () => { minimize() }); await settle() },
-      async () => { await act(async () => { reopen() }) }],
+    ['scrolls back on screen', LIVE_KEY, () => scrollOff(), () => scrollBack()],
     ['shows again in a tab that was hidden', LIVE_KEY, () => setTabHidden(true), () => setTabHidden(false)],
     ['joins again after another socket opened', LIVE_KEY, async () => {},
       async () => { await act(async () => { computerUseLiveStore.reset(); computerUseLiveStore.opened() }) }],
-    ['follows another session', 's2', async () => {}, async () => { await act(async () => { pushRelayFrame('dashboard:s2') }) }],
+    ['follows another session', 's2', async () => {}, async (view: Shown) => { view.rerender(card('dashboard:s2')) }],
   ])('paints a frame that came before the answer when it %s', async (_site, key, leave, back) => {
     visibility.mockImplementation(async (k: string, visible: boolean) => (
       { ok: true, session_key: k.replace('dashboard:', ''), visible, heartbeat_s: 10 }
     ))
     computerUseLiveStore.opened()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    const view = await show()
     await leave()
     const answer = holdAnswers()
-    await back()
+    await back(view)
     await settle()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(4, { session_key: key })) })
     await settle()
@@ -450,9 +468,7 @@ describe('the desktop view', () => {
 
   it('paints no frame of another session that came while it joined', async () => {
     const answer = holdAnswers()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1, { session_key: 'other' })) })
     await answer()
     expect(ctx.drawImage).not.toHaveBeenCalled()
@@ -462,14 +478,12 @@ describe('the desktop view', () => {
   it('never paints a frame that waited again after a newer one', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const answer = holdAnswers()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await answer()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(2)) })
     await settle()
-    // One beat is refused, so the panel stops listening, and the next one is answered.
+    // One beat is refused, so the card stops listening, and the next one is answered.
     visibility.mockImplementationOnce(async () => ({ ok: false, code: 'unknown_session' }))
     await act(async () => { vi.advanceTimersByTime(10_000) })
     await settle()
@@ -480,61 +494,57 @@ describe('the desktop view', () => {
     expect(ctx.drawImage).toHaveBeenCalledTimes(2)
   })
 
-  it('drops a frame that waited when the panel stops watching before the answer', async () => {
+  it('drops a frame that waited when the card stops watching before the answer', async () => {
     const answer = holdAnswers()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
-    await act(async () => { minimize() })
+    await scrollOff()
     await answer()
-    await act(async () => { reopen() })
-    await settle()
+    await scrollBack()
     expect(visibility.mock.calls.at(-1)).toEqual([RELAY_KEY, true])
     expect(ctx.drawImage).not.toHaveBeenCalled()
     expect(ack).not.toHaveBeenCalled()
   })
 
   it('keeps the last live frame and its time on the canvas when the stream pauses', async () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1, 9, 0, 0))
-    renderWithProviders(<ComputerUseLiveView />)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 9, 0, 30))
+    now.mockReturnValue(at(30))
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).not.toBeNull()
     expect(screen.queryByTestId('cu-live-time')).toBeNull()
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 9, 5, 0))
+    now.mockReturnValue(at(300))
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'secure_field' })
     })
-    expect((screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className).not.toContain('hidden')
-    expect(screen.queryByAltText('Live desktop view')).toBeNull()
+    expect(canvasHidden()).toBe(false)
+    expect(relayed()).toBeNull()
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Paused: password field')
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(Date.UTC(2026, 0, 1, 9, 0, 30))}`)
-    expect(dot().className).not.toContain('animate-pulse')
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(30))}`)
+    expect(badge()).toBeNull()
   })
 
   it('keeps the last live frame when the stream ends', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
     for (const reason of ['not_driving', 'not_watched']) {
       await act(async () => {
         computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason })
       })
-      expect((screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className, reason).not.toContain('hidden')
-      expect(screen.queryByAltText('Live desktop view'), reason).toBeNull()
-      expect(dot().className, reason).not.toContain('animate-pulse')
+      expect(canvasHidden(), reason).toBe(false)
+      expect(relayed(), reason).toBeNull()
+      expect(badge(), reason).toBeNull()
     }
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Last screenshot')
+    // The canvas holds the stream's last frame, not a screenshot of the agent.
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
   })
 
-  it('keeps the last live frame and a still dot while a new stream has painted nothing yet', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
+  it('keeps the last live frame and no badge while a new stream has painted nothing yet', async () => {
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
@@ -542,101 +552,96 @@ describe('the desktop view', () => {
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st2', state: 'live', reason: '' })
     })
-    expect((screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className).not.toContain('hidden')
-    expect(screen.queryByAltText('Live desktop view')).toBeNull()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Last screenshot')
-    expect(dot().className).not.toContain('animate-pulse')
-    // The new stream's first frame is what makes the dot pulse again.
+    expect(canvasHidden()).toBe(false)
+    expect(relayed()).toBeNull()
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(badge()).toBeNull()
+    // The new stream's first frame is what shows the badge again.
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(2, { stream: 'st2' })) })
     await settle()
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).not.toBeNull()
   })
 
-  it('keeps a still dot under the relayed picture until a new stream paints its first frame', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
+  it('shows no badge over the relayed picture, also while a new stream paints nothing yet', async () => {
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).toBeNull()
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'live', reason: '' })
     })
     expect(canvasHidden()).toBe(true)
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Last screenshot')
-    expect(dot().className).not.toContain('animate-pulse')
+    expect(relayed()).toBeInTheDocument()
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(badge()).toBeNull()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
     expect(canvasHidden()).toBe(false)
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).not.toBeNull()
   })
 
   it('lets only a relay frame newer than the last live frame replace it', async () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1, 9, 0, 0))
-    renderWithProviders(<ComputerUseLiveView />)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 9, 0, 10))
+    now.mockReturnValue(at(10))
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
     // While the stream is live its canvas stays, also over a newer relay frame.
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 9, 0, 20))
+    now.mockReturnValue(at(20))
     await act(async () => { pushRelayFrame() })
-    expect((screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className).not.toContain('hidden')
+    expect(canvasHidden()).toBe(false)
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'secure_field' })
     })
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
-    expect((screen.getByTestId('cu-live-canvas') as HTMLCanvasElement).className).toContain('hidden')
-    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(Date.UTC(2026, 0, 1, 9, 0, 20))}`)
+    expect(relayed()).toBeInTheDocument()
+    expect(canvasHidden()).toBe(true)
+    expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(20))}`)
   })
 
-  it('keeps the last live frame and its time when the tab hides and shows again', async () => {
-    const now = vi.spyOn(Date, 'now')
-    renderWithProviders(<ComputerUseLiveView />)
+  it('keeps the last live frame and its time when it scrolls off, and when the tab hides and shows again', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    await show()
     await paintOneLiveFrame(now)
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason: 'not_driving' })
     })
-    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-    await settle()
-    hidden.mockReturnValue('visible')
-    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-    await settle()
+    await scrollOff()
     expect(canvasHidden()).toBe(false)
-    expect(screen.queryByAltText('Live desktop view')).toBeNull()
+    await scrollBack()
+    await setTabHidden(true)
+    await setTabHidden(false)
+    expect(canvasHidden()).toBe(false)
+    expect(relayed()).toBeNull()
     expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(30))}`)
-    expect(dot().className).not.toContain('animate-pulse')
+    expect(badge()).toBeNull()
   })
 
-  it('shows the relayed picture and its captions after it opens from its chip, until the next live frame', async () => {
+  it('shows the relayed picture and its captions once mounted again, until the next live frame', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
-    renderWithProviders(<ComputerUseLiveView />)
-    const header = () => screen.getByRole('banner').querySelector('span[title]')
+    const first = await show()
     await act(async () => { pushRelayFrame(RELAY_KEY, 'TextEdit') })
     await settle()
     now.mockReturnValue(at(30))
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1, { app: 'Calculator' })) })
     await settle()
-    expect(header()?.textContent).toBe('Desktop — Calculator')
-    await act(async () => { minimize() })
+    expect(app()).toBe('Calculator')
+    first.unmount()
     await settle()
-    // Collapsed, the panel watches no stream, so its chip reads as it does with the live view off.
-    expect(dot().className).toContain('animate-pulse')
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'ended', reason: 'not_watched' })
     })
     now.mockReturnValue(at(50))
-    await act(async () => { reopen() })
-    await settle()
-    // The canvas mounted again is blank, so the panel shows the relayed screenshot and names it.
+    await show()
+    // The canvas mounted again is blank, so the card shows its turn's relayed screenshot and names it.
     expect(canvasHidden()).toBe(true)
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
-    expect(header()?.textContent).toBe('Desktop — TextEdit')
+    expect(relayed()).toBeInTheDocument()
+    expect(app()).toBe('TextEdit')
     expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(0))}`)
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Last screenshot')
-    expect(dot().className).not.toContain('animate-pulse')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
+    expect(badge()).toBeNull()
     expect(createImageBitmap).toHaveBeenCalledTimes(1)
     expect(ctx.drawImage).toHaveBeenCalledTimes(1)
     expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
@@ -645,26 +650,27 @@ describe('the desktop view', () => {
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(2, { stream: 'st2', app: 'Calculator' })) })
     await settle()
     expect(canvasHidden()).toBe(false)
-    expect(screen.queryByAltText('Live desktop view')).toBeNull()
-    expect(header()?.textContent).toBe('Desktop — Calculator')
+    expect(relayed()).toBeNull()
+    expect(app()).toBe('Calculator')
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
     expect(screen.queryByTestId('cu-live-time')).toBeNull()
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).not.toBeNull()
     expect(ctx.drawImage).toHaveBeenCalledTimes(2)
     expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1], [LIVE_KEY, 'st2', 2]])
   })
 
-  it('drops a frame still decoding when the panel follows another session', async () => {
+  it('drops a frame still decoding when the card follows another session', async () => {
     const decodes: Array<() => void> = []
     vi.stubGlobal('createImageBitmap', vi.fn(() => new Promise(resolve => { decodes.push(() => resolve({ close: vi.fn() })) })))
     visibility.mockImplementation(async (key: string, visible: boolean) => (
       { ok: true, session_key: key.replace('dashboard:', ''), visible, heartbeat_s: 10 }
     ))
-    const now = vi.spyOn(Date, 'now')
-    renderWithProviders(<ComputerUseLiveView />)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    const view = await show()
     await paintOneLiveFrame(now)
     expect(decodes).toHaveLength(1)
     now.mockReturnValue(at(40))
+    view.rerender(card('dashboard:s2'))
     await act(async () => { pushRelayFrame('dashboard:s2') })
     await settle()
     now.mockReturnValue(at(41))
@@ -673,7 +679,7 @@ describe('the desktop view', () => {
     expect(ctx.drawImage).not.toHaveBeenCalled()
     expect(ack).not.toHaveBeenCalled()
     expect(canvasHidden()).toBe(true)
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
+    expect(relayed()).toBeInTheDocument()
     expect(screen.getByTestId('cu-live-time').textContent).toBe(`updated ${fmtTimeNumeric(at(40))}`)
   })
 
@@ -681,39 +687,37 @@ describe('the desktop view', () => {
     visibility.mockImplementation(async (key: string, visible: boolean) => (
       { ok: true, session_key: key.replace('dashboard:', ''), visible, heartbeat_s: 10 }
     ))
-    const now = vi.spyOn(Date, 'now')
-    renderWithProviders(<ComputerUseLiveView />)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    const view = await show()
     await paintOneLiveFrame(now)
     now.mockReturnValue(at(10))
+    view.rerender(card('dashboard:s2'))
     await act(async () => { pushRelayFrame('dashboard:s2') })
     await settle()
     expect(canvasHidden()).toBe(true)
-    expect(screen.getByAltText('Live desktop view')).toBeInTheDocument()
+    expect(relayed()).toBeInTheDocument()
   })
 
-  it('stops the dot pulsing when the socket closes while the last live frame shows', async () => {
-    const now = vi.spyOn(Date, 'now')
-    renderWithProviders(<ComputerUseLiveView />)
+  it('lets a newer relayed screenshot replace the last live frame once the socket closes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
+    await show()
     await paintOneLiveFrame(now)
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'secure_field' })
     })
-    expect(dot().className).not.toContain('animate-pulse')
+    expect(badge()).toBeNull()
     await act(async () => { computerUseLiveStore.reset() })
     expect(canvasHidden()).toBe(false)
-    expect(dot().className).not.toContain('animate-pulse')
-    // A newer relayed screenshot takes the canvas's place, and the dot follows the relay again.
+    expect(badge()).toBeNull()
     now.mockReturnValue(at(45))
     await act(async () => { pushRelayFrame() })
     expect(canvasHidden()).toBe(true)
-    expect(dot().className).toContain('animate-pulse')
+    expect(badge()).toBeNull()
   })
 
   it('joins again when another socket opens, so the gateway tells it the state again', async () => {
     computerUseLiveStore.opened()
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { pushRelayFrame() })
-    await settle()
+    await show()
     expect(visibility.mock.calls).toEqual([[RELAY_KEY, true]])
     await act(async () => {
       computerUseLiveStore.reset()
@@ -723,18 +727,17 @@ describe('the desktop view', () => {
     expect(visibility.mock.calls).toEqual([[RELAY_KEY, true], [RELAY_KEY, false], [RELAY_KEY, true]])
   })
 
-  it('reads as main does while no stream runs, and names the live stream apart', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
-    await act(async () => { window.dispatchEvent(new Event('kirocrew-toggle-computer-use-live')) })
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
-    expect(dot().className).not.toContain('animate-pulse')
+  it('reads as the relay while no stream runs, says when the view is off, and names the live stream apart', async () => {
+    visibility.mockImplementation(async () => ({ ok: false, code: 'live_off' }))
+    const view = await show()
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live view is off')
     await act(async () => { pushRelayFrame() })
     await settle()
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only')
-    expect(dot().className).toContain('animate-pulse')
-    await act(async () => { screen.getByLabelText('Enlarge live desktop view').click() })
-    expect(screen.getByTestId('cu-live-status').textContent).toBe('Read-only — relayed from the agent’s own screenshots')
-    expect(dot().className).toContain('animate-pulse')
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Live view is off')
+    view.unmount()
+    visibility.mockImplementation(async (_key: string, visible: boolean) => ({ ok: true, session_key: LIVE_KEY, visible, heartbeat_s: 10 }))
+    await show()
+    expect(screen.getByTestId('cu-live-status').textContent).toBe('Not updating')
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
     await settle()
     expect(screen.getByTestId('cu-live-status').textContent).toBe('Live · read-only')
@@ -742,18 +745,17 @@ describe('the desktop view', () => {
 
   it('names the app of the picture it shows: the live frame\'s on the canvas, the relay\'s otherwise', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(at(0))
-    renderWithProviders(<ComputerUseLiveView />)
-    const header = () => screen.getByRole('banner').querySelector('span[title]')
+    await show()
     await act(async () => { pushRelayFrame(RELAY_KEY, 'TextEdit') })
     await settle()
-    expect(header()?.textContent).toBe('Desktop — TextEdit')
+    expect(app()).toBe('TextEdit')
     // The same session reads another app without a screenshot: only the stream shows it.
     now.mockReturnValue(at(10))
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1, { app: 'Calculator' })) })
     await settle()
     expect(canvasHidden()).toBe(false)
-    expect(header()?.textContent).toBe('Desktop — Calculator')
-    expect(header()?.getAttribute('title')).toBe('Desktop — Calculator')
+    expect(app()).toBe('Calculator')
+    expect(screen.getByTestId('cu-live-app').getAttribute('title')).toBe('Calculator')
     // Paused, a newer relayed screenshot takes the canvas's place, and its app with it.
     await act(async () => {
       computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'secure_field' })
@@ -762,22 +764,23 @@ describe('the desktop view', () => {
     await act(async () => { pushRelayFrame(RELAY_KEY, 'TextEdit') })
     await settle()
     expect(canvasHidden()).toBe(true)
-    expect(header()?.textContent).toBe('Desktop — TextEdit')
+    expect(app()).toBe('TextEdit')
   })
 
   it('names no app of the relay over a live frame that names none, and still paints and acks it', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
+    await show()
     await act(async () => { pushRelayFrame(RELAY_KEY, 'TextEdit') })
     await settle()
     await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1, { app: 42 })) })
     await settle()
     expect(canvasHidden()).toBe(false)
     expect(ack.mock.calls).toEqual([[LIVE_KEY, 'st1', 1]])
-    expect(screen.getByRole('banner').querySelector('span[title]')?.textContent).toBe('Desktop — live')
+    // No app named: the window alone, never a word for the whole desktop.
+    expect(app()).toBe("Agent's window")
   })
 
   it('renders every reason as catalog text, never the raw code', async () => {
-    renderWithProviders(<ComputerUseLiveView />)
+    await show()
     await act(async () => { pushRelayFrame() })
     await settle()
     for (const reason of [...COMPUTER_USE_LIVE_REASONS, 'something_new']) {
@@ -793,52 +796,96 @@ describe('the desktop view', () => {
   })
 })
 
-describe('panelCaption', () => {
+describe('two cards watching one session in one tab', () => {
+  it('watch under a client id each, so one that stops leaves the other watching', async () => {
+    renderWithProviders(createElement(Fragment, null, card(), card()))
+    await act(async () => { intersect(true) })
+    await settle()
+    const watching = clients.filter((_c, i) => visibility.mock.calls[i][1] === true)
+    expect(watching).toHaveLength(2)
+    expect(new Set(watching).size).toBe(2)
+    for (const client of watching) expect(client?.startsWith(`${TAB_ID}:`)).toBe(true)
+    // The first card scrolls away: it ends its own watch, never the other's.
+    const [first] = observed
+    await act(async () => {
+      first.cb([{ isIntersecting: false, target: first.el } as IntersectionObserverEntry], first as unknown as IntersectionObserver)
+    })
+    await settle()
+    const left = clients.filter((_c, i) => visibility.mock.calls[i][1] === false)
+    expect(left).toHaveLength(1)
+    expect(watching).toContain(left[0])
+    const stillWatching = watching.find(c => c !== left[0])
+    expect(stillWatching).toBeDefined()
+    expect(left).not.toContain(stillWatching)
+  })
+})
+
+describe('cardCaption', () => {
   const LIVE: ComputerUseLiveStatus = { stream: 'st1', state: 'live', reason: null }
   const PAUSED: ComputerUseLiveStatus = { stream: 'st1', state: 'paused', reason: 'secure_field' }
   const ENDED: ComputerUseLiveStatus = { stream: 'st1', state: 'ended', reason: 'not_watched' }
   const NEW_STREAM: ComputerUseLiveStatus = { stream: 'st2', state: 'live', reason: null }
-  const RELAY = { frame: 'data:image/jpeg;base64,QUJD', lastTs: 20, appName: 'TextEdit' }
+  const RELAY = { frame: 'data:image/jpeg;base64,QUJD', lastTs: 20, gatewayTs: null, appName: 'TextEdit' }
   const NEWER_RELAY = { ...RELAY, lastTs: 40 }
-  const NO_RELAY = { frame: null, lastTs: null, appName: null }
-  const RELAYED = 'Read-only — relayed from the agent’s own screenshots'
+  const NO_RELAY = { frame: null, lastTs: null, gatewayTs: null, appName: null }
+  /** A picture the card no longer updates, the relayed screenshot or the stream's last
+   *  frame alike: the line never names where it came from (`canvas` says which shows). */
+  const STILL = 'Not updating'
+  /** No picture at all: the line claims none. */
+  const NOTHING = 'Read-only'
+  /** A view the gateway turned away as off: no stream ever ran. */
+  const OFF = 'Live view is off'
+  /** A stream that ran, then ended because the live view went off. */
+  const STOPPED_OFF = 'Stopped: live view off'
+  const ENDED_OFF: ComputerUseLiveStatus = { stream: 'st1', state: 'ended', reason: 'live_off' }
   /** A live frame painted at 30, of Calculator; `live` while its stream is. */
   const painted = (status: ComputerUseLiveStatus | null, live = false): LiveViewState =>
-    ({ status, paintedAt: 30, app: 'Calculator', live })
-  const unpainted = (status: ComputerUseLiveStatus | null): LiveViewState =>
-    ({ status, paintedAt: null, app: null, live: false })
-  const onCanvas = (line: string, pulse = false) =>
-    ({ canvas: true, app: 'Calculator', at: pulse ? null : 30, line, pulse })
-  const onRelay = (line: string, pulse = false, at = 20) => ({ canvas: false, app: 'TextEdit', at, line, pulse })
-  const empty = (line: string) => ({ canvas: false, app: null, at: null, line, pulse: false })
+    ({ status, paintedAt: 30, app: 'Calculator', size: { w: 640, h: 400 }, live, refusal: null })
+  const unpainted = (status: ComputerUseLiveStatus | null, refusal: string | null = null): LiveViewState =>
+    ({ status, paintedAt: null, app: null, size: null, live: false, refusal })
+  const onCanvas = (line: string, live = false) => ({ canvas: true, app: 'Calculator', at: live ? null : 30, line })
+  const onRelay = (line: string, at = 20) => ({ canvas: false, app: 'TextEdit', at, line })
+  const empty = (line: string) => ({ canvas: false, app: null, at: null, line })
 
   it.each([
-    ['a live stream, over a newer relay', painted(LIVE, true), NEWER_RELAY, false, onCanvas('Live · read-only', true)],
+    ['a live stream, over a newer relay', painted(LIVE, true), NEWER_RELAY, onCanvas('Live · read-only', true)],
     ['a live frame that names no app, over a relay that names one',
-      { ...painted(LIVE, true), app: null }, RELAY, true, { ...onCanvas('Live · read-only', true), app: null }],
-    ['a paused stream, its frame newer than the relay', painted(PAUSED), RELAY, false, onCanvas('Paused: password field')],
-    ['a paused stream and a relay as old as its frame', painted(PAUSED), { ...RELAY, lastTs: 30 }, false,
+      { ...painted(LIVE, true), app: null }, RELAY, { ...onCanvas('Live · read-only', true), app: null }],
+    ['a paused stream, its frame newer than the relay', painted(PAUSED), RELAY, onCanvas('Paused: password field')],
+    ['a paused stream and a relay as old as its frame', painted(PAUSED), { ...RELAY, lastTs: 30 },
       onCanvas('Paused: password field')],
-    ['a stream the panel stopped watching', painted(ENDED), RELAY, true, onCanvas('Last screenshot')],
-    ['a closed socket under the last live frame', painted(null), RELAY, true, onCanvas('Last screenshot')],
-    ['a new stream that painted nothing yet, over the last live frame', painted(NEW_STREAM), RELAY, true,
-      onCanvas('Last screenshot')],
-    ['a paused stream and a relay newer than its frame', painted(PAUSED), NEWER_RELAY, false,
-      onRelay('Paused: password field', false, 40)],
-    ['a closed socket and a relay newer than the live frame', painted(null), NEWER_RELAY, false,
-      onRelay('Read-only', true, 40)],
-    ['no stream under a relay, compact', unpainted(null), RELAY, false, onRelay('Read-only', true)],
-    ['no stream under a relay, wide', unpainted(null), RELAY, true, onRelay(RELAYED, true)],
-    ['no stream and nothing yet, compact', unpainted(null), NO_RELAY, false, empty('Read-only')],
-    ['no stream and nothing yet, wide', unpainted(null), NO_RELAY, true, empty(RELAYED)],
-    ['a stream that painted nothing yet, under a relay', unpainted(LIVE), RELAY, true, onRelay('Last screenshot')],
-    ['a stream that painted nothing yet, and no relay', unpainted(LIVE), NO_RELAY, true, empty('Read-only')],
-    ['a paused stream that painted nothing, under a relay', unpainted(PAUSED), RELAY, true,
+    ['a stream the card stopped watching', painted(ENDED), RELAY, onCanvas(STILL)],
+    ['a closed socket under the last live frame', painted(null), RELAY, onCanvas(STILL)],
+    ['a new stream that painted nothing yet, over the last live frame', painted(NEW_STREAM), RELAY,
+      onCanvas(STILL)],
+    ['a live frame kept once the gateway turned the watch away as off', { ...painted(null), refusal: 'live_off' },
+      RELAY, onCanvas(STOPPED_OFF)],
+    ['a live frame kept under another refusal', { ...painted(null), refusal: 'computer_use_disabled' }, RELAY,
+      onCanvas(STILL)],
+    ['a stream waiting for another chat\'s window, its frame kept',
+      painted({ stream: 'st1', state: 'paused', reason: 'another_window' }), RELAY,
+      onCanvas("Paused: waiting for another chat's window")],
+    ['a paused stream and a relay newer than its frame', painted(PAUSED), NEWER_RELAY,
+      onRelay('Paused: password field', 40)],
+    ['a closed socket and a relay newer than the live frame', painted(null), NEWER_RELAY, onRelay(STILL, 40)],
+    ['no stream under a relay', unpainted(null), RELAY, onRelay(STILL)],
+    ['no stream and nothing yet', unpainted(null), NO_RELAY, empty(NOTHING)],
+    ['another refusal, and nothing yet', unpainted(null, 'computer_use_disabled'), NO_RELAY, empty(NOTHING)],
+    ['the view off, under a relay', unpainted(null, 'live_off'), RELAY, onRelay(OFF)],
+    ['the view off, and nothing yet', unpainted(null, 'live_off'), NO_RELAY, empty(OFF)],
+    ['another refusal, under a relay', unpainted(null, 'computer_use_disabled'), RELAY, onRelay(STILL)],
+    ['a stream that painted nothing yet, under a relay', unpainted(LIVE), RELAY, onRelay(STILL)],
+    ['a stream that painted nothing yet, and no relay', unpainted(LIVE), NO_RELAY, empty(NOTHING)],
+    ['a paused stream that painted nothing, under a relay', unpainted(PAUSED), RELAY,
       onRelay('Paused: password field')],
-    ['a stream the panel stopped watching that painted nothing, under a relay', unpainted(ENDED), RELAY, false,
-      onRelay('Last screenshot')],
-  ])('captions %s', (_name, live, relay, wide, expected) => {
-    expect(panelCaption(live, relay, wide)).toEqual(expected)
+    ['a stream the card stopped watching that painted nothing, under a relay', unpainted(ENDED), RELAY,
+      onRelay(STILL)],
+    ['a stream that ran and stopped as the view went off, its frame kept', painted(ENDED_OFF), RELAY,
+      onCanvas(STOPPED_OFF)],
+    ['a stream that stopped as the view went off before it painted, under a relay', unpainted(ENDED_OFF), RELAY,
+      onRelay(STOPPED_OFF)],
+  ])('captions %s', (_name, live, relay, expected) => {
+    expect(cardCaption(live, relay)).toEqual(expected)
   })
 })
 
@@ -850,6 +897,12 @@ describe('the visibility post', () => {
     const post = vi.fn(async () => new Response(JSON.stringify({ ok: true, session_key: LIVE_KEY, visible: true, heartbeat_s: 10 })))
     await endpoints(post).computerUseLiveVisibility(RELAY_KEY, true)
     expect(post).toHaveBeenCalledWith('/api/computer-use/live/visibility', { session_key: RELAY_KEY, visible: true, client: TAB_ID })
+  })
+
+  it('names the card\'s own client when it has one', async () => {
+    const post = vi.fn(async () => new Response(JSON.stringify({ ok: true, session_key: LIVE_KEY, visible: true, heartbeat_s: 10 })))
+    await endpoints(post).computerUseLiveVisibility(RELAY_KEY, false, `${TAB_ID}:2`)
+    expect(post).toHaveBeenCalledWith('/api/computer-use/live/visibility', { session_key: RELAY_KEY, visible: false, client: `${TAB_ID}:2` })
   })
 
   it('reads a refusal as its code', async () => {

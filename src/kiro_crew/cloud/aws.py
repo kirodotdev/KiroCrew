@@ -34,6 +34,7 @@ from kiro_crew.sandbox import (
     popen_limited,
     published_config_files,
     refused_by_config_save,
+    scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
 )
@@ -400,7 +401,8 @@ def _run_aws_once(
     else:
         sandboxed, cleanup = wrap_argv(argv, mode="standard")
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
-    env = without_python_env(aws_spawn_env(argv[0]))
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     proc: Optional[subprocess.Popen[str]] = None
     mark: int | None = None
     try:

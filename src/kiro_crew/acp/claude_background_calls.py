@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 __all__ = [
     "background_agent_tool_calls",
     "incomplete_tool_call_ids",
+    "newest_transcripts",
+    "open_transcript",
     "settle_background_only",
 ]
 
@@ -116,22 +118,38 @@ def _is_real_dir(path: Path) -> bool:
         return False
 
 
-def _newest_transcripts(session_dir: Path) -> list[str]:
-    """The ``_MAX_LISTED`` newest regular ``.jsonl`` files under ``<session_dir>/subagents``.
+def newest_transcripts(
+    session_dir: Path, *, workflow_agents: bool = False
+) -> list[tuple[float, str, int]]:
+    """The ``_MAX_LISTED`` newest regular ``.jsonl`` files under ``<session_dir>/subagents``,
+    each as its mtime, path and size, newest first.
 
-    No symlink is followed: a linked session or ``subagents`` directory lists nothing,
-    and a linked entry below it is passed over. The walk stops after the directory
-    that takes it past ``_MAX_WALKED`` entries.
+    With *workflow_agents*, only the transcripts of Workflow agents count,
+    ``subagents/workflows/<run>/agent-<id>.jsonl``. The walk then starts at ``workflows``
+    and goes no deeper than a run, so an ordinary subagent's file uses up neither bound.
+
+    No symlink is followed: nothing is listed when the session directory, or one from it
+    down to where the walk starts, is a link, and a linked entry below is passed over. The
+    walk stops after the directory that takes it past ``_MAX_WALKED`` entries.
     """
     directory = session_dir / "subagents"
     if not (_is_real_dir(session_dir) and _is_real_dir(directory)):
         return []
-    listed: list[tuple[float, str]] = []
+    if workflow_agents:
+        directory = directory / "workflows"
+        if not _is_real_dir(directory):
+            return []
+    top = str(directory)
+    listed: list[tuple[float, str, int]] = []
     walked = 0
-    for dirpath, dirnames, filenames in os.walk(directory):
+    for dirpath, dirnames, filenames in os.walk(top):
         walked += len(dirnames) + len(filenames)
+        if workflow_agents and dirpath != top:
+            dirnames.clear()
         for name in filenames:
             if not name.endswith(".jsonl"):
+                continue
+            if workflow_agents and (dirpath == top or not name.startswith("agent-")):
                 continue
             path = os.path.join(dirpath, name)
             try:
@@ -139,10 +157,35 @@ def _newest_transcripts(session_dir: Path) -> list[str]:
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                listed.append((info.st_mtime, path))
+                listed.append((info.st_mtime, path, info.st_size))
         if walked >= _MAX_WALKED:
             break
-    return [path for _mtime, path in heapq.nlargest(_MAX_LISTED, listed)]
+    return heapq.nlargest(_MAX_LISTED, listed)
+
+
+def open_transcript(path: str) -> BinaryIO | None:
+    """*path* open for reading, or ``None`` when it cannot be or is no regular file.
+
+    Opened non-blocking and without following a symlink, so nothing at the path can
+    hold the read.
+    """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        handle = os.fdopen(os.open(path, flags), "rb")
+    except OSError:
+        return None
+    try:
+        if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return handle
+    except OSError:
+        pass
+    handle.close()
+    return None
 
 
 def _whole_rows(handle: BinaryIO, budget: int) -> Iterator[bytes]:
@@ -171,24 +214,14 @@ def _scan_transcript(path: str, wanted: dict[bytes, str], found: set[str], budge
     """Add to *found* the ids of *wanted* that rows of *path* hold as ``tool_use``.
 
     Reads the file from its start and stops once every id is found or *budget* bytes
-    are read; returns the bytes read. Opened non-blocking, without following a
-    symlink, and checked to be a regular file, so nothing at the path can hold the
-    read; an unreadable file reads nothing. *wanted* maps each id's bytes to the id.
+    are read; returns the bytes read. A file :func:`open_transcript` does not open
+    reads nothing. *wanted* maps each id's bytes to the id.
     """
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    try:
-        handle = os.fdopen(os.open(path, flags), "rb")
-    except OSError:
+    handle = open_transcript(path)
+    if handle is None:
         return 0
     with handle:
         try:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return 0
             for row in _whole_rows(handle, budget):
                 if _TOOL_USE_MARK not in row:
                     continue
@@ -238,7 +271,7 @@ def background_agent_tool_calls(session_id: str, cwd: str, ids: Iterable[str]) -
         return frozenset()
     found: set[str] = set()
     budget = _MAX_SCAN_BYTES
-    for path in _newest_transcripts(session_dir):
+    for _mtime, path, _size in newest_transcripts(session_dir):
         budget -= _scan_transcript(path, wanted, found, budget)
         if len(found) == len(wanted) or budget <= 0:
             break

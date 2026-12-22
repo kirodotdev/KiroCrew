@@ -337,10 +337,12 @@ limit. Unset, none changes anything.
 [`test/usage_limit_fakes.py`](../../test/usage_limit_fakes.py) is the one place
 the fake bodies live, built from
 [`usage_limit_contract.py`](../../src/kiro_crew/usage_limit_contract.py). Its
-`write` command writes `kas-402-script.json` (today's KAS shape,
-`data.errorType: UsageLimitReachedError`), `new-402-script.json` (the assumed new
-shape, with a window and a reset), `usage-today.json`, `usage-new.json` and
-`usage-new-percent-only.json`. It also writes `engine`, a fake KAS engine root
+`write` command writes `kas-402-script.json` (the KAS 402,
+`data.errorType: UsageLimitReachedError`, with no window and no reset),
+`window-402-script.json` (the same, carrying `WINDOW_LIMIT_EXCEEDED`),
+`usage-today.json` (no windows), `usage-windows.json` (a spent "5-hour limit" and a
+"Weekly limit" on the plan pool) and `usage-amounts.json` (those windows with USD
+amounts). It also writes `engine`, a fake KAS engine root
 ([`fake_kas_engine.py`](../../src/kiro_crew/testing/fake_kas_engine.py)) whose
 chats run the fake backend, so the turn runs on no model. The credit refresh
 publishes a reading only for a signed-in account, so the recipe puts a
@@ -362,22 +364,23 @@ FAKES="$(mktemp -d)"
 
 kirocrew pod up "$WT" --seed minimal \
   --env KIROCREW_BUNDLED_KAS_DIR="$FAKES/engine" \
-  --env KIROCREW_FAKE_ACP_SCRIPT="$FAKES/new-402-script.json" \
-  --env KIROCREW_DEV_FAKE_USAGE_FILE="$FAKES/usage-new.json"
+  --env KIROCREW_FAKE_ACP_SCRIPT="$FAKES/kas-402-script.json" \
+  --env KIROCREW_DEV_FAKE_USAGE_FILE="$FAKES/usage-windows.json"
 trap 'kirocrew pod down "$WT"' EXIT
 .venv/bin/python -c 'import pathlib, sys; from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in; seed_placeholder_sign_in(pathlib.Path(sys.argv[1]))' "$POD_HOME"
 
-# The usage answer: the fake body's 120.5 of 1000 credits reach the endpoint.
+# The usage answer: the fake body's two windows reach the endpoint, with no
+# monthly credit fields beside them.
 kirocrew pod api "$WT" POST /api/sessions/usage/refresh --allow-write | jq -e '
-  .status == 200 and .body.usage.credits_used == 120.5 and .body.usage.credits_plan == 1000
+  .status == 200 and ([.body.usage.windows[].name] == ["5-hour limit", "Weekly limit"])
+  and (.body.usage | has("credits_used") | not)
 ' >/dev/null
 ```
 
 For the 402, send any message in a new chat in the pod's dashboard
 (`kirocrew pod status "$WT" --json` gives its URL): the turn ends on the error,
 and the next message in that chat gets the fake's ordinary reply. Use
-`kas-402-script.json` for today's shape, and `usage-new-percent-only.json` for an
-answer without the credit amount. A `pod up` without those `--env` entries
+`usage-today.json` for the monthly reading and `usage-amounts.json` for money. A `pod up` without those `--env` entries
 clears them: the turn ends on the reply, and the refresh answers
 `available: false`.
 

@@ -48,6 +48,8 @@ MAX_PENDING_LINES = 12
 
 _BEGIN = "<<<command"
 _END = ">>>end of command"
+_OUTPUT_BEGIN = "<<<terminal output"
+_OUTPUT_END = ">>>end of terminal output"
 
 CARD_APPLIED = "applied"
 CARD_PARTIAL = "partial"
@@ -100,7 +102,9 @@ _TERMINAL_SOURCES = {
     "run_yourself": "user_action.terminal_source_run_yourself",
     "code_block": "user_action.terminal_source_code_block",
 }
-TERMINAL_SOURCES = frozenset(_TERMINAL_SOURCES)
+#: A ``!`` command the user typed in the message box: reported only with its output.
+TERMINAL_SOURCE_COMPOSER = "composer"
+TERMINAL_SOURCES = frozenset(_TERMINAL_SOURCES) | {TERMINAL_SOURCE_COMPOSER}
 _DEFAULT_SOURCE = "code_block"
 _DEFAULT_REASON = "not_sent"
 
@@ -138,8 +142,27 @@ def card_line(outcome: str, rec: Mapping[str, Any]) -> str:
     )
 
 
-def terminal_line(outcome: str, *, source: str, reason: str, command: str) -> str:
-    """The lines saying what became of a command the user chose to run in a terminal."""
+def terminal_line(
+    outcome: str,
+    *,
+    source: str,
+    reason: str,
+    command: str,
+    output: Mapping[str, Any] | None = None,
+) -> str:
+    """The lines saying what became of a command the user chose to run in a terminal.
+
+    *output* is what the run printed (``terminal_run_output.RunOutput.as_note``):
+    ``text`` (already scrubbed and cut), ``exit_code`` (None when the shell did not
+    report one), ``done`` (False: still running at the wait's end), ``seconds``
+    (that wait), ``cut`` (earlier output left out) and ``interrupted`` (another
+    line was submitted to the tab first, so the read stopped there) and
+    ``confirmed`` (False: the shell never marked that it took the command) and
+    ``closed`` (the tab closed or its shell ended before the command did). With it the head says how
+    the run ended and the text follows the command, fenced as data.
+    """
+    if output is not None and outcome == TERMINAL_RAN:
+        return _terminal_output_lines(source=source, command=command, output=output)
     source_key = _TERMINAL_SOURCES.get(source) or _TERMINAL_SOURCES[_DEFAULT_SOURCE]
     where = crewmate_prompts.text(source_key)
     if outcome == TERMINAL_FAILED:
@@ -148,13 +171,51 @@ def terminal_line(outcome: str, *, source: str, reason: str, command: str) -> st
         head = crewmate_prompts.fill(_TERMINAL_PIECES[outcome], source=where, reason=why)
     else:
         head = crewmate_prompts.fill(_TERMINAL_PIECES[outcome], source=where)
+    return "\n".join([head, *_command_fence(command)])
+
+
+def _command_fence(command: str) -> list[str]:
     from kiro_crew.context_assembly import markers
     from kiro_crew.member_goals import scrub_text
 
     body = markers.neutralize_user_action_command_close(scrub_text(command)).strip()
     if len(body) > MAX_COMMAND_CHARS:
         body = body[:MAX_COMMAND_CHARS].rstrip() + " …"
-    return "\n".join([head, _BEGIN, body, _END])
+    return [_BEGIN, body, _END]
+
+
+def _terminal_output_lines(*, source: str, command: str, output: Mapping[str, Any]) -> str:
+    code = output.get("exit_code")
+    if output.get("closed"):
+        status = crewmate_prompts.text("user_action.terminal_status_closed")
+    elif output.get("interrupted"):
+        status = crewmate_prompts.text("user_action.terminal_status_interrupted")
+    elif output.get("confirmed") is False:
+        status = crewmate_prompts.fill(
+            "user_action.terminal_status_unconfirmed", seconds=str(int(output.get("seconds") or 0))
+        )
+    elif not output.get("done"):
+        status = crewmate_prompts.fill(
+            "user_action.terminal_status_running", seconds=str(int(output.get("seconds") or 0))
+        )
+    elif isinstance(code, int):
+        status = crewmate_prompts.fill("user_action.terminal_status_exit", code=str(code))
+    else:
+        status = crewmate_prompts.text("user_action.terminal_status_done")
+    if source == TERMINAL_SOURCE_COMPOSER:
+        head = crewmate_prompts.fill("user_action.terminal_typed_output", status=status)
+    else:
+        source_key = _TERMINAL_SOURCES.get(source) or _TERMINAL_SOURCES[_DEFAULT_SOURCE]
+        where = crewmate_prompts.text(source_key)
+        head = crewmate_prompts.fill("user_action.terminal_ran_output", source=where, status=status)
+    from kiro_crew.context_assembly import markers
+    from kiro_crew.member_goals import scrub_text
+
+    raw = scrub_text(str(output.get("text") or ""))
+    text = markers.neutralize_user_action_output(raw).strip("\n")
+    body = [crewmate_prompts.text("user_action.terminal_output_cut")] if output.get("cut") else []
+    body.append(text or crewmate_prompts.text("user_action.terminal_output_empty"))
+    return "\n".join([head, *_command_fence(command), _OUTPUT_BEGIN, *body, _OUTPUT_END])
 
 
 def prompt(lines: list[str], dropped: int = 0) -> str:
@@ -243,7 +304,14 @@ def note_card(state: Any, rec: Mapping[str, Any], outcome: str | None, *, own_wa
 
 
 def note_terminal_run(
-    state: Any, slot_key: str, *, outcome: str, source: str, reason: str, command: str
+    state: Any,
+    slot_key: str,
+    *,
+    outcome: str,
+    source: str,
+    reason: str,
+    command: str,
+    output: Mapping[str, Any] | None = None,
 ) -> bool:
     """Queue what became of a Run in terminal on crewmate thread *slot_key*. Never raises."""
     try:
@@ -251,7 +319,10 @@ def note_terminal_run(
         if slot is None or outcome not in TERMINAL_OUTCOMES:
             logger.debug("terminal run on %s told nobody", slot_key)
             return False
-        line = terminal_line(outcome, source=source, reason=reason, command=command)
+        if source == TERMINAL_SOURCE_COMPOSER and output is None:
+            # A typed ! command is the user's own: only what it printed is news.
+            return False
+        line = terminal_line(outcome, source=source, reason=reason, command=command, output=output)
         from kiro_crew.dashboard.mate_thread_wakes import queue_user_action
 
         return queue_user_action(state, slot.key, line)

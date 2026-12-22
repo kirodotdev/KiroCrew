@@ -120,6 +120,7 @@ def spawn_process_group(
     *,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
+    stdin: IO | int | None = None,
     stdout: IO | int | None = None,
     stderr: IO | int | None = None,
 ) -> ProcessGroup:
@@ -133,6 +134,7 @@ def spawn_process_group(
         list(argv),
         env=dict(env) if env is not None else None,
         cwd=cwd,
+        stdin=stdin,
         stdout=stdout,
         stderr=stderr,
         start_new_session=True,

@@ -775,10 +775,13 @@ async def _cron_single_failure(
     if teardown == "cancelled":
         return
     # A spent usage limit that names its reset holds the job until then, uncharged,
-    # with one bell per window (the usage_limit_pause rule; None with it off).
+    # with one bell per window (the usage_limit_pause rule).
     from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+    from kiro_crew.usage_limit_pause import resolve_reset
 
     _limit_exc = _rerun_exc if _rerun_exc is not None else exc
+    if not teardown:
+        await resolve_reset(_limit_exc)  # a Kiro 402 names no reset: read usage first
     if not teardown and hold_for_usage_limit(job, _limit_exc, self.dashboard_state) is not None:
         return
     if self.dashboard_state is not None:

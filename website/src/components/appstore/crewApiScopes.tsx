@@ -12,6 +12,7 @@ const SCOPE_LINES: Record<string, () => string> = {
   'artifacts:read': () => i18nT('components.appstore.trustAppModal.crew_api_scope_artifacts_read'),
   'artifacts:write': () => i18nT('components.appstore.trustAppModal.crew_api_scope_artifacts_write'),
   'github:run': () => i18nT('components.appstore.trustAppModal.crew_api_scope_github_run'),
+  'bots:create': () => i18nT('components.appstore.trustAppModal.crew_api_scope_bots_create'),
 }
 
 /** A `permissions.crewApi` entry that names one tool its Crew API turns run without

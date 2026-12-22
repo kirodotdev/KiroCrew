@@ -32,17 +32,22 @@ class PolicyRefusal(str):
     A ``str`` because every caller reads a refusal as text: truthiness is the
     answer, and the text is what is logged and shown. The hook's audit row reads
     the two fields off it, so the row says which rule and layer refused.
+
+    ``bind`` is the type of the binding that selected the refusing profile
+    (``surface``, ``app`` or ``task``), or ``""`` when no bound profile was active.
     """
 
     rule: str
     layer: str
+    bind: str
 
-    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
+    # Defaults, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
     # alone (the SEL deep-copies an event carrying a refusal to hash it).
-    def __new__(cls, reason: str, decision: object = None) -> "PolicyRefusal":
+    def __new__(cls, reason: str, decision: object = None, bind: str = "") -> "PolicyRefusal":
         self = super().__new__(cls, reason)
         self.rule = str(getattr(decision, "rule", "") or "")
         self.layer = str(getattr(decision, "layer", "") or "")
+        self.bind = bind
         return self
 
 

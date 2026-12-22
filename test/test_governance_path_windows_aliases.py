@@ -93,7 +93,10 @@ class TestOnWindows:
         assert matching._match_path(item, r"C:\data\secret\*")
         assert matching._match_path(item, SECRET)
 
-    def test_a_drive_share_on_another_host_stays_as_written(self):
+    def test_a_drive_share_on_another_host_stays_as_written(self, monkeypatch):
+        monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+            paths_resolver, "_own_share_hosts", lambda: frozenset({"MYHOST"}), raising=False
+        )
         assert not matching._match_path(r"\\fileserver\C$\data\secret\k", SECRET)
 
     def test_a_policy_deny_refuses_every_alias(self):
@@ -131,6 +134,14 @@ class TestOnWindows:
             r"\\?\UNC\localhost\C$\work\x\f",
             r"\??\UNC\localhost\C$\work\x\f",
             r"\\localhost\C$\x\..\work\f",
+            r"\\;LanmanRedirector\localhost\C$\work\x\f",
+            r"\\?\UNC\;LanmanRedirector\127.0.0.1\C$\work\x\f",
+            r"\\[::1]\C$\work\x\f",
+            r"\\0:0:0:0:0:0:0:1\C$\work\x\f",
+            r"\\--1.ipv6-literal.net\C$\work\x\f",
+            r"\\0-0-0-0-0-0-0-1.ipv6-literal.net\C$\work\x\f",
+            r"\\127.000.000.001\C$\work\x\f",
+            r"\\;LanmanRedirector\localhost\C$\..\C$\work\x\f",
         ],
     )
     def test_a_drive_allow_admits_no_loopback_share_spelling(self, item):

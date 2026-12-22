@@ -1,4 +1,4 @@
-"""The assumed usage-limit wire shape reads into Kiro Crew's own window form."""
+"""The GetUsageLimits window shape reads into Kiro Crew's own window form."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import ast
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,32 +14,11 @@ from kiro_crew import usage_limit_contract as c
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc).timestamp()
 
 
-@pytest.mark.parametrize(
-    ("wire", "window"),
-    [
-        ("FIVE_HOUR", c.UsageWindow.FIVE_HOUR),
-        ("five_hour", c.UsageWindow.FIVE_HOUR),
-        ("five-hour", c.UsageWindow.FIVE_HOUR),
-        ("FIVE_HOUR_REQUEST_COUNT", c.UsageWindow.FIVE_HOUR),
-        ("weekly", c.UsageWindow.WEEKLY),
-        ("WEEKLY_REQUEST_COUNT", c.UsageWindow.WEEKLY),
-        ("MONTHLY_REQUEST_COUNT", c.UsageWindow.MONTHLY),
-        (" Monthly ", c.UsageWindow.MONTHLY),
-        # An hour is not a 5-hour window: unknown until the contract says otherwise.
-        ("HOURLY_REQUEST_COUNT", c.UsageWindow.UNKNOWN),
-        ("DAILY_REQUEST_COUNT", c.UsageWindow.UNKNOWN),
-        ("", c.UsageWindow.UNKNOWN),
-        (None, c.UsageWindow.UNKNOWN),
-        (5, c.UsageWindow.UNKNOWN),
-    ],
-)
-def test_window_from_wire(wire: object, window: c.UsageWindow) -> None:
-    assert c.window_from_wire(wire) is window
-
-
-def test_every_window_reads_its_own_name_back() -> None:
-    for window in c.UsageWindow:
-        assert c.window_from_wire(window.value) is window
+def _entry(name: object = "5-hour limit", percent: object = 42.5, reset: object = NOW + 600):
+    entry = {c.WINDOW_NAME_KEY: name, c.WINDOW_PERCENT_KEY: percent}
+    if reset is not None:
+        entry[c.WINDOW_RESET_KEY] = reset
+    return entry
 
 
 @pytest.mark.parametrize(
@@ -55,7 +33,7 @@ def test_every_window_reads_its_own_name_back() -> None:
         ("tomorrow", None),
         (NOW, None),  # not ahead
         (NOW - 10, None),
-        (NOW + c.MAX_RESET_AHEAD_SECS + 1, None),
+        (NOW + c.USAGE_RESET_MAX_AHEAD_SECS + 1, None),
         (float("nan"), None),
         (float("inf"), None),
         (True, None),
@@ -67,87 +45,127 @@ def test_reset_at_from_wire(wire: object, expected: float | None) -> None:
     assert c.reset_at_from_wire(wire, NOW) == expected
 
 
-def test_a_spent_limit_reset_keeps_the_sentence_parsers_bound() -> None:
+def test_a_reset_bound_can_be_narrowed_to_the_spent_limit_one() -> None:
     from kiro_crew import limit_reset
 
     assert c.MAX_RESET_AHEAD_SECS == limit_reset.MAX_RESET_AHEAD_SECS
-    assert c.reset_at_from_wire(NOW + 30 * 24 * 3600, NOW) is None
-
-
-def test_a_usage_bound_takes_a_monthly_reset() -> None:
     thirty_days = NOW + 30 * 24 * 3600
-    assert (
-        c.reset_at_from_wire(thirty_days, NOW, max_ahead=c.USAGE_RESET_MAX_AHEAD_SECS)
-        == thirty_days
-    )
-    too_far = NOW + c.USAGE_RESET_MAX_AHEAD_SECS + 1
-    assert c.reset_at_from_wire(too_far, NOW, max_ahead=c.USAGE_RESET_MAX_AHEAD_SECS) is None
+    assert c.reset_at_from_wire(thirty_days, NOW) == thirty_days
+    assert c.reset_at_from_wire(thirty_days, NOW, max_ahead=c.MAX_RESET_AHEAD_SECS) is None
 
 
-def test_a_usage_entry_reads_a_monthly_reset() -> None:
-    thirty_days = NOW + 30 * 24 * 3600
-    entry = {c.USAGE_WINDOW_TYPE_KEY: "MONTHLY", c.USAGE_WINDOW_RESET_KEY: thirty_days}
-    window = c.limit_window_from_usage_entry(entry, NOW)
-    assert window is not None and window.reset_at == thirty_days
-
-
-def test_usage_entry_reads_into_a_limit_window() -> None:
-    entry = {
-        c.USAGE_WINDOW_TYPE_KEY: "FIVE_HOUR",
-        c.USAGE_WINDOW_PERCENT_KEY: 42.5,
-        c.USAGE_WINDOW_RESET_KEY: NOW + 600,
-    }
-    assert c.limit_window_from_usage_entry(entry, NOW) == c.LimitWindow(
-        c.UsageWindow.FIVE_HOUR, 42.5, NOW + 600
+def test_an_entry_reads_into_a_window() -> None:
+    assert c.usage_window_from_entry(_entry(), NOW) == c.UsageWindowReading(
+        "5-hour limit", 42.5, NOW + 600
     )
 
 
-def test_usage_entry_keeps_a_window_with_no_readable_numbers() -> None:
-    entry = {
-        c.USAGE_WINDOW_TYPE_KEY: "weekly",
-        c.USAGE_WINDOW_PERCENT_KEY: "42",
-        c.USAGE_WINDOW_RESET_KEY: "soon",
-    }
-    assert c.limit_window_from_usage_entry(entry, NOW) == c.LimitWindow(c.UsageWindow.WEEKLY)
+@pytest.mark.parametrize("reset", [None, NOW - 1, "soon"], ids=["absent", "past", "unreadable"])
+def test_a_window_with_no_reset_ahead_has_not_started_and_reads_zero(reset: object) -> None:
+    window = c.usage_window_from_entry(_entry(percent=80.0, reset=reset), NOW)
+    assert window == c.UsageWindowReading("5-hour limit", 0.0, None)
+    assert not window.spent
+
+
+def test_a_percent_past_the_limit_reads_as_the_limit() -> None:
+    window = c.usage_window_from_entry(_entry(percent=140), NOW)
+    assert window is not None and window.percent == 100.0 and window.spent
+
+
+def test_the_name_is_trimmed_and_capped() -> None:
+    window = c.usage_window_from_entry(_entry(name="  Weekly limit  "), NOW)
+    assert window is not None and window.name == "Weekly limit"
+    long = c.usage_window_from_entry(_entry(name="x" * 200), NOW)
+    assert long is not None and len(long.name) == 60
 
 
 @pytest.mark.parametrize(
     "entry",
-    [None, [], "FIVE_HOUR", {}, {c.USAGE_WINDOW_TYPE_KEY: "HOURLY"}],
+    [
+        None,
+        [],
+        "5-hour limit",
+        {},
+        _entry(name=None),
+        _entry(name=""),
+        _entry(name="   "),
+        _entry(name="bad\nname"),
+        _entry(name=5),
+        _entry(percent=None),
+        _entry(percent="42"),
+        _entry(percent=-1),
+        _entry(percent=float("nan")),
+        _entry(percent=True),
+    ],
 )
-def test_usage_entry_that_names_no_known_window_is_skipped(entry: object) -> None:
-    assert c.limit_window_from_usage_entry(entry, NOW) is None
+def test_an_entry_it_cannot_draw_is_skipped(entry: object) -> None:
+    assert c.usage_window_from_entry(entry, NOW) is None
 
 
-@pytest.mark.parametrize("percent", [-1, float("nan"), True, None])
-def test_usage_entry_drops_an_unreadable_percent(percent: object) -> None:
-    entry = {c.USAGE_WINDOW_TYPE_KEY: "MONTHLY", c.USAGE_WINDOW_PERCENT_KEY: percent}
-    window = c.limit_window_from_usage_entry(entry, NOW)
-    assert window is not None and window.percent is None
+def test_usage_windows_of_keeps_the_service_order() -> None:
+    pool = {
+        c.USAGE_WINDOWS_KEY: [
+            _entry("Weekly limit", 10.0),
+            "junk",
+            _entry("5-hour limit", 100.0, NOW + 60),
+        ]
+    }
+    assert c.usage_windows_of(pool, NOW) == [
+        c.UsageWindowReading("Weekly limit", 10.0, NOW + 600),
+        c.UsageWindowReading("5-hour limit", 100.0, NOW + 60),
+    ]
 
 
-def test_limit_window_is_frozen() -> None:
-    window = c.LimitWindow(c.UsageWindow.MONTHLY)
-    with pytest.raises(AttributeError):
-        window.percent = 1.0  # type: ignore[misc]
-
-
-def _cfg(previews: object) -> SimpleNamespace:
-    return SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
+def test_usage_windows_of_keeps_at_most_five() -> None:
+    pool = {c.USAGE_WINDOWS_KEY: [_entry(f"w{i}", float(i)) for i in range(7)]}
+    windows = c.usage_windows_of(pool, NOW)
+    assert windows is not None and len(windows) == c.MAX_USAGE_WINDOWS == 5
+    assert [w.name for w in windows] == ["w0", "w1", "w2", "w3", "w4"]
 
 
 @pytest.mark.parametrize(
-    ("previews", "on"),
+    "pool",
     [
-        ({c.USAGE_LIMIT_WINDOWS_PREVIEW: True}, True),
-        ({c.USAGE_LIMIT_WINDOWS_PREVIEW: "true"}, False),
-        ({c.USAGE_LIMIT_WINDOWS_PREVIEW: False}, False),
-        ({}, False),
-        (None, False),
+        None,
+        [],
+        {},
+        {c.USAGE_WINDOWS_KEY: None},
+        {c.USAGE_WINDOWS_KEY: "nope"},
+        {c.USAGE_WINDOWS_KEY: {}},
+        {c.USAGE_WINDOWS_KEY: []},
+        {c.USAGE_WINDOWS_KEY: [{"displayName": ""}, "junk"]},
     ],
 )
-def test_preview_switch_reads_an_exact_true_only(previews: object, on: bool) -> None:
-    assert c.usage_limit_windows_on(_cfg(previews)) is on
+def test_usage_windows_of_is_none_without_a_window_to_draw(pool: object) -> None:
+    assert c.usage_windows_of(pool, NOW) is None
+
+
+def test_spent_reset_at_is_the_latest_spent_reset() -> None:
+    windows = [
+        c.UsageWindowReading("5-hour limit", 100.0, NOW + 3600),
+        c.UsageWindowReading("Weekly limit", 100.0, NOW + 86400),
+        c.UsageWindowReading("Monthly limit", 99.9, NOW + 10 * 86400),
+    ]
+    assert c.spent_reset_at(windows) == NOW + 86400
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [
+        [],
+        [c.UsageWindowReading("5-hour limit", 99.0, NOW + 3600)],
+        [c.UsageWindowReading("5-hour limit", 100.0, None)],
+    ],
+    ids=["none", "not-spent", "no-reset"],
+)
+def test_spent_reset_at_is_none_without_a_spent_window_that_resets(windows) -> None:
+    assert c.spent_reset_at(windows) is None
+
+
+def test_a_window_reading_is_frozen() -> None:
+    window = c.UsageWindowReading("Weekly limit", 1.0)
+    with pytest.raises(AttributeError):
+        window.percent = 2.0  # type: ignore[misc]
 
 
 def _top_level_imports(module: object) -> set[str]:

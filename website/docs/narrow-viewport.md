@@ -202,15 +202,23 @@ the in-flow shell clears only the side inset both edges share (`p-safe-shell`,
 header and each page's first rows within that top band clear the rail with
 `pl-rail-offset-<n>` / `pr-rail-offset-<n>` in place of `pl-<n>` / `pr-<n>`.
 A drawer pinned at `left-safe` already clears the left inset, so it sets
-`--safe-area-rail-left` to 0 for its contents. In landscape there is no rail split:
-an Android phone held sideways reports its camera cutout as one side's inset,
-halfway down the edge, and the shell clears it whole as `p-safe` does.
+`--safe-area-rail-left` to 0 for its contents. In landscape the right side splits on
+iOS only (`html[data-side-inset-rail]`, set by `lib/sideInsetRail.ts`): the Duo inner
+display held sideways puts the rail on the right, while an iPhone held sideways reports
+the same inset on both sides. The left side stays whole there, because the wide
+layout's nav rail is controls from top to bottom. Elsewhere there is no rail split in landscape: an
+Android phone held sideways reports its camera cutout as one side's inset, halfway
+down the edge, and the shell clears it whole as `p-safe` does.
 
-The phone side-panel overlay covers the shell's content area (`inset-x-safe-shell`)
-and reserves the rail as padding (`pl-rail-offset-0` / `pr-rail-offset-0`). The
-side panel sets both rail variables to 0 so its rows do not add that padding again.
-The fill width applies the panel minimum to the window width, then subtracts the full
-side insets (`lib/safeAreaSideX.ts`). Dialogs and sheets keep `p-safe`: their controls can sit anywhere.
+The phone side-panel overlay covers the shell's content area (`inset-x-safe-shell`).
+The panel background and tab strip extend under the rail, but the strip's controls
+clear it. The panel body reserves the rail with side margins and resets both rail
+variables for its children. No tab body adds its own offsets, including history
+search when it hides the tab strip on a phone. Docked at the right in the wide
+layout, the panel sets `--safe-area-rail-left` to 0 since it never touches the
+left edge. Docked at the bottom, it sets both to 0. Every panel width,
+the phone fill width, the desktop fill width and the resize ceiling, subtracts the
+side insets the shell clears (`lib/safeAreaSideX.ts`), since the row never has them. Dialogs and sheets keep `p-safe`: their controls can sit anywhere.
 
 **A fold resizes the viewport live.** A book-style foldable reports widths from about
 380px (the outer display, and each of two side-by-side windows on the inner one) to

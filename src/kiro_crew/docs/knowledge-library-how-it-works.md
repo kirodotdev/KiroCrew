@@ -23,6 +23,33 @@ is empty by default, so nothing is fetched until you add a host, for example
 `kirocrew config set knowledge.doc_ingest_hosts '["example.com"]'`. A host matches
 exactly: `example.com` does not cover `docs.example.com`.
 
+## Who can read a source
+
+Each source is for **Global (every bot)** or for one bot alone. A bot reads Global
+plus its own sources, and your own dashboard reads everything. An app's own token
+reads Global only. A bot session an app starts reads like that bot (Global plus
+the bot's own sources) unless the app's grant sets memory to none; then it reads
+Global only. Every source made before this choice existed is Global.
+
+- **Add Source** has an **Available to** choice. It starts from the page's **Bot**
+  picker each time you open the form; after that only you change it. A Bedrock
+  knowledge base source is always Global.
+- The **Bot** picker (**All sources**, **Global only**, or one bot) filters what the
+  page shows. It appears only on the **List View** and **Sources** tabs. A card for
+  one bot's source reads "Only for bot <name>".
+- A document a bot adds with `knowledge_add_document` goes to that bot's own
+  Auto-added source, not to Global.
+- `knowledge_list_sources` marks a bot's own sources `[this bot only]`, and
+  `knowledge_remove_source` removes one of them when the user asks. A bot can remove
+  only its own sources. An app's session may add or remove documents only when its
+  grant's memory setting is read and write.
+- A bot's own Memory page shows a **Knowledge for this bot** line counting its own
+  sources, once the source list loads; a click opens the Knowledge page with that
+  bot picked. A shared memory store's page has no such line.
+
+This keeps one bot's documents out of the others' answers. It is not a wall
+against a bot's own shell: the library file stays readable in the sandbox.
+
 ## What search returns
 
 A ranked list of passages, each with a citation naming where it came from:

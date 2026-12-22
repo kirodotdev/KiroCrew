@@ -1413,14 +1413,30 @@ def test_a_write_since_the_boot_read_keeps_the_chat_marked() -> None:
     from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
     entry = chat_trust_restart.HeldMode(KEY, "trust", "s", True, wake_clean=True)
-    restored = SimpleNamespace(_wake_foreign_wrote=True, _wake_mark_restored=True)
+    restored = SimpleNamespace(key=KEY, _wake_foreign_wrote=True, _wake_mark_restored=True)
     chat_trust_restart._restore_wake_mark(restored, entry)
     assert restored._wake_foreign_wrote is False
-    written = SimpleNamespace(_wake_foreign_wrote=True, _wake_mark_restored=True)
+    written = SimpleNamespace(key=KEY, _wake_foreign_wrote=True, _wake_mark_restored=True)
     # A third chat's send between the open-tab restore and the kept-mode restore.
     mark_wake_foreign(written)
     chat_trust_restart._restore_wake_mark(written, entry)
     assert written._wake_foreign_wrote is True
+
+
+def _entry(chat: dict) -> chat_trust_restart.HeldMode:
+    base = {"key": KEY, "mode": "trust", "session": f"dashboard:{KEY}", "keep": True}
+    (entry,) = chat_trust_restart._parse_chats([{**base, **chat}], signed=True)
+    return entry
+
+
+def test_a_record_from_before_wake_marks_were_kept_restores_the_owners_chat_clean() -> None:
+    # A record an older release wrote has no ``wake_clean`` key at all.
+    assert _entry({}).wake_clean is True
+    assert _entry({"wake_clean": False}).wake_clean is False
+    assert _entry({"keep": False}).wake_clean is False
+    restored = SimpleNamespace(key=KEY, _wake_foreign_wrote=True, _wake_mark_restored=True)
+    chat_trust_restart._restore_wake_mark(restored, _entry({}))
+    assert restored._wake_foreign_wrote is False
 
 
 def test_a_wake_mark_never_waits_on_the_record_writer(monkeypatch) -> None:

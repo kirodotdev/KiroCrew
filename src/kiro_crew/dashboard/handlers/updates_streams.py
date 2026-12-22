@@ -535,6 +535,13 @@ async def api_stream(request: web.Request) -> web.StreamResponse:
     # SSE queue has no chokepoint, so the refusal is made here.
     if (refused := unidentified_reader_refusal(request, "stream")) is not None:
         return refused
+    # The stream carries the owner's chat rows, chat list and titles, as the
+    # WebSocket does: a dashboard session that is neither the owner nor a teammate
+    # is refused before it opens.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    if (denied := await require_owner_for_dashboard_caller(request, "stream.read")) is not None:
+        return denied
     # POSITIVE signal from the auth middleware, read once per connection (the
     # token cannot change mid-stream). Never inferred from the absence of an app
     # name, and defaulting to False keeps this deny-by-default: a refactor that

@@ -225,10 +225,11 @@ export function LtsSignInRequired({
 }
 
 /**
- * The status check was refused because this browser's dashboard sign-in lapsed,
- * which says nothing about Kiro CLI. The session-expired banner is the remedy and
- * its token exchange refetches the check, so there is no retry button: one could
- * not succeed before that.
+ * The status check was refused because this browser holds no dashboard sign-in
+ * (it never signed in, or its sign-in lapsed), which says nothing about Kiro CLI.
+ * It renders before the silent refresh answers, so its words fit both cases. The
+ * sign-in banner is the remedy and its token exchange refetches the check, so
+ * there is no retry button: one could not succeed before that.
  */
 export function SessionSignInRequired() {
   return (
@@ -240,7 +241,7 @@ export function SessionSignInRequired() {
         {i18nT('components.kiroPrerequisiteGate.sign_in_required')}
       </p>
       <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
-        {i18nT('components.kiroPrerequisiteGate.sign_in_again_to_continue')}
+        {i18nT('components.kiroPrerequisiteGate.sign_in_to_continue')}
       </h1>
       <ErrorNotice
         className="mt-3 max-w-lg text-left"

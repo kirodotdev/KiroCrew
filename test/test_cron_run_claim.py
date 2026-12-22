@@ -146,6 +146,7 @@ class TestReleaseClearsEveryField:
             "reaped",
             "settling",
             "outcome_reset",
+            "history_written",
         }
 
     def test_release_of_an_unstored_claim_is_a_noop(self) -> None:

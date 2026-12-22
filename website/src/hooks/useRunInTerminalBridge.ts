@@ -134,8 +134,8 @@ export function useRunInTerminalBridge({
         && typeof detail.originSlot === 'string' && detail.originSlot === slotRef?.current
         ? detail.originSlot : undefined
       const source: TerminalRunSource = detail.source === 'run_yourself' ? 'run_yourself' : 'code_block'
-      const report = (outcome: TerminalRunOutcome, reason?: TerminalRunReason) => {
-        if (ownerSlot) noteTerminalRun(ownerSlot, { command: code, outcome, reason, source })
+      const report = (outcome: TerminalRunOutcome, reason?: TerminalRunReason, sessionId?: string) => {
+        if (ownerSlot) noteTerminalRun(ownerSlot, { command: code, outcome, reason, source, sessionId })
       }
       // Opt-in reuse focuses the terminal tab the user selected and copies the
       // command for a manual paste. Sending raw bytes into a live terminal is
@@ -234,7 +234,8 @@ export function useRunInTerminalBridge({
         if (settled) return
         settled = true
         window.dispatchEvent(new CustomEvent('mc:run-in-terminal-result', { detail: { reqId, ok } }))
-        if (ok) report('ran')
+        // Naming the tab lets the gateway send what the command printed back.
+        if (ok) report('ran', undefined, sessionId)
         else report('failed', noTab ? 'no_tab' : 'not_sent')
       }
       // The shell is known only once `ready` has arrived, which is exactly when

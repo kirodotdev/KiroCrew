@@ -2,28 +2,38 @@
  * A mate's home folder (`mate_home`, no parent) and everything under it is
  * managed by the gateway: a person may open and collapse it, and the backend
  * refuses every other write (403 mate_home_locked). The sidebar must therefore
- * not OFFER those writes anywhere, not only in the list view's folder row.
+ * not OFFER those writes anywhere, not only in the list view's folder row. Its
+ * menu holds the way to its Bot instead, so a right-click opens Crew's menu
+ * and never the browser's (#56670).
  *
  * Load-bearing assertions:
  *   (1) the header's "New chat in folder" picker omits a mate home and its
  *       child folder, and keeps an ordinary folder;
  *   (2) with only mate folders, the picker is absent rather than empty;
- *   (3) a board column's copy of a mate home renders no ⋯ menu, no header
- *       new-chat button and no empty-folder new-chat row, while an ordinary
- *       folder in the same column keeps all three;
+ *   (3) a board column's copy of a mate home renders a ⋯ menu holding one
+ *       item, the way to its Bot, and no header new-chat button and no
+ *       empty-folder new-chat row, while an ordinary folder in the same column
+ *       keeps all three;
  *   (4) an EMPTY folder inside a mate home opens a menu holding Delete folder
  *       and nothing else, and its row shows the `0` count an ordinary empty
- *       folder shows, while the home, and a child that holds an archived
- *       session, open none;
+ *       folder shows, while a child that holds an archived session opens only
+ *       the way to its Bot;
  *   (5) a board column's copy of that empty child gives the same Delete-only
  *       menu and no new-chat control;
  *   (6) a child holding a live Bot thread's session, which the person's list
- *       leaves out, opens no menu;
+ *       leaves out, opens only the way to its Bot;
  *   (7) a mate home none of whose sessions the list shows draws no row at all,
  *       in the list and in a board column,
  *       so a Bot whose sessions left the list leaves no empty `0` row behind;
  *       the same home holding one listed session draws its row again, and
- *       the empty-folder cleanup still names a folder inside a hidden home.
+ *       the empty-folder cleanup still names a folder inside a hidden home;
+ *   (8) a right-click on the home is Crew's: the browser's menu is prevented,
+ *       the menu holds one item that opens the Bot on the Bots page and no
+ *       write, and with no roster row for the Bot, or in the embedded
+ *       Sessions pane (`/embed/sessions`), that item is disabled and goes
+ *       nowhere;
+ *   (9) every folder row, list and board, ordinary or the Bot's, draws its
+ *       count as its last item, so the counts share one column.
  *
  * Cases (1)-(6) give the home one listed session (`listedInHome`), the state
  * in which the list draws a Bot's rows.
@@ -33,11 +43,13 @@
  * inline, so they are queryable without opening a flyout.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, render, screen, fireEvent, within } from '@testing-library/react'
+import { act, createEvent, render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
+import type { MemberRosterRow } from '../api/client'
 import { requestFolderReveal } from '../store/chatSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
@@ -129,7 +141,16 @@ const listedInHome = [{ key: 'own-1', folder_id: HOME, title: 'Old chat', agent:
 const tags: ChatTag[] = [{ id: TAG, name: 'Review', color: '#1a1', order: 0, status: true }]
 const columns: TagColumn[] = [{ id: COL, name: 'Review', tag_ids: [TAG], mode: 'any', order: 0 }]
 
-function renderSidebar(folders: ChatFolder[], slots: RootState['dashboard']['slots'] = []) {
+/** The roster row of the Bot whose home is `mateHome`. */
+const radarRoster = [{ name: 'Radar', slug: 'radar', slot_key: 'mate-1', memory_store: 'radar' }] as unknown as MemberRosterRow[]
+
+/** Prints where the router is, so a menu item's navigation can be read. */
+function LocationProbe() {
+  const loc = useLocation()
+  return <span data-testid="location">{loc.pathname + loc.search}</span>
+}
+
+function renderSidebar(folders: ChatFolder[], slots: RootState['dashboard']['slots'] = [], roster: MemberRosterRow[] = radarRoster, path = '/') {
   const store = createTestStore({
     dashboard: {
       status: {}, connected: true, slots, approvalMode: 'normal',
@@ -143,12 +164,14 @@ function renderSidebar(folders: ChatFolder[], slots: RootState['dashboard']['slo
   qc.setQueryData(['chat-folders'], folders)
   qc.setQueryData(['chat-tags'], tags)
   qc.setQueryData(['tag-columns'], columns)
+  qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, roster)
   mocks.chatFolders.mockResolvedValue(folders)
   const view = render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ThemeProvider>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[path]}>
+            <LocationProbe />
             <ChatSidebar
               slots={slots} activeSlot={null} unreadSlots={[]}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
@@ -194,7 +217,7 @@ describe('mate-managed folders offer no person writes', () => {
     expect(screen.queryByTestId('new-chat-in-folder-caption')).toBeNull()
   })
 
-  it('a board column renders no menu or new-chat control for a mate home', () => {
+  it('a board column gives a mate home a menu holding only the way to its Bot', async () => {
     cfg.value = { ...cfg.value, tagColumnsEnabled: true }
     const { container } = renderSidebar([mateHome, plain], listedInHome)
     const q = (id: string) => container.querySelector(`[data-testid="${id}"]`)
@@ -205,9 +228,12 @@ describe('mate-managed folders offer no person writes', () => {
     expect(q(`col-${COL}-folder-${PLAIN}-menu`)).not.toBeNull()
     expect(q(`col-${COL}-folder-${PLAIN}-new-chat`)).not.toBeNull()
     expect(q(`col-${COL}-folder-${PLAIN}-empty-new-chat`)).not.toBeNull()
-    expect(q(`col-${COL}-folder-${HOME}-menu`)).toBeNull()
     expect(q(`col-${COL}-folder-${HOME}-new-chat`)).toBeNull()
     expect(q(`col-${COL}-folder-${HOME}-empty-new-chat`)).toBeNull()
+    fireEvent.keyDown(q(`col-${COL}-folder-${HOME}-menu`) as Element, { key: 'Enter' })
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
+    expect(within(menu).getByTestId(`col-${COL}-folder-${HOME}-open-bot`).textContent?.trim()).toBe('Open Radar')
   })
 
   it('a board column gives an empty folder inside a mate home a Delete-only menu', async () => {
@@ -215,7 +241,6 @@ describe('mate-managed folders offer no person writes', () => {
     const { container } = renderSidebar([mateHome, mateChild, plain], listedInHome)
     const q = (id: string) => container.querySelector(`[data-testid="${id}"]`)
     expect(q(`col-${COL}-folder-${HOME_CHILD}`)).not.toBeNull()
-    expect(q(`col-${COL}-folder-${HOME}-menu`)).toBeNull()
     expect(q(`col-${COL}-folder-${HOME_CHILD}-new-chat`)).toBeNull()
     expect(q(`col-${COL}-folder-${HOME_CHILD}-empty-new-chat`)).toBeNull()
     fireEvent.keyDown(q(`col-${COL}-folder-${HOME_CHILD}-menu`) as Element, { key: 'Enter' })
@@ -228,7 +253,7 @@ describe('mate-managed folders offer no person writes', () => {
     const { container } = renderSidebar([mateHome, mateChild, plain], listedInHome)
     const q = (id: string) => container.querySelector(`[data-testid="${id}"]`)
     await screen.findByTestId(`folder-menu-${HOME_CHILD}`)
-    expect(q(`folder-menu-${HOME}`)).toBeNull()
+    expect(q(`folder-new-chat-${HOME}`)).toBeNull()
     expect(q(`folder-new-chat-${HOME_CHILD}`)).toBeNull()
     // Its row says it is empty: the same `0` an ordinary empty folder shows.
     const countOf = (id: string) => [...container.querySelectorAll(`[data-folder-row="${id}"] span`)]
@@ -241,7 +266,7 @@ describe('mate-managed folders offer no person writes', () => {
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
   })
 
-  it('a folder inside a mate home that holds a live Bot thread\'s session offers no menu', async () => {
+  it('a folder inside a mate home that holds a live Bot thread\'s session offers only the way to its Bot', async () => {
     // The person's list drops a live mate thread's sessions, but the folder
     // still holds one, so the server would refuse the delete.
     const slots = [
@@ -253,13 +278,91 @@ describe('mate-managed folders offer no person writes', () => {
     // The child row is drawn, so the missing menu below is the rule, not a hidden row.
     await screen.findByTestId(`folder-menu-${PLAIN}`)
     expect(container.querySelector(`[data-folder-row="${HOME_CHILD}"]`)).not.toBeNull()
-    expect(container.querySelector(`[data-testid="folder-menu-${HOME_CHILD}"]`)).toBeNull()
+    await expectOnlyOpenBot(HOME_CHILD)
   })
 
-  it('a folder inside a mate home that holds an archived session offers no menu', async () => {
-    const { container } = renderSidebar([mateHome, { ...mateChild, history_count: 1 }, plain], listedInHome)
+  it('a folder inside a mate home that holds an archived session offers only the way to its Bot', async () => {
+    renderSidebar([mateHome, { ...mateChild, history_count: 1 }, plain], listedInHome)
     await screen.findByTestId(`folder-menu-${PLAIN}`)
-    expect(container.querySelector(`[data-testid="folder-menu-${HOME_CHILD}"]`)).toBeNull()
+    await expectOnlyOpenBot(HOME_CHILD)
+  })
+})
+
+/** Opens *id*'s ⋯ menu and checks it holds the way to its Bot and nothing else. */
+async function expectOnlyOpenBot(id: string) {
+  fireEvent.keyDown(screen.getByTestId(`folder-menu-${id}`), { key: 'Enter' })
+  const menu = await screen.findByRole('menu')
+  expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
+  expect(within(menu).getByTestId(`folder-open-bot-${id}`).textContent?.trim()).toBe('Open Radar')
+  expect(within(menu).queryByTestId(`folder-delete-${id}`)).toBeNull()
+}
+
+describe('a Bot\'s folder opens Crew\'s menu, never the browser\'s', () => {
+  it('a right-click on the home opens one item that opens the Bot on the Bots page', async () => {
+    const { container } = renderSidebar([mateHome, mateChild, plain], listedInHome)
+    await screen.findByTestId(`folder-menu-${PLAIN}`)
+    const row = container.querySelector(`[data-folder-row="${HOME}"]`) as Element
+    const ev = createEvent.contextMenu(row)
+    fireEvent(row, ev)
+    expect(ev.defaultPrevented).toBe(true)
+    const menu = await screen.findByTestId(`folder-context-menu-${HOME}`)
+    const items = within(menu).getAllByRole('menuitem')
+    expect(items).toHaveLength(1)
+    expect(items[0].textContent?.trim()).toBe('Open Radar')
+    for (const write of ['rename', 'delete', 'settings', 'new-incognito', 'new-temporary']) {
+      expect(within(menu).queryByTestId(`folder-${write}-${HOME}-ctx`)).toBeNull()
+    }
+    expect(container.querySelector(`[data-testid="folder-new-chat-${HOME}"]`)).toBeNull()
+    expect(container.querySelector(`[data-testid="folder-conductor-chat-row-${HOME}"]`)).toBeNull()
+    fireEvent.click(items[0])
+    expect(screen.getByTestId('location').textContent).toBe('/members?member=Radar')
+  })
+
+  it('with no roster row for the Bot the one item is disabled and goes nowhere', async () => {
+    renderSidebar([mateHome, plain], listedInHome, [])
+    fireEvent.keyDown(await screen.findByTestId(`folder-menu-${HOME}`), { key: 'Enter' })
+    const menu = await screen.findByRole('menu')
+    const item = within(menu).getByTestId(`folder-open-bot-${HOME}`)
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
+    expect(item.getAttribute('aria-disabled')).toBe('true')
+    expect(item.textContent?.trim()).toBe('Open Radar')
+    fireEvent.click(item)
+    expect(screen.getByTestId('location').textContent).toBe('/')
+  })
+
+  it('in the embedded Sessions pane the one item is disabled and stays in the pane', async () => {
+    // The pane's router has its own routes; leaving them drops the IDE's frame.
+    renderSidebar([mateHome, plain], listedInHome, radarRoster, '/embed/sessions')
+    fireEvent.keyDown(await screen.findByTestId(`folder-menu-${HOME}`), { key: 'Enter' })
+    const menu = await screen.findByRole('menu')
+    const item = within(menu).getByTestId(`folder-open-bot-${HOME}`)
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
+    expect(item.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(item)
+    expect(screen.getByTestId('location').textContent).toBe('/embed/sessions')
+  })
+
+  it('every folder row draws its count last, so the Bot row\'s count shares the column', async () => {
+    // An empty ordinary row with its body hidden draws its cluster inline, the
+    // state in which the count used to sit left of the buttons.
+    cfg.value = { ...cfg.value, hideEmptyFolderBody: true }
+    const { container } = renderSidebar([mateHome, plain], listedInHome)
+    await screen.findByTestId(`folder-menu-${PLAIN}`)
+    for (const id of [PLAIN, HOME]) {
+      const row = container.querySelector(`[data-folder-row="${id}"]`) as Element
+      expect(row.lastElementChild?.textContent).toMatch(/^\d+$/)
+      expect(row.lastElementChild?.previousElementSibling?.querySelector(`[data-testid="folder-menu-${id}"]`)).not.toBeNull()
+    }
+  })
+
+  it('a board column draws every folder row\'s count last', () => {
+    cfg.value = { ...cfg.value, tagColumnsEnabled: true }
+    const { container } = renderSidebar([mateHome, plain], listedInHome)
+    for (const id of [PLAIN, HOME]) {
+      const row = container.querySelector(`[data-board-folder-row="${COL}:${id}"]`) as Element
+      expect(row.lastElementChild?.textContent).toMatch(/^\d+$/)
+      expect(row.lastElementChild?.previousElementSibling?.querySelector(`[data-testid="col-${COL}-folder-${id}-menu"]`)).not.toBeNull()
+    }
   })
 })
 

@@ -33,6 +33,8 @@ export type MemoryRecord = {
   /** A V1 experience's strength in recall today (`memory_decay.record_decay`). */
   decay?: MemoryRecordDecay
   revision: string
+  /** Forgotten, and listed only for the proposal pending on it (`memory_edit._rows` reviewable). */
+  removed?: boolean
   metadata?: { revision?: number; category?: string; subject?: string; predicate?: string; status?: string; source_ref?: string; email_addresses?: string[]; pending_conflicts?: number }
 }
 export type MemoryStrengthState = 'strong' | 'fading' | 'faded'

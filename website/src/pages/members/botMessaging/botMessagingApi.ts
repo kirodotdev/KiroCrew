@@ -53,6 +53,9 @@ export interface Conversation {
   unread: number
   /** Per Bot member: does it watch every message, or only mentions. */
   listen: Record<string, ListenMode>
+  /** Set on a Bot's home channel: that Bot's slug. Its messages are what the
+   *  Bot's page shows, and the roster's Channels list leaves it out. */
+  homeOf?: string
 }
 
 export interface BotMessagingStatus {

@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew.apps.cron_sdk import APP_OWNER_PREFIX, app_owner_name, owner_tag
 from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag as owner_tag_of_grant
 from kiro_crew.dashboard.handlers.cron import api_crons
 
 
@@ -74,6 +75,24 @@ class TestTheOwningAppOnTheWire:
         # key a map that matches nothing.
         payload = await _job_payload(created_by=APP_OWNER_PREFIX)
         assert payload["app"] is None
+
+
+class TestACrewApiScheduleOnTheWire:
+    """The job form leaves out the settings a Crew API schedule's run does not read."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("created_by", "expected"),
+        [
+            (owner_tag_of_grant("grt_0123456789abcdef"), True),
+            (owner_tag_of_grant(None), True),
+            (owner_tag("my-ledger"), False),
+            ("U01ABCDEF", False),
+        ],
+    )
+    async def test_only_a_crew_api_schedule_says_so(self, created_by: str, expected: bool) -> None:
+        payload = await _job_payload(created_by=created_by, command="", message="Summarize")
+        assert payload.get("crew_api_schedule") is expected
 
 
 class TestAppOwnerName:

@@ -709,7 +709,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     : undefined
   return (
     <>
-    <FilePathMenu filePath={path} kind={kind} onFileOpen={openFileFromMenu} onFolderOpen={actions.onFolderOpen}>
+    <FilePathMenu filePath={path} kind={kind} line={targetLine} onFileOpen={openFileFromMenu} onFolderOpen={actions.onFolderOpen}>
       <code
         className={CHIP_ACTIONABLE}
         // eslint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- <code> is intentionally interactive (click-to-open path chip), same pattern as CopyableCode

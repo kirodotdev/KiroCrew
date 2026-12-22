@@ -209,7 +209,7 @@ async def test_remote_result_keeps_its_registered_source_id(library, monkeypatch
         "Remote library", "bedrock_kb", "bedrock-kb://us-east-1/KBTEST0001"
     )
 
-    async def _ranked(request, query, limit):
+    async def _ranked(request, query, limit, **_scope):
         return [
             {
                 "id": f"bedrock:{source_id}:KBTEST0001:0",
@@ -235,7 +235,7 @@ async def test_an_app_not_given_the_entitlement_is_refused_and_nothing_is_search
 ) -> None:
     searched: list[str] = []
 
-    async def _ranked(request, query, limit):
+    async def _ranked(request, query, limit, **_scope):
         searched.append(query)
         return []
 

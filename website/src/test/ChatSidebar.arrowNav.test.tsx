@@ -5,8 +5,8 @@
  * plain-DOM unit test, and the wiring (bare arrows only, focus-only rove, Enter
  * still activates) against a rendered ChatSidebar.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, renderHook, act, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
+import { render, renderHook, act, fireEvent, waitFor, screen } from '@testing-library/react'
 import type React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -62,8 +62,14 @@ vi.mock('../pages/chat/ChatSettings', () => ({
 // Board fixtures are per-describe too. They have to come back from the api mock,
 // not just be seeded into the query cache: the seeded entry is stale on mount, so
 // react-query refetches and a blanket `[]` mock would erase it.
-const fixtures: { chatTags: unknown[]; tagColumns: unknown[]; chatFolders: unknown[] } = {
-  chatTags: [], tagColumns: [], chatFolders: [],
+const fixtures: { chatTags: unknown[]; tagColumns: unknown[]; chatFolders: unknown[]; kirocrewConfig: unknown } = {
+  chatTags: [], tagColumns: [], chatFolders: [], kirocrewConfig: {},
+}
+
+/** The gateway config this case reads its session sort from. Under Manual
+ *  the stored pinned order is drawn, which the reorder cases build on. */
+function underManualSort() {
+  fixtures.kirocrewConfig = { dashboard: { session_sort: 'manual' } }
 }
 
 // The pinned-order write and the slots re-read are stable spies so a case can
@@ -71,6 +77,7 @@ const fixtures: { chatTags: unknown[]; tagColumns: unknown[]; chatFolders: unkno
 const setPinnedOrder = vi.hoisted(() => vi.fn())
 const chatSlots = vi.hoisted(() => vi.fn())
 const setSlotPin = vi.hoisted(() => vi.fn())
+const patchConfig = vi.hoisted(() => vi.fn())
 
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
@@ -79,6 +86,7 @@ vi.mock('../api/client', () => ({
       if (prop === 'setPinnedOrder') return setPinnedOrder
       if (prop === 'chatSlots') return chatSlots
       if (prop === 'setSlotPin') return setSlotPin
+      if (prop === 'patchConfig') return patchConfig
       if (prop in fixtures) return vi.fn().mockResolvedValue(fixtures[prop as keyof typeof fixtures])
       return vi.fn().mockResolvedValue([])
     },
@@ -113,6 +121,7 @@ function renderSidebar(slots: ChatSlot[]) {
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], [])
+  qc.setQueryData(['kirocrewConfig'], fixtures.kirocrewConfig)
   const view = (nextSlots: ChatSlot[]) => (
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -161,10 +170,15 @@ function row(key: string): HTMLElement {
 
 beforeEach(() => {
   localStorage.clear()
+  fixtures.kirocrewConfig = {}
   chatConfig.tagColumnsEnabled = false
   setPinnedOrder.mockReset().mockImplementation(async (keys: string[]) => ({ ok: true, order: keys }))
   chatSlots.mockReset().mockResolvedValue([])
   setSlotPin.mockReset().mockImplementation(async (_key: string, pinned: boolean) => ({ ok: true, pinned }))
+  patchConfig.mockReset().mockImplementation(async (path: string, value: unknown) => {
+    if (path === 'dashboard.session_sort') fixtures.kirocrewConfig = { dashboard: { session_sort: value } }
+    return { ok: true }
+  })
 })
 afterEach(() => vi.clearAllMocks())
 
@@ -429,7 +443,76 @@ describe('chat sidebar — session list arrow navigation', () => {
     expect(localStorage.getItem('mc-pinned-session-order')).not.toBeNull()
   })
 
+  it('moves a pinned row with Alt+Arrow outside the Manual sort in the order drawn, not the stored one', async () => {
+    const pins = [
+      { key: 'k1', title: 'older pin', running: false, messages: 1, pinned: true, pin_rank: 0, last_turn_ts: '2026-01-01T10:00:00Z' },
+      { key: 'k2', title: 'fresher pin', running: false, messages: 1, pinned: true, pin_rank: 1, last_turn_ts: '2026-01-02T10:00:00Z' },
+    ]
+    const { findByText } = renderSidebar(pins)
+    await findByText('older pin')
+    await settle()
+    const order = Array.from(document.querySelectorAll('[data-session-row]')).map(el => el.getAttribute('data-session-row'))
+    expect(order.filter(k => k === 'k1' || k === 'k2')).toEqual(['k2', 'k1'])
+    expect(row('k2')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')
+    setPinnedOrder.mockClear()
+    // Newest first draws k2 above k1, so ArrowDown puts it below k1. The stored
+    // order (k1, k2) moved the same way would put k2 first instead.
+    fireEvent.keyDown(row('k2'), { key: 'ArrowDown', altKey: true })
+    await waitFor(() => expect(setPinnedOrder).toHaveBeenCalledTimes(1))
+    expect(setPinnedOrder.mock.calls[0][0]).toEqual(['k1', 'k2'])
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+  })
+
+  it.each(['ArrowDown', 'ArrowUp'] as const)('uses the hover-held pin order for Alt+%s under Newest', async key => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-04T12:00:00Z'))
+    onTestFinished(() => vi.useRealTimers())
+    const pins = [
+      { key: 'k1', title: 'held pin', running: false, messages: 1, pinned: true, pin_rank: 0, last_turn_ts: '2026-01-02T10:00:00Z' },
+      { key: 'k2', title: 'other pin', running: false, messages: 1, pinned: true, pin_rank: 1, last_turn_ts: '2026-01-01T10:00:00Z' },
+    ]
+    fixtures.kirocrewConfig = { dashboard: { session_sort: 'date-desc' } }
+    const { rerenderSlots, store, qc } = renderSidebar(pins)
+    await settle()
+    const drawnPins = () => sessionRowsInScope(row('k1')).map(el => el.dataset.sessionRow)
+    expect(drawnPins()).toEqual(['k1', 'k2'])
+    fireEvent.pointerOver(row('k1'), { pointerType: 'mouse' })
+    rerenderSlots([pins[0], { ...pins[1], last_turn_ts: '2026-01-03T10:00:00Z' }])
+    expect(drawnPins()).toEqual(['k1', 'k2'])
+
+    fireEvent.keyDown(row('k1'), { key, altKey: true })
+    await settle()
+    if (key === 'ArrowDown') {
+      expect(setPinnedOrder.mock.calls.map(([order]) => order)).toEqual([['k2', 'k1']])
+      expect(qc.getQueryData(['kirocrewConfig'])).toMatchObject({ dashboard: { session_sort: 'manual' } })
+      rerenderSlots(store.getState().dashboard.slots)
+      expect(drawnPins()).toEqual(['k2', 'k1'])
+    } else {
+      expect(setPinnedOrder).not.toHaveBeenCalled()
+      expect(qc.getQueryData(['kirocrewConfig'])).toMatchObject({ dashboard: { session_sort: 'date-desc' } })
+      expect(drawnPins()).toEqual(['k1', 'k2'])
+    }
+  })
+
+  it('keeps pins outside the keyboard lane in their full-order positions outside Manual', async () => {
+    fixtures.kirocrewConfig = { dashboard: { session_sort: 'name-asc' } }
+    fixtures.chatFolders = [{ id: 'f1', name: 'Other pins', order: 0 }]
+    onTestFinished(() => { fixtures.chatFolders = [] })
+    const pins = [
+      { key: 'k1', title: 'first root pin', running: false, messages: 1, pinned: true, pin_rank: 0 },
+      { key: 'k2', title: 'folder pin', running: false, messages: 1, pinned: true, pin_rank: 1, folder_id: 'f1' },
+      { key: 'k3', title: 'last root pin', running: false, messages: 1, pinned: true, pin_rank: 2 },
+    ]
+    const { findByText } = renderSidebar(pins)
+    await findByText('Other pins')
+    await settle()
+    fireEvent.keyDown(row('k1'), { key: 'ArrowDown', altKey: true })
+    await waitFor(() => expect(setPinnedOrder).toHaveBeenCalledTimes(1))
+    expect(setPinnedOrder.mock.calls[0][0]).toEqual(['k3', 'k2', 'k1'])
+  })
+
   it('says why a reorder failed and re-reads the gateway ranks instead of restoring its own', async () => {
+    underManualSort()
     setPinnedOrder.mockRejectedValue(new Error('gateway unavailable'))
     const gatewayRows = [
       { key: 'k1', title: 'first pin', running: false, messages: 1, pinned: true, pin_rank: 1 },
@@ -455,6 +538,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('says the pinned set changed when a reorder meets a 409', async () => {
+    underManualSort()
     setPinnedOrder.mockRejectedValue(Object.assign(new Error('a session in the reorder is gone or no longer pinned'), { status: 409 }))
     const pins = [
       { key: 'k1', title: 'first pin', running: false, messages: 1, pinned: true, pin_rank: 0 },
@@ -469,6 +553,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('paints only the last queued write’s answer when two reorders succeed back to back', async () => {
+    underManualSort()
     const answers: Array<(value: { ok: boolean; order: string[] }) => void> = []
     setPinnedOrder.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const pins = [
@@ -492,6 +577,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('lets a queued reorder, not a re-read, settle the ranks after an earlier write fails', async () => {
+    underManualSort()
     let rejectFirst: (reason: unknown) => void = () => undefined
     let resolveSecond: (value: { ok: boolean; order: string[] }) => void = () => undefined
     setPinnedOrder
@@ -522,6 +608,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('sends reorders one at a time, in gesture order', async () => {
+    underManualSort()
     const answers: Array<(value: { ok: boolean; order: string[] }) => void> = []
     setPinnedOrder.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const pins = [
@@ -542,6 +629,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('derives the next gesture from the queued order when a stale slots frame lands mid-write', async () => {
+    underManualSort()
     const answers: Array<(value: { ok: boolean; order: string[] }) => void> = []
     setPinnedOrder.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const pins = [
@@ -564,6 +652,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('keeps a newer slots frame over a slower answer to its own reorder', async () => {
+    underManualSort()
     const pins = [
       { key: 'k1', title: 'first', running: false, messages: 1, pinned: true, pin_rank: 0 },
       { key: 'k2', title: 'second', running: false, messages: 1, pinned: true, pin_rank: 1 },
@@ -608,6 +697,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('shows a reorder failure in a sidebar reopened while the write was in flight', async () => {
+    underManualSort()
     let fail: (reason: unknown) => void = () => {}
     setPinnedOrder.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject }))
     const pins = [
@@ -625,6 +715,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('builds on the queued gesture after a remount even when an earlier answer lands', async () => {
+    underManualSort()
     const answers: Array<(value: unknown) => void> = []
     setPinnedOrder.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const pins = [
@@ -652,6 +743,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('keeps gesture order across a sidebar remount while writes are queued', async () => {
+    underManualSort()
     const answers: Array<(value: unknown) => void> = []
     setPinnedOrder.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const pins = [
@@ -680,6 +772,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('holds a reorder until a pin the person made first has reached the gateway', async () => {
+    underManualSort()
     const pins = [
       { key: 'k1', title: 'first', running: false, messages: 1, pinned: true, pin_rank: 0 },
       { key: 'k2', title: 'second', running: false, messages: 1, pinned: true, pin_rank: 1 },
@@ -707,6 +800,7 @@ describe('chat sidebar — session list arrow navigation', () => {
   })
 
   it('sends each pinned row\'s created token with the reorder', async () => {
+    underManualSort()
     const pins = [
       { key: 'k1', title: 'first', running: false, messages: 1, pinned: true, pin_rank: 0, created: '2026-09-01T00:00:00+00:00' },
       { key: 'k2', title: 'second', running: false, messages: 1, pinned: true, pin_rank: 1, created: '2026-09-02T00:00:00+00:00' },
@@ -718,6 +812,11 @@ describe('chat sidebar — session list arrow navigation', () => {
       k1: '2026-09-01T00:00:00+00:00', k2: '2026-09-02T00:00:00+00:00',
     }))
   })
+
+})
+
+describe('chat sidebar — Manual sort with filtered pins', () => {
+  beforeEach(underManualSort)
 
   it('reorders against the next rendered pin instead of a filtered-out peer', async () => {
     const pins = [

@@ -33,6 +33,7 @@ from kiro_crew.dashboard.handlers.sessions import _clearable_history_keys
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.session_storage import SessionStorageError
+from kiro_crew.testing.links import make_dir_link
 
 
 def _attachment(crew_home: Path, stem: str, name: str, *, size: int, age_days: float) -> int:
@@ -811,7 +812,7 @@ class TestThreadSidecarRestoresUnderTheTranscriptLock:
         elsewhere.mkdir()
         if threads_dir.exists():
             threads_dir.rmdir()
-        threads_dir.symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(threads_dir, elsewhere)
         assert session_storage.restore(batch.batch_id) == 0
         assert list(elsewhere.iterdir()) == []
         assert not (crew_home / "sessions" / "dashboard_chat-1.jsonl").exists()

@@ -154,6 +154,11 @@ function withoutHubRecords(m: ChatMessage): ChatMessage {
   return { ...rest, meta: kept }
 }
 
+/** The peer's rewind call. `mid` is the row's own id, the only way a chat with archived rows can place it; a refusal hands it back with the edit. */
+function rewindRequest(slotPath: string, ts: string, content: string, mid: string | undefined) {
+  return { path: slotPath + '/rewind', body: { ts, content, ...(mid ? { at_message_id: mid } : {}) }, rewindMid: mid }
+}
+
 export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { target: CrewWindowTarget; onClose?: () => void }) {
   const { instanceId, key } = target
   const queryClient = useQueryClient()
@@ -288,6 +293,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     setDraftState(value)
   }, [target])
   const [rewindTs, setRewindTs] = useState<string | null>(null)
+  // The id (`meta.mid`) of the row `rewindTs` names, when it has one. Set with it.
+  const rewindMid = useRef<string | undefined>(undefined)
   // Quote, as in the local chat: a staged whole message rides the next send
   // as its block plus `meta.quote`. Text only, so it works on the peer.
   const rootRef = useRef<HTMLDivElement>(null)
@@ -347,7 +354,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // `bare` is `message` before the dictation note went on, and `dictated` the
     // composer provenance the send took; a refusal restores the one and puts
     // the other back.
-    mutationFn: ({ path, body }: { path: string; body?: object; message?: string; rewindTs?: string | null; typed?: string; quote?: MessageQuote | null; bare?: string; dictated?: boolean }) =>
+    mutationFn: ({ path, body }: { path: string; body?: object; message?: string; rewindTs?: string | null; rewindMid?: string; typed?: string; quote?: MessageQuote | null; bare?: string; dictated?: boolean }) =>
       api.crewPeerPost(instanceId, path, body),
     onSettled: settle,
     // Mutation-level, not per-call: it still runs when the window closed or
@@ -364,6 +371,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       if (vars.rewindTs && mounted.current && !heldRewind.current.ts) {
         heldRewind.current = { ts: vars.rewindTs, text: handBack }
         if (vars.dictated) markDictated(rewindVoiceKey)
+        rewindMid.current = vars.rewindMid
         setRewindTs(vars.rewindTs)
         setRewindText(handBack)
         return
@@ -395,7 +403,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     const dictated = takeDictated(rewindTs ? rewindVoiceKey : draftVoiceKey)
     const message = wantsDictationNote(dictated, bare) ? withDictationNote(bare) : bare
     const req = rewindTs
-      ? { path: slotPath + '/rewind', body: { ts: rewindTs, content: message } }
+      ? rewindRequest(slotPath, rewindTs, message, rewindMid.current)
       : { path: 'api/chat?ws=1', body: { message, slot: key, ...(steer ? { steer: true } : {}), ...(quote ? { meta: { quote } } : {}) } }
     // Cleared at dispatch so text typed while the send is in flight is never
     // wiped by its success; a failure restores it only into an empty box.
@@ -690,7 +698,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // refused rewind is cleared first, as `send()` does, so a second refusal
     // never pairs that row's ts with this row's text. Gated like `send()`: an
     // editor opened while idle can be submitted after a turn started.
-    onRewind: (ts, content) => {
+    onRewind: (ts, content, mid) => {
       const message = content.trim()
       if (!message) return true
       const gate = rewindGate.current
@@ -708,7 +716,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       clearDictated(crewWindowSlot(instanceId, key) + ':rewind')
       setRewindTs(null)
       setRewindText('')
-      mutate({ path: slotPath + '/rewind', body: { ts, content: message }, message, rewindTs: ts })
+      mutate({ ...rewindRequest(slotPath, ts, message, mid), message, rewindTs: ts })
       speakSent(message)
       return true
     },

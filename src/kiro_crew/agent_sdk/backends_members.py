@@ -561,7 +561,9 @@ def crewmate_inherited_backend(main_backend: str) -> tuple[str, bool]:
     workers run on the same backend, the worker kit (``ACP_BACKENDS_MATE_WORKER_KIT``,
     which ``mate_worker.worker_kit_backend_refusal`` enforces). A backend outside any
     of them cannot carry one, so the Crew bot runs on KAS instead, with the second
-    value ``True`` so the caller logs and shows why (harness-parity H3). The
+    value ``True`` so the caller logs and shows why (harness-parity H3); where a
+    policy denies KAS, ``config.loader_builders._read_backend_choice`` decides where
+    it lands instead. The
     worker-kit check is what keeps an inherited deepseek from refusing
     every worker the Crew bot opens. Kiro CLI reads as KAS, as a
     stored ``member_acp_backend`` of ``kiro`` does: KAS is the Kiro backend that

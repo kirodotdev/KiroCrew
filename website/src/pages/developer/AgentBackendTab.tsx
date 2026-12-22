@@ -11,10 +11,7 @@ import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
-import {
-  AgentDetailActions,
-  AgentStatusBadge,
-} from '../../components/agentHarness'
+import { AgentDetailActions, AgentStatusBadge, localizedServerCopy } from '../../components/agentHarness'
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
@@ -628,18 +625,19 @@ export function AgentBackendTab() {
    *
    * ## Signing in, which the SERVER states
    *
-   * `auth.sign_in_remedy` arrives as a finished sentence and is rendered verbatim;
+   * `auth.sign_in_remedy` arrives as a finished sentence and is rendered as sent;
    * `auth.signs_in_separately` decides whether it is rendered at all, because a
    * harness that authenticates through Crew's own identity store has no separate
    * sign-in to finish. Absent `auth` says nothing, like every other absent probe
    * field.
    *
-   * It is NOT translated, and that is the trade rather than an oversight. A
-   * translated per-harness sentence is, by construction, a per-harness edit to
-   * thirteen locale files, so the harness that needs the sentence most -- one an
-   * edition registered and this frontend has never heard of -- is exactly the one
-   * that would get no sentence at all. An untranslated remedy that is CORRECT beats
-   * a translated one nobody adds.
+   * It is translated only when the catalog holds its exact English
+   * (`localizedServerCopy`); every other remedy renders as sent, and that fallback
+   * is the trade rather than an oversight. A translated sentence is, by
+   * construction, a per-harness edit to thirteen locale files, so the harness that
+   * needs the sentence most -- one an edition registered and this frontend has never
+   * heard of -- would otherwise get no sentence at all. An untranslated remedy that
+   * is CORRECT beats a translated one nobody adds.
    *
    * This also finishes the pattern the row list already follows: `candidates` is
    * a union of server answers rather than ids written here, and `nameOf` falls back
@@ -660,7 +658,7 @@ export function AgentBackendTab() {
     if (value === CLAUDE)
       lines.push(i18nT('pages.developer.agentBackendTab.claude_uses_its_own_permissions'))
     const auth = probe(value)?.auth
-    if (auth?.signs_in_separately) lines.push(auth.sign_in_remedy)
+    if (auth?.signs_in_separately) lines.push(localizedServerCopy(auth.sign_in_remedy))
     return lines
   }
 
@@ -669,7 +667,7 @@ export function AgentBackendTab() {
    *
    * Per capability and never per agent: that is what makes a new agent cost no
    * locale edit, and it is the difference from `auth.sign_in_remedy`, which is
-   * per-agent prose and therefore stays untranslated. An id absent here is SKIPPED
+   * per-agent prose, translated only by its exact English. An id absent here is SKIPPED
    * — a raw `private_memory_mcp` in front of a reader is worse than one line fewer
    * — which is the opposite of `nameOf`'s fallback, because a row with no text at
    * all is worse than a policy id.

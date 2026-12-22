@@ -8,6 +8,12 @@ held to the same rules:
 * The ``channels`` policy is asked for the entry's ``channel_type`` on every
   ``tools/call``, so a deny added while the gateway runs stops the bot's posts
   without a restart; the call is answered with an error and nothing is sent.
+* With ``only_conversation`` (the facade a Bot's own chat holds, which answers
+  its home channel alone), a ``tools/call`` whose ``conversation`` argument is
+  missing or names another conversation is answered with an error and not sent,
+  ``list_conversations`` aside, and every request names that conversation in
+  :data:`ONLY_HEADER`: the server answers only a channel whose stored ``home_of``
+  is the calling Bot, and lists that channel alone.
 * Every string argument of a ``tools/call`` passes
   :func:`kiro_crew.security.exfil.redact_exfiltration_urls_then_credentials`, the
   scrub the built-in channel posts get, so a credential or an exfiltration URL the
@@ -69,6 +75,13 @@ def _scrub(value: Any, redact: Callable[[str], str]) -> Any:
     return value
 
 
+#: The one conversation a scoped facade's requests may use; read by the bot
+#: messaging server (``kirocrew_channel_bot_messaging.guard.ONLY_HEADER``).
+ONLY_HEADER = "X-Bot-Messaging-Only"
+#: The tool that names no conversation, which the server lists for that one alone.
+_LIST_TOOL = "list_conversations"
+
+
 class ChannelBridge(Bridge):
     """A :class:`Bridge` that vets and scrubs each ``tools/call`` before relaying it."""
 
@@ -77,12 +90,16 @@ class ChannelBridge(Bridge):
         *args: Any,
         permitted: Callable[[], bool],
         redact: Callable[[str], str],
+        only_conversation: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._opener.add_handler(_ThisUsersHandler())
         self._permitted = permitted
         self._redact = redact
+        self._only = only_conversation
+        if only_conversation:
+            self._headers[ONLY_HEADER] = only_conversation
 
     def send(self, line: bytes) -> None:
         try:
@@ -96,6 +113,16 @@ class ChannelBridge(Bridge):
                     self._fail([msg["id"]], "is denied by the channels policy")
                 return
             params = msg.get("params")
+            if self._only:
+                arguments = params.get("arguments") if isinstance(params, dict) else None
+                named = arguments.get("conversation") if isinstance(arguments, dict) else None
+                listing = (
+                    named is None and isinstance(params, dict) and params.get("name") == _LIST_TOOL
+                )
+                if named != self._only and not listing:
+                    if "id" in msg:
+                        self._fail([msg["id"]], f"may only use conversation {self._only} here")
+                    return
             if isinstance(params, dict) and isinstance(params.get("arguments"), dict):
                 params["arguments"] = _scrub(params["arguments"], self._redact)
                 line = json.dumps(msg).encode("utf-8")

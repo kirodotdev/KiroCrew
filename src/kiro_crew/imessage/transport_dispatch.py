@@ -32,7 +32,7 @@ from kiro_crew.agent_switch_command import LiveDefaultAgent
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
-from kiro_crew.imessage.client import redact_handle
+from kiro_crew.imessage.client import proves_nothing_was_sent, redact_handle
 from kiro_crew.imessage.commands import HELP_TEXT, ConversationState, parse_command
 from kiro_crew.imessage.renderer import IMessageRenderer
 from kiro_crew.imessage.rpc import RpcError, RpcTransportError
@@ -80,6 +80,20 @@ if TYPE_CHECKING:
     from kiro_crew.session import SessionManager
 
 logger = logging.getLogger(__name__)
+
+# Each kind of busy notice is sent at most once per session per this long. It is an
+# interval and not a per-turn limit because the notice has to stay true: a person
+# told "please resend in a minute" who does so, with the session still busy, must
+# be told again. The notice names a minute because a resend inside this interval
+# gets no notice of its own. At this length a burst of 400 messages in 3 minutes
+# gets at most 6 notices of a kind, and no turn has to be tracked.
+BUSY_NOTICE_INTERVAL_S = 30.0
+
+
+def _busy_now() -> float:
+    """Monotonic clock for the busy-notice interval, a seam for tests."""
+    return time.monotonic()
+
 
 # /stop's three replies. The cancel is COOPERATIVE (it only writes
 # session/cancel), so the turn stops at its next safe point: "stopping".
@@ -138,6 +152,13 @@ class IMessageDispatcher:
         # Session keys whose /compact prompt this dispatcher is running; the
         # mid-turn steer reads it.
         self._compacting: set[str] = set()
+        # When each ``(session_key, handle, kind)`` of busy notice was last sent, on
+        # ``_busy_now``. Only the notice is limited: every message is still steered
+        # or refused. The handle is part of the key because a unified ``dm_scope``
+        # gives every handle one session key, and the notice goes to one handle.
+        # Pruned on each write, so it holds only entries inside the interval.
+        self._busy_noticed: dict[tuple[str, str, str], float] = {}
+        self._busy_notice_inflight: dict[tuple[str, str, str], bool] = {}
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
@@ -174,6 +195,20 @@ class IMessageDispatcher:
 
     # -- Advisory delivery ---------------------------------------------------
 
+    async def _send_notice(self, handle: str, text: str) -> tuple[bool, bool]:
+        """Send one notice; return whether it landed or provably never started."""
+        try:
+            assert self.client is not None, "IMessageDispatcher.client must be set"
+            await self.client.send(handle, text)
+        except (RpcError, RpcTransportError) as exc:
+            logger.warning(
+                "imessage: advisory notice to %s not delivered: %s",
+                redact_handle(handle),
+                exc,
+            )
+            return False, proves_nothing_was_sent(exc)
+        return True, False
+
     async def _notify(self, handle: str, text: str) -> bool:
         """Deliver an advisory notice, best-effort; did it land?
 
@@ -186,17 +221,8 @@ class IMessageDispatcher:
         The answer matters to one caller: ``/stop``'s compaction decline arms
         its escalation only on a notice that landed.
         """
-        try:
-            assert self.client is not None, "IMessageDispatcher.client must be set"
-            await self.client.send(handle, text)
-        except (RpcError, RpcTransportError) as exc:
-            logger.warning(
-                "imessage: advisory notice to %s not delivered: %s",
-                redact_handle(handle),
-                exc,
-            )
-            return False
-        return True
+        delivered, _ = await self._send_notice(handle, text)
+        return delivered
 
     # -- Turn dispatch (transport's dispatch callback) -----------------------
 
@@ -370,13 +396,45 @@ class IMessageDispatcher:
             and steer is not None
             and await steer(inbound.text)
         )
-        if steered:
-            await self._notify(inbound.handle, "⏳ Folded into the reply in progress.")
-        else:
-            await self._notify(
-                inbound.handle,
-                "⏳ Still working on the previous message — please resend in a moment.",
-            )
+        # The kinds are limited separately: a refused message is dropped, so the
+        # person must hear it even when a "folded" notice came just before.
+        kind = "folded" if steered else "resend"
+        now = _busy_now()
+        noticed = (session_key, inbound.handle, kind)
+        last = self._busy_noticed.get(noticed)
+        if noticed in self._busy_notice_inflight:
+            self._busy_notice_inflight[noticed] = True
+            return
+        if last is not None and now - last < BUSY_NOTICE_INTERVAL_S:
+            return
+        # Record before the send so concurrent messages cannot all pass the check.
+        # Only a definitive pre-dispatch rejection clears this write. An unknown
+        # outcome keeps the interval because the notice may have reached the person.
+        self._busy_noticed = {
+            k: t for k, t in self._busy_noticed.items() if now - t < BUSY_NOTICE_INTERVAL_S
+        }
+        self._busy_noticed[noticed] = now
+        text = (
+            "⏳ Folded into the reply in progress."
+            if steered
+            else "⏳ Still working on the previous message — please resend in a minute."
+        )
+        self._busy_notice_inflight[noticed] = False
+        try:
+            _, not_started = await self._send_notice(inbound.handle, text)
+            if not_started:
+                self._busy_noticed.pop(noticed, None)
+                if self._busy_notice_inflight[noticed]:
+                    replacement_now = _busy_now()
+                    cutoff = replacement_now - BUSY_NOTICE_INTERVAL_S
+                    self._busy_noticed = {k: t for k, t in self._busy_noticed.items() if t > cutoff}
+                    self._busy_noticed[noticed] = replacement_now
+                    self._busy_notice_inflight[noticed] = False
+                    _, not_started = await self._send_notice(inbound.handle, text)
+                    if not_started:
+                        self._busy_noticed.pop(noticed, None)
+        finally:
+            self._busy_notice_inflight.pop(noticed, None)
 
     async def _handle_stop(self, handle: str) -> None:
         """Abort the reply running on this handle's session; mirrors the Weixin ``/stop``.

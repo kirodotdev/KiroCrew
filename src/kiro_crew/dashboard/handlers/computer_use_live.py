@@ -28,7 +28,8 @@ registered in ``routes/system.py``):
 * ``/api/computer-use/live/visibility`` ``{"session_key", "visible", "client"}``: the
   panel is open and visible, or it closed or was hidden. A visible post is also the
   heartbeat, due every ``heartbeat_s`` seconds, which the answer carries. ``client`` is
-  the browser tab's own id, so one tab closing leaves another watching.
+  the card's own id (its tab's id and a number of its own), so one card or tab closing
+  leaves another watching.
 * ``/api/computer-use/live/ack`` ``{"session_key", "stream", "seq"}``: the panel
   painted frame ``seq`` of ``stream``.
 """

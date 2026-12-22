@@ -53,7 +53,8 @@ export interface LocalRowIndex {
   /** Local slot key -> the folder it is filed in (valid folders only). */
   folderOf: Readonly<Record<string, string>>
   pinned: ReadonlySet<string>
-  /** Position inside the pinned section (the manual pinned order). */
+  /** Position inside the pinned section as drawn: the manual pinned order
+   *  under Manual, the sort's order otherwise. */
   pinnedRank: ReadonlyMap<string, number>
   unread: ReadonlySet<string>
   /** The widened running signal: own turn, a live workflow or an active loop. */
@@ -560,7 +561,7 @@ function makeLaneOrder(
     const aPinned = isPinned(a)
     const bPinned = isPinned(b)
     if (aPinned !== bPinned) return aPinned ? -1 : 1
-    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank)
+    if (aPinned && bPinned) return comparePinnedThenSort(a, b, sortKey, pinned, pinnedRank, isLifted)
     if (sortKey === 'manual') {
       // Manual places are LOCAL, so a peer row, which no drag can place, sits
       // after the local rows instead of floating above them as unplaced.

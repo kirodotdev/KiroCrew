@@ -355,6 +355,20 @@ def grant_id_of(store: la.LocalAuthorization, app: str) -> str | None:
     return live[-1][0] if live else None
 
 
+def made_bots_of(store: la.LocalAuthorization, app: str) -> list[str]:
+    """The Bots *app*'s grant reaches now because the App made them, ticked or not. None
+    unless the grant passes the check its token passes (``active_now``). Raises on the
+    damaged roster a request is refused for."""
+    from kiro_crew.config.loader import KiroCrewConfig  # noqa: PLC0415
+    from kiro_crew.dashboard.crew_api_bots import _bot_identities  # noqa: PLC0415
+
+    with la._LOCK:
+        live = _live_of(store._load(), app)
+    if not live or not store.active_now(live[-1][0]):
+        return []
+    return la._installed_bots(live[-1][1], _bot_identities(KiroCrewConfig.load()))[1]
+
+
 def access_token(
     store: la.LocalAuthorization,
     app: str,

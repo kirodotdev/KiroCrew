@@ -59,6 +59,7 @@ from kiro_crew import feature_videos_cache as cache_mod
 from kiro_crew import feature_videos_manifest as manifest_mod
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.platform import feed_trust
+from kiro_crew.testing.links import make_dir_link
 
 # ── fixtures ──
 
@@ -905,7 +906,7 @@ class TestManifestOnDisk:
         outside.mkdir()
         with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
             manifest_mod.cache_root().parent.mkdir(parents=True, exist_ok=True)
-            manifest_mod.cache_root().symlink_to(outside, target_is_directory=True)
+            make_dir_link(manifest_mod.cache_root(), outside)
             with pytest.raises(manifest_mod.CacheDirRefused):
                 manifest_mod.ensure_cache_dir("0.6.0")
         assert list(outside.iterdir()) == []

@@ -14,15 +14,20 @@ Three parts:
   capture returned an image) and the end of a turn. It answers whether a session
   drives its target.
 * :class:`LiveFrame`, what one tick produced: a JPEG, or the closed reason it was held.
-* :class:`LiveSource`, the start, stop, rate and flow rules. At most one stream runs at
-  a time; every other session that drives and is watched is told ``busy``.
+* :class:`LiveSource`, the start, stop, rate and flow rules. Each watched session that
+  drives gets a stream of its own, up to :data:`MAX_LIVE_STREAMS` at once; a session past
+  the cap is told ``busy``. The streams share one duty budget, round-robin.
 
 A stream ENDS when a condition that needs no capture fails (Computer Use off, the
 setting off, a backend that does not stream, no panel watching, nobody driving, the
-macOS capture consent not yet given, a slow call, another stream running). A frame
+macOS capture consent not yet given, a slow call, the stream cap reached). A frame
 held by the floor or by the desktop (a password field, an incomplete walk, a denied
 window, a locked screen, a window that does not answer) PAUSES the stream: no frame leaves, the next tick runs at the
-idle rate, and the first frame that passes resumes it.
+idle rate, and the first frame that passes resumes it. While one session's tick is held
+past the slow-call bound, and when such a tick returns, every other running stream is told
+it waits for that window (``another_window``, paused). A stream whose tick yields to
+another chat's model call is told the same. Each keeps the wait until its own next tick
+returns a frame or a reason of its own.
 
 Nothing here raises into a caller: every public method catches and logs, and a step
 that fails waits and tries again.
@@ -64,6 +69,7 @@ REASON_UNSUPPORTED = "unsupported"
 REASON_NO_DESKTOP_SESSION = "no_desktop_session"
 REASON_SCREEN_LOCKED = "screen_locked"
 REASON_NOT_RESPONDING = "not_responding"
+REASON_ANOTHER_WINDOW = "another_window"
 
 #: A frame held for one of these pauses the stream; the next passing frame resumes it.
 PAUSE_REASONS = frozenset(
@@ -93,9 +99,20 @@ END_REASONS = frozenset(
         REASON_UNSUPPORTED,
     }
 )
+#: A running stream is told one of these, paused, while another session's tick holds the
+#: one thread: its own window is not the slow one. Never a frame's reason (a frame that
+#: names one reads as the window's), and the stream keeps running.
+WAIT_REASONS = frozenset({REASON_ANOTHER_WINDOW})
 #: Every reason the stream may name. The card renders each from its catalog, and a
 #: reason outside this set is never sent.
-LIVE_REASONS = PAUSE_REASONS | END_REASONS
+LIVE_REASONS = PAUSE_REASONS | END_REASONS | WAIT_REASONS
+
+#: What a backend's ``live_frame`` answers, as its refusal text, when a model call holds
+#: what the tick needs (the Linux driver's one shared accessibility connection). Not a
+#: reason: it is never sent. The stream yields to the model call, is told it waits for
+#: another chat's window (``another_window``) unless its own chat's call is the one that
+#: runs, and asks again on its next tick.
+TICK_YIELDED = "yielded"
 
 #: The card's states.
 STATE_LIVE = "live"
@@ -124,6 +141,18 @@ LIVE_IDLE_STEP_DOWN_SECS = 2.0
 LIVE_IDLE_FPS = 1
 #: The longest a step waits before it reads the conditions again.
 LIVE_RECHECK_SECS = 1.0
+#: How long the next tick is kept for a stream whose own dispatch is in flight, when its
+#: last tick is older than that of the stream that would take it. Without it, a stream whose
+#: calls run whenever the shared slot opens loses every slot to one whose calls do not.
+LIVE_TURN_HOLD_SECS = 1.0
+#: Streams that run at once; a watched, driving session past it is told ``busy``. One
+#: below ``dispatch_pool.MAX_DISPATCH_WORKERS`` (4), which the capture pool matches: a
+#: Windows capture of a window that stopped answering keeps its capture worker until the
+#: window answers, so the streams together never name more windows than leave a worker
+#: for a model call. Not imported, so this module loads none of the pool's code; a test
+#: pins the two together. Every tick runs on the hub's one thread, so the cap bounds how
+#: many sessions share the one duty budget, not how many captures run at once.
+MAX_LIVE_STREAMS = 3
 #: Sessions the registry remembers, the oldest one that is not driving first, and as
 #: many windows a model capture returned an image of, the oldest first.
 MAX_TRACKED_SESSIONS = 64
@@ -168,7 +197,9 @@ class LiveFrame:
     """One tick's result: a JPEG to send, or the reason nothing may leave.
 
     ``reason`` is ``""`` exactly when ``jpeg`` holds a frame that passed every floor.
-    ``fingerprint`` is the walk's :func:`walk_fingerprint`, when a walk ran.
+    ``fingerprint`` is the walk's :func:`walk_fingerprint`, when a walk ran. ``yielded``
+    when the backend answered :data:`TICK_YIELDED`: nothing is sent (a capture taken
+    before the walk that yielded is dropped), and the stream waits (``another_window``).
     """
 
     jpeg: bytes = b""
@@ -176,6 +207,7 @@ class LiveFrame:
     height: int = 0
     reason: str = ""
     fingerprint: str = ""
+    yielded: bool = False
 
 
 def held(reason: str, *, fingerprint: str = "") -> LiveFrame:
@@ -439,6 +471,10 @@ class _Stream:
     fingerprint: str = ""
     fingerprint_changed_at: float = 0.0
     paused: str = ""
+    #: When this stream's last tick began; None before its first.
+    last_tick: "float | None" = None
+    #: Since when the next tick has been kept for this stream while its own dispatch runs.
+    turn_held_since: "float | None" = None
 
 
 @dataclass
@@ -475,7 +511,14 @@ class _Report:
 
 
 class LiveSource:
-    """The start, stop, rate and flow rules of the one stream a gateway runs.
+    """The start, stop, rate and flow rules of the streams a gateway runs.
+
+    Each watched session that drives its target gets a stream of its own, up to
+    :data:`MAX_LIVE_STREAMS` at once; a session past the cap is told ``busy``. No tick is
+    handed out while one is out, so at most one runs at a time, and the streams share one
+    duty budget: of the streams that are due, the one whose last tick is the oldest goes
+    next. A stream whose own dispatch is in flight keeps its turn for up to
+    :data:`LIVE_TURN_HOLD_SECS` before a stream that ticked after it takes it.
 
     Thread-safe: the hub thread calls :meth:`step` and :meth:`tick_done`, and the routes
     call :meth:`set_visible` and :meth:`ack` from the event loop. The sink is called
@@ -497,13 +540,17 @@ class LiveSource:
         self._clock = clock
         self._new_stream_id = new_stream_id
         self._lock = threading.Lock()
-        self._stream: "_Stream | None" = None
+        #: session key -> its running stream, at most MAX_LIVE_STREAMS of them.
+        self._streams: dict[str, _Stream] = {}
         self._watch: dict[str, _Watch] = {}
         self._sticky: dict[str, _Sticky] = {}
         self._reported: dict[str, _Report] = {}
         self._tick_started_at: "float | None" = None
+        #: The session whose tick is out, while one is.
+        self._tick_owner = ""
         #: When the last tick of any stream began, and the gap the duty cap leaves after
-        #: it: a new stream's first tick keeps both, as the next tick of a running one does.
+        #: it: the next tick of every stream keeps both, so all of them together hold the
+        #: windows' threads for at most LIVE_TARGET_DUTY of the time.
         self._last_tick_start: "float | None" = None
         self._duty_gap = 0.0
         self._outbox: list[Callable[[], None]] = []
@@ -516,11 +563,11 @@ class LiveSource:
     def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
         """The owner's panel *client* for *session_key* opened or beat (visible), or closed.
 
-        A visible post is also that panel's heartbeat. Each panel (a browser tab) watches
+        A visible post is also that panel's heartbeat. Each panel (a card in a tab) watches
         under its own *client* id, so one closing leaves the others watching, and one
         that joins is told the session's current state, and the next frame that passes the
-        floors reaches it even when the window has not changed. While a tick has been held
-        past LIVE_SLOW_CALL_SECS every watching panel's beat is answered ``stalled``.
+        floors reaches it even when the window has not changed. A beat while a tick has
+        been held past LIVE_SLOW_CALL_SECS tells the watching panels so (:meth:`held_check`).
         """
         try:
             with self._lock:
@@ -528,30 +575,25 @@ class LiveSource:
                 watch = self._watch.get(session_key)
                 if watch is not None:
                     watch.prune(now)
+                stream = self._streams.get(session_key)
                 if visible:
                     if watch is None:
                         watch = self._watch[session_key] = _Watch(since=now, changed_at=now)
                     if client not in watch.beats:
                         watch.changed_at = now
                         self._retell(session_key)
-                        stream = self._stream
-                        if stream is not None and stream.session_key == session_key:
+                        if stream is not None:
                             # This panel holds no frame of the window: send the next one.
                             stream.digest = ""
                     watch.beats[client] = now
-                    held_since = self._tick_started_at
-                    if held_since is not None and now - held_since > LIVE_SLOW_CALL_SECS:
-                        stream = self._stream
-                        mine = stream.stream if stream and stream.session_key == session_key else ""
-                        self._report(session_key, mine, STATE_ENDED, REASON_STALLED)
+                    self._tell_held(now)
                 else:
                     if watch is not None:
                         watch.beats.pop(client, None)
                     if not self._is_watched(session_key, now):
                         self._watch.pop(session_key, None)
-                        stream = self._stream
-                        if stream is not None and stream.session_key == session_key:
-                            self._end(REASON_NOT_WATCHED, now)
+                        if stream is not None:
+                            self._end(stream, REASON_NOT_WATCHED, now)
                         self._reported.pop(session_key, None)
             self.woken.set()
         except Exception:
@@ -562,11 +604,10 @@ class LiveSource:
         """The card painted *seq* of *stream*. Late, the picture steps down one rung."""
         try:
             with self._lock:
-                current = self._stream
+                current = self._streams.get(session_key)
                 if (
                     current is None
                     or current.stream != stream
-                    or current.session_key != session_key
                     or current.in_flight is None
                     or current.in_flight[0] != seq
                 ):
@@ -580,13 +621,29 @@ class LiveSource:
             logger.debug("live ack could not be recorded", exc_info=True)
             return False
 
+    def held_check(self) -> None:
+        """Tell the watching panels that a tick is held past LIVE_SLOW_CALL_SECS, if one is.
+
+        The session whose tick it is is told ``stalled``. Every other running stream is
+        told ``another_window``, paused: its window is not the slow one, and its next tick
+        waits for the held one, so its picture does not change meanwhile. Each gets its own
+        state back once its own next tick returns a frame or a reason of its own, not when
+        the held one returns. The hub asks this just past the bound after it hands a tick
+        out, and each panel's beat asks it too; a tick that returns past the bound tells the
+        same from its result, also when it returns before the check runs. Never raises.
+        """
+        try:
+            with self._lock:
+                self._tell_held(self._clock())
+        except Exception:
+            logger.debug("live held check failed", exc_info=True)
+        self._flush()
+
     def idle(self) -> bool:
         """True when nobody watches and no stream runs, so the hub thread may stop."""
         with self._lock:
             now = self._clock()
-            return self._stream is None and not any(
-                self._is_watched(key, now) for key in self._watch
-            )
+            return not self._streams and not any(self._is_watched(key, now) for key in self._watch)
 
     # ── the hub thread's side ──
 
@@ -615,17 +672,23 @@ class LiveSource:
                 if self._tick_started_at is not None:
                     elapsed = max(elapsed, now - self._tick_started_at)
                 self._tick_started_at = None
+                self._tick_owner = ""
                 self._tick_done(tick, frame, elapsed, now)
         except Exception:
             logger.debug("live tick could not be recorded", exc_info=True)
         self._flush()
 
     def close(self) -> None:
-        """End any running stream, for a gateway that is stopping."""
+        """End every running stream, for a gateway that is stopping."""
         try:
             with self._lock:
-                if self._stream is not None:
-                    self._end(REASON_NOT_WATCHED, self._clock())
+                now = self._clock()
+                # A tick handed out that is never done (its thread stopped) must not hold
+                # the streams that start after the close.
+                self._tick_started_at = None
+                self._tick_owner = ""
+                for stream in list(self._streams.values()):
+                    self._end(stream, REASON_NOT_WATCHED, now)
         except Exception:
             logger.debug("live stream could not be closed", exc_info=True)
         self._flush()
@@ -633,39 +696,62 @@ class LiveSource:
     # ── rules, called under the lock ──
 
     def _step(self, now: float, facts: LiveFacts) -> "Tick | Wait":
-        stream = self._stream
-        if stream is not None:
+        for stream in list(self._streams.values()):
             reason = self._stop_reason(stream.session_key, now, facts)
             if reason:
-                self._end(reason, now)
-                stream = None
-        if stream is None:
-            stream = self._start(now, facts)
-            if stream is None:
-                return Wait(LIVE_RECHECK_SECS)
-        self._report_busy(stream.session_key, now)
-        if stream.in_flight is not None:
-            waited = now - stream.in_flight[1]
-            if waited < LIVE_ACK_TIMEOUT_SECS:
-                return Wait(min(LIVE_ACK_TIMEOUT_SECS - waited, LIVE_RECHECK_SECS))
-            stream.rung = min(stream.rung + 1, len(LIVE_RUNGS) - 1)
-            stream.in_flight = None
-        view = self._registry.view(stream.session_key)
-        if view is None or view.target is None:
+                self._end(stream, reason, now)
+        self._start(now, facts)
+        if self._tick_started_at is not None:
+            # One tick at a time across every stream: a model call waits for one at most.
             return Wait(LIVE_RECHECK_SECS)
-        if view.in_flight > 0:
-            # A model walk or capture of this window may be running: skip, never queue.
-            return Wait(LIVE_RECHECK_SECS)
-        due = self._next_due(stream, view, now, facts)
-        if due > now:
-            return Wait(min(due - now, LIVE_RECHECK_SECS))
+        chosen: "tuple[_Stream, DrivingView, AppRef] | None" = None
+        #: The stream with the oldest last tick that its own dispatch holds.
+        held: "_Stream | None" = None
+        soonest = LIVE_RECHECK_SECS
+        for stream in self._streams.values():
+            if stream.in_flight is not None:
+                waited = now - stream.in_flight[1]
+                if waited < LIVE_ACK_TIMEOUT_SECS:
+                    soonest = min(soonest, LIVE_ACK_TIMEOUT_SECS - waited)
+                    continue
+                stream.rung = min(stream.rung + 1, len(LIVE_RUNGS) - 1)
+                stream.in_flight = None
+            view = self._registry.view(stream.session_key)
+            target = view.target if view is not None else None
+            if view is None or target is None:
+                continue
+            if view.in_flight > 0:
+                # A model walk or capture of this window may be running: skip, never queue.
+                if held is None or _ticked_before(stream, held):
+                    held = stream
+                continue
+            due = self._next_due(stream, view, now, facts)
+            if due > now:
+                soonest = min(soonest, due - now)
+                continue
+            if chosen is None or _ticked_before(stream, chosen[0]):
+                chosen = (stream, view, target)
+        if chosen is None:
+            return Wait(soonest)
+        if held is not None and _ticked_before(held, chosen[0]):
+            # Its turn: keep the slot for it a while. The end of its dispatch wakes the step.
+            if held.turn_held_since is None:
+                held.turn_held_since = now
+            left = held.turn_held_since + LIVE_TURN_HOLD_SECS - now
+            if left > 0:
+                return Wait(min(soonest, left))
+        for running in self._streams.values():
+            running.turn_held_since = None
+        stream, view, target = chosen
+        stream.last_tick = now
         self._last_tick_start = now
         self._tick_started_at = now
+        self._tick_owner = stream.session_key
         budget = view.budget if view.budget is not None else SnapshotRequest()
         return Tick(
             session_key=stream.session_key,
             stream=stream.stream,
-            app=view.target,
+            app=target,
             request=rung_request(budget, LIVE_RUNGS[stream.rung]),
             agent=view.agent,
             scope_app=view.scope_app,
@@ -673,7 +759,7 @@ class LiveSource:
         )
 
     def _tick_done(self, tick: Tick, frame: LiveFrame, elapsed: float, now: float) -> None:
-        stream = self._stream
+        stream = self._streams.get(tick.session_key)
         current = stream is not None and stream.stream == tick.stream
         # The window's thread was held whether or not the tick's stream still runs. A
         # stalled tick leaves at most the gap of one that did not stall: the stall
@@ -682,10 +768,21 @@ class LiveSource:
         if elapsed > LIVE_SLOW_CALL_SECS:
             # The window holds a slow call whether or not its stream still runs.
             self._sticky[tick.session_key] = _Sticky(REASON_STALLED, now, tick.app.window_key)
-            if current:
-                self._end(REASON_STALLED, now)
+            if stream is not None and current:
+                self._end(stream, REASON_STALLED, now)
+            # The others' next ticks wait out the gap it leaves. Told from the tick's own
+            # result: one that returns at its deadline, before the held check runs, has
+            # held the thread past the bound all the same.
+            self._tell_waiting(tick.session_key)
             return
         if stream is None or not current:
+            return
+        if frame.yielded:
+            view = self._registry.view(stream.session_key)
+            if view is None or view.in_flight == 0:
+                # Another chat's model call holds what the tick needs. The wait lasts until
+                # a tick of this stream returns a frame or a reason of its own.
+                self._report(stream.session_key, stream.stream, STATE_PAUSED, REASON_ANOTHER_WINDOW)
             return
         if frame.fingerprint and frame.fingerprint != stream.fingerprint:
             stream.fingerprint = frame.fingerprint
@@ -694,16 +791,16 @@ class LiveSource:
             reason = frame.reason or REASON_WINDOW_UNAVAILABLE
             if reason in _TICK_END_REASONS:
                 self._sticky[tick.session_key] = _Sticky(reason, now)
-                self._end(reason, now)
+                self._end(stream, reason, now)
                 return
             if reason not in PAUSE_REASONS:
                 reason = REASON_WINDOW_UNAVAILABLE
             stream.paused = reason
             self._report(stream.session_key, stream.stream, STATE_PAUSED, reason)
             return
-        if stream.paused:
-            stream.paused = ""
-            self._report(stream.session_key, stream.stream, STATE_LIVE, "")
+        stream.paused = ""
+        # Deduplicated: a stream already live says nothing.
+        self._report(stream.session_key, stream.stream, STATE_LIVE, "")
         digest = hashlib.blake2b(frame.jpeg, digest_size=16).hexdigest()
         if digest == stream.digest:
             return
@@ -762,7 +859,11 @@ class LiveSource:
             return ""
         return sticky.reason
 
-    def _start(self, now: float, facts: LiveFacts) -> "_Stream | None":
+    def _start(self, now: float, facts: LiveFacts) -> None:
+        """Start a stream for each watched, driving session, in watch order, up to the cap.
+
+        A session the cap leaves out is told ``busy`` and starts once a stream ends.
+        """
         for session_key in list(self._watch):
             if not self._is_watched(session_key, now):
                 del self._watch[session_key]
@@ -771,12 +872,17 @@ class LiveSource:
             if self._registry.view(session_key) is None:
                 del self._sticky[session_key]
         for session_key in sorted(self._watch, key=lambda key: self._watch[key].since):
+            if session_key in self._streams:
+                continue
             view = self._registry.view(session_key)
-            if view is None or not view.driving(now) or view.target is None:
+            if view is None or not view.driving(now):
                 continue
             reason = self._start_block(session_key, now, facts)
             if reason:
                 self._report(session_key, "", STATE_ENDED, reason)
+                continue
+            if len(self._streams) >= MAX_LIVE_STREAMS:
+                self._report(session_key, "", STATE_ENDED, REASON_BUSY)
                 continue
             stream = _Stream(
                 stream=self._new_stream_id(),
@@ -784,18 +890,14 @@ class LiveSource:
                 started_at=now,
                 fingerprint_changed_at=now,
             )
-            self._stream = stream
+            self._streams[session_key] = stream
             self._report(session_key, stream.stream, STATE_LIVE, "")
-            record: dict[str, object] = {"stream": stream.stream}
-            self._outbox.append(lambda: self._sink.audit("start", record))
-            return stream
-        return None
+            self._audit("start", {"stream": stream.stream})
 
-    def _end(self, reason: str, now: float) -> None:
-        stream = self._stream
-        if stream is None:
+    def _end(self, stream: _Stream, reason: str, now: float) -> None:
+        if self._streams.get(stream.session_key) is not stream:
             return
-        self._stream = None
+        del self._streams[stream.session_key]
         self._report(stream.session_key, stream.stream, STATE_ENDED, reason)
         record: dict[str, object] = {
             "stream": stream.stream,
@@ -803,20 +905,28 @@ class LiveSource:
             "duration_s": round(max(0.0, now - stream.started_at), 3),
             "reason": reason,
         }
-        self._outbox.append(lambda: self._sink.audit("stop", record))
+        self._audit("stop", record)
 
-    def _report_busy(self, streaming: str, now: float) -> None:
-        for session_key in self._watch:
-            if session_key == streaming or not self._is_watched(session_key, now):
-                continue
-            view = self._registry.view(session_key)
-            if view is not None and view.driving(now):
-                self._report(session_key, "", STATE_ENDED, REASON_BUSY)
+    def _audit(self, event: str, record: dict[str, object]) -> None:
+        """Queue one audit record; the sink gets it once the lock is released."""
+        self._outbox.append(lambda: self._sink.audit(event, record))
 
     def _next_due(self, stream: _Stream, view: DrivingView, now: float, facts: LiveFacts) -> float:
+        """When *stream* may tick next: the shared duty gap, and its own frame-rate ceiling.
+
+        The duty gap runs from the gateway's last tick, whichever stream it was, so the
+        streams together keep LIVE_TARGET_DUTY. The ceiling runs from this stream's own
+        last tick, so a stream's first tick waits for the duty gap alone: counted from the
+        gateway's last tick, the ceiling would move with each tick of the other streams
+        and could keep the first one from ever being due.
+        """
         last = self._last_tick_start
         if last is None:
             return now
+        duty_due = last + self._duty_gap
+        own = stream.last_tick
+        if own is None:
+            return duty_due
         watch = self._watch.get(stream.session_key)
         changed = max(
             stream.fingerprint_changed_at,
@@ -828,8 +938,33 @@ class LiveSource:
         full = max(1, facts.max_fps)
         # The end of a dispatch asks for the next frame at the full rate, also while
         # paused or idle: never sooner than 1 / max_fps, and within the duty cap.
-        fps = full if view.ended_at > last or not idle else LIVE_IDLE_FPS
-        return last + max(self._duty_gap, 1.0 / fps)
+        fps = full if view.ended_at > own or not idle else LIVE_IDLE_FPS
+        return max(duty_due, own + 1.0 / fps)
+
+    def _tell_held(self, now: float) -> None:
+        """:meth:`held_check`'s rule, under the lock."""
+        held_since = self._tick_started_at
+        if held_since is None or now - held_since <= LIVE_SLOW_CALL_SECS:
+            return
+        owner = self._tick_owner
+        if self._is_watched(owner, now):
+            mine = self._streams.get(owner)
+            self._report(
+                owner, mine.stream if mine is not None else "", STATE_ENDED, REASON_STALLED
+            )
+        self._tell_waiting(owner)
+
+    def _tell_waiting(self, owner: str) -> None:
+        """Every running stream but *owner*'s waits for *owner*'s window (``another_window``).
+
+        Only a stream's own tick ends the wait: the held tick's return does not, as the
+        shared duty gap still holds the next tick, so the picture does not change before
+        then. A tick that sends a frame, finds the picture unchanged, holds its frame or ends
+        the stream says so; one that yields keeps the wait.
+        """
+        for stream in self._streams.values():
+            if stream.session_key != owner:
+                self._report(stream.session_key, stream.stream, STATE_PAUSED, REASON_ANOTHER_WINDOW)
 
     def _report(self, session_key: str, stream: str, state: str, reason: str) -> None:
         report = _Report(stream, state, reason)
@@ -854,6 +989,18 @@ class LiveSource:
                 send()
             except Exception:
                 logger.debug("live sink failed", exc_info=True)
+
+
+def _ticked_before(stream: _Stream, other: _Stream) -> bool:
+    """Whether *stream*'s last tick began before *other*'s: round-robin among due streams.
+
+    A stream that has not ticked yet goes first; two that have not go in start order.
+    """
+    if stream.last_tick is None or other.last_tick is None:
+        if stream.last_tick is None and other.last_tick is None:
+            return stream.started_at < other.started_at
+        return stream.last_tick is None
+    return stream.last_tick < other.last_tick
 
 
 def publish_target(snap: Snapshot, req: SnapshotRequest) -> None:
@@ -888,10 +1035,13 @@ __all__ = [
     "LIVE_SLOW_CALL_SECS",
     "LIVE_TARGET_DUTY",
     "LIVE_WATCH_TIMEOUT_SECS",
+    "MAX_LIVE_STREAMS",
     "PAUSE_REASONS",
     "STATE_ENDED",
     "STATE_LIVE",
     "STATE_PAUSED",
+    "TICK_YIELDED",
+    "WAIT_REASONS",
     "DrivingRegistry",
     "DrivingView",
     "LiveFacts",

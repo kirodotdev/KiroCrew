@@ -125,6 +125,7 @@ export function RemoveMemoryChoiceField({
     <label className="flex items-center gap-2 text-[13px] text-text cursor-pointer">
       <input
         type="radio"
+        aria-label={label}
         className={RADIO}
         name={`remove-memory-${crewId}`}
         checked={choice === value}

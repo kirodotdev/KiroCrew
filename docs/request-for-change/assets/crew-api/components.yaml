@@ -132,6 +132,7 @@ components:
       - entitlement_not_held
       - idempotency_key_reused
       - idempotency_key_in_use
+      - name_taken
       - idempotency_result_gone
       - rate_limited
       - concurrency_limit
@@ -625,7 +626,10 @@ components:
       type:
       - object
       - 'null'
-      description: Filled when token counts are known; otherwise the whole field is null, never 0.
+      description: Holds only what the engine reported; null when it reported nothing or when the
+        figures cannot be read, never 0. An engine that bills in credits may report only credits, and
+        the token counts are then absent; the openai clients read usage.input_tokens as None (Python)
+        or undefined (JavaScript).
       properties:
         input_tokens:
           type: integer
@@ -2854,6 +2858,12 @@ components:
               type: array
               items:
                 type: string
+            app_created_ids:
+              type: array
+              items:
+                type: string
+              description: With mode selected, the Bots this app created that it may use as well, none of them
+                ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
         chat_titles:
           type:
           - boolean
@@ -2898,17 +2908,18 @@ components:
       type: object
       required:
       - template
+      - name
       additionalProperties: false
-      description: Create a helper Bot. The prompt and tools come from a template in the manifest that the user
-        consented to; the request cannot carry prompt text or choose a model.
+      description: Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or
+        a model.
       properties:
         template:
           type: string
-          description: A template name in the manifest's bundle.bot_templates.
+          description: The name of one of the App's own agents, as its agent file declares it.
         name:
           type: string
           maxLength: 80
-          description: Display name; the template's name when omitted.
+          description: The new Bot's name, held to the dashboard's Bot name rules.
     RecallRequest:
       type: object
       required:
@@ -4344,7 +4355,7 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
       description: '409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03,
-        proposed). Carries X-Crew-Quota-* on delegated-credential requests.'
+        proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'

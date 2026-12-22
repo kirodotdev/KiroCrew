@@ -392,13 +392,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
-        # (the usage_limit_pause rule, a no-op with the preview off).
+        # (the usage_limit_pause rule, a no-op while the reset is unknown).
         from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
             note_hold(reset_at)
-        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
+        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
     # A request the model service could not parse takes the overflow's card: the
@@ -451,28 +451,21 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     return None
 
 
-def _limit_reset_meta(exc: BaseException) -> dict[str, object]:
-    """``reset_at``, the ISO instant a usage limit opens again, for the card to show,
-    and ``window``, the Kiro window it is (``five_hour``, ``weekly``, ``monthly``).
+def _limit_reset_meta(exc: BaseException, resolved: float | None = None) -> dict[str, object]:
+    """``reset_at``, the ISO instant a usage limit opens again, for the card to show.
 
-    Empty unless the error read one (``AcpError.usage_limit_reset_at``), so a
-    limit row with no readable reset clause keeps exactly ``{"kind": ...}``. The
-    window is only ever set while the ``usage_limit_windows`` preview is on, and an
-    ``unknown`` one is left out.
+    *resolved* is the pause rule's reset (``usage_limit_pause.limit_reset_at``): for
+    a Kiro 402, which names none, the newest reading's spent window. Else the
+    error's own clause (``AcpError.usage_limit_reset_at``). Empty when neither is
+    known, so such a limit row keeps exactly ``{"kind": ...}``.
     """
-    from kiro_crew.usage_limit_contract import UsageWindow
-
-    meta: dict[str, object] = {}
-    window = getattr(exc, "usage_limit_window", None)
-    if isinstance(window, UsageWindow) and window is not UsageWindow.UNKNOWN:
-        meta["window"] = window.value
-    at = getattr(exc, "usage_limit_reset_at", None)
+    at = resolved if resolved is not None else getattr(exc, "usage_limit_reset_at", None)
     if isinstance(at, bool) or not isinstance(at, (int, float)):
-        return meta
+        return {}
     try:
-        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat(), **meta}
+        return {"reset_at": datetime.fromtimestamp(at, tz=timezone.utc).isoformat()}
     except (OverflowError, OSError, ValueError):
-        return meta
+        return {}
 
 
 def _relay_takes_crew_sign_in(text: str) -> bool | None:

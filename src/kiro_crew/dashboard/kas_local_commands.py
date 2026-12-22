@@ -468,12 +468,38 @@ async def _inspect_usage_text() -> tuple[str, str]:
 def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
     """The ``/usage`` text for a reading with no credit figure: its windows, or why there is none."""
     if windows:
-        # A reading of usage windows with no credit plan: the windows are the reading.
-        stale = ["This reading is from an earlier refresh; the latest one did not finish."]
-        return (
-            "\n".join(["Usage limits:", *windows, *(stale if usage.get("stale") else [])]),
-            "shown",
-        )
+        # A reading of usage windows: the windows stand in for the monthly numbers,
+        # and the add-on packs and the organization's pool still show.
+        lines = ["Usage limits:", *windows]
+        currency = usage.get("currency")
+        grants = usage.get("bonus_credits")
+        for grant in grants if isinstance(grants, list) else []:
+            if not isinstance(grant, dict) or not isinstance(grant.get("name"), str):
+                continue
+            spent, granted = _number(grant.get("used_amount")), _number(grant.get("limit_amount"))
+            used, total = _number(grant.get("used")), _number(grant.get("total"))
+            if spent is not None and granted and isinstance(currency, str):
+                lines.append(
+                    f"- {grant['name']}: {_amount(spent)} of {_amount(granted)} {currency} used"
+                )
+            elif used is not None and total:
+                lines.append(f"- {grant['name']}: {_amount(used)} of {_amount(total)} credits used")
+        packs = _add_on_left(usage.get("add_on_credits"))
+        if packs is not None:
+            raw = usage.get("add_on_credits") or {}
+            spent, granted = _number(raw.get("used_amount")), _number(raw.get("limit_amount"))
+            if spent is not None and granted and isinstance(currency, str):
+                # Money as the service sent it; never converted from credits.
+                text = f"{_amount(spent)} of {_amount(granted)} {currency} used"
+            else:
+                text = f"{_amount(packs[0])} left of {_amount(packs[1])}"
+            lines.append(f"- Additional credits: {text}")
+        pool_line = _organization_pool_line(usage.get("credit_pool"))
+        if pool_line:
+            lines.append(pool_line)
+        if usage.get("stale"):
+            lines.append("This reading is from an earlier refresh; the latest one did not finish.")
+        return "\n".join(lines), "shown"
     if usage.get("reason") == "signin_required":
         return "No credit reading: sign in again to see your credits.", "signin_required"
     if usage.get("reason") == "plan_without_limit":

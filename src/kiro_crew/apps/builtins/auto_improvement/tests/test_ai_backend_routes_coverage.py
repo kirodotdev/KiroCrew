@@ -53,6 +53,7 @@ from kiro_crew.apps.builtins.auto_improvement.backend import (
     sse,
     store,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 FP = "abc123"
 
@@ -814,6 +815,61 @@ class TestSessions:
         assert record["slot_key"] == "s1"
         assert "evil" not in record
         assert store.load_session("pr-o_r-1") == record
+
+    async def test_concurrent_saves_of_one_key_keep_both_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        store.save_session("pr-o_r-1", {"title": "t"})
+        real_read = store.read_json_for_rewrite
+        real_write = store.write_json_atomic
+        first_read, other_moved = threading.Event(), threading.Event()
+        reads: list[int] = []
+
+        class _WatchedLock:
+            """The real lock, telling the test when a second save is stuck behind it."""
+
+            def __init__(self) -> None:
+                self._inner = threading.Lock()
+
+            def __enter__(self) -> None:
+                if self._inner.locked():
+                    other_moved.set()
+                self._inner.acquire()
+
+            def __exit__(self, *exc: object) -> None:
+                self._inner.release()
+
+        def _read(path, default):
+            value = real_read(path, default)
+            reads.append(1)
+            if len(reads) == 1:
+                first_read.set()
+                # Held until the other save either finishes writing (no lock: it read the
+                # same old record) or is seen blocked on the lock; no clock decides.
+                assert other_moved.wait(30)
+            return value
+
+        def _write(path, data):
+            real_write(path, data)
+            other_moved.set()
+
+        monkeypatch.setattr(store, "_SESSION_LOCK", _WatchedLock(), raising=False)
+        monkeypatch.setattr(store, "read_json_for_rewrite", _read)
+        monkeypatch.setattr(store, "write_json_atomic", _write)
+        first = asyncio.create_task(
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"slot_key": "s1"})
+        )
+        await async_wait_until(first_read.is_set)
+        second = asyncio.create_task(
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"status": "open"})
+        )
+        await asyncio.gather(first, second)
+        monkeypatch.setattr(store, "read_json_for_rewrite", real_read)
+        record = store.load_session("pr-o_r-1")
+        assert record is not None
+        assert (record.get("slot_key"), record.get("status")) == ("s1", "open")
 
     async def test_saving_under_an_unsafe_key_is_a_400(self) -> None:
         response = await routes._handle_save_session(

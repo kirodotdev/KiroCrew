@@ -44,6 +44,7 @@ from kiro_crew.dashboard.ws import broadcast_thread_reply
 from kiro_crew.history import ThreadStoreUnreadable
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.name_grant_refusals import Refusal
+from kiro_crew.testing.links import make_dir_link
 
 _MEMBER_SLOT = "member-radar"
 _ANSWER = "Five are covered by open PRs, three are queued."
@@ -474,7 +475,7 @@ def test_a_sidecar_that_cannot_be_looked_at_stops_the_reclaim_scan(tmp_path, mon
     # A link where `.threads` should be refuses the scan, so no reclaim can be
     # fed a path outside the session store.
     sidecar.parent.rmdir()
-    sidecar.parent.symlink_to(tmp_path, target_is_directory=True)
+    make_dir_link(sidecar.parent, tmp_path)
     monkeypatch.setattr(session_storage, "_crew_sessions_dir", lambda: sidecar.parent.parent)
     with pytest.raises(NotADirectoryError):
         session_storage._unit_paths("", (stem,), archives={}, cli_files={})
@@ -694,7 +695,7 @@ def test_delete_refuses_when_the_threads_directory_is_a_link(tmp_path):
     real = path.read_bytes()
     path.unlink()
     path.parent.rmdir()
-    path.parent.symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(path.parent, elsewhere)
     assert log.delete_session(key) is False
     assert log._path(key).exists()
     assert (elsewhere / path.name).read_text(encoding="utf-8") == "victim"

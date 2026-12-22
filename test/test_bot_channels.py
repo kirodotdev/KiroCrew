@@ -46,6 +46,17 @@ def _entry(*, now=5.0, rev="r1", current=None, python="", **over):
     )
 
 
+def _relay_entry(*, rev="r1", current=None, **over):
+    """An entry saved with ``slack.transport: relay``: no token, one channel."""
+    body = {"tokens": {}, "allow_senders": [OWNER], "allow_conversations": ["C0MOMO"], **over}
+    if "allow_conversations" in over and over["allow_conversations"] is None:
+        body.pop("allow_conversations")
+    parsed = bot_channels.parse_request("slack", body, creating=current is None, relay=True)
+    return bot_channels.build_entry(
+        "slack", MOMO, MOMO, parsed, now=5.0, rev=rev, current=current, relay=True
+    )
+
+
 def _key_file(root, server="slack-momo", bot=MOMO):
     path = root / "keys" / server / f"{bot}.json"
     path.parent.mkdir(parents=True)
@@ -200,6 +211,7 @@ class TestCatalog:
                 "restart_needed": True,
                 "has_bot_token": True,
                 "has_app_token": True,
+                "needs_tokens": False,
             }
         ]
 
@@ -227,6 +239,18 @@ class TestCatalog:
         )[0]
         assert row["denied"] is True and row["restart_needed"] is False
 
+    def test_needs_tokens_follows_the_hosts_socket_mode_skip(self, tmp_path):
+        # A Bots-page entry with no token and no credentials file is the one the host
+        # skips on Socket Mode; tokens or a file mean it starts.
+        bare = _relay_entry()
+        row = bot_channels.connections_for({"slack-momo": bare}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is True
+        with_file = {**bare, "env": {**bare["env"], "SLACK_ENV_FILE": "/owner/slack.env"}}
+        row = bot_channels.connections_for({"slack-momo": with_file}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is False
+        row = bot_channels.connections_for({"slack-momo": _entry()}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is False
+
     def test_restart_needed_while_no_key_file_exists(self, tmp_path):
         entry = _entry()
         applied = {"slack-momo": entry_fingerprint(entry)}
@@ -242,6 +266,69 @@ class TestCatalog:
         hand = {"command": [PY], "bots": {"b": {"bot": MOMO, "allow_senders": []}}}
         row = bot_channels.connections_for({"mine": hand}, MOMO, MOMO, tmp_path, {})[0]
         assert row["managed"] is False
+
+
+class TestRelayTransport:
+    def test_a_relay_entry_holds_no_token_and_passes_the_hosts_parser(self):
+        entry = _relay_entry()
+        assert "SLACK_BOT_TOKEN" not in entry["env"] and "SLACK_APP_TOKEN" not in entry["env"]
+        assert entry["env"]["CHANNEL_REAL"] == "1"
+        spec = parse_server("slack-momo", entry)
+        assert spec is not None and spec.bots[0].allow_conversations == ("C0MOMO",)
+
+    def test_a_typed_token_is_still_referenced_over_the_relay(self):
+        entry = _relay_entry(tokens={"bot_token": BOT_TOKEN})
+        assert entry["env"]["SLACK_BOT_TOKEN"] == "secret://channel-slack-momo-bot_token-r1"
+        assert "SLACK_APP_TOKEN" not in entry["env"]
+
+    @pytest.mark.parametrize("conversations", [None, [], ["D0DM"], ["D0DM", "D0OTHER"]])
+    def test_a_create_without_a_channel_id_is_refused(self, conversations):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _relay_entry(allow_conversations=conversations)
+        assert caught.value.code == "relay_needs_channel"
+
+    def test_a_channel_beside_a_dm_is_enough(self):
+        entry = _relay_entry(allow_conversations=["D0DM", "G0PRIV"])
+        assert entry["bots"][MOMO]["allow_conversations"] == ["D0DM", "G0PRIV"]
+
+    def test_an_edit_keeps_the_stored_channel_list(self):
+        first = _relay_entry()
+        edit = _relay_entry(rev="r2", current=first, allow_conversations=None)
+        assert edit["bots"][MOMO]["allow_conversations"] == ["C0MOMO"]
+
+    def test_a_relay_edit_keeps_the_entrys_credentials_file(self, tmp_path):
+        # Socket Mode reads the tokens from this file once the transport goes back.
+        first = _relay_entry()
+        first["env"]["SLACK_ENV_FILE"] = "/owner/slack.env"
+        edit = _relay_entry(rev="r2", current=first, allow_conversations=["C0OTHER"])
+        assert edit["env"]["SLACK_ENV_FILE"] == "/owner/slack.env"
+        row = bot_channels.connections_for({"slack-momo": edit}, MOMO, MOMO, tmp_path, {})[0]
+        assert row["needs_tokens"] is False
+
+    def test_an_edit_keeping_a_padded_dm_only_list_is_refused(self):
+        # The host strips a hand-edited " D01 " to a DM id, which the relay never carries.
+        first = _relay_entry()
+        first["bots"][MOMO]["allow_conversations"] = [" D01 "]
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _relay_entry(rev="r2", current=first, allow_conversations=None)
+        assert caught.value.code == "relay_needs_channel"
+
+    def test_an_edit_over_a_socket_entry_with_no_channel_is_refused(self):
+        # A Socket Mode entry listening everywhere has no channel the relay carries.
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _relay_entry(rev="r2", current=_entry(), allow_conversations=None)
+        assert caught.value.code == "relay_needs_channel"
+
+    def test_socket_mode_still_needs_both_tokens(self):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request(
+                "slack", _request(tokens={}, allow_conversations=["C0MOMO"]), creating=True
+            )
+        assert caught.value.code == "missing_bot_token"
+        # A relay entry edited after the transport went back to socket needs them too.
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            _entry(current=_relay_entry(), tokens={})
+        assert caught.value.code == "missing_bot_token"
 
 
 class TestSettings:
@@ -372,8 +459,9 @@ def _app() -> web.Application:
     return app
 
 
-def _route_cfg(preview: bool = True) -> KiroCrewConfig:
+def _route_cfg(preview: bool = True, transport: str = "socket") -> KiroCrewConfig:
     cfg = KiroCrewConfig.load()
+    cfg.slack.transport = transport
     cfg.agents = {MOMO: KiroCrewAgentConfig(kiro_agent="kirocrew", description="Momo")}
     cfg.dashboard.feature_previews = {"slack_v2": preview, "mcp_events": True}
     return cfg
@@ -396,12 +484,14 @@ class _Vault:
         _Vault.store.pop(name, None)
 
 
-def _patches(*, owner: bool = True, local: bool = True, preview: bool = True):
+def _patches(
+    *, owner: bool = True, local: bool = True, preview: bool = True, transport: str = "socket"
+):
     def answer(*_args):
         return None if owner else web.json_response({"error": "owner only"}, status=403)
 
     mod = "kiro_crew.dashboard.handlers.bot_channels"
-    cfg = _route_cfg(preview)
+    cfg = _route_cfg(preview, transport)
 
     def load():
         # Re-read the servers section from disk, as the real load would.
@@ -562,11 +652,159 @@ class TestRoute:
         assert _Vault.store == {}
 
     @pytest.mark.asyncio
+    async def test_relay_transport_saves_without_tokens_and_needs_a_channel(self):
+        with _Patched(transport="relay"):
+            async with TestClient(TestServer(_app())) as client:
+                url = f"/api/members/{MOMO}/channels/slack"
+                base = {"member": MOMO, "create": True, "tokens": {}, "allow_senders": [OWNER]}
+                dm = await client.put(url, json={**base, "allow_conversations": ["D0DM"]})
+                assert dm.status == 400
+                assert (await dm.json())["code"] == "relay_needs_channel"
+                put = await client.put(url, json={**base, "allow_conversations": ["C0MOMO"]})
+                body = await put.json()
+                assert put.status == 200, body
+                assert body["slack_transport"] == "relay"
+                [row] = body["connections"]
+                assert row["valid"] is True and row["has_bot_token"] is False
+                edit = await client.put(url, json={**base, "create": False})
+                assert edit.status == 200
+        assert _Vault.store == {}
+        stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
+        assert stored["slack-momo"]["env"].keys() <= {"CHANNEL_REAL", "PYTHONPATH"}
+
+    @pytest.mark.asyncio
+    async def test_socket_transport_still_refuses_a_save_without_tokens(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request(tokens={})},
+                )
+                assert put.status == 400
+                assert (await put.json())["code"] == "missing_bot_token"
+                got = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert (await got.json())["slack_transport"] == "socket"
+
+    @pytest.mark.asyncio
     async def test_an_unknown_bot_is_refused(self):
         with _Patched():
             async with TestClient(TestServer(_app())) as client:
                 resp = await client.get(f"/api/members/{MOMO}/channels?member=ghost")
                 assert resp.status == 404
+
+    @pytest.mark.asyncio
+    async def test_a_save_and_a_remove_apply_at_once_and_a_restart_names_one_server(self):
+        from kiro_crew.channel_host import boot
+        from kiro_crew.config.paths import data_home
+
+        applied: list[tuple[str, ...]] = []
+        up = {"listening": False}
+
+        async def apply(restart=()):
+            applied.append(tuple(restart))
+            servers = json.loads(config_path().read_text())["channel_servers"]["servers"]
+            # What a host that took the entries records; the key file only once
+            # the server listens.
+            boot.host_entries = {n: entry_fingerprint(raw) for n, raw in servers.items()}
+            if up["listening"] and servers:
+                _key_file(data_home() / boot.STATE_DIRNAME)
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                url = f"/api/members/{MOMO}/channels/restart"
+                body = {"member": MOMO, "server": "slack-momo"}
+                # A server that did not come back is not reported as restarted.
+                down = await client.post(url, json=body)
+                assert down.status == 502 and (await down.json())["code"] == "not_listening"
+                up["listening"] = True
+                restart = await client.post(url, json=body)
+                assert restart.status == 200
+                assert (await restart.json())["connections"][0]["restart_needed"] is False
+                other = await client.post(url, json={"member": MOMO, "server": "slack-scout"})
+                assert other.status == 404
+                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert gone.ok
+        assert applied == [(), ("slack-momo",), ("slack-momo",), ()]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["put", "delete"])
+    async def test_a_change_the_running_host_did_not_take_is_not_reported_as_done(self, method):
+        refusing = {"on": False}
+
+        async def apply(restart=()):
+            if refusing["on"]:
+                raise OSError("the config was not read whole; nothing was applied")
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                url = f"/api/members/{MOMO}/channels/slack"
+                add = {"member": MOMO, "create": True, **_request()}
+                if method == "delete":
+                    assert (await client.put(url, json=add)).ok
+                refusing["on"] = True
+                if method == "put":
+                    resp = await client.put(url, json=add)
+                else:
+                    resp = await client.delete(f"{url}?member={MOMO}")
+                assert resp.status == 500 and (await resp.json())["code"] == "not_applied"
+                # The write stands: the read shows what is saved, not what runs.
+                read = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                assert bool((await read.json())["connections"]) is (method == "put")
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_key_file_left_behind_reads_as_connected_after_a_restart(self):
+        # Pins a known limit: the key file is all the read goes by, so one the host
+        # could not remove (a read-only folder) reads as a server that listens. A
+        # fix for that limit changes this test with it.
+        from kiro_crew.channel_host import boot
+        from kiro_crew.config.paths import data_home
+
+        async def apply(restart=()):
+            servers = json.loads(config_path().read_text())["channel_servers"]["servers"]
+            boot.host_entries = {n: entry_fingerprint(raw) for n, raw in servers.items()}
+            return list(restart)
+
+        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                # The old start's file, with no server behind it.
+                _key_file(data_home() / boot.STATE_DIRNAME)
+                restart = await client.post(
+                    f"/api/members/{MOMO}/channels/restart",
+                    json={"member": MOMO, "server": "slack-momo"},
+                )
+                assert restart.status == 200
+                assert (await restart.json())["connections"][0]["restart_needed"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_restart_is_gated_as_a_save_is(self):
+        url = f"/api/members/{MOMO}/channels/restart"
+        body = {"member": MOMO, "server": "slack-momo"}
+        with _Patched(local=False):
+            async with TestClient(TestServer(_app())) as client:
+                remote = await client.post(url, json=body)
+                assert remote.status == 403 and (await remote.json())["code"] == "local_only"
+        with _Patched(owner=False):
+            async with TestClient(TestServer(_app())) as client:
+                stranger = await client.post(url, json=body)
+                assert stranger.status == 403
+
+    @pytest.mark.asyncio
+    async def test_a_restart_with_no_host_running_says_so(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                add = {"member": MOMO, "create": True, **_request()}
+                assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
+                resp = await client.post(
+                    f"/api/members/{MOMO}/channels/restart",
+                    json={"member": MOMO, "server": "slack-momo"},
+                )
+                assert resp.status == 409 and (await resp.json())["code"] == "host_not_running"
 
 
 class TestSenderViews:

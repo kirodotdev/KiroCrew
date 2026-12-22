@@ -2846,19 +2846,28 @@ in the gateway process, which has no `KIROCREW_SESSION_KEY`, so the launcher's
 agent-session chokepoint does not apply; the `hooks.py` denied-command list gates
 agent *tool* calls and likewise does not gate the gateway's own children.
 
-### Trade-off: the mint transits SSM command history
+### The mint keeps the token out of SSM command history
 
-The mint runs over `send-command`, so the token appears in that invocation's
-output, which SSM retains for up to 30 days and is readable with
-`ssm:GetCommandInvocation`. It is **not** in CloudTrail (which records the API
-call, not the output), and no S3/CloudWatch output destination is configured.
+SSM retains each `send-command` invocation's parameters and output for up to 30
+days, readable with `ssm:GetCommandInvocation`. So the mint runs through
+`cloud/ssm_handout.py` (see [cloud](cloud.md)): the command carries the token
+subcommand, a port and the SHA-256 of a one-time secret; the remote mints only for
+the connection that sends the secret over a short SSM port forward, writes the
+token back on it (only when the subcommand exited 0), and prints the subcommand's
+output with every `?token=` value and every bare token shape replaced, so the cause
+classification (`_mint_failure_cause`) and the redacted error tails still read the
+same output. A failed run is a `TokenMintError` before any handed-over token is
+read. The whole hand-over, its wait for the forward included, runs inside
+`instances.mint_timeout_secs`, so the chained mint's budget still outlasts it. The
+token is in neither the history nor CloudTrail.
 
-Bounded by: the token is TTL-capped and only usable against the remote's
-loopback, so *using* it requires `ssm:StartSession` — a superset of the access
-needed to read the history. The generated launcher policy also withholds
-`ssm:ListCommandInvocations`, so a holder cannot enumerate command ids hunting
-for tokens. The SSH transport has no equivalent exposure. This mirrors the
-accepted posture in `cloud/connect.py::mint_token`.
+The hand-over finds the remote's Python from `python3` on `PATH`, then from the
+crew's own `kirocrew` launcher (the custom `remote_bin`; else the launcher the
+gateway on that port recorded in its run marker, then the candidate paths), then
+`python3.X` on `PATH`. A remote with none fails closed: the token subcommand does
+not run and the mint raises `TokenMintError` starting "This host has no Python to hand
+the token over safely.", which the Instances connect shows. The SSH transport has no
+equivalent exposure.
 
 `ssm_token_mint.py` is listed in `security_posture.NON_EGRESS_REDACTION_MODULES`
 alongside its SSH sibling: it redacts remote output on the way into an exception,

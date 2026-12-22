@@ -26,6 +26,7 @@ function rig({
   pending = "2.0.0",
   running = "1.0.0",
   own = true,
+  local = own,
   setting = { enabled: true, zone: ZONE },
   store = memoryStore(),
   canInstallUnattended = true,
@@ -41,6 +42,7 @@ function rig({
   const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
+    isLocal: async () => local,
     readSetting: async () => { calls.push("read-setting"); return setting; },
   };
   const logs = [];
@@ -181,11 +183,20 @@ test("a cached ON from the gateway's switch turns it on", () => {
   assert.strictEqual(overnight.overnightPreference({ get: () => { throw new Error("x"); } }), false);
 });
 
-test("a gateway this app does not run is never read and never restarted for", async () => {
-  const r = rig({ own: false });
+test("a remote crew's gateway is never read and never restarted for", async () => {
+  const r = rig({ own: false, local: false });
   await r.cycle.step();
   assert.strictEqual(r.restarts(), 0);
   assert.ok(!r.calls.includes("read-setting"), "a remote crew's switch is not read");
+});
+
+test("a gateway on this computer that this app did not start is read, and never restarted for", async () => {
+  const r = rig({ own: false, local: true });
+  await r.cycle.step();
+  assert.ok(r.calls.includes("read-setting"), "its switch is read");
+  assert.strictEqual(overnight.overnightPreference(r.store), true, "its ON is the app's");
+  assert.strictEqual(r.restarts(), 0);
+  assert.ok(r.logs.includes("[update] overnight update skipped for 2026-12-09: this app does not run the gateway it shows"));
 });
 
 test("an install that asks for a password never updates unattended", async () => {
@@ -231,7 +242,7 @@ test("a night with nothing staged looks again locally every 15 minutes and resta
   const cycle = overnight.createOvernightUpdate({
     lane,
     store: memoryStore(),
-    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) },
+    gateway: { isOwn: async () => true, isLocal: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) },
     currentVersion: () => "1.0.0",
     now: () => at,
     random: () => 0,
@@ -272,12 +283,12 @@ test("a Tokyo zone from the gateway keeps a Los Angeles night out of the window"
   assert.strictEqual(r.restarts(), 0, "17:05 in Tokyo is not night");
 });
 
-function gateRig({ own = true, setting = { enabled: false, zone: ZONE }, store = memoryStore(), clock = { t: 0 } } = {}) {
+function gateRig({ own = true, local = own, setting = { enabled: false, zone: ZONE }, store = memoryStore(), clock = { t: 0 } } = {}) {
   const timers = [];
   const known = [];
   const gate = overnight.createPreferenceGate({
     store,
-    gateway: { isOwn: async () => own, readSetting: async () => setting },
+    gateway: { isOwn: async () => own, isLocal: async () => local, readSetting: async () => setting },
     onKnown: () => known.push(true),
     graceMs: 60_000,
     retryMs: 5_000,
@@ -307,9 +318,17 @@ test("the switch read ON allows the download and asks for a check once", async (
   assert.strictEqual(r.known.length, 1);
 });
 
-test("a switch set in this window holds on a local gateway the app did not start, never from a remote crew", async () => {
+test("a local gateway this app did not start: its ON with an empty cache allows the download", async () => {
+  const r = gateRig({ own: false, local: true, setting: { enabled: true, zone: ZONE } });
+  r.gate.start();
+  await settle();
+  assert.strictEqual(r.gate.allowed(), true, "the gateway's switch, not the app's empty cache");
+  assert.strictEqual(r.known.length, 1);
+});
+
+test("a switch set in this window holds while the gateway does not answer, never from a remote crew", async () => {
   const quiet = { info: () => {}, error: () => {} };
-  const notOwn = { isOwn: async () => false, readSetting: async () => ({ enabled: true, zone: ZONE }) };
+  const notOwn = { isOwn: async () => false, isLocal: async () => true, readSetting: async () => null };
   const local = memoryStore();
   await overnight.savePreference({ store: local, gateway: notOwn, enabled: true, isLocal: () => true, log: quiet });
   assert.strictEqual(overnight.overnightPreference(local), true, "the person's ON is kept");
@@ -321,11 +340,196 @@ test("a switch set in this window holds on a local gateway the app did not start
   const broken = memoryStore();
   await overnight.savePreference({ store: broken, gateway: notOwn, enabled: true, isLocal: () => { throw new Error("x"); }, log: quiet });
   assert.strictEqual(overnight.overnightPreference(broken), false);
-  // The app's own gateway: its switch is read back, whatever the window sent.
-  const own = memoryStore();
-  const ownGateway = { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) };
-  await overnight.savePreference({ store: own, gateway: ownGateway, enabled: false, isLocal: () => true, log: quiet });
-  assert.strictEqual(overnight.overnightPreference(own), true);
+  // A gateway on this computer, the app's own or not: its switch is read back,
+  // whatever the window sent.
+  for (const isOwn of [true, false]) {
+    const read = memoryStore();
+    const answering = { isOwn: async () => isOwn, isLocal: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) };
+    await overnight.savePreference({ store: read, gateway: answering, enabled: false, isLocal: () => true, log: quiet });
+    assert.strictEqual(overnight.overnightPreference(read), true, `own=${isOwn}`);
+  }
+  // An older gateway answers without the switch: the person's value is kept.
+  const older = memoryStore();
+  const noSwitch = { isOwn: async () => false, isLocal: async () => true, readSetting: async () => ({ enabled: null, zone: ZONE }) };
+  await overnight.savePreference({ store: older, gateway: noSwitch, enabled: true, isLocal: () => true, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(older), true, "an answer without the switch keeps the person's ON");
+});
+
+test("a save racing a read keeps the saved value: an answer from before the save writes nothing", async () => {
+  const quiet = { info: () => {}, error: () => {} };
+  const store = memoryStore({ [overnight.PREF_KEY]: true });
+  const answers = [];
+  const gateway = {
+    isOwn: async () => true,
+    isLocal: async () => true,
+    readSetting: () => new Promise((resolve) => answers.push(resolve)),
+  };
+  // A background read is in flight when the person turns the switch off.
+  const background = overnight.refreshPreference({ store, gateway, log: quiet });
+  await settle();
+  const save = overnight.savePreference({ store, gateway, enabled: false, isLocal: () => true, log: quiet });
+  await settle();
+  assert.strictEqual(answers.length, 2, "the save reads the gateway back");
+  answers[1]({ enabled: false, zone: ZONE });
+  await save;
+  assert.strictEqual(overnight.overnightPreference(store), false, "the saved OFF");
+  answers[0]({ enabled: true, zone: ZONE });
+  await background;
+  assert.strictEqual(overnight.overnightPreference(store), false, "the older answer does not undo the OFF");
+});
+
+test("a save whose read-back gets no answer keeps the saved value against a read from before it", async () => {
+  const quiet = { info: () => {}, error: () => {} };
+  const store = memoryStore({ [overnight.PREF_KEY]: true });
+  const answers = [];
+  const gateway = {
+    isOwn: async () => false,
+    isLocal: async () => true,
+    readSetting: () => new Promise((resolve) => answers.push(resolve)),
+  };
+  const background = overnight.refreshPreference({ store, gateway, log: quiet });
+  await settle();
+  const save = overnight.savePreference({ store, gateway, enabled: false, isLocal: () => true, log: quiet });
+  await settle();
+  assert.strictEqual(answers.length, 2, "the save reads the gateway back");
+  answers[1](null);
+  await save;
+  assert.strictEqual(overnight.overnightPreference(store), false, "the OFF set in the window");
+  answers[0]({ enabled: true, zone: ZONE });
+  await background;
+  assert.strictEqual(overnight.overnightPreference(store), false, "the read from before the save writes nothing");
+});
+
+test("a save with no answer keeps nothing once a later save's read-back answered the switch", async () => {
+  const quiet = { info: () => {}, error: () => {} };
+  const store = memoryStore();
+  const answers = [];
+  const gateway = {
+    isOwn: async () => false,
+    isLocal: async () => true,
+    readSetting: () => new Promise((resolve) => answers.push(resolve)),
+  };
+  // ON, then OFF before the ON's read-back answers; the ON's read-back then gets no answer.
+  const on = overnight.savePreference({ store, gateway, enabled: true, isLocal: () => true, log: quiet });
+  await settle();
+  const off = overnight.savePreference({ store, gateway, enabled: false, isLocal: () => true, log: quiet });
+  await settle();
+  assert.strictEqual(answers.length, 2, "each save reads the gateway back");
+  answers[1]({ enabled: false, zone: ZONE });
+  await off;
+  answers[0](null);
+  await on;
+  assert.strictEqual(overnight.overnightPreference(store), false, "the person's last click, OFF, holds");
+});
+
+test("two saves with no answer keep the last click, whichever read-back gives up first", async () => {
+  const quiet = { info: () => {}, error: () => {} };
+  for (const order of [[1, 0], [0, 1]]) {
+    const store = memoryStore();
+    const answers = [];
+    const gateway = {
+      isOwn: async () => false,
+      isLocal: async () => true,
+      readSetting: () => new Promise((resolve) => answers.push(resolve)),
+    };
+    const saves = [
+      overnight.savePreference({ store, gateway, enabled: true, isLocal: () => true, log: quiet }),
+    ];
+    await settle();
+    saves.push(overnight.savePreference({ store, gateway, enabled: false, isLocal: () => true, log: quiet }));
+    await settle();
+    assert.strictEqual(answers.length, 2, "each save reads the gateway back");
+    for (const i of order) {
+      answers[i](null);
+      await saves[i];
+    }
+    assert.strictEqual(overnight.overnightPreference(store), false, `the last click, OFF, holds (read-backs give up in order ${order})`);
+  }
+});
+
+test("a tick whose read a later read overtook, or whose read gets no answer after a save, restarts nothing, and the next tick follows the newer zone", async () => {
+  const TOKYO = "Asia/Tokyo";
+  const quiet = { info: () => {}, error: () => {} };
+  // 01:00 in UTC, inside its night; 10:00 in Tokyo, outside it.
+  const DAY_IN_TOKYO = Date.UTC(2026, 11, 9, 1, 0);
+  // 00:05 in Tokyo.
+  const NIGHT_IN_TOKYO = Date.UTC(2026, 11, 9, 15, 5);
+  function raceRig() {
+    const r = { at: DAY_IN_TOKYO, calls: [], answers: [], store: memoryStore(), own: async () => true };
+    r.gateway = {
+      isOwn: () => r.own(),
+      isLocal: async () => true,
+      readSetting: () => new Promise((resolve) => r.answers.push(resolve)),
+    };
+    r.cycle = overnight.createOvernightUpdate({
+      lane: {
+        pendingVersion: () => "2.0.0",
+        check: () => {},
+        install: async () => r.calls.push("install"),
+        relaunch: () => r.calls.push("relaunch"),
+      },
+      store: r.store,
+      gateway: r.gateway,
+      currentVersion: () => "1.0.0",
+      now: () => r.at,
+      random: () => 0,
+      readSystemZone: () => ZONE,
+      log: quiet,
+    });
+    // The person sets Tokyo and turns the switch on; its read-back answers first.
+    r.save = async () => {
+      const save = overnight.savePreference({ store: r.store, gateway: r.gateway, enabled: true, isLocal: () => true, log: quiet });
+      await settle();
+      r.answers.at(-1)({ enabled: true, zone: TOKYO });
+      await save;
+    };
+    r.tick = async (setting) => {
+      const done = r.cycle.step();
+      await settle();
+      r.answers.at(-1)(setting);
+      await done;
+    };
+    return r;
+  }
+  // Overtaken while its read is in flight.
+  const inFlight = raceRig();
+  const raced = inFlight.cycle.step();
+  await settle();
+  await inFlight.save();
+  inFlight.answers[0]({ enabled: false, zone: "UTC" });
+  await raced;
+  assert.deepStrictEqual(inFlight.calls, [], "no restart by the older answer's UTC night");
+  await inFlight.tick({ enabled: true, zone: TOKYO });
+  assert.deepStrictEqual(inFlight.calls, [], "10:00 in Tokyo is not night");
+  inFlight.at = NIGHT_IN_TOKYO;
+  await inFlight.tick({ enabled: true, zone: TOKYO });
+  assert.deepStrictEqual(inFlight.calls, ["install", "relaunch"]);
+  // Overtaken while the tick asks whether this app runs the gateway.
+  const asking = raceRig();
+  // The save lands once, while the tick asks after its read is out.
+  let saved = false;
+  asking.own = async () => {
+    if (!saved && asking.answers.length > 0) {
+      saved = true;
+      await asking.save();
+    }
+    return true;
+  };
+  await asking.tick({ enabled: true, zone: "UTC" });
+  assert.deepStrictEqual(asking.calls, [], "no restart by the older answer's UTC night");
+  asking.own = async () => true;
+  asking.at = NIGHT_IN_TOKYO;
+  await asking.tick({ enabled: true, zone: TOKYO });
+  assert.deepStrictEqual(asking.calls, ["install", "relaunch"]);
+  // A tick's read gets no answer after the save's read-back set the switch and the zone.
+  const silent = raceRig();
+  await silent.tick({ enabled: false, zone: "UTC" });
+  await silent.save();
+  await silent.tick(null);
+  assert.deepStrictEqual(silent.calls, [], "no restart by the older answer's UTC night");
+  silent.at = NIGHT_IN_TOKYO;
+  await silent.tick(null);
+  assert.deepStrictEqual(silent.calls, ["install", "relaunch"]);
 });
 
 test("a gateway that never answers keeps it off until the grace ends, then the cache decides", async () => {
@@ -358,7 +562,7 @@ test("an install that throws before the quit spends the night but marks no versi
       relaunch: () => { throw new Error("must not relaunch"); },
     },
     store: r.store,
-    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) },
+    gateway: { isOwn: async () => true, isLocal: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) },
     currentVersion: () => "1.0.0",
     now: () => NIGHT_MS,
     random: () => 0,
@@ -382,7 +586,7 @@ function clockRig({ enabled = () => true, random = () => 0, store = memoryStore(
   const cycle = overnight.createOvernightUpdate({
     lane: { pendingVersion: staged, check: () => {}, install, relaunch: () => {} },
     store,
-    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: enabled(), zone: zone() }) },
+    gateway: { isOwn: async () => true, isLocal: async () => true, readSetting: async () => ({ enabled: enabled(), zone: zone() }) },
     currentVersion: () => "1.0.0",
     now: () => clock.at,
     random,

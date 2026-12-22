@@ -58,6 +58,7 @@ from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.links import make_dir_link
 
 # ── the record ──
 
@@ -200,9 +201,9 @@ def test_a_symlinked_goal_directory_never_redirects_the_gateways_write(
             child.rename(home / f"moved-{child.name}")
         records.rmdir()
         (sealed / member_goals.GOALS_DIR_NAME).mkdir()
-        records.symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records, sealed)
     else:
-        (records / member_goals.GOALS_DIR_NAME).symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records / member_goals.GOALS_DIR_NAME, sealed)
     with pytest.raises(member_goals.GoalsUnreadable):
         member_goals.set_goal(slug, ORDINARY, "Ship it", by="user")
     with pytest.raises(member_goals.GoalsUnreadable):

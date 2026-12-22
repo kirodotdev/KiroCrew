@@ -1,0 +1,129 @@
+# Approval rules for pull requests into main.
+#
+# One copy for both automated approvers: the code change approver ("the
+# station") and the pr-review-loop ("the loop"). Each approver reads this file
+# from the default branch when it decides, never from the pull request head,
+# so a pull request cannot change the rules that judge it.
+#
+# Only a person approves a change to this file. CODEOWNERS names people only
+# for it (see person_only_paths at the end).
+
+version: 1
+
+terms:
+  head: The pull request's current head commit.
+  word: The station's newest machine line on that exact head.
+  readiness_green: PR Readiness is green on the head.
+
+# Heads that only a person approves (rows A3 and A7).
+high_risk:
+  gates: [3b, 3c, 3e, 3i]
+  holds: [gate_code]  # an outside author's change widens a gate, under any gate
+
+timeouts:
+  loop_waits_for_final_word_minutes: 75  # counted from readiness_green
+  unfinished_review_final_word_hours: 24  # then the station posts final=yes verdict=human reason=review_unfinished
+
+# Row A1: a high-risk head that a deep review cleared also needs a person
+# while this share is over the threshold. The share counts station-approved
+# pull requests that a later fix had to correct for a product defect. Merge
+# races and test-only fixes are counted apart and do not count here.
+person_on_cleared_high_risk:
+  measure: approved_then_fixed_product_share
+  threshold_percent: 1.0
+
+# Row A3. Any one of these people may approve or ask for changes.
+high_risk_reviewers:
+  - "@zedmor"
+  - "@bolichen97"
+  - "@iamwhatever"
+  - "@CrysisDeu"
+  - "@buluoray"
+  - "@chenmingwei23"
+
+# The station posts a line to the maintainers' on-call channel on every
+# hourly check that finds it halted (ALERT, STILL) and when it is back (CLEAR).
+halt_signal: hourly_check_channel_post
+
+rows:
+  - id: A1
+    word: {verdict: approve, final: "yes"}
+    station: Approves, and arms auto-merge while review_arm is on.
+    loop: Does nothing.
+    person: Not needed, unless person_on_cleared_high_risk applies.
+  - id: A2
+    word: {verdict: request_changes, final: "yes"}
+    station: Posts the change request.
+    loop: Does not approve.
+    person: The author pushes a new head, or a maintainer dismisses the request with a written reason.
+  - id: A3
+    word: {verdict: human, final: "yes", high_risk: true}
+    station: Posts the comment.
+    loop: Does not approve. It can review and comment.
+    person: One of high_risk_reviewers approves or asks for changes.
+  - id: A4
+    word: {verdict: human, final: "yes", high_risk: false}
+    station: Posts the comment.
+    loop: Can approve after its own review. The review body names the gate it cleared and why.
+    person: Not needed.
+  - id: A5
+    word: {final: "no"}
+    station: Runs the deep review.
+    loop: Waits.
+    person: Not needed.
+  - id: A6
+    word: none, and readiness_green for less than loop_waits_for_final_word_minutes
+    station: Decides.
+    loop: Waits.
+    person: Not needed.
+  - id: A7
+    word: no final=yes when loop_waits_for_final_word_minutes ends
+    station: Posts when it can.
+    loop: Acts as in A4, except where the newest word names a high_risk gate or request_changes (then A3 or A2).
+    person: As in A2 or A3.
+  - id: A8
+    word: the station is halted (halt_signal)
+    station: Nothing.
+    loop: Acts as in A7 after the timeout, but approves no head that gate 3b holds or that changes a person_only_paths path.
+    person: Reads the loop's halt approvals after merge.
+  - id: A9
+    word: the loop or its operator's gate holds the head
+    station: Neither arms nor approves it.
+    loop: Holds it, and puts it on its operator's dashboard as a decision card.
+    person: Decides, from that card.
+
+rules:
+  R1: Only the approver that the row names may approve. Arming auto-merge earlier is fine, because GitHub waits for the approval.
+  R2: A new head starts the table again. The branch rules on main dismiss an approval on an old head.
+  R3: >-
+    Each approval names its source on its first visible line:
+    "Approved by the code change approver" or "Approved by the pr-review-loop".
+  R4: Both approvers read these rules from this file on the default branch.
+  R5: A head merges only through auto-merge, after the approval the row names. Nobody merges directly.
+  R6: Neither approver approves a pull request that its own operator wrote. A person approves it.
+
+# What each station gate means (shared with the loop).
+gates:
+  3a: {holds: A change request or the conflict label, deep_review_clears: "no"}
+  3b: {holds: "Changed files on the station's security path list", deep_review_clears: "yes, with a 'Security:' paragraph in the post"}
+  3c: {holds: Design documents are most of the change, deep_review_clears: waived by author class}
+  3d: {holds: "The PR changes what a review lane runs, or a lane found a problem", deep_review_clears: "only a review lane's finding"}
+  3e: {holds: "The triage security checklist said yes (check= names which)", deep_review_clears: "yes, with a 'Security:' paragraph in the post"}
+  3g: {holds: The change does not match its title, deep_review_clears: "yes, except for an injection suspect"}
+  3i: {holds: The PR closes or names a P0 issue, deep_review_clears: only the P0 fingerprint half}
+  3j: {holds: A closing issue is labelled T3 or T4, deep_review_clears: waived by author class}
+  3k: {holds: A review lesson in force, deep_review_clears: "no"}
+  tally: {holds: "Self-author, size, category or labels", deep_review_clears: only size and category}
+  review_block: {holds: A standing deep-review block, deep_review_clears: "yes"}
+  r0: {holds: The decider's own estimate, deep_review_clears: only below the hard p_defect limit}
+  readiness: {holds: PR Readiness is not green on the head, deep_review_clears: "no"}
+  competing: {holds: Another open PR changes the same lines, deep_review_clears: "no"}
+  gate_code: {holds: "Deep-review hold: an outside author's change widens a gate", deep_review_clears: "no"}
+  gate_design: {holds: "Deep-review hold: a design document widens a gate", deep_review_clears: "no"}
+
+# Paths that only a person approves, under every row. CODEOWNERS names people
+# only for them, so a bot approval does not meet code owner review. Gate 3b
+# does not cover them, and the deep review can clear gate 3b.
+person_only_paths:
+  - .github/approval-rules.yml
+  - .github/CODEOWNERS

@@ -45,6 +45,10 @@ from kiro_crew.dashboard.app_token_refusal import (  # noqa: F401 -- read by mes
     app_token_refusal,
 )
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.channel_config_read import (  # noqa: F401
+    load_channel_config,
+    run_channel_read,
+)
 from kiro_crew.dashboard.channel_folders import (  # noqa: F401
     CHANNEL_CONFIG_SECTIONS,
     channel_restart_required,

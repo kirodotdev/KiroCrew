@@ -382,6 +382,135 @@ class TestRoutes:
         assert store.stored_keys() == frozenset()
 
     @pytest.mark.asyncio
+    async def test_a_raw_slash_key_names_the_row_it_is_listed_as(self, configured, monkeypatch):
+        import kiro_crew.mcp_discovery as disc
+
+        # The list shows ``team/remote`` as ``team-remote``; the file holds the raw key.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        entry = {"url": url, "oauth": {"clientId": _CLIENT_ID}}
+        by_source = {disc.SCOPE_KIROCREW: {"team/remote": entry}}
+        monkeypatch.setattr(disc, "_load_mcp_json_by_source", lambda: by_source)
+        sent = {"name": "team/remote", "target": store.target_id(url, _CLIENT_ID, "")}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "vault")
+        assert store.load(url, _CLIENT_ID, "") == _SECRET
+        resp = await handler.api_mcp_client_secret_clear(_request(sent))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "none")
+        assert store.load(url, _CLIENT_ID, "") is None
+
+    @pytest.mark.asyncio
+    async def test_a_store_tool_override_over_a_global_raw_key_keeps_its_row(
+        self, configured, monkeypatch
+    ):
+        import kiro_crew.mcp_discovery as disc
+
+        # Kiro's global file launches ``team/remote``; the store holds only its tool
+        # disables, which the rebuild lays over the global entry.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        launch = {"url": url, "oauth": {"clientId": _CLIENT_ID}}
+        by_source = {
+            disc.SCOPE_KIROCREW: {"team/remote": {"disabledTools": ["write"]}},
+            disc.SCOPE_KIRO_GLOBAL: {"team/remote": launch},
+        }
+        monkeypatch.setattr(disc, "_load_mcp_json_by_source", lambda: by_source)
+        sent = {"name": "team/remote", "target": store.target_id(url, _CLIENT_ID, "")}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "vault")
+        assert store.load(url, _CLIENT_ID, "") == _SECRET
+        resp = await handler.api_mcp_client_secret_clear(_request(sent))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "none")
+        assert store.load(url, _CLIENT_ID, "") is None
+
+    @pytest.mark.asyncio
+    async def test_a_tool_override_under_the_alias_leaves_the_raw_key_its_row(
+        self, configured, monkeypatch
+    ):
+        import kiro_crew.mcp_discovery as disc
+
+        # A tool toggle on the ``team-remote`` row wrote a ``disabledTools``-only entry
+        # under the alias in Kiro's global file; it launches nothing, so the store's
+        # ``team/remote`` still names the row.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        launch = {"url": url, "oauth": {"clientId": _CLIENT_ID}}
+        by_source = {
+            disc.SCOPE_KIROCREW: {"team/remote": launch},
+            disc.SCOPE_KIRO_GLOBAL: {"team-remote": {"disabledTools": ["write"]}},
+        }
+        monkeypatch.setattr(disc, "_load_mcp_json_by_source", lambda: by_source)
+        sent = {"name": "team/remote", "target": store.target_id(url, _CLIENT_ID, "")}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "vault")
+        resp = await handler.api_mcp_client_secret_clear(_request(sent))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "none")
+        # An alias entry that launches a server of its own still keeps the alias, and a
+        # store placeholder under the alias does not hide a global one.
+        by_source[disc.SCOPE_KIRO_GLOBAL]["team-remote"] = dict(launch)
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["code"]) == (404, "not_a_preregistered_client")
+        by_source[disc.SCOPE_KIROCREW]["team-remote"] = {"disabledTools": ["write"]}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["code"]) == (404, "not_a_preregistered_client")
+
+    @pytest.mark.asyncio
+    async def test_a_raw_key_listed_as_another_clients_row_is_refused(
+        self, configured, monkeypatch
+    ):
+        import kiro_crew.mcp_discovery as disc
+
+        # The agent config's own ``team-remote`` is client A; the file's ``team/remote``
+        # is client B, which the list folds into that row. A store ``oauth`` over a
+        # global launch of client A is client B too: the rebuild renders the store's.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        other = {"oauth": {"clientId": "other-client"}}
+        launch = {"url": url, "oauth": {"clientId": _CLIENT_ID}}
+        layouts = [
+            {disc.SCOPE_KIROCREW: {"team/remote": {"url": url, **other}}},
+            {
+                disc.SCOPE_KIROCREW: {"team/remote": other},
+                disc.SCOPE_KIRO_GLOBAL: {"team/remote": launch},
+            },
+        ]
+        await store.store(url, _CLIENT_ID, "", _SECRET)
+        sent = {"name": "team/remote", "target": store.target_id(url, _CLIENT_ID, "")}
+        for layout in layouts:
+            monkeypatch.setattr(disc, "_load_mcp_json_by_source", lambda _v=layout: _v)
+            for call, body in (
+                (handler.api_mcp_client_secret_set, {**sent, "secret": "replacement-placeholder"}),
+                (handler.api_mcp_client_secret_clear, sent),
+            ):
+                resp = await call(_request(body))
+                got = (resp.status, _payload(resp).get("code"))
+                assert got == (409, "mcp_server_name_ambiguous"), layout
+            assert store.load(url, _CLIENT_ID, "") == _SECRET
+            assert store.load(url, "other-client", "") is None
+
+    @pytest.mark.asyncio
+    async def test_a_raw_key_of_a_row_that_folds_several_keys_is_refused(
+        self, configured, monkeypatch
+    ):
+        import kiro_crew.mcp_discovery as disc
+
+        # Both keys alias to ``team-remote`` and the list folds them into one row.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        folded = {disc.SCOPE_KIROCREW: {"team/remote": {}, "o:team/remote": {}}}
+        monkeypatch.setattr(disc, "_load_mcp_json_by_source", lambda: folded)
+        target = store.target_id(url, _CLIENT_ID, "")
+        for name, status, code in [
+            ("team/remote", 409, "mcp_server_name_ambiguous"),
+            ("team/nope", 404, "not_a_preregistered_client"),
+        ]:
+            resp = await handler.api_mcp_client_secret_set(
+                _request({"name": name, "target": target, "secret": _SECRET})
+            )
+            assert (resp.status, _payload(resp)["code"]) == (status, code), name
+        assert store.stored_keys() == frozenset()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("secret", ["", 7, "x" * (store.MAX_SECRET_CHARS + 1)])
     async def test_a_bad_secret_is_refused_without_echo(self, configured, secret):
         resp = await handler.api_mcp_client_secret_set(

@@ -315,6 +315,13 @@ describe('query-string builders', () => {
     expect(call(1).url).toBe('/api/autocomplete?q=a%26b')
   })
 
+  it('knowledgeSearch names the chat it searches for, an empty one for a chat not opened yet', async () => {
+    await api.knowledgeSearch('q', 'dashboard:a/b')
+    expect(call().url).toBe('/api/knowledge/search-for-context?q=q&slot=dashboard%3Aa%2Fb')
+    await api.knowledgeSearch('q', null)
+    expect(call(1).url).toBe('/api/knowledge/search-for-context?q=q&slot=')
+  })
+
   it('agentResolvedModel resolves the configured default for an empty agent', async () => {
     await api.agentResolvedModel('')
     expect(call().url).toBe('/api/agents/resolved-model?agent=')

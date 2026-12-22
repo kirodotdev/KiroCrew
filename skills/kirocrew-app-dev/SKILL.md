@@ -871,7 +871,9 @@ except WorkerSlotTimeout as exc:
   subagents the worker spawns do not inherit it. Either grant is withdrawn
   when the lease is released or after `trust_ttl_secs` (default 1h, at most
   24h), whichever is first. A grant whose audit cannot be written is not made:
-  check `lease.trust_granted`. A grant the slot already had is left alone.
+  check `lease.trust_granted`. A grant the slot already had is left alone,
+  except that a time-limited command grant ending sooner than the lease is
+  replaced for the lease and put back when it ends.
 - **Working directory.** `project` becomes the CLI process cwd, so commands
   are relative and readable and the worker inherits project-scoped steering
   files.

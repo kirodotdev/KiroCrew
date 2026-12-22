@@ -6,7 +6,7 @@ created: 2026-11-16
 last-audited: 2026-11-20
 audited-at: c157748343
 doc-pr: 32182
-implementation-prs: [32182]
+implementation-prs: [32182, 56842]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -66,12 +66,19 @@ Exceptions, kept from the earlier RFCs:
 - A `crewmate.key_results` (milestones) card's Decline sends nothing; the Bot
   hears it once through `[CHANGE CARD RESULTS]` (`rfc-crewmate-heartbeat` §3.2).
 
-Nobody else is told: not the main assistant, a worker, an app, or another Bot.
-A card raised outside a Bot's own pinned thread sends nothing. A Run in
-terminal from any other chat, or from a side chat, worker window, reply thread
-or app embed shown inside the Bot's page, still runs but sends nothing: the
-request carries the slot of the transcript it came from
-(`RunInTerminalOriginSlot`), and only the Bot's own main transcript reports.
+Nobody else is woken: not the main assistant, a worker, an app, or another Bot.
+A card raised outside a Bot's own pinned thread sends nothing.
+
+**What a run printed (amended by #56842, at a maintainer's request: [decision](https://github.com/kirodotdev/KiroCrew/pull/56842#issuecomment-7938234528)).** A Run in
+terminal that names its new tab is watched until it ends, and its exit code and
+output tail reach the chat the command came from: a Bot's own thread in the
+line above, and every other chat (a plain chat, a conductor mode root, a
+folder's conductor, a worker) as pending context for its next turn, which
+starts no turn. The request carries the slot of the transcript it came from
+(`RunInTerminalOriginSlot`, which every chat pane now sets to its own slot), and
+only the host's own slot reports; a side chat, another slot's window, a reply
+thread or an app embed still runs but sends nothing. A copied or failed run
+sends no output, and only a Bot's own thread hears that.
 Expiry, a closed chat's card retirement and hiding a
 finished card are not the user's answer and send nothing.
 

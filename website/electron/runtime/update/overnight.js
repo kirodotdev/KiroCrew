@@ -33,16 +33,18 @@
  * (decision 2026-12-13: the night waits for nothing and skips nothing it can do);
  * a .deb or .rpm install, which asks for a password, is never started
  * unattended and installs on the person's quit (the Windows installer runs
- * overnight, showing its own progress window: see installsUnattended); only the gateway this app runs is read, so a remote crew's switch
- * never drives this app.
+ * overnight, showing its own progress window: see installsUnattended); the
+ * switch is read only from a gateway on this computer, so a remote crew's switch
+ * never drives this app, and only the gateway this app runs is restarted for.
  *
- * Time zone: the gateway's `overnight_update_tz` when it names a zone this
- * runtime can load, else the system zone. The loop sleeps at most 15 minutes at
- * a time and re-reads the wall clock, so sleep, a clock jump or a zone change is
- * seen on the next tick. The first tick past a night's 06:00 end writes one log
- * line when that night never ran while the app was running (the computer asleep
- * from before its window until after it, say); a wake inside a later night's
- * window runs that night and names no earlier one.
+ * Time zone: the `overnight_update_tz` of the gateway answer that last set the
+ * switch, when it names a zone this runtime can load, else the system zone. The
+ * loop sleeps at most 15 minutes at a time and re-reads the wall clock, so
+ * sleep, a clock jump or a zone change is seen on the next tick. The first tick
+ * past a night's 06:00 end writes one log line when that night never ran while
+ * the app was running (the computer asleep from before its window until after
+ * it, say); a wake inside a later night's window runs that night and names no
+ * earlier one.
  */
 
 const { noteRelaunch } = require("../../relaunch-intent");
@@ -109,44 +111,80 @@ function localClock(ms, zone) {
   };
 }
 
-/**
- * Read the gateway's switch into the app's cache. Only the gateway this app
- * runs is read: a remote crew's switch belongs to that crew's host.
- * @returns {Promise<{enabled: boolean|null, zone: string}|null>}
- */
-async function refreshPreference({ store, gateway, log = console }) {
-  let own = false;
-  try { own = (await gateway.isOwn()) === true; } catch { own = false; }
-  if (!own) return null;
+// Per store, numbered in the order reads start: how many started, the latest
+// one that set the switch (a gateway answer with it, or a save that kept the
+// window's value), and the zone of the last answer that set it, which a save
+// keeping the window's value leaves as it is.
+const readOrder = new WeakMap();
+
+function orderFor(store) {
+  let order = readOrder.get(store);
+  if (!order) {
+    order = { started: 0, decided: 0, zone: "" };
+    readOrder.set(store, order);
+  }
+  return order;
+}
+
+/** refreshPreference, plus the read's number in this store's order (0: not read). */
+async function readPreference({ store, gateway, log }) {
+  let local = false;
+  try { local = (await gateway.isLocal()) === true; } catch { local = false; }
+  if (!local) return { setting: null, read: 0 };
+  const order = orderFor(store);
+  const read = ++order.started;
   let setting = null;
   try { setting = await gateway.readSetting(); } catch { setting = null; }
-  if (!setting) return null;
-  if (typeof setting.enabled === "boolean" && overnightPreference(store) !== setting.enabled) {
+  if (!setting || typeof setting.enabled !== "boolean" || read < order.decided) return { setting, read };
+  order.decided = read;
+  if (typeof setting.zone === "string") order.zone = setting.zone;
+  if (overnightPreference(store) !== setting.enabled) {
     store.set(PREF_KEY, setting.enabled);
     log.info(`[update] overnight update ${setting.enabled ? "on" : "off"} (the gateway's switch)`);
   }
-  return setting;
+  return { setting, read };
 }
 
 /**
- * Save the switch the person just set in this window. The gateway this app runs
- * is the source, so its switch is read back. A local gateway this app did not
- * start (another install's, a service) is not read, so the value the person set
- * is kept here; a remote crew's switch never reaches this app.
+ * Read the gateway's switch into the app's cache. Only a gateway on this
+ * computer is read (the one this app runs, or one it did not start): a remote
+ * crew's switch belongs to that crew's host. A read that answers after a later
+ * read or save already set the switch writes nothing, so an answer from before
+ * a save cannot undo the save.
+ * @returns {Promise<{enabled: boolean|null, zone: string}|null>}
+ */
+async function refreshPreference({ store, gateway, log = console }) {
+  return (await readPreference({ store, gateway, log })).setting;
+}
+
+/**
+ * Save the switch the person just set in a window. The gateway on this computer
+ * is the source, so its switch is read back. When it does not answer, or answers
+ * without the switch (an older gateway), the value the person set is kept here,
+ * if `isLocal` says the window shows that gateway and nothing that started after
+ * this save's read (a read answering the switch, a later save keeping its value)
+ * has set the switch; a read that started before this save's then writes
+ * nothing. A remote crew's switch never reaches this app.
  */
 async function savePreference({ store, gateway, enabled, isLocal, log = console }) {
-  if (await refreshPreference({ store, gateway, log })) return;
+  const { setting, read } = await readPreference({ store, gateway, log });
+  if (setting && typeof setting.enabled === "boolean") return;
   let local = false;
   try { local = isLocal() === true; } catch { local = false; }
-  if (!local || overnightPreference(store) === enabled) return;
+  if (!local) return;
+  const order = orderFor(store);
+  const mine = read || order.started;
+  if (order.decided > mine) return;
+  order.decided = mine;
+  if (overnightPreference(store) === enabled) return;
   store.set(PREF_KEY, enabled);
   log.info(`[update] overnight update ${enabled ? "on" : "off"} (set in this window)`);
 }
 
 /**
- * The lane's auto-download preference for this run. Off until the gateway this
- * app runs has answered its switch, so a launch check does not download past an
- * OFF the app has not read yet. A gateway that never answers within `graceMs`
+ * The lane's auto-download preference for this run. Off until the gateway on
+ * this computer has answered its switch, so a launch check does not download past
+ * an OFF the app has not read yet. A gateway that never answers within `graceMs`
  * (a remote crew, an older gateway) leaves the cached value in charge, as before.
  * `onKnown` runs once, when the preference becomes readable.
  */
@@ -238,7 +276,7 @@ function returnNoticeEnvironment(store, environment) {
  * @param {object} deps
  * @param {{pendingVersion: Function, check: Function, install: Function, relaunch: Function}} deps.lane
  * @param {{get: Function, set: Function}} deps.store  the app's electron-store
- * @param {{isOwn: Function, readSetting: Function}} deps.gateway
+ * @param {{isOwn: Function, isLocal: Function, readSetting: Function}} deps.gateway
  * @param {() => string} deps.currentVersion
  * @param {boolean} [deps.canInstallUnattended]  false where the update cannot be silent
  */
@@ -257,7 +295,6 @@ function createOvernightUpdate({
 }) {
   let timer = null;
   let stopped = true;
-  let configuredZone = "";
   let tonight = null;
   // Whether this run's last tick had the switch on: only then can a tick past a
   // night's window tell that the night never ran in this run.
@@ -297,14 +334,15 @@ function createOvernightUpdate({
 
   /** One pass. Returns how long to wait before the next one. */
   async function step() {
-    const setting = await refreshPreference({ store, gateway, log });
-    if (setting && typeof setting.zone === "string") configuredZone = setting.zone;
+    await refreshPreference({ store, gateway, log });
+    const order = orderFor(store);
+    const decided = order.decided;
     if (!overnightPreference(store)) {
       watching = false;
       return CHUNK_MS;
     }
     const at = now();
-    const zone = resolveZone(configuredZone, readSystemZone);
+    const zone = resolveZone(order.zone, readSystemZone);
     const { night, minutes } = localClock(at, zone);
     const watched = watching;
     watching = true;
@@ -339,6 +377,8 @@ function createOvernightUpdate({
     // night waits for nothing and skips nothing (decision 2026-12-13).
     let own = false;
     try { own = (await gateway.isOwn()) === true; } catch { own = false; }
+    // A read or save during the await may have moved the zone this night is dated by.
+    if (order.decided !== decided) return PENDING_POLL_MS;
     if (!own) return endNight(state, "this app does not run the gateway it shows");
     // Re-read after the await: the switch or the stage may have moved.
     if (!overnightPreference(store) || lane.pendingVersion() !== version) return PENDING_POLL_MS;

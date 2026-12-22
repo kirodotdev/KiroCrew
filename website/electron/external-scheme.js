@@ -243,7 +243,7 @@ function openExternalSafely(openExternal, url, log, onFailed) {
  * shows the link itself instead of leaving a press that opened nothing.
  *
  * @param {{isDestroyed: () => boolean, send: (channel: string, url: string) => void}} contents
- * @param {string} url the refused http(s) URL
+ * @param {string} url the refused http(s) or editor URL
  */
 function sendOpenFailed(contents, url) {
   if (contents && !contents.isDestroyed()) contents.send("external-open-failed", url);
@@ -268,8 +268,8 @@ function sendOpenFailed(contents, url) {
  *   across windows
  * @param {(msg: string) => void} [deps.log] diagnostic sink
  * @param {(url: string, source?: object) => void} [deps.onOpenFailed] told when the
- *   OS refused a cross-origin web URL this handler handed it, with the contents
- *   that asked (the second argument the caller passed the handler)
+ *   OS refused a cross-origin web URL or an editor link this handler handed it,
+ *   with the contents that asked (the second argument the caller passed the handler)
  * @returns {(details: {url: string}, source?: object) => {action: "allow"|"deny"}}
  */
 function createWindowOpenHandler(deps) {
@@ -282,6 +282,9 @@ function createWindowOpenHandler(deps) {
   const log = deps.log || (() => {});
   const remembered = deps.rememberedEditorTargets || new Set();
   let prompting = false;
+  // The page that asked hears about a refused hand-off, so a press that opened
+  // nothing (no editor installed, no handler for the scheme) says so.
+  const reportFailure = (source) => (deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined);
 
   // The WHOLE body is guarded, not just the classification: a throwing `log`
   // sink (a closed stdout / EPIPE) or a hostile `url` getter would otherwise
@@ -294,10 +297,10 @@ function createWindowOpenHandler(deps) {
       if (verdict === "external") {
         // Only a web URL is reported back: the page shows it as a link.
         const web = WEB_SCHEMES.includes(new URL(url).protocol);
-        const onFailed = web && deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined;
+        const onFailed = web ? reportFailure(source) : undefined;
         openExternalSafely(deps.openExternal, url, log, onFailed);
       } else if (verdict === "confirm" && remembered.has(editorTargetKey(url))) {
-        openExternalSafely(deps.openExternal, url, log);
+        openExternalSafely(deps.openExternal, url, log, reportFailure(source));
       } else if (verdict === "confirm" && typeof deps.confirmOpen === "function" && !prompting) {
         // One prompt at a time, so a page that calls window.open in a loop
         // cannot stack dialogs.
@@ -308,7 +311,7 @@ function createWindowOpenHandler(deps) {
           .then((answer) => {
             if (!answer || answer.open !== true) return;
             if (answer.remember === true) remembered.add(key);
-            openExternalSafely(deps.openExternal, url, log);
+            openExternalSafely(deps.openExternal, url, log, reportFailure(source));
           })
           .catch(() => {
             /* a failed prompt opens nothing */

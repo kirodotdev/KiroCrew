@@ -941,8 +941,8 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 }
             )
     wakes_omitted = 0
-    if kind == ROOT_KIND_MATE and root_row is not None:
-        bot = str(root_row.get("agent") or "")
+    if kind == ROOT_KIND_MATE:
+        bot = str(root_row.get("agent") or "") if root_row else closed_meta.get(root, ("", ""))[1]
         workers.extend(_wake_rows(state, rows, root, bot))
         from kiro_crew.dashboard import crew_api_bot_wake_view
 
@@ -1037,6 +1037,13 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     one-time and pinned to the request the card showed; Trust this worker is that
     route's ``trust`` for the worker's own slot (in memory, gone on a restart).
     """
+    from kiro_crew.dashboard.deny_override import wake_foreign_writes
+
+    # Read when the press arrives, before any await: a Trust press clears the worker's
+    # job-wake mark only if no foreign write came since
+    # (``slot_approval.api_chat_slot_approve``).
+    early = request.app["state"].get_slot(request.match_info.get("worker", ""))
+    early_writes = wake_foreign_writes(early) if early is not None else -1
     refused = await _gate(request, "crew_mode.approve")
     if refused is not None:
         return refused
@@ -1081,6 +1088,8 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     slot = state.get_slot(worker)
     if slot is None:
         return _bad("worker_closed", "that crew member's tab is closed", status=409)
+    # A worker replaced since the press arrived is not the one it vouched for.
+    wake_writes = early_writes if slot is early else -1
     # The slot approve route reads the worker's pending cards from its transcript.
     refused = await _load_worker_window(state, root, worker, slot)
     if refused is not None:
@@ -1113,6 +1122,9 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import chat_handlers
 
     request["kirocrew_crew_worker_approve"] = (worker, decided)
+    # The card's conductor, which a Trust press checks as the worker's creator.
+    request["kirocrew_crew_worker_root"] = root
+    request["kirocrew_crew_worker_wake_writes"] = wake_writes
     resp = await chat_handlers.api_chat_slot_approve(request)
     _audit_card(root, worker, action, ok=resp.status < 300)
     return resp

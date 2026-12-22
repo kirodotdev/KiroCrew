@@ -27,6 +27,7 @@ def _not_installed(name: str) -> web.Response:
 
 
 def _view(name: str) -> dict[str, object]:
+    from kiro_crew.apps.crew_api_grant import bots_it_made
     from kiro_crew.apps.manager import _read_approved_grants, get_app_manifest
     from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
 
@@ -38,6 +39,8 @@ def _view(name: str) -> dict[str, object]:
     approved = (_read_approved_grants(name) or {}).get(BOT_GRANT_FAMILY, [])
     return {
         "bots": list(app_granted_bots(name)),
+        # Names, not ids: the Bots its Crew API grant may use with no tick.
+        "appCreatedBots": bots_it_made(name),
         "declaredScopes": declared,
         "scopes": sorted(s for s in declared if s in approved),
     }

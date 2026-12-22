@@ -7,6 +7,9 @@ extraction is empty again. The source is stamped once nothing remains to select.
 A selection carries each chunk's ``updated_at`` as it was read. The pipeline
 compares against it before deleting the old group, so an edit or archive saved
 after the selection keeps the user's chunk.
+
+Each sweep also reads again the files whose ``failed`` row holds a harness
+refusal's text (:func:`refused_rows`).
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import logging
 from datetime import datetime
 
 from .extractor import _is_harness_refusal
+from .ingestion import run_to_completion
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +40,8 @@ def needs_extraction_backfill(props: dict) -> bool:
 
 async def backfill_for_scan(
     store, source_id: str, props: dict, pipeline, existing: dict, walked: list, capped: list
-) -> tuple[dict[str, dict[str, str]], set[str]]:
-    """The selected files this sweep can read, with their stamps, and those it must force.
+) -> tuple[dict[str, dict[str, str]], set[str], set[str]]:
+    """The selected files this sweep can read, with their stamps, those it must force, and the refused.
 
     Runs only with an extraction pool, off the loop, from the file rows the sweep
     already loaded, so the stamps name the ids the sweep replaces. Item state is
@@ -47,45 +51,96 @@ async def backfill_for_scan(
     under the file cap. A selected file in ``capped`` whose mtime moved past its
     row's is a changed file: the sweep reads it in its own place, with its stamps.
     Every other selected file is forced and read last.
+
+    The refused are :func:`refused_rows` of ``capped``, with or without a pool.
     """
+    refused = refused_rows(existing, capped)
     if not needs_extraction_backfill(props) or not getattr(
         getattr(pipeline, "extractor", None), "_pool", None
     ):
-        return {}, set()
+        return {}, set(), refused
     paths = {fp for fp, _ in walked}
     selected = await asyncio.to_thread(select_backfill, store, source_id, existing, paths) or {}
     changed = {
         fp for fp, mtime in capped if fp in selected and mtime > existing[fp].get("mtime", 0)
     }
-    return selected, set(selected) - changed
+    return selected, set(selected) - changed, refused
 
 
-def backfill_last(discovered: list, repairs: set) -> list:
+def backfill_last(discovered: list, repairs: set, refused: set, existing: dict) -> list:
     """Move the files read only for repair behind every other file of the sweep, keeping each order.
 
-    They are forced like the stale rows, but read last: a sweep's chunk budget is
-    spent on new and changed files before it repairs old ones, so a large
-    backfill never delays what the user just wrote.
+    The backfill's are forced like the stale rows, but read last: a sweep's chunk
+    budget is spent on new and changed files before it repairs old ones, so a large
+    backfill never delays what the user just wrote. The refused files whose mtime
+    is still their row's (*existing*) come before the backfill's, so a sweep reads
+    them before it repairs old files; an edited one keeps its newest-first place,
+    as any changed file. A refused read of one ends the scan's reads, and after a
+    refused backfill re-read they are read only if they changed on disk
+    (:func:`put_back`).
     """
-    if not repairs:
+    waiting = {
+        fp for fp, mtime in discovered if fp in refused and mtime == existing[fp].get("mtime", 0)
+    }
+    if not repairs and not waiting:
         return discovered
-    return [f for f in discovered if f[0] not in repairs] + [
-        f for f in discovered if f[0] in repairs
-    ]
+    rest = [f for f in discovered if f[0] not in repairs and f[0] not in waiting]
+    return (
+        rest
+        + [f for f in discovered if f[0] in waiting]
+        + [f for f in discovered if f[0] in repairs]
+    )
+
+
+#: How each harness refusal's text opens, as a folder file's ``failed`` row stores it.
+#: Rows that older builds wrote open the same way.
+_REFUSAL_OPENINGS = (
+    "knowledge_harness_unavailable:",
+    "knowledge_spec_unconfirmed:",
+    # KnowledgeKasUnstartable: an LTS pool on KAS that boot recorded cannot start.
+    "crewmate_harness_unavailable: this session runs on KAS",
+    "Knowledge Library extraction needs Kiro CLI signed in",
+    "Knowledge Library extraction runs on Kiro Agent, and Kiro is not signed in",
+    "Knowledge Library extraction did not start because this computer is low on memory",
+)
+
+
+def refused_rows(existing: dict, discovered: list) -> set[str]:
+    """The files in *discovered* whose ``failed`` row holds a harness refusal's text.
+
+    The refusal said nothing about the file, so the scan reads each one again with
+    no Retry: an unchanged one after its new and changed files, an edited one in
+    its newest-first place (:func:`backfill_last`). While
+    the refusal lasts, that read is refused too and the scan stops there, as at
+    any first refusal, so each folder still gets at most one refused read per sweep.
+    That read passes empty stamps (:func:`refused_read`): it adds no ingestion job
+    and leaves the source's status, as a backfill re-read does.
+    """
+    return {
+        fp
+        for fp, _ in discovered
+        if (row := existing.get(fp))
+        and row.get("status") == "failed"
+        and (row.get("error_message") or "").startswith(_REFUSAL_OPENINGS)
+    }
 
 
 def refused_read(exc: BaseException, read_stamps: dict | None, file_path: str) -> str | None:
     """``"refused"`` for a selected file's re-read the pool refused, ``"stopped"`` for any other.
 
+    A selected file's *read_stamps* name its items; a refused file's re-read
+    passes empty ones, so the pipeline drops its job row and leaves the source's
+    status as a repair, and its refusal still ends the scan.
     :func:`put_back` undoes a refused re-read. Any other refused read keeps the
     ``failed`` row the scan writes with the refusal's text, so the Knowledge page
-    shows the step that fixes the harness, with Retry, and the scan reads no other
-    file this sweep: the refusal says nothing about the file, and no file can be
-    extracted until the harness is fixed. It is logged here once, with no traceback.
+    shows the step that fixes the harness, and the scan reads no other file this
+    sweep: the refusal says nothing about the file, and no file can be extracted
+    until the harness is fixed. A later sweep reads the file again
+    (:func:`refused_rows`). It is logged here once, with no traceback.
     """
     if not _is_harness_refusal(exc):
         return None
-    if read_stamps is not None:
+    if read_stamps:
         return "refused"
     logger.warning(
         "Knowledge extraction refused for %s; the scan reads no other file this sweep: %s",
@@ -104,14 +159,16 @@ async def put_back(
     stats: dict,
     reread: set[str],
     selected: dict,
+    refused: set[str],
 ) -> None:
     """Undo a refused re-read: the file's row goes back as it was, and the backfill waits.
 
     The refusal says nothing about the file: no chunk can be extracted until the
     harness is fixed. The row keeps its stored hash, mtime and item group as
-    ``done``, so later edits to the file are still indexed, and the other
-    selected files are not read this sweep. The source stays unstamped, so the
-    first sweep whose pool extracts repairs them all.
+    ``done``, so later edits to the file are still indexed, and the other selected
+    files and the refused ones (:func:`refused_rows`) are read this sweep only if
+    they changed on disk. The source stays unstamped, so the first sweep whose
+    pool extracts repairs them all.
     """
     await watcher._persist_state(
         source_id, file_path, state["content_hash"], state["mtime"], state["item_ids"], now, "done"
@@ -119,6 +176,36 @@ async def put_back(
     stats["changed"] -= 1
     reread.difference_update(selected)
     selected.clear()
+    refused.clear()
+
+
+async def write_if_failed(
+    watcher,
+    source_id: str,
+    file_path: str,
+    content_hash: str,
+    mtime: float,
+    now: str,
+    status: str,
+    error_message: str | None = None,
+    attempts: int = 0,
+) -> bool:
+    """Write the scan's row over a ``failed`` one only while it still reads ``failed``.
+
+    The sweep decides from rows it loaded before its reads, and a Skip or Retry
+    may land since; their status then stands. The item group and text hash stay.
+    """
+
+    def _write() -> bool:
+        cursor = watcher.store.db.execute(
+            "UPDATE folder_file_state SET content_hash = ?, mtime = ?, last_seen = ?, "
+            "status = ?, error_message = ?, attempts = ? "
+            "WHERE source_id = ? AND file_path = ? AND status = 'failed'",
+            (content_hash, mtime, now, status, error_message, attempts, source_id, file_path),
+        )
+        return cursor.rowcount == 1
+
+    return await run_to_completion(_write)
 
 
 def _unextracted_ids(db, ids: list[str], since: str) -> dict[str, str]:

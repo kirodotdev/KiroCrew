@@ -1,25 +1,26 @@
-"""The assumed wire shape of a usage limit that names its window.
+"""The wire shape of Kiro's plan limits, as the client integration guide fixes it.
 
-Kiro's usage limits are moving from one monthly allowance to several windows
-(a rolling 5-hour window, a weekly one, the monthly one). The service has not
-fixed how it reports them, so every field name and value Kiro Crew assumes about
-that report lives here and nowhere else: when the real shape is known, the edit is
-in this file. Two readers consume it:
+Kiro's usage limits are moving from one monthly allowance to time windows (a
+5-hour window, a weekly one). Every field name Kiro Crew reads about them lives
+here, so a change to the service's shape is an edit in this file. Two readers
+consume it:
 
-- a spent limit: the JSON-RPC error frame the Kiro engine sends for an HTTP 402
-  (``data.errorType`` plus the assumed :data:`LIMIT_REASON_KEY` and
-  :data:`LIMIT_RESET_KEY` fields beside it);
-- the usage answer: GetUsageLimits, with the assumed per-window list under
-  :data:`USAGE_WINDOWS_KEY`.
+- a spent limit: the JSON-RPC error frame the Kiro engine sends for an HTTP 402.
+  Its ``data.errorType`` is one of :data:`LIMIT_ERROR_TYPES`. The 402 names no
+  window and no reset: the service's reason for a spent window is
+  ``WINDOW_LIMIT_EXCEEDED``, and a client refreshes GetUsageLimits to learn which
+  window is spent and when it resets;
+- the usage answer: GetUsageLimits. Each ``usageBreakdownList`` entry may carry
+  :data:`USAGE_WINDOWS_KEY`, a list of at most :data:`MAX_USAGE_WINDOWS` entries in
+  display order, each with a :data:`WINDOW_NAME_KEY` to show, a
+  :data:`WINDOW_PERCENT_KEY` from 0 to 100 and an optional
+  :data:`WINDOW_RESET_KEY`. Its presence selects the window UI; its absence keeps
+  today's monthly UI. Bonuses and add-on packs may carry money amounts
+  (:data:`USED_AMOUNT_KEY`, :data:`LIMIT_AMOUNT_KEY`, the add-on totals) in the
+  entry's :data:`CURRENCY_KEY`; their absence keeps credits.
 
-Everything a reader gets back is Kiro Crew's own normalized form: a
-:class:`UsageWindow` and a :class:`LimitWindow`. Nothing past the gateway sees a
-wire name.
-
-Each user-visible use of a window is behind the ``usage_limit_windows`` Feature
-Preview (:func:`usage_limit_windows_on`), default off. With it off, or when a
-report carries none of the assumed fields, behaviour is what it was before this
-module existed.
+Everything a reader gets back is Kiro Crew's own form, a :class:`UsageWindowReading`;
+nothing past the gateway sees a wire name.
 
 At import time this module loads only the standard library and
 ``kiro_crew.limit_reset`` (itself stdlib-only), so the usage client, which avoids
@@ -28,141 +29,92 @@ boot-time imports, can import it.
 
 from __future__ import annotations
 
-import enum
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Final
 
-# The furthest reset a spent limit's reset may name: the same bound as the parser
-# for a limit sentence's "resets ..." clause (itself stdlib-only), a week and a day.
+# The furthest reset a spent limit's text clause may name: a week and a day.
 from kiro_crew.limit_reset import MAX_RESET_AHEAD_SECS
 
-#: The furthest reset a GetUsageLimits window or pack may name. The longest window
-#: is a month; 35 days covers a monthly reset read just after it opened.
+#: The furthest reset a GetUsageLimits window may name. The longest window is a
+#: week; 35 days also covers a monthly one read just after it opened.
 USAGE_RESET_MAX_AHEAD_SECS: Final[int] = 35 * 24 * 3600
-
-
-class UsageWindow(str, enum.Enum):
-    """Which allowance a usage reading or a spent limit belongs to."""
-
-    FIVE_HOUR = "five_hour"
-    WEEKLY = "weekly"
-    MONTHLY = "monthly"
-    #: A limit that names no window this module knows, or none at all.
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True)
-class LimitWindow:
-    """One window's state: how much of it is used and when it opens again.
-
-    ``percent`` is the share used, 0 to 100 or more (an overage reads past 100),
-    ``None`` when the report gives none. ``reset_at`` is epoch seconds, ``None``
-    when the report gives no reset this module reads.
-    """
-
-    window: UsageWindow
-    percent: float | None = None
-    reset_at: float | None = None
 
 
 # --- Spent limit: the Kiro engine's 402 error frame --------------------------
 
-#: The ``data.errorType`` values that mean a usage limit is spent. Known, not
-#: assumed: ``UsageLimitReachedError`` is the Kiro engine's (KAS) type for an HTTP
-#: 402; ``MonthlyLimitError`` is the older Kiro CLI's.
+#: The ``data.errorType`` values that mean a usage limit is spent.
+#: ``UsageLimitReachedError`` is the Kiro engine's (KAS) type for every HTTP 402
+#: ``ServiceQuotaExceededException``, a spent window included; ``MonthlyLimitError``
+#: is the older Kiro CLI's.
 LIMIT_ERROR_TYPES: Final[frozenset[str]] = frozenset(
     {"UsageLimitReachedError", "MonthlyLimitError"}
 )
 
-#: ASSUMED: the ``data`` key that names which limit was hit. Today the engine reads
-#: the service's reason and drops it, so no frame carries this key yet.
-LIMIT_REASON_KEY: Final[str] = "reason"
-
-#: ASSUMED: the ``data`` key that says when the spent limit opens again. Read by
-#: :func:`reset_at_from_wire`: epoch seconds, epoch milliseconds or an ISO 8601
-#: instant.
-LIMIT_RESET_KEY: Final[str] = "resetAt"
-
-#: ASSUMED: reason values and window names, upper-cased, mapped to a window. The
-#: service's monthly reason (``MONTHLY_REQUEST_COUNT``) is known; the 5-hour and
-#: weekly ones are guesses. The service's ``HOURLY_REQUEST_COUNT`` is left out on
-#: purpose: an hour is not a 5-hour window, so it reads as :attr:`UsageWindow.UNKNOWN`
-#: until the contract says otherwise.
-WIRE_WINDOWS: Final[Mapping[str, UsageWindow]] = {
-    "FIVE_HOUR": UsageWindow.FIVE_HOUR,
-    "FIVE_HOUR_REQUEST_COUNT": UsageWindow.FIVE_HOUR,
-    "FIVE_HOUR_USAGE": UsageWindow.FIVE_HOUR,
-    "WEEKLY": UsageWindow.WEEKLY,
-    "WEEKLY_REQUEST_COUNT": UsageWindow.WEEKLY,
-    "WEEKLY_USAGE": UsageWindow.WEEKLY,
-    "MONTHLY": UsageWindow.MONTHLY,
-    "MONTHLY_REQUEST_COUNT": UsageWindow.MONTHLY,
-    "MONTHLY_USAGE": UsageWindow.MONTHLY,
-}
-
 
 # --- Usage answer: GetUsageLimits ---------------------------------------------
 
-#: ASSUMED: the top-level GetUsageLimits key holding one entry per window.
-USAGE_WINDOWS_KEY: Final[str] = "limitWindows"
-#: ASSUMED: an entry's window name, read through :data:`WIRE_WINDOWS`.
-USAGE_WINDOW_TYPE_KEY: Final[str] = "windowType"
-#: ASSUMED: an entry's share used, 0 to 100.
-USAGE_WINDOW_PERCENT_KEY: Final[str] = "percentUsed"
-#: ASSUMED: an entry's reset, read by :func:`reset_at_from_wire`.
-USAGE_WINDOW_RESET_KEY: Final[str] = "resetAt"
-#: ASSUMED: the top-level key of an add-on credit pack the user bought, if any.
-USAGE_PACK_KEY: Final[str] = "addOnCredits"
+#: A ``usageBreakdownList`` entry's list of time windows. Absent when none apply.
+USAGE_WINDOWS_KEY: Final[str] = "usageWindows"
+#: The most entries :data:`USAGE_WINDOWS_KEY` holds.
+MAX_USAGE_WINDOWS: Final[int] = 5
+#: A window's name to show ("5-hour limit"). Required. Never derived on the client.
+WINDOW_NAME_KEY: Final[str] = "displayName"
+#: A window's share used, 0 to 100. Required. 100 is the limit.
+WINDOW_PERCENT_KEY: Final[str] = "percentUsed"
+#: When a window resets, epoch seconds. Absent before the window has started.
+WINDOW_RESET_KEY: Final[str] = "resetsAt"
+
+#: The currency of every amount in a ``usageBreakdownList`` entry (only ``USD`` today).
+CURRENCY_KEY: Final[str] = "currency"
+#: Money used and granted, on a bonus (``bonuses[]``) and on a pack (``addOns[]``).
+USED_AMOUNT_KEY: Final[str] = "usedAmount"
+LIMIT_AMOUNT_KEY: Final[str] = "limitAmount"
+#: A breakdown entry's add-on packs, and the totals the pack bar always uses.
+ADD_ON_METADATA_KEY: Final[str] = "addOnMetadata"
+ADD_ON_TOTAL_USED_KEY: Final[str] = "addOnTotalUsage"
+ADD_ON_TOTAL_LIMIT_KEY: Final[str] = "addOnTotalLimit"
+ADD_ON_TOTAL_USED_AMOUNT_KEY: Final[str] = "addOnTotalUsedAmount"
+ADD_ON_TOTAL_LIMIT_AMOUNT_KEY: Final[str] = "addOnTotalLimitAmount"
+
+#: The longest window name kept; the service's names are short labels.
+_MAX_NAME_CHARS: Final[int] = 60
 
 
-# --- The switch ----------------------------------------------------------------
+@dataclass(frozen=True)
+class UsageWindowReading:
+    """One window as Kiro Crew reads it.
 
-#: The Feature Preview, under ``dashboard.feature_previews``, that turns on every
-#: user-visible use of a window: the spent-limit card naming its window and the
-#: usage readout showing more than one window. Default off.
-USAGE_LIMIT_WINDOWS_PREVIEW: Final[str] = "usage_limit_windows"
-
-
-def usage_limit_windows_on(cfg: Any = None) -> bool:
-    """Whether the ``usage_limit_windows`` preview is on. Off when unreadable; never raises.
-
-    *cfg* is a loaded configuration, ``None`` for the live one
-    (``edition_locks.preview_on``), so an LTS build reads it off.
+    ``name`` is the service's label, shown as sent. ``percent`` is the share used,
+    0 to 100. ``reset_at`` is epoch seconds, ``None`` when the window is not
+    running (it has not started, or its reset has passed), and then ``percent`` is 0.
     """
-    from kiro_crew.edition_locks import preview_on  # lazy: this module is stdlib-only
 
-    return preview_on(USAGE_LIMIT_WINDOWS_PREVIEW, cfg)
+    name: str
+    percent: float
+    reset_at: float | None = None
+
+    @property
+    def spent(self) -> bool:
+        """Whether this window is at its limit."""
+        return self.percent >= 100.0
 
 
 # --- Readers -------------------------------------------------------------------
 
 
-def window_from_wire(value: object) -> UsageWindow:
-    """The window a wire reason or window name means; ``UNKNOWN`` for anything else.
-
-    Case and the ``-`` / ``_`` / space spelling are ignored, and Kiro Crew's own
-    names (``five_hour``) read too.
-    """
-    if not isinstance(value, str):
-        return UsageWindow.UNKNOWN
-    key = value.strip().upper().replace("-", "_").replace(" ", "_")
-    return WIRE_WINDOWS.get(key, UsageWindow.UNKNOWN)
-
-
 def reset_at_from_wire(
-    value: object, now: float, *, max_ahead: float = MAX_RESET_AHEAD_SECS
+    value: object, now: float, *, max_ahead: float = USAGE_RESET_MAX_AHEAD_SECS
 ) -> float | None:
     """Epoch seconds a wire reset names, or ``None``.
 
-    A number is epoch seconds, or epoch milliseconds when it is too large to be
-    seconds; a string is an ISO 8601 instant with a zone (a ``Z`` suffix reads as
-    UTC). *now* is epoch seconds. ``None`` for any other type, a naive instant, an
-    instant not ahead of *now*, or one more than *max_ahead* seconds out: by default
-    :data:`MAX_RESET_AHEAD_SECS`, the bound for a spent limit; a usage entry passes
-    :data:`USAGE_RESET_MAX_AHEAD_SECS`. Never raises.
+    A number is epoch seconds (the service's timestamp form), or epoch milliseconds
+    when it is too large to be seconds; a string is an ISO 8601 instant with a zone
+    (a ``Z`` suffix reads as UTC). *now* is epoch seconds. ``None`` for any other
+    type, a naive instant, an instant not ahead of *now*, or one more than
+    *max_ahead* seconds out. Never raises.
     """
     at: float | None = None
     if isinstance(value, bool):
@@ -194,46 +146,74 @@ def _percent(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     number = float(value)
-    return number if math.isfinite(number) and number >= 0 else None
+    return min(number, 100.0) if math.isfinite(number) and number >= 0 else None
 
 
-def limit_window_from_usage_entry(entry: object, now: float) -> LimitWindow | None:
-    """One :data:`USAGE_WINDOWS_KEY` entry as a :class:`LimitWindow`, or ``None``.
+def _name(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()[:_MAX_NAME_CHARS]
+    return text if text and text.isprintable() else None
 
-    ``None`` when *entry* is not a mapping or names no window this module knows, so
-    a reader skips an entry it cannot place rather than showing an unnamed bar.
+
+def usage_window_from_entry(entry: object, now: float) -> UsageWindowReading | None:
+    """One :data:`USAGE_WINDOWS_KEY` entry as a :class:`UsageWindowReading`, or ``None``.
+
+    ``None`` when *entry* is not a mapping, has no name to show, or has no share
+    used, so a reader skips an entry it cannot draw rather than drawing an unnamed
+    bar. A window with no reset ahead of *now* is not running: it reads 0%.
     """
     if not isinstance(entry, Mapping):
         return None
-    window = window_from_wire(entry.get(USAGE_WINDOW_TYPE_KEY))
-    if window is UsageWindow.UNKNOWN:
+    name = _name(entry.get(WINDOW_NAME_KEY))
+    percent = _percent(entry.get(WINDOW_PERCENT_KEY))
+    if name is None or percent is None:
         return None
-    return LimitWindow(
-        window=window,
-        percent=_percent(entry.get(USAGE_WINDOW_PERCENT_KEY)),
-        reset_at=reset_at_from_wire(
-            entry.get(USAGE_WINDOW_RESET_KEY), now, max_ahead=USAGE_RESET_MAX_AHEAD_SECS
-        ),
+    reset_at = reset_at_from_wire(entry.get(WINDOW_RESET_KEY), now)
+    return UsageWindowReading(
+        name=name, percent=0.0 if reset_at is None else percent, reset_at=reset_at
     )
 
 
+def usage_windows_of(pool: object, now: float) -> list[UsageWindowReading] | None:
+    """The windows a ``usageBreakdownList`` entry carries, in order; ``None`` when it carries none.
+
+    ``None`` (not ``[]``) when the entry has no :data:`USAGE_WINDOWS_KEY` list or no
+    entry in it can be drawn: the caller keeps today's monthly reading then.
+    """
+    entries = pool.get(USAGE_WINDOWS_KEY) if isinstance(pool, Mapping) else None
+    if not isinstance(entries, list):
+        return None
+    windows = [w for w in (usage_window_from_entry(e, now) for e in entries) if w is not None]
+    return windows[:MAX_USAGE_WINDOWS] or None
+
+
+def spent_reset_at(windows: list[UsageWindowReading]) -> float | None:
+    """When every spent window in *windows* has reset (the latest reset); ``None`` when none is spent."""
+    resets = [w.reset_at for w in windows if w.spent and w.reset_at is not None]
+    return max(resets) if resets else None
+
+
 __all__ = [
+    "ADD_ON_METADATA_KEY",
+    "ADD_ON_TOTAL_LIMIT_AMOUNT_KEY",
+    "ADD_ON_TOTAL_LIMIT_KEY",
+    "ADD_ON_TOTAL_USED_AMOUNT_KEY",
+    "ADD_ON_TOTAL_USED_KEY",
+    "CURRENCY_KEY",
+    "LIMIT_AMOUNT_KEY",
     "LIMIT_ERROR_TYPES",
-    "LIMIT_REASON_KEY",
-    "LIMIT_RESET_KEY",
-    "LimitWindow",
     "MAX_RESET_AHEAD_SECS",
-    "USAGE_LIMIT_WINDOWS_PREVIEW",
-    "USAGE_PACK_KEY",
+    "MAX_USAGE_WINDOWS",
     "USAGE_RESET_MAX_AHEAD_SECS",
     "USAGE_WINDOWS_KEY",
-    "USAGE_WINDOW_PERCENT_KEY",
-    "USAGE_WINDOW_RESET_KEY",
-    "USAGE_WINDOW_TYPE_KEY",
-    "UsageWindow",
-    "WIRE_WINDOWS",
-    "limit_window_from_usage_entry",
+    "USED_AMOUNT_KEY",
+    "UsageWindowReading",
+    "WINDOW_NAME_KEY",
+    "WINDOW_PERCENT_KEY",
+    "WINDOW_RESET_KEY",
     "reset_at_from_wire",
-    "usage_limit_windows_on",
-    "window_from_wire",
+    "spent_reset_at",
+    "usage_window_from_entry",
+    "usage_windows_of",
 ]

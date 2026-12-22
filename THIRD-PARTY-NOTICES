@@ -10372,11 +10372,11 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ---
 
-## entities v6.0.1
+## entities v9.0.0
 
 - License: BSD-2-Clause
 - Author: Felix Boehm <me@feedic.com>
-- Homepage: git://github.com/fb55/entities
+- Homepage: https://github.com/fb55/entities
 
 ```
 Copyright (c) Felix Böhm
@@ -11161,7 +11161,7 @@ THIS SOFTWARE.
 
 ---
 
-## hast-util-from-html v2.0.3
+## hast-util-from-html v2.1.0
 
 - License: MIT
 - Author: Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)
@@ -11170,7 +11170,7 @@ THIS SOFTWARE.
 ```
 (The MIT License)
 
-Copyright (c) 2022 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -11326,7 +11326,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-## hast-util-raw v9.1.0
+## hast-util-raw v9.2.2
 
 - License: MIT
 - Author: Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)
@@ -15614,7 +15614,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-## parse5 v7.3.0
+## parse5 v8.1.1
 
 - License: MIT
 - Author: Ivan Nikulin <ifaaan@gmail.com> (https://github.com/inikulin)

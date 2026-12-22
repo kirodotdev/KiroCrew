@@ -814,6 +814,7 @@ _facade_compose(
 )
 
 
+from kiro_crew.dashboard import rotated_edit as _rotated_edit  # noqa: E402
 from kiro_crew.dashboard import slot_window_tail as _window_tail  # noqa: E402
 
 # ── Composed owners ─────────────────────────────────────────────────────────────

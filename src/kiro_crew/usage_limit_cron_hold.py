@@ -3,13 +3,13 @@
 The cron half of :mod:`kiro_crew.usage_limit_pause`, called by the agent run's one
 failure path (``slack/gateway_runtime/cron_failure._cron_single_failure``) before
 it alerts and charges. When the rule applies (an agent job, a spent limit that
-names its reset, the ``usage_limit_pause`` preview on), the run:
+whose reset is known), the run:
 
 - is not charged: ``consecutive_failures`` does not move, so the job does not
   march toward auto-pause or the failure backoff;
 - holds the job until the reset (``CronJob.limit_hold_until``), which every
-  schedule reader honours through ``CronJob.failure_backoff_until`` (read only
-  while the preview is on; the Schedule board does not show it as failures);
+  schedule reader honours through ``CronJob.failure_backoff_until`` (the
+  Schedule board does not show it as failures);
 - writes its ending into the job's tab, and rings the bell once per window,
   not once per job (:func:`kiro_crew.usage_limit_pause.first_notice`).
 
@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Any
+
+from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND, usage_limit_wait
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,8 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     current = job.limit_hold_until
     if isinstance(current, bool) or not isinstance(current, (int, float)) or current < reset_at:
         job.limit_hold_until = reset_at
+    # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
+    job.usage_limit_held_run = True
     note_hold(reset_at)
     when = _when(reset_at)
     logger.warning(
@@ -79,4 +83,4 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     return reset_at
 
 
-__all__ = ["hold_for_usage_limit"]
+__all__ = ["USAGE_LIMIT_HELD_KIND", "hold_for_usage_limit", "usage_limit_wait"]

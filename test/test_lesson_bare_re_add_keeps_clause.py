@@ -131,10 +131,11 @@ def test_the_learn_add_tool_names_the_lesson_kept():
     assert "NOT saved" in text
     assert f"The stored lesson that was kept: {winner}" in text
     assert (
-        "The user's own stored lesson with a NOT-clause overlaps it and was kept, "
-        "NOT-clause included. Tell the user it was kept. Do not remove or replace it "
-        "on their behalf." in text
+        "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+        "included. Tell the user it was kept. Do not remove or replace it on their "
+        "behalf." in text
     )
+    assert "user's own" not in text
     for advice in (
         "own --negative",
         "its own negative",

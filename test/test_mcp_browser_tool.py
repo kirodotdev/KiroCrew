@@ -250,6 +250,7 @@ def test_navigate_classifier_rejects_alternate_ip_encodings() -> None:
         "http://[::ffff:7f00:1]/",
         "http://0xa9.0xfe.0xa9.0xfe/",  # IMDS in hex
         "http://2852039166/",  # IMDS decimal
+        "http://127.0x.0.1/",  # a bare 0x part is 0 to a browser
     ):
         assert not mod._navigate_target_is_public(url), url
 

@@ -565,6 +565,35 @@ class TestPeer:
         assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [False, True])
+    async def test_only_the_owners_verified_words_start_a_turn_of_the_owner(self, state, owner):
+        slot = state.get_or_create_slot("idle")
+        ran: list[dict] = []
+
+        async def _fake_run_chat(_state, _slot, prompt, **kwargs):
+            ran.append(kwargs)
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "hi", sd.peer(steer=False, owner=owner))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        # The owner's: a turn of the chat's mode, as a typed send; a peer's: no mark.
+        assert ran[0].get("_directive_owner_origin", False) is owner
+        assert ran[0].get("_directive_user_origin", False) is owner
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [False, True])
+    async def test_only_the_owners_verified_steer_keeps_the_owners_turn(self, state, owner):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value="steered")
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, "hi", sd.peer(steer=True, owner=owner))
+        assert out == sd.DELIVERED_STEERED
+        kwargs = steer.await_args.kwargs
+        assert (kwargs["owner_origin"], kwargs["user_origin"]) == (owner, owner)
+        assert kwargs["automation_origin"] is not owner
+
+    @pytest.mark.asyncio
     async def test_a_peer_send_the_drain_starts_past_a_restored_card_counts_as_started(self, state):
         """An unsent restored card waits for the person; the peer text behind it runs."""
         from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY

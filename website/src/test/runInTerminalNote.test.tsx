@@ -85,9 +85,18 @@ describe('Run in terminal tells the chat it came from', () => {
     mount()
     run({ code: 'npm test', reqId: 'r1', scope, source: 'run_yourself' })
     expect(note.calls).toEqual([
-      ['member-atlas', { command: 'npm test', outcome: 'ran', reason: undefined, source: 'run_yourself' }],
+      ['member-atlas', { command: 'npm test', outcome: 'ran', reason: undefined, source: 'run_yourself', sessionId: expect.any(String) }],
     ])
     expect(window.location.href).toBe(before)
+  })
+
+  it('names the new tab only for a run, so the gateway can send its output back', () => {
+    mount()
+    run({ code: 'ls', reqId: 'r1', scope })
+    term.sendOk = false
+    run({ code: 'ls', reqId: 'r2', scope })
+    expect(note.calls[0][1].sessionId).toEqual(expect.any(String))
+    expect(note.calls[1][1].sessionId).toBeUndefined()
   })
 
   it('reports a command the terminal did not take', () => {
@@ -156,7 +165,7 @@ describe('Run in terminal tells the chat it came from', () => {
     await confirmIn(screen.getByTestId('main-transcript'))
     expect(term.sent).toEqual(['echo hello', 'echo hello'])
     expect(note.calls).toEqual([
-      ['member-atlas', { command: 'echo hello', outcome: 'ran', reason: undefined, source }],
+      ['member-atlas', { command: 'echo hello', outcome: 'ran', reason: undefined, source, sessionId: expect.any(String) }],
     ])
   })
 })

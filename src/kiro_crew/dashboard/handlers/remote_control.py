@@ -50,7 +50,7 @@ async def _view(request: web.Request) -> dict[str, Any]:
     problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
     guard = guard_mod.current_guard()
     connected = connecting = cannot_host_yet = False
-    stop_reason = ""
+    stop_reason = endpoint_id = ""
     # No relay client in this gateway, and none refused at start: the relay was not
     # selected at boot, or the guard stopped it on an off. Only a restart starts one.
     waits = guard is None
@@ -59,6 +59,7 @@ async def _view(request: web.Request) -> dict[str, Any]:
             connected = await guard.connected()
             connecting = not connected and await guard.connecting()
             stop_reason = guard.stop_reason()
+            endpoint_id = guard.endpoint_id() if connected else ""
             # A relay client on changed lease settings that pass its check waits too:
             # they are restart-only. So does a start its lease settings refused, once
             # config names ones that pass. A start refused past them (a bind it cannot
@@ -86,6 +87,8 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # Connected to the relay, so other devices can reach this Crew. A client
         # that ended in error is not.
         "running": connected,
+        # The relay's id for this endpoint, which a relay admin maps a channel to.
+        **({"endpoint_id": endpoint_id} if endpoint_id else {}),
         **({"problem": problem} if problem else {}),
         # The relay stopped and does not retry: the Tunnel tile's error.
         **({"stop_reason": stop_reason} if stop_reason else {}),

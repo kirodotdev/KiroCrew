@@ -42,6 +42,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS
 from kiro_crew.cron import CronService
 from kiro_crew.subagent import _UNLEARNED_DEDICATED_START_GB
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, wait_until
 
 
@@ -1319,7 +1320,7 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
-    os.symlink(real, link)
+    make_dir_link(link, real)
     threads: list[bool] = []
 
     def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:

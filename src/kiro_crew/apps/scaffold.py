@@ -320,6 +320,13 @@ _UI_GITIGNORE_TEMPLATE = """\
 node_modules/
 """
 
+# Where a scaffolded app's developer reads how to declare each `app.json`
+# field; `app init --help` names the same pages (test_app_scaffold pins both).
+APP_KIT_DOCS_URL = "https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+MANIFEST_REFERENCE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md"
+)
+
 _README_TEMPLATE = """# {display_name}
 
 {description}
@@ -343,6 +350,16 @@ Each entry names `every` (seconds) or `cron_expr`, and one of: `agent` and `mess
 for an agent turn, `command` for a shell command, or `script` as `"path.py:func"`, a
 Python file in this app and the function to call (for example `"scripts/tick.py:run"`).
 `script` takes a Python file only; a shell command goes in `command`.
+
+## Extension points and permissions
+
+The App Kit docs describe every `app.json` field: {app_kit_docs_url}
+
+- `contributes`: `messageActions`, `composerActions`, `selectionActions`,
+  `linkOpen`, `linkPreviews`, `commands`, `panelTabs` and more
+  ({manifest_reference_url}#declarative-contributions).
+- `permissions`: `cron`, `sessionApproval`, `spawn`, `storage`, `network` and more
+  ({manifest_reference_url}#permissions).
 
 ## Structure
 
@@ -688,7 +705,11 @@ def scaffold_app(
     # README
     _resolve_for_write(app_dir, "README.md").write_text(
         _README_TEMPLATE.format(
-            name=name, display_name=display_name, description=description
+            name=name,
+            display_name=display_name,
+            description=description,
+            app_kit_docs_url=APP_KIT_DOCS_URL,
+            manifest_reference_url=MANIFEST_REFERENCE_URL,
         ),
         encoding="utf-8",
     )

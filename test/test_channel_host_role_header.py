@@ -38,6 +38,14 @@ TAIL = " (slack name): list the folder"
 PROVEN, UNPROVEN = "[Channel message, allowed sender] ", "[Channel message, untrusted] "
 
 
+#: A real-Slack entry on its own app: a Socket Mode host starts none without both tokens.
+REAL_ENV = {
+    "CHANNEL_REAL": "1",
+    "SLACK_BOT_TOKEN": "secret://test-bot",
+    "SLACK_APP_TOKEN": "secret://test-app",
+}
+
+
 def _key(user_id: str) -> str:
     return people.person_key(people.CHANNEL_SLACK, user_id)
 
@@ -155,7 +163,7 @@ async def _host(
     cfg.channel_servers.servers = {
         SERVER: {
             "command": [sys.executable, "-m", "kirocrew_channel_slack"],
-            "env": {"CHANNEL_REAL": "1"} if real else {},
+            "env": REAL_ENV if real else {},
             "account": "momo",
             "channel_type": channel_type,
             "bots": {

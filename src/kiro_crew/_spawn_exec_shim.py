@@ -9,8 +9,9 @@ and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
 own -- this is a shim, not a supervisor: it never waits on the command, and the
 one process it may leave running (``--group-anchor-fd``) only holds the group's id.
-The interpreter is ``supervised_tree.supervisor_interpreter()``: on Linux the
-program the gateway runs, never a virtual environment's ``bin/python``.
+The interpreter is ``supervised_tree.supervisor_interpreter_prefix()``: on Linux the
+program the gateway runs, never a virtual environment's ``bin/python``, and under a
+dynamic loader that loader with its library options.
 
 Why this exists
 ---------------

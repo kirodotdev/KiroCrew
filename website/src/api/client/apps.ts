@@ -67,6 +67,8 @@ export type ExternalRegistryRow = {
 /** `GET/PUT /api/apps/{name}/bot-grants`: the ticked Bot slugs and the Bot scopes. */
 export interface AppBotGrants {
   bots: string[]
+  /** Names of the Bots the app made itself and can use through the Crew API with no tick. */
+  appCreatedBots?: string[]
   /** What the manifest's `permissions.bots` declares. */
   declaredScopes: string[]
   /** The declared scopes the owner approved; an update's new scope waits until then. */

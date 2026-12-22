@@ -6,10 +6,13 @@ its answer) and the goose frames its own steer request depends on.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any
+import asyncio
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.native_child_stamp import parent_tool_use
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.raw_sdk_tasks import TurnWorkflows
 
 #: The method of the marker a shared claude session queues where its steering answer
 #: was read (``ClaudeSteerRuns.answer_read``). Crew's own; never on the wire.
@@ -17,6 +20,10 @@ STEERING_ANSWER_READ = "_kirocrew/steering/answer_read"
 
 #: The frames of a claude model cycle that only a cycle running on the model can send.
 _CLAUDE_CYCLE_OUTPUT = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call"})
+
+#: Event-loop passes the output that proves a steer ran waits for the task accepting
+#: that steer (``ClaudeSteerRuns.read``). The task wakes in two or three.
+_ACCEPT_PASSES = 8
 
 
 def steering_outcome(result: object) -> str:
@@ -81,6 +88,20 @@ def goose_steer_echo_id(params: object) -> str:
     return str(goose.get("messageId") or "")
 
 
+#: :attr:`ClaudeSteerRuns.proof_text_id` for a text whose ``messageId`` is too long or no
+#: string (``parse_message_id``), kept in its place.
+INVALID_TEXT_ID = "invalid message id"
+
+
+def _is_compaction_notice(content: object) -> bool:
+    """Whether *content* is the text claude-agent-acp writes itself as it compacts."""
+    # Here, not at the top: the parser imports ``acp.types``, which imports this module.
+    from kiro_crew.acp._dispatch_parts.adapter_signals import parse_claude_compaction_notice
+
+    text = content.get("text") if isinstance(content, dict) else None
+    return isinstance(text, str) and parse_claude_compaction_notice(text) is not None
+
+
 class ClaudeSteerRuns:
     """Which of a turn's accepted claude steers a model cycle has started on.
 
@@ -89,10 +110,11 @@ class ClaudeSteerRuns:
     client as a ``usage_update`` carrying ``cost``, and starts the next cycle with
     the steer in its conversation. So a steer read in this order has run: its
     ``injected`` answer, then a cycle result, then output only a running cycle
-    sends (text, a thought or a tool call). ``session/cancel`` keeps such a steer
+    sends (text, a thought or a tool call). The turn reports it consumed there
+    (:meth:`read`), while it still runs. ``session/cancel`` keeps such a steer
     in the conversation: the adapter drops only the steers Claude Code still holds
     queued (``cancelTurns``). A steer without that order may still be queued
-    there, so a stopped turn reports it unread and the caller queues it.
+    there, so a stopped turn does not report it and the caller queues it.
 
     Frames are read in stdout order by the one reader of the turn, so the answer
     is noted where it is read and every frame after it is the adapter's later
@@ -106,6 +128,22 @@ class ClaudeSteerRuns:
         self._ran: list[str] = []
         self._expected: dict[int, tuple[Any, str]] = {}
         self._next_token = 0
+        self._passes = 0
+        self._workflows: TurnWorkflows | None = None
+        #: What a receipt of the last steers proved run carries as its ``message_id``: the
+        #: text's own id, :data:`INVALID_TEXT_ID` for one its event drops, "" for a text
+        #: with none, a thought or a tool call. A text with an id can still turn out to
+        #: be a failed request's (``failure_text_hold.hold_read_receipts``).
+        self.proof_text_id = ""
+        #: How many frames of output Claude's own cycle has sent, as :meth:`observe`
+        #: judges them: a sub-agent's or a Workflow agent's tool call does not count.
+        self.own_output = 0
+
+    def start_turn(self, workflows: TurnWorkflows) -> None:
+        """Start a turn with nothing noted; *workflows* is what its tool calls are
+        judged by (:meth:`observe`)."""
+        self.reset()
+        self._workflows = workflows
 
     def landed(self, wrapped: str) -> None:
         """Note an ``injected`` answer for *wrapped*, read at this point of the turn."""
@@ -117,6 +155,11 @@ class ClaudeSteerRuns:
         self._next_token += 1
         self._expected[self._next_token] = (answer, wrapped)
         return self._next_token
+
+    def forget(self, token: int) -> None:
+        """Drop an expected answer whose caller was told it was not accepted: an
+        ``injected`` read later must not prove a resend of the same words."""
+        self._expected.pop(token, None)
 
     def answer_read(self, token: object) -> None:
         """The marker of an expected answer was read at this point of the turn: an
@@ -140,7 +183,12 @@ class ClaudeSteerRuns:
         Only the session's own model cycle counts. A frame naming another session,
         or stamped with an Agent call (a native sub-agent's, ``parent_tool_use``), is
         a child's: a background child's tool call or cycle result says nothing about
-        whether the parent's cycle has started on the steer, so it is skipped.
+        whether the parent's cycle has started on the steer, so it is skipped. A
+        Workflow agent's tool call comes on this session with no stamp at all, so in a
+        turn in which a Workflow ran at any time a tool call proves nothing, and text or
+        a thought still does. A sub-agent's call can come with no stamp too, but only
+        ahead of the Agent call that started it, so the cycle that made that one runs.
+        An adapter's compaction notice comes as text no model wrote, so it proves nothing.
         """
         if not isinstance(params, dict):
             return
@@ -154,27 +202,63 @@ class ClaudeSteerRuns:
         if kind == "usage_update" and "cost" in update:
             self._closed.extend(self._landed)
             self._landed.clear()
-        elif kind in _CLAUDE_CYCLE_OUTPUT:
+            return
+        if kind not in _CLAUDE_CYCLE_OUTPUT:
+            return
+        if kind == "tool_call" and self._workflows is not None and self._workflows.ran:
+            return
+        is_text = kind == "agent_message_chunk"
+        if is_text and _is_compaction_notice(update.get("content")):
+            return
+        self.own_output += 1
+        if self._closed:
             self._ran.extend(self._closed)
             self._closed.clear()
+            self._passes = _ACCEPT_PASSES
+            # Here, not at the top: the parser imports ``acp.types``, which imports this module.
+            from kiro_crew.acp._dispatch_parts.session_update_parser import parse_message_id
 
-    def take(self, accepted: Iterable[str]) -> list[str]:
-        """The entries of *accepted* a cycle ran, each matched once; then forget all."""
-        ran = list(self._ran)
+            invalid = INVALID_TEXT_ID if update.get("messageId") else ""
+            self.proof_text_id = (parse_message_id(update) or invalid) if is_text else ""
+
+    def take(self, accepted: list[str]) -> list[str]:
+        """Move out of *accepted* the entries a cycle ran, each matched once.
+
+        An entry leaves both lists, so no later call reports it again. One that ran
+        and is not accepted yet, or is accepted and has not run, stays.
+        """
         taken: list[str] = []
-        for wrapped in accepted:
-            if wrapped in ran:
-                ran.remove(wrapped)
+        for wrapped in list(accepted):
+            if wrapped in self._ran:
+                self._ran.remove(wrapped)
+                accepted.remove(wrapped)
                 taken.append(wrapped)
-        self.reset()
         return taken
 
+    async def read(self, accepted: list[str]) -> list[str]:
+        """The steers to report consumed now, ahead of the frame just observed.
+
+        A steer is reported once it ran and its ``steer()`` call accepted it. The task
+        that accepts it only needs the event loop once the answer is read, and in a
+        burst it has not had it when the output is handled: it is given a few passes,
+        so the report still comes before that output. A steer not accepted by then is
+        kept for a later frame or the turn's end.
+        """
+        ran = self.take(accepted)
+        while self._ran and self._passes:
+            self._passes -= 1
+            await asyncio.sleep(0)
+            ran += self.take(accepted)
+        return ran
+
     def reset(self) -> None:
-        """Forget every noted steer, as a new turn starts."""
+        """Forget every noted steer, as a turn starts or ends."""
         self._landed.clear()
         self._closed.clear()
         self._ran.clear()
         self._expected.clear()
+        self._passes = 0
+        self.proof_text_id = ""
 
 
 def claude_steer_runs(owner: object) -> ClaudeSteerRuns:

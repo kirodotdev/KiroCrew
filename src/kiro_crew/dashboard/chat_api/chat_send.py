@@ -1799,6 +1799,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_kwargs["_text_injected"] = True
         if _text_injected:
             _turn_kwargs["_text_injected"] = True
+        if _from_composer:
+            _turn_kwargs["_from_composer"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:

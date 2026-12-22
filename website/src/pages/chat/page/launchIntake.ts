@@ -11,18 +11,17 @@ import { createSlot, setPendingInput } from '../../../store/chatSlice'
 import { addNotification } from '../../../store/notificationsSlice'
 import { mergeIntoDraft, setDraft } from '../../../utils/chatDrafts'
 import { consumeChatHandoff, handoffToChat, persistClaimedChatHandoffs, subscribeChatHandoff } from '../../../utils/errorReport'
-import { PREFILL_STORAGE_KEY, writePrefill } from '../../../utils/navIntent'
+import { PREFILL_HANDOFF_PARAM, takePrefillHandoff, writePrefill } from '../../../utils/navIntent'
 import { markExternalPrefill, takeExternalPendingInput } from '../../../utils/externalPrefill'
 import { sendAsChallenge, takeChallengeAutoSend } from '../../../utils/channelChallengeSend'
-import { safeSetSessionItem } from '../../../utils/safeStorage'
 import { revealComposer } from '../composerFocus'
 import { uniqueNotificationTs } from './notificationTs'
 
 /**
  * How text reaches the composer from outside a keystroke: the Redux
- * `pendingInput` hand-off (the command palette, a follow-up card), a popout's
- * `?prefill=` fallback URL, an error surface's "Ask the agent" hand-off, an
- * app's launch intent, the auto-send those arm, and a
+ * `pendingInput` hand-off (the command palette, a follow-up card), a session
+ * link's `?prefill=` and a popout's fallback hand-off, an error surface's "Ask
+ * the agent" hand-off, an app's launch intent, the auto-send those arm, and a
  * widget action's prefill. Only an explicit request
  * (`?autoSend=1`, a signed token, an app launch) ever sends; everything else
  * seeds the composer for the user to review.
@@ -50,7 +49,7 @@ interface PendingInputIntakeOptions {
   raisePrefillHint: () => void
 }
 
-/** The Redux `pendingInput` hand-off and the `?prefill=` fallback URL. */
+/** The Redux `pendingInput` hand-off, the `?prefill=` fallback URL and a pop-out's `?prefillFrom=` hand-off. */
 export function usePendingInputIntake({
   pendingInput,
   pendingInputSend,
@@ -109,26 +108,27 @@ export function usePendingInputIntake({
   }, [pendingInput, pendingInputSend, connected, activeSlot, dispatch, searchParams, setSearchParams, saveDraftsDebounced, embedded, raisePrefillHint, setInput,
     autoSendRef, newSessionRef, setAutoSendTick, drafts])
 
-  // Consume ?prefill= — the no-main-window fallback path for navigation
-  // intents forwarded from a popout (see utils/popoutController.ts). The
-  // fallback opens `/chat?sid=<slot>&prefill=<prompt>` in a fresh tab, which
-  // has no sessionStorage of its own yet: seed PREFILL_STORAGE_KEY from the
-  // param so the slot-restore effect prefills the composer when the ?sid slot
-  // activates, then strip the param (keep ?sid) so the prompt doesn't leak
-  // into history/bookmarks or re-seed on refresh.
+  // Consume a session link's ?sid=&prefill= and a popout's ?sid=&prefillFrom=
+  // hand-off (the no-main-window fallback of utils/popoutController.ts). A fresh
+  // tab has no sessionStorage of its own yet: seed the keyed prefill so the
+  // slot-restore effect fills the composer when the ?sid slot activates, then
+  // strip both params (keep ?sid) so the prompt doesn't leak into
+  // history/bookmarks or re-seed on refresh. Whoever built the link chose the
+  // ?prefill= text, so it is marked like the ?new=1&prefill= seed; the hand-off
+  // is only ever written by this dashboard's own pages, and is taken (and
+  // removed) whenever the tab that names it loads.
   useEffect(() => {
     if (embedded) return
     const sp = new URLSearchParams(window.location.search)
     const prefill = sp.get('prefill')
-    if (prefill === null) return
+    const handoff = sp.get(PREFILL_HANDOFF_PARAM)
+    if (prefill === null && handoff === null) return
     const sid = sp.get('sid') || sp.get('slot')
-    if (sid && prefill) {
-      safeSetSessionItem(
-        PREFILL_STORAGE_KEY,
-        JSON.stringify({ slotKey: sid, prompt: prefill, ts: Date.now() }),
-      )
-    }
+    const handed = handoff ? takePrefillHandoff(handoff) : null
+    if (sid && handed) writePrefill(sid, handed)
+    else if (sid && prefill) writePrefill(sid, prefill, true)
     sp.delete('prefill')
+    sp.delete(PREFILL_HANDOFF_PARAM)
     const qs = sp.toString()
     // PRESERVE the existing state: react-router keeps its stack position in
     // history.state.idx, and replacing it with {} makes idx NaN for every

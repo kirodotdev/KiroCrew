@@ -5,8 +5,13 @@ One daemon thread, ``computer-use-live``, asks :meth:`LiveSource.step` what to d
 calls ``ComputerUseService.live_frame`` for each tick, and hands every frame and state
 change to the event loop with ``loop.call_soon_threadsafe``. It is never the shared
 subprocess pool or the computer-use dispatch pool, so a native call that does not
-return holds only this thread (and the source answers every watching panel ``stalled``
-while it does).
+return holds only this thread. While it does, the source tells that window's panels
+``stalled`` and every other stream's panels that the picture waits for another chat's
+window (``another_window``): the hub asks it to, on the event loop, just past
+``LIVE_SLOW_CALL_SECS`` after it hands each tick out, and the source tells the same when a
+tick returns past the bound, also one that returns before that check. Such a stream gets
+its own state back when its own next tick returns a frame or a reason of its own, never
+when the held one returns.
 
 The thread starts when an owner panel first marks a session visible
 (``handlers/computer_use_live.py``) and stops itself once nobody watches and no
@@ -33,6 +38,7 @@ from typing import Any
 from kiro_crew.computer_use import live_source
 from kiro_crew.computer_use.live_source import (
     LIVE_RECHECK_SECS,
+    LIVE_SLOW_CALL_SECS,
     REASON_WINDOW_UNAVAILABLE,
     DrivingRegistry,
     LiveFacts,
@@ -53,6 +59,9 @@ THREAD_NAME = "computer-use-live"
 LIVE_FRAME_TYPE = "computer_use_live_frame"
 #: The state event: ``{session_key, stream, state: live|paused|ended, reason}``.
 LIVE_STATE_EVENT = "computer_use_live"
+#: How long after a tick is handed out the source is asked whether it is still held:
+#: just past the bound, so a tick held that long reads as held.
+HELD_CHECK_SECS = LIVE_SLOW_CALL_SECS + 0.1
 
 Publish = Callable[[str, dict[str, Any]], Awaitable[int]]
 SendFrame = Callable[[bytes], Awaitable[int]]
@@ -101,6 +110,7 @@ class ComputerUseLiveHub:
         clock: Callable[[], float] = time.monotonic,
         new_stream_id: "Callable[[], str] | None" = None,
         wait: "Callable[[float], object] | None" = None,
+        later: "Callable[[float, Callable[[], None]], None] | None" = None,
     ) -> None:
         self._registry = registry if registry is not None else live_source.driving()
         self._service = service or _shared_service
@@ -120,6 +130,8 @@ class ComputerUseLiveHub:
             sink=self, facts=self.current_facts, registry=self._registry, clock=clock, **extra
         )
         self._wait = wait or self._source.woken.wait
+        #: Runs a call that many seconds from now, off this thread: the tick holds it.
+        self._later = later or self._call_later
 
     @property
     def source(self) -> LiveSource:
@@ -132,7 +144,7 @@ class ComputerUseLiveHub:
     # ── the routes' side, on the event loop ──
 
     def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
-        """The owner's panel *client* (a browser tab) for *session_key* opened, beat, or closed."""
+        """The owner's panel *client* (a card in a tab) for *session_key* opened, beat, or closed."""
         self._remember_loop()
         self._source.set_visible(session_key, visible, client)
         if visible:
@@ -196,6 +208,7 @@ class ComputerUseLiveHub:
             self._wait(action.seconds)
             return True
         started = self._clock()
+        self._later(HELD_CHECK_SECS, self._source.held_check)
         frame = self._capture(action)
         self._source.tick_done(action, frame, self._clock() - started)
         return True
@@ -311,6 +324,16 @@ class ComputerUseLiveHub:
         except RuntimeError:
             pass
 
+    def _call_later(self, delay: float, call: Callable[[], None]) -> None:
+        """Run *call* on the event loop *delay* seconds from now; nothing when no loop is known."""
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(loop.call_later, delay, call)
+        except RuntimeError:
+            logger.debug("computer use live: the event loop is closed; no held check")
+
     def _to_loop(self, send: "Callable[..., Awaitable[int]] | None", *args: Any) -> None:
         loop = self._loop
         if send is None or loop is None:
@@ -336,17 +359,25 @@ class ComputerUseLiveHub:
 
 
 def _streams(backend: Any) -> bool:
-    """Whether *backend* has its own ``live_frame``.
+    """Whether *backend* has its own ``live_frame`` and says it streams here.
 
-    One that keeps the seam's answers every tick ``unsupported``, so the source never
-    starts a stream for it and each watching panel is told so once.
+    One that keeps the seam's ``live_frame`` answers every tick ``unsupported``, and so
+    does one whose ``live_streams_here`` is False, such as the Linux driver on a Wayland
+    route. The source then never starts a stream for it and each watching panel is told
+    so once. A ``live_streams_here`` that raises reads as False.
     """
     if backend is None:
         return False
     from kiro_crew.computer_use.backend import ComputerUseBackend
 
     own = getattr(type(backend), "live_frame", None)
-    return callable(own) and own is not ComputerUseBackend.live_frame
+    if not callable(own) or own is ComputerUseBackend.live_frame:
+        return False
+    try:
+        return backend.live_streams_here() is True
+    except Exception:  # noqa: BLE001 - a backend that cannot say does not stream
+        logger.debug("computer use live: live_streams_here failed", exc_info=True)
+        return False
 
 
 _hub: "ComputerUseLiveHub | None" = None
@@ -363,6 +394,7 @@ def get_computer_use_live_hub() -> ComputerUseLiveHub:
 
 
 __all__ = [
+    "HELD_CHECK_SECS",
     "LIVE_FRAME_TYPE",
     "LIVE_STATE_EVENT",
     "THREAD_NAME",

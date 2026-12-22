@@ -43,6 +43,11 @@ const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crew
 /** How often a waiting card re-reads the clock for its countdown and expiry. */
 export const CLOCK_TICK_MS = 15_000
 
+/** How long an apply this view is not running must sit between two steps before
+ *  it reads as stopped (its line, and its Continue): another view's apply passes
+ *  through that state between a step's result and its next step's admission. */
+export const STOPPED_LINE_GRACE_MS = 1_500
+
 export function isCardExpired(card: Card, now = Date.now()): boolean {
   if (card.status === 'expired') return true
   if (card.status !== 'pending') return false
@@ -185,7 +190,20 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // from the step the gateway expects.
   const stranded = card.status === 'applying' && running === null && !stepRunning && !!card.resume
     && (card.resume.step > 0 || !!card.progress?.waiting)
-  const busy = running !== null || (card.status === 'applying' && !stranded) || previewing
+  // Only a stranded apply that stays so reads as stopped, its line and its Continue
+  // together; until then it reads as applying. A card waiting on a poll reads steady.
+  const [stoppedAt, setStoppedAt] = useState<number | null>(null)
+  const strandedAt = stranded ? card.progress?.done ?? -1 : null
+  useEffect(() => {
+    if (strandedAt === null) return
+    const id = window.setTimeout(() => setStoppedAt(strandedAt), STOPPED_LINE_GRACE_MS)
+    return () => {
+      window.clearTimeout(id)
+      setStoppedAt(null)
+    }
+  }, [strandedAt])
+  const stopped = stranded && (!!card.progress?.waiting || stoppedAt === strandedAt)
+  const busy = running !== null || (card.status === 'applying' && !stopped) || previewing
   // The acknowledgement is required whenever the change grants something the
   // member runs without asking. The gateway carries that as the `widen` flag
   // SEPARATELY from `risk`, because a capabilities card that also launches code
@@ -334,6 +352,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
     : running === 'undo' || progress?.op === 'undo' ? i18nT('components.changeCards.status_undoing')
+    // A stranded apply is not running: its line says where it stopped, beside Continue.
+    : stopped && progress ? i18nT('components.changeCards.status_stopped_step', { step: Math.min(progress.done + 1, progress.total), total: progress.total })
     : running === 'apply' || card.status === 'applying'
       ? (progress && progress.total > 1
         ? i18nT('components.changeCards.status_applying_step', { done: Math.min(progress.done + 1, progress.total), total: progress.total })
@@ -573,7 +593,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               // A label naming a long server wraps inside the card, like the value chips.
               primary className="min-h-11 max-w-full px-4 [overflow-wrap:anywhere]" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
               {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
-              {stranded ? i18nT('components.changeCards.continue_apply')
+              {stopped ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}

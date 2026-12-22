@@ -4,6 +4,7 @@ import { isTerminalAtLimit, isTerminalEnabled, onTerminalReady, sendToTerminalSe
 import { bringBack } from '../utils/terminalPopout'
 import { RUN_IN_TERMINAL_READY_DEADLINE_MS } from '../utils/fenceShell'
 import { checkSensitiveCommand } from '../utils/sensitiveCommand'
+import { noteTerminalRun } from '../utils/terminalRunNote'
 
 type TerminalHost = 'unavailable' | 'detached' | 'docked'
 
@@ -148,7 +149,13 @@ export function useTerminalCommand(options: Options) {
       unsubscribe = onTerminalReady(
         sessionId,
         () => {
-          if (!settled) finish(ownsDock() && sendToTerminalSession(sessionId, code, { preserveTrailingWhitespace: true }))
+          if (settled) return
+          const sent = ownsDock() && sendToTerminalSession(sessionId, code, { preserveTrailingWhitespace: true })
+          finish(sent)
+          // The chat hears what the command printed once it ends (its next turn).
+          if (sent && snapshot.slotId) {
+            noteTerminalRun(snapshot.slotId, { command: code, outcome: 'ran', source: 'composer', sessionId })
+          }
         },
         // The gateway's ceiling is the one terminal limit left.
         () => finish(false, isTerminalAtLimit(sessionId) ? 'limit' : 'failed'),

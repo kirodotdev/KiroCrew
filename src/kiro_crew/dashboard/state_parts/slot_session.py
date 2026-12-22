@@ -7,8 +7,8 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
-Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, ``_created_by``,
-``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
+``_created_by``, ``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
@@ -307,6 +307,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # finish, and deriving anything from it would describe work that was
     # interrupted mid-flight as if it had concluded.
     self._last_stop_reason = ""
+    # What the engine billed this slot's turns in total (``turn_stats._note_turn_billed``);
+    # ``None`` until a turn reports any. In memory only. A ``/v1/responses`` slot runs one
+    # response, so there the total is that response's usage.
+    self._billed_usage = None
     #: The resolved slot key of the caller that asked for this session via the
     #: session-control create verb, or "" for a slot nobody asked for -- a
     #: person's own tab, a fork, a restore. Read by

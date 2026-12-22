@@ -491,6 +491,21 @@ def neutralize_user_action_command_close(text: str) -> str:
     return _apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED)
 
 
+# The fence ``terminal_line`` mints around the output of a command the user ran in a
+# terminal tab (``dashboard.terminal_run_output``). Output is anything a program
+# printed, so both closers of that line are scrubbed from it, as is every prompt
+# boundary marker (:func:`neutralize_untrusted_text`).
+_USER_ACTION_OUTPUT_CLOSE_RE = _fence_marker_regex(">>>END_OF_TERMINAL_OUTPUT")
+
+
+def neutralize_user_action_output(text: str) -> str:
+    """*text* (a terminal's output) with no closer of its note and no boundary marker."""
+    spans = _marker_spans(
+        text, (_USER_ACTION_OUTPUT_CLOSE_RE, _USER_ACTION_COMMAND_CLOSE_RE), drop_controls=True
+    )
+    return neutralize_untrusted_text(_apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED))
+
+
 # Frames ``memory_provider.render`` mints around provider text, and the opener of
 # Crew's own memory block whose words make preferences rules (``memory.py``). Not in
 # ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the session-context tail

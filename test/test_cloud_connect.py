@@ -18,32 +18,43 @@ _DESCENDANT_KILL_SECS = 5.0
 
 
 class TestMintToken:
-    def test_parses_token_from_url(self, monkeypatch):
-        out = "http://localhost:5476/?token=abc.def.ghi"
+    """The token comes from the hand-over; the command's output is never parsed for it."""
+
+    _DONE = 'KCHO-HANDOUT {"code": 0, "handed": true}\n'
+
+    def test_returns_the_handed_over_token(self, monkeypatch):
+        from kiro_crew.cloud import ssm_handout
+
+        monkeypatch.setattr(ssm_handout, "take", lambda *a, **k: "abc.def.ghi")
         monkeypatch.setattr(
-            ssm, "run_command", lambda *a, **k: ssm.CommandResult("Success", out, "", 0)
+            ssm, "run_command", lambda *a, **k: ssm.CommandResult("Success", self._DONE, "", 0)
         )
         assert connect.mint_token("i-0abc", "dev") == "abc.def.ghi"
 
-    def test_empty_when_no_token(self, monkeypatch):
+    def test_empty_when_nothing_was_handed_over(self, monkeypatch):
+        from kiro_crew.cloud import ssm_handout
+
+        monkeypatch.setattr(ssm_handout, "take", lambda *a, **k: "")
+        out = "http://localhost:5476/?token=abc.def.ghi\n"
         monkeypatch.setattr(
-            ssm, "run_command", lambda *a, **k: ssm.CommandResult("Success", "no url", "", 0)
+            ssm, "run_command", lambda *a, **k: ssm.CommandResult("Success", out, "", 0)
         )
         assert connect.mint_token("i-0abc", "dev") == ""
 
-    def test_remote_grep_matches_token_marker_not_hostname(self, monkeypatch):
-        # The on-box grep must key on `token=`, not `localhost` — the printed
-        # hostname is presentation and could become 127.0.0.1.
+    def test_the_token_command_runs_bare_so_its_exit_status_counts(self, monkeypatch):
+        # The hand-over finds `token=` itself and hands nothing when the command
+        # fails, so no pipe may hide `kirocrew token`'s exit status.
+        from kiro_crew.cloud import ssm_handout
+
         captured = {}
 
-        def fake_run_command(_iid, command, *_a, **_k):
+        def fake_mint(_iid, command, *_a, **_k):
             captured["command"] = command
-            return ssm.CommandResult("Success", "http://127.0.0.1:5476/?token=tok123", "", 0)
+            return ssm_handout.Handout("tok123", ssm.CommandResult("Success", "", "", 0), True)
 
-        monkeypatch.setattr(ssm, "run_command", fake_run_command)
+        monkeypatch.setattr(ssm_handout, "mint", fake_mint)
         assert connect.mint_token("i-0abc", "dev") == "tok123"
-        assert "grep -m1 'token='" in captured["command"]
-        assert "localhost" not in captured["command"]
+        assert captured["command"] == "kirocrew token --ttl 6h 2>/dev/null"
 
 
 class TestBuildUrl:

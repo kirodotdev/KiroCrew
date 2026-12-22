@@ -5,7 +5,7 @@ import BrowserLiveCardCanvas from '../pages/chat/BrowserLiveCardCanvas'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
 import { drawnRect, mapPointToFrame } from '../hooks/useBrowserLive.input'
-import { DEFAULT_FRAME, FALLBACK_MAX_HEIGHT, MIN_FRAME_PX, frameBoxStyle, frameMaxHeight } from '../pages/chat/browserLiveFit'
+import { DEFAULT_FRAME, FALLBACK_MAX_HEIGHT, contentBelow, frameBoxStyle } from '../pages/chat/browserLiveFit'
 
 /**
  * The live card's frame fits the visible transcript: the box takes the
@@ -14,19 +14,40 @@ import { DEFAULT_FRAME, FALLBACK_MAX_HEIGHT, MIN_FRAME_PX, frameBoxStyle, frameM
  * the frame disagree (letterbox).
  */
 
-describe('frameMaxHeight', () => {
-  it('is the scroller height minus chrome and margin', () => {
-    expect(frameMaxHeight(800, 100, 16)).toBe(684)
+describe('contentBelow', () => {
+  // The card's row is laid out; the card's own rect is where its spring has it now.
+  const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+  function world(padding: string, rows: Array<[number, number]>) {
+    const scroller = document.createElement('div')
+    scroller.style.paddingBottom = padding
+    // Attached, as in the chat: a detached node has no computed padding.
+    document.body.appendChild(scroller)
+    const line = document.createElement('div')
+    line.style.paddingBottom = '4px'
+    const card = document.createElement('div')
+    line.appendChild(card)
+    scroller.appendChild(line)
+    vi.spyOn(line, 'getBoundingClientRect').mockReturnValue(rect(96, 304))
+    vi.spyOn(card, 'getBoundingClientRect').mockReturnValue(rect(60, 240))
+    for (const [top, bottom] of rows) {
+      const row = document.createElement('div')
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(rect(top, bottom))
+      scroller.appendChild(row)
+    }
+    return { scroller, card }
+  }
+  afterEach(() => {
+    vi.restoreAllMocks()
+    document.body.replaceChildren()
   })
-  it('never goes below the minimum frame height', () => {
-    expect(frameMaxHeight(200, 150, 16)).toBe(MIN_FRAME_PX)
+
+  it('is the rows under the card down to the lowest one, plus the bottom padding', () => {
+    const { scroller, card } = world('136px', [[304, 340], [340, 410]])
+    expect(contentBelow(scroller, card)).toBe(110 + 136)
   })
-  it('is null when nothing can be measured', () => {
-    expect(frameMaxHeight(0, 100)).toBeNull()
-    expect(frameMaxHeight(Number.NaN, 100)).toBeNull()
-  })
-  it('ignores a negative chrome measurement', () => {
-    expect(frameMaxHeight(500, -40, 0)).toBe(500)
+  it('is the padding alone when the card is the last row, and never counts rows above it', () => {
+    const { scroller, card } = world('16px', [[0, 90]])
+    expect(contentBelow(scroller, card)).toBe(4 + 16)
   })
 })
 

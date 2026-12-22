@@ -15,9 +15,18 @@ function ChatStub() {
 // The page reads the tag vocabulary through the api client; stub it so tests
 // control which tags exist and which carry the status flag.
 const chatTags = vi.fn<[], Promise<ChatTag[]>>()
+// The saved sidebar sort, which decides how the Pinned group is ordered.
+const kirocrewConfig = vi.fn<[], Promise<unknown>>()
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
-  return { ...mod, api: { ...mod.api, chatTags: (...a: unknown[]) => chatTags(...(a as [])) } }
+  return {
+    ...mod,
+    api: {
+      ...mod.api,
+      chatTags: (...a: unknown[]) => chatTags(...(a as [])),
+      kirocrewConfig: (...a: unknown[]) => kirocrewConfig(...(a as [])),
+    },
+  }
 })
 
 const NOW = new Date(2026, 7, 28, 15, 0, 0).getTime() // local Aug 28 2026 15:00
@@ -64,6 +73,7 @@ function renderPage(slots: ChatSlot[], unread: string[] = []) {
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
   chatTags.mockResolvedValue([])
+  kirocrewConfig.mockResolvedValue({})
 })
 
 describe('recencyGroup', () => {
@@ -382,16 +392,30 @@ describe('SessionsPage', () => {
     expect(within(sections[1]).getByTestId('sessions-row-s-today')).toBeInTheDocument()
   })
 
-  it('orders the Pinned group by the sidebar\'s manual pin order, not recency', async () => {
-    // The gateway's pinned order (pin_rank) is what both surfaces share.
+  it('orders the Pinned group newest first under the default sort, whatever pin_rank says', async () => {
     renderPage([
       slot('s-a', 'Pinned, touched recently', NOW - 60_000, { pinned: true, pin_rank: 1 }),
       slot('s-b', 'Pinned, ranked first by hand', NOW - 3_600_000, { pinned: true, pin_rank: 0 }),
     ])
     const sections = await screen.findAllByRole('region')
     const rows = within(sections[0]).getAllByTestId(/sessions-row-/)
+    expect(rows[0]).toHaveAttribute('data-testid', 'sessions-row-s-a')
+    expect(rows[1]).toHaveAttribute('data-testid', 'sessions-row-s-b')
+  })
+
+  it('orders the Pinned group by the stored pin order under the Manual sort', async () => {
+    // Under Manual the sidebar draws pins in the gateway's pinned order (pin_rank).
+    kirocrewConfig.mockResolvedValue({ dashboard: { session_sort: 'manual' } })
+    renderPage([
+      slot('s-a', 'Pinned, touched recently', NOW - 60_000, { pinned: true, pin_rank: 1 }),
+      slot('s-b', 'Pinned, ranked first by hand', NOW - 3_600_000, { pinned: true, pin_rank: 0 }),
+    ])
+    const sections = await screen.findAllByRole('region')
     // Recency alone would put s-a first; the manual order says s-b.
-    expect(rows[0]).toHaveAttribute('data-testid', 'sessions-row-s-b')
-    expect(rows[1]).toHaveAttribute('data-testid', 'sessions-row-s-a')
+    await waitFor(() => {
+      const rows = within(sections[0]).getAllByTestId(/sessions-row-/)
+      expect(rows[0]).toHaveAttribute('data-testid', 'sessions-row-s-b')
+      expect(rows[1]).toHaveAttribute('data-testid', 'sessions-row-s-a')
+    })
   })
 })

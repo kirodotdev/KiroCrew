@@ -17,6 +17,10 @@ from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
 #: ``ACL_TYPE_EXTENDED`` from ``<sys/acl.h>``.
 _ACL_TYPE_EXTENDED = 0x00000100
+#: ``ACL_FIRST_ENTRY`` from ``<sys/acl.h>``.
+_ACL_FIRST_ENTRY = 0
+#: What a lookup fails with when there is no extended ACL, or the volume keeps none.
+_NO_ACL_ERRNOS = (errno.ENOENT, errno.ENOTSUP, errno.EOPNOTSUPP)
 
 
 def _libsystem() -> ctypes.CDLL:
@@ -25,6 +29,8 @@ def _libsystem() -> ctypes.CDLL:
     lib.acl_get_fd_np.restype = ctypes.c_void_p
     lib.acl_set_fd_np.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
     lib.acl_set_fd_np.restype = ctypes.c_int
+    lib.acl_get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    lib.acl_get_entry.restype = ctypes.c_int
     lib.acl_init.argtypes = [ctypes.c_int]
     lib.acl_init.restype = ctypes.c_void_p
     lib.acl_free.argtypes = [ctypes.c_void_p]
@@ -55,10 +61,43 @@ def copy_extended_acl(src_fd: int, dst_fd: int) -> None:
     lib = _libsystem()
     acl = lib.acl_get_fd_np(src_fd, _ACL_TYPE_EXTENDED)
     if not acl:
-        if ctypes.get_errno() in (errno.ENOENT, errno.ENOTSUP, errno.EOPNOTSUPP):
+        if ctypes.get_errno() in _NO_ACL_ERRNOS:
             return
         _raise_errno()
     _set_and_free(lib, dst_fd, acl)
+
+
+def has_extended_acl(fd: int) -> bool:
+    """Whether *fd*'s extended ACL has an entry, which can grant what its mode does not.
+
+    No extended ACL (``ENOENT``), an emptied one, or a volume without ACLs, is
+    ``False``. Any other failure raises: a lookup that failed is not proof there is none.
+    """
+    lib = _libsystem()
+    acl = lib.acl_get_fd_np(fd, _ACL_TYPE_EXTENDED)
+    if not acl:
+        if ctypes.get_errno() in _NO_ACL_ERRNOS:
+            return False
+        _raise_errno()
+    try:
+        entry = ctypes.c_void_p()
+        if lib.acl_get_entry(acl, _ACL_FIRST_ENTRY, ctypes.byref(entry)) == 0:
+            return True
+        # EINVAL: the ACL has no first entry.
+        if ctypes.get_errno() != errno.EINVAL:
+            _raise_errno()
+        return False
+    finally:
+        lib.acl_free(acl)
+
+
+def clear_extended_acl(fd: int) -> None:
+    """Empty *fd*'s extended ACL, so only its mode decides who gets in. Any failure raises."""
+    lib = _libsystem()
+    empty = lib.acl_init(0)
+    if not empty:
+        _raise_errno()
+    _set_and_free(lib, fd, empty)
 
 
 def unlink_clearing_acl(name: str, *, dir_fd: int | None) -> None:

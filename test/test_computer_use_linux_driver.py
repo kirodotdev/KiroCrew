@@ -34,6 +34,7 @@ from computer_use_atspi_fake import (
     FakeAtspiBus,
     make_app,
 )
+from computer_use_session_bus_fake import FakeSessionBuses
 from computer_use_x11_fake import DEFAULT_XRES_OPCODE, FakeDisplay, FakeXServer, connect_fake
 
 from kiro_crew.computer_use import atspi_tree as at
@@ -83,6 +84,9 @@ START = 1000.0
 OWN_PID = 4242
 DISPLAY = ":97"
 ENV = {"DISPLAY": DISPLAY, "PATH": "/opt/agent/bin", "GATEWAY_TOKEN": "not-for-apps"}
+#: The session bus a test names in ``DBUS_SESSION_BUS_ADDRESS`` for the live stream's
+#: lock probe; :class:`Desk` answers it with no screen saver on it.
+SESSION_BUS = "unix:path=/tmp/kc-desk/bus"
 
 CALC = 0x00600002
 CALC_PID = 3101
@@ -264,6 +268,9 @@ class Desk:
         self.atspi_opens = 0
         self.atspi_x_conns: list[xw.X11Connection | None] = []
         self.env = dict(ENV)
+        #: The session buses the live stream's lock probe connects to: SESSION_BUS
+        #: answers, with no screen saver on it, as the private desktop's does.
+        self.session_buses = FakeSessionBuses({SESSION_BUS: {}}, clock=self.clock)
         self.backend = LinuxBackend(
             env=self.env,
             clock=self.clock.monotonic,
@@ -271,6 +278,7 @@ class Desk:
             proc_root=self.proc_root,
             open_session=self._open_session,
             open_atspi=self._open_atspi,
+            open_session_bus=self.session_buses,
             exe_trusted=system_program,
         )
         self.snap: Snapshot | None = None

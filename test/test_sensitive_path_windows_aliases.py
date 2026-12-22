@@ -249,6 +249,31 @@ def _loopback_shares(path: str) -> list[str]:
         # Win32 normalizes a ``\\.\`` form below ``\\.\``: these climb back onto ``C$``.
         "\\\\.\\UNC\\localhost\\C$\\..\\C$\\",
         "\\\\.\\UNC\\localhost\\C$\\..\\..\\..\\UNC\\localhost\\C$\\",
+        # A redirector provider name before the host (Win32 roots the path at it and the
+        # host, so ``..`` climbs back from another drive), and other notations of a
+        # loopback host.
+        "\\\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\;lanmanredirector\\127.0.0.1\\c$\\",
+        "\\\\?\\UNC\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\.\\UNC\\;LanmanRedirector\\;Z:0000000000012345\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\localhost\\D$\\..\\C$\\",
+        "//;LanmanRedirector/;Z:0000000000012345/localhost/D$/../C$.\\",
+        "\\\\;LanmanRedirector\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\;Z:00000000000003e7\\localhost\\C$\\..\\..\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\[::1]\\C$\\",
+        "\\\\;LanmanRedirector\\\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\;Kc\\localhost\\C$\\",
+        "\\\\0::1\\C$\\",
+        "\\\\[0:0::1]\\C$\\",
+        "\\\\--1.ipv6-literal.net.\\C$\\",
+        "\\\\[::1]\\C$\\",
+        "\\\\?\\UNC\\[::1]\\C$\\",
+        "\\\\0:0:0:0:0:0:0:1\\C$\\",
+        "\\\\--1.IPV6-LITERAL.NET\\C$\\",
+        "\\\\0-0-0-0-0-0-0-1.ipv6-literal.net\\C$\\",
+        "\\\\127.000.000.001\\C$\\",
+        "\\\\localhost.\\C$\\",
+        "\\\\127.0.0.1.\\C$\\",
     ]
     return [prefix + rest for prefix in back] + ["//localhost/C$/" + rest.replace("\\", "/")]
 
@@ -273,7 +298,7 @@ def test_a_bare_loopback_admin_share_folds_to_the_drive_root(share: str) -> None
     assert security.paths._fold_windows_alias(share) == "C:\\"
 
 
-@pytest.mark.usefixtures("windows")
+@pytest.mark.usefixtures("windows", "own_hosts")
 @pytest.mark.parametrize(
     "path",
     [
@@ -283,6 +308,31 @@ def test_a_bare_loopback_admin_share_folds_to_the_drive_root(share: str) -> None
         r"\\localhost.evil.example\C$\Users\alice\.aws\credentials",
         r"\\127.0.0.1.evil.example\C$\Users\alice\.aws\credentials",
         r"\\.\UNC\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\[2001:db8::1]\C$\Users\alice\.aws\credentials",
+        r"\\2001-db8--1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\[localhost]\C$\Users\alice\.aws\credentials",
+        r"\\0x7f000001.evil.example\C$\Users\alice\.aws\credentials",
+        # IPv4 notations Windows does not open as an address, and an IPv4-mapped one.
+        r"\\127.1\C$\Users\alice\.aws\credentials",
+        r"\\0x7f000001\C$\Users\alice\.aws\credentials",
+        r"\\2130706433\C$\Users\alice\.aws\credentials",
+        r"\\::ffff:127.0.0.1\C$\Users\alice\.aws\credentials",
+        r"\\[127.0.0.1]\C$\Users\alice\.aws\credentials",
+        # Zones, and provider names other than the SMB redirector's: Windows opens none.
+        r"\\::1%1\C$\Users\alice\.aws\credentials",
+        r"\\--1s1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\[--1.ipv6-literal.net]\C$\Users\alice\.aws\credentials",
+        r"\\--ffff-7f00-1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\;WebDavRedirector\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;KcNoSuchProvider\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;Csc\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;Z:00000000000003e7\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\;A\;B\localhost\C$\Users\alice\.aws\credentials",
+        # Win32 roots ``\\;LanmanRedirector\<name>`` at those two names: these ``..`` end on
+        # no drive of this machine.
+        r"\\;LanmanRedirector\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\;Z:0\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
         "\\\\localhost\\\u017f$\\Users\\alice\\.aws\\credentials",  # long s, not a drive letter
         "\\\\localhost\\\u212a$\\Users\\alice\\.aws\\credentials",  # Kelvin sign, not K
     ],
@@ -300,6 +350,23 @@ def test_other_shares_stay_lexical_and_unfolded(monkeypatch: pytest.MonkeyPatch,
 @pytest.mark.parametrize("path", _loopback_shares(HOME + r"\proj\a.txt"))
 def test_an_ordinary_file_behind_a_loopback_share_stays_allowed(path: str) -> None:
     assert not security.is_sensitive_path(path)
+
+
+@pytest.mark.parametrize(
+    "share", ["\\\\?\\UNC\\[::1]\\C$", "\\\\?\\UNC\\;LanmanRedirector\\127.0.0.1\\C$"]
+)
+def test_a_link_to_a_loopback_share_spelling_is_judged_as_the_drive_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, share: str
+) -> None:
+    """``D:\\lnk`` links to the home through *share*: the path it resolves to is folded too."""
+    _enter_windows(monkeypatch, tmp_path)
+
+    def through_link(e: str) -> set[str]:
+        return {ntpath.normpath(e.replace("D:\\lnk", share + HOME[2:], 1))}
+
+    monkeypatch.setattr(security.paths, "_resolved_spellings", through_link)
+    assert security.is_sensitive_path("D:\\lnk" + CRED[len(HOME) :])
+    assert not security.is_sensitive_path("D:\\lnk\\proj\\a.txt")
 
 
 @pytest.mark.usefixtures("windows")
@@ -373,6 +440,7 @@ def test_without_the_fold_a_loopback_share_is_allowed(
 #: Stand-ins for this machine's own names and addresses (``paths_resolver._own_share_hosts``).
 OWN_HOSTS = frozenset(
     {"MYHOST", "myhost", "myhost.corp.example", "10.1.2.3", "fd00::5", "fd00--5.ipv6-literal.net"}
+    | {"\u0414\u041e\u041c-PC", "fe80::5", "fe80::5%7"}  # non-ASCII letters; a link-local one
 )
 
 
@@ -390,6 +458,16 @@ def _own_host_shares(path: str) -> list[str]:
         "\\\\.\\UNC\\myhost\\C$\\",
         "\\??\\UNC\\10.1.2.3\\C$\\",
         "\\\\.\\UNC\\MYHOST\\C$\\..\\C$\\",
+        "\\\\;LanmanRedirector\\MYHOST\\C$\\",
+        "\\\\myhost.\\C$\\",
+        "\\\\\u0414\u041e\u041c-pc\\C$\\",  # its ASCII letters in any case
+        "\\\\[fd00:0:0:0:0:0:0:5]\\C$\\",
+        "\\\\fd00-0-0-0-0-0-0-5.ipv6-literal.net\\C$\\",
+        "\\\\fd00::5%3\\C$\\",  # with a zone
+        "\\\\fd00--5s3.ipv6-literal.net\\C$\\",
+        "\\\\fe80--5s7.ipv6-literal.net\\C$\\",  # a link-local one with its own zone
+        "\\\\fe80--5s07.ipv6-literal.net\\C$\\",  # Windows reads the zone as a number
+        "\\\\fe80::5%0\\C$\\",  # zone 0 is no zone
     ]
     return [prefix + rest for prefix in back] + ["//myhost/C$/" + rest.replace("\\", "/")]
 
@@ -444,7 +522,13 @@ def test_a_host_name_holding_unc_is_not_a_verbatim_prefix(monkeypatch: pytest.Mo
         r"\\myhostx\C$\Users\alice\.aws\credentials",
         r"\\10.1.2.30\C$\Users\alice\.aws\credentials",
         r"\\fd00::50\C$\Users\alice\.aws\credentials",
+        r"\\10.1.515\C$\Users\alice\.aws\credentials",
+        r"\\010.001.002.003\C$\Users\alice\.aws\credentials",  # padded: not opened
+        "\\\\\u0434\u043e\u043c-pc\\C$\\Users\\alice\\.aws\\credentials",  # other letters
+        r"\\;LanmanRedirector\myhostx\C$\Users\alice\.aws\credentials",
         r"\\myhost\share\Users\alice\.aws\credentials",
+        r"\\fe80--5s12.ipv6-literal.net\C$\Users\alice\.aws\credentials",  # another link
+        r"\\fe80::5%12\C$\Users\alice\.aws\credentials",
     ],
 )
 def test_a_name_that_is_not_this_machines_stays_lexical(
@@ -478,13 +562,16 @@ def test_this_machines_share_hosts_are_the_names_and_addresses_it_reports(
     monkeypatch.setattr(
         host_addresses, "_windows_computer_names", lambda: {"MYHOST", "myhost.corp"}
     )
+    monkeypatch.setattr(
+        host_addresses, "_windows_interface_addresses", lambda: {"fd00::5", "fe80::5%7"}
+    )
     assert paths_resolver._own_share_hosts.__wrapped__() == {
         "myhost",
         "10.1.2.3",
         "fd00::5",
-        "fd00--5.ipv6-literal.net",
         "MYHOST",
         "myhost.corp",
+        "fe80::5%7",
     }
     monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="linux"))
     assert paths_resolver._own_share_hosts.__wrapped__() == frozenset()

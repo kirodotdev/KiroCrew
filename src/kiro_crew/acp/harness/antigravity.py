@@ -95,9 +95,13 @@ ANTIGRAVITY_HARNESS_PATH_ENV = "ANTIGRAVITY_HARNESS_PATH"
 #: "1.4.4 and 1.5.2", for the user-facing text.
 _VERIFIED_LIST = " and ".join(ANTIGRAVITY_VERIFIED_VERSIONS)
 
+# The dashboard's install and sign-in help translate this hint, the per-host one
+# below and the sign-in remedy in ``host_auth`` from catalog rows holding their exact
+# English (``test_harness_server_copy.py``): reword one and reword its row with it.
+# Any other text quoting them, such as a chat error, stays English.
 ANTIGRAVITY_INSTALL_HINT = (
     f"Kiro Crew verifies Google Antigravity ACP {_VERIFIED_LIST} only and "
-    f"refuses other versions until they are verified, so install "
+    f"refuses other versions until they are verified. Install "
     f"{ANTIGRAVITY_VERIFIED_VERSION}: download "
     f"agy-acp-server-{ANTIGRAVITY_VERIFIED_VERSION}-PLATFORM.zip from "
     "https://dl.google.com/agy-extensions/releases/OS/ (OS is macos, linux or windows; "

@@ -327,12 +327,26 @@ async def api_upload_file(request: web.Request) -> web.Response:
         whole gateway. It also absorbs the destination itself via *also*, so no
         site pairs a bare ``dest.unlink()`` with a cleanup call and none can
         drift back to unlinking on the loop.
+
+        A cancel stops the await on the diagnostic, not its thread, so on Windows
+        the file can still be open here: the delete waits for that reader for
+        about three seconds. A path that stays is logged and never raised, so
+        the caller's audit record and its own answer or exception still happen.
         """
         targets = [*paths, *(str(p) for p in also)]
 
         def _rm() -> None:
             for p in targets:
-                Path(p).unlink(missing_ok=True)
+                try:
+                    platform_compat.remove_with_retry(
+                        p,
+                        retry_hint="Delete it by hand once nothing has it open.",
+                        file_only=True,
+                    )
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    logger.warning("upload.file cleanup left %s behind: %s", p, exc)
 
         await asyncio.to_thread(_rm)
 

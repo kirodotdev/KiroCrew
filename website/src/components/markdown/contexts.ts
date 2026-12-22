@@ -33,6 +33,16 @@ export const BasePathCtx = createContext<string | null>(null)
 export const ChatProjectDirCtx = createContext<string | null>(null)
 
 /**
+ * Whether the chat a transcript belongs to is confirmed to run on this computer
+ * (`useSlotRunsHere`). A path in a chat that runs in a session environment names
+ * a file on that machine, so a menu row that opens the same path on this one
+ * would open another copy. A transcript root provides it (`useChatRunsHere`);
+ * `false` (the default) is the safe answer for a surface that has not said, so
+ * such a surface offers no local editor row.
+ */
+export const ChatRunsHereCtx = createContext<boolean>(false)
+
+/**
  * When true, markdown images render as small previews (a compact thumbnail the
  * user can still click to open the full-size lightbox) instead of the default
  * large inline size. User-message ("sent prompt") rendering turns this on so

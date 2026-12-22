@@ -54,7 +54,7 @@ def _engine_tree(home: Path) -> Path:
     node = root / "node" / "bin"
     node.mkdir(parents=True)
     (node / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    os.chmod(node / "node", 0o700)
+    os.chmod(node / "node", stat.S_IRUSR | stat.S_IXUSR)
     os.symlink("node", node / "nodejs")  # relative, inside the tree
     record = {
         "version": pinned_version(),
@@ -348,7 +348,7 @@ def _child_sync(request: dict) -> dict:
 _CHILDREN = {"provision": _child_provision, "verify": _child_verify, "sync": _child_sync}
 
 
-def _child(mode: str, user: Path, request: dict, outputs: list[str]) -> dict:
+def _child(mode: str, user: Path, fixture_data: dict, outputs: list[str]) -> dict:
     """Run *mode* as its own process whose ``$HOME`` is *user*; keep its output for the leak scan."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
     home = user / ".kiro/crew"
@@ -358,12 +358,11 @@ def _child(mode: str, user: Path, request: dict, outputs: list[str]) -> dict:
         KIRO_HOME=str(home / "kiro"),
         PYTHONDONTWRITEBYTECODE="1",
     )
-    modes = {"provision": "provision", "verify": "verify", "sync": "sync"}
     result = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), modes[mode]],
+        [sys.executable, str(Path(__file__).resolve())],
         env=env,
         cwd=str(user),
-        input=json.dumps(request),
+        input=json.dumps({"mode": mode, "request": fixture_data}),
         capture_output=True,
         encoding="utf-8",
         timeout=240,  # flake-ok: a ceiling on one child process; the test never waits it out
@@ -393,7 +392,8 @@ if __name__ == "__main__":
 
     sys.addaudithook(offline)
     logging.basicConfig(level=logging.DEBUG)
-    answer = _CHILDREN[sys.argv[1]](json.loads(sys.stdin.read()))
+    message = json.load(sys.stdin)
+    answer = _CHILDREN[message["mode"]](message["request"])
     print(json.dumps(answer))
     sys.exit(0)
 
@@ -561,7 +561,8 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert changed == set()
     engine = Path(box.provisioned["engine_root"]).relative_to(home).as_posix()
     engine_entries = {rel for rel in kept if rel.startswith(engine + "/")}
-    assert len(engine_entries) >= 9 and after[f"{engine}/node/bin/node"][1] == 0o700
+    assert len(engine_entries) >= 9
+    assert after[f"{engine}/node/bin/node"][1] == stat.S_IRUSR | stat.S_IXUSR
     assert after[f"{engine}/bundle/MARKER"][1] == 0o444
     assert after[f"{engine}/node/bin/nodejs"][0] == stat.S_IFLNK
     assert set(_SENSITIVE) <= kept

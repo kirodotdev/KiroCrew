@@ -1095,6 +1095,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
             status=409,
         )
 
+    prior_setup_status = _embedding_setup_status
     _embedding_setup_status = {"step": "downloading", "error": ""}
     mgr = model_download_manager()
 
@@ -1117,6 +1118,10 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
         if not model_file_present():
             if mgr.status["step"] in ("downloading", "verifying", "waiting_retry"):
                 # Background download already in flight — surface its progress.
+                # This click attaches no done callback to that run, so it leaves
+                # the setup step as it found it: a "downloading" step nothing
+                # resets would refuse every later Enable or Retry with 409.
+                _embedding_setup_status = prior_setup_status
                 return web.json_response(
                     {"ok": True, "status": "downloading", "setup_step": mgr.status["step"]}
                 )

@@ -39,7 +39,7 @@ from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, hook_gate_kwargs
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
+from kiro_crew.messaging import auto_title, owner_grants, privacy_mode, turn_ceiling
 from kiro_crew.messaging.attachments import IngestLimits, append_attachment_context
 from kiro_crew.messaging.commands import (
     compact_unsupported_backend,
@@ -769,7 +769,9 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
         )
-        accumulated = await driver.run(full_message)
+        # The owner's grants above do not reach work another sender's turn dispatches.
+        with owner_grants.withheld_turn(session_key, self._is_owner(user_id)):
+            accumulated = await driver.run(full_message)
         if resumed_key is None:
             # The route's pick is what `/model` shows and what a cold start
             # re-applies; follow a model the engine promoted this turn.

@@ -111,6 +111,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   // each keystroke survives a pointer resting over the menu.
   const cmdPointerMoved = usePointerMotion(input.startsWith('/'))
   const [editingTs, setEditingTs] = useState<string | null>(null)
+  // The server id (`meta.mid`) of the row `editingTs` names, when it has one. Set with it.
+  const editingMidRef = useRef<string | undefined>(undefined)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [screenshot, setScreenshot] = useState<string | null>(null)
   const [ssDisplay, setSsDisplay] = useState<string | null>(null)
@@ -804,7 +806,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
       editPendingRef.current = true
       setEditPending(true)
       try {
-        const result = await api?.editResend?.(text, editTsStr)
+        const result = await api?.editResend?.(text, editTsStr, editingMidRef.current)
         if (result?.ok) {
           clearSent()
           setMessages(prev => prev.filter(m => !cut.has(m.id)))
@@ -817,9 +819,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
         }
         if (result?.refused) {
           // The gateway refused the edit and ran nothing: a plain send would
-          // run a turn the user did not ask for. A rotated chat refuses every
-          // edit, so the draft stays as a plain message to send; a busy one
-          // keeps the edit to retry once its reply ends.
+          // run a turn the user did not ask for. A rotated chat that cannot
+          // place this row refuses it for good, so the draft stays as a plain
+          // message to send; a busy one keeps the edit to retry once its reply ends.
           setIsWaiting(false)
           setTurnActive(false)
           if (result.code === 'rewind_rotated_chat') {
@@ -1158,6 +1160,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
                 setTurnActive(false)
                 setStreaming('')
                 setInput(content)
+                const mid = (msg as { meta?: { mid?: unknown } }).meta?.mid
+                editingMidRef.current = typeof mid === 'string' && mid ? mid : undefined
                 setEditingTs(msg.timestamp ? String(msg.timestamp) : null)
                 setTimeout(() => {
                   if (inputRef.current) {

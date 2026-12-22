@@ -721,9 +721,11 @@ def record_trust_grant(
     A chat-long grant goes into ``patterns``, the store every per-chat writer
     shares, and clears any timed entry it now outlasts. A timed grant goes into
     ``timed`` ONLY: it never adds to or removes from ``patterns``, so a pattern
-    another writer holds there (a worker lease, a chat-long grant) keeps its
-    own lifetime whatever the timed entry does. The newest timed grant of a
-    pattern sets its deadline.
+    another writer holds there (a chat-long or site grant) keeps its own
+    lifetime whatever the timed entry does. The newest timed grant of a
+    pattern sets its deadline. An app worker lease's patterns are timed entries
+    too; its release touches only the ones still holding its deadline, and
+    there puts back a shorter timed grant of the chat's own that it replaced.
     """
     for pattern in granted:
         if deadline is None:

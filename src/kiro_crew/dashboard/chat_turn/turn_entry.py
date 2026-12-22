@@ -259,6 +259,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # once. Set on the turn object here, before any call reaches the seam that
     # writes it, so every reader sees one value.
     turn._turn_usage_persisted = False
+    # True once this turn's billing is in the slot's total (``_note_turn_billed``). Apart
+    # from the row's flag, which stays False when the row could not be written.
+    turn._turn_usage_noted = False
     # True once this turn's reply row has been given its footer, by whichever
     # path: the completed turn's attach, or the abnormal-end seam, which stamps a
     # reply exactly once (a turn whose completion claimed the usage row and was

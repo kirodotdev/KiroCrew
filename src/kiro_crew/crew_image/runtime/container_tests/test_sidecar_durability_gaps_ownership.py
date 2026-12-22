@@ -446,6 +446,8 @@ def test_an_unreadable_startup_pointer_refuses_the_boot_with_a_distinct_exit_cod
     _transcript(settings, b"turn\n")
     monkeypatch.setattr(sidecar_main.common, "load", lambda: settings)
     monkeypatch.setattr(signal, "signal", lambda *_args: None)
+    # ``main`` first waits on stdin for the supervisor's go; this test plays a started one.
+    monkeypatch.setattr(sidecar_main, "hold_until_started", lambda: True)
 
     class _PointerUnreadable(_Recorder):
         def get_with_etag(

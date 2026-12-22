@@ -175,6 +175,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "resolve_dollar_skills": ("function", False, "skills"),
     "resolve_ledger_aliases": ("function", False, "skills"),
     "resolve_tool_read_keys": ("function", False, "skills"),
+    "resolve_tool_read_openings": ("function", False, "skills"),
     "restore_auto_skill": ("function", False, "skills"),
     "restore_builtin": ("function", False, "skills_builtin_restore"),
     "run_skill_lifecycle": ("function", False, "skills"),

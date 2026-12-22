@@ -165,6 +165,8 @@ const SLOTS: TestSlot[] = [
 let panes: HTMLElement[] = []
 
 function renderSidebar(opts: {
+  /** The saved session sort; Manual draws the stored pinned order. */
+  sessionSort?: string
   slots?: TestSlot[]
   folders?: ChatFolder[]
   activeSlot?: string | null
@@ -175,9 +177,10 @@ function renderSidebar(opts: {
   const slots = opts.slots ?? SLOTS
   const folders = opts.folders ?? FOLDERS
   mocks.chatFolders.mockResolvedValue(folders)
-  const config = opts.folderSort === undefined ? { dashboard: {} }
+  const sort = opts.sessionSort ? { session_sort: opts.sessionSort } : {}
+  const config = opts.folderSort === undefined ? { dashboard: { ...sort } }
     : opts.folderSort === null ? null
-      : { dashboard: { folder_sort: opts.folderSort } }
+      : { dashboard: { folder_sort: opts.folderSort, ...sort } }
   if (config) mocks.kirocrewConfig.mockResolvedValue(config)
   else mocks.kirocrewConfig.mockImplementation(() => new Promise(() => {}))
 
@@ -317,7 +320,7 @@ describe('haptic — pinned reorder', () => {
     mocks.setPinnedOrder.mockImplementation((keys: string[], onlyIfUnset?: boolean) => (
       onlyIfUnset ? Promise.resolve({ ok: true, order: keys }) : new Promise(() => {})
     ))
-    renderSidebar()
+    renderSidebar({ sessionSort: 'manual' })
     await ready()
     fireEvent.keyDown(pinnedRow(PIN_A), { key: 'ArrowDown', altKey: true })
     expect(taps()).toEqual(['light'])

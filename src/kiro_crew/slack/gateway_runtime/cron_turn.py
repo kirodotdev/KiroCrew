@@ -1082,6 +1082,14 @@ async def _cron_run_single(
         _exc_for_auth = _rerun_exc if _rerun_exc is not None else _reported_exc
         # From typed data only (``acp_error_needs_sign_in``), never the error's text.
         _auth_expiry = _cron_auth_expiry(job, _exc_for_auth)
+        if (
+            getattr(_exc_for_auth, "install_removed", False) is True
+            and not _prompt_dispatched
+            and job.schedule.kind == "at"
+        ):
+            # The harness could not start on the removed install and no prompt went
+            # out: a one-shot is kept for the restart, not paused or parked.
+            job.run_never_started = True
         _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
         await self._cron_single_failure(
             job,

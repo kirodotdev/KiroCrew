@@ -99,11 +99,14 @@ to the window, so a quick second click cannot send the prompt before you have re
 text in the box and sends nothing. The dialog appears for as long as the box holds
 text from the link, including after you edit it or reload the page, and ends once you
 submit or empty the box. Text you share into the installed dashboard from another app
-opens the same way and asks first too. Text that reaches the box another way in the
-dashboard window (a session link, an app, the command bar) sends on the first press
-as before. When a popped-out chat has no dashboard window to hand that text to, it
-opens a new tab; if that tab starts a new chat, it uses a link of this kind, so the
-text asks first there as well. A
+opens the same way and asks first too, and so does the prompt of a session link,
+`<dashboard>/chat?sid=<session key>&prefill=<URL-encoded prompt>`, which puts it in
+that existing chat's box. Text that reaches the box another way in the dashboard
+window (an app, the command bar) sends on the first press. When a popped-out chat
+has no dashboard window to hand that text to, it opens a new tab; if that tab starts
+a new chat, it uses a link of this kind, so the text asks first there as well, and
+text it hands to an existing chat sends on the first press, except from a Remote
+Crew's pop-out in the desktop app. A
 bookmark, a browser userscript or an issue page can build these links.
 
 The LTS edition does not offer conductor mode:

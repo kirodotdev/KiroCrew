@@ -15,7 +15,7 @@ import pytest
 
 import kiro_crew.sandbox as sb
 from conftest import absent_sysconf
-from kiro_crew import sandbox_probe
+from kiro_crew import sandbox_probe, supervised_tree
 from kiro_crew.sandbox import _probe_sandbox_exec
 
 # The namespace probe internals are Linux-only by construction: they call
@@ -1489,6 +1489,7 @@ print(before, after, spawned)
 
     def test_no_executable_falls_back_instead_of_inventing_a_verdict(self, monkeypatch):
         """An interpreter we cannot start says nothing about the host's namespaces."""
+        monkeypatch.setattr(supervised_tree, "_LOADER_START", None)
         monkeypatch.setattr(sb.sys, "executable", "")
         monkeypatch.setattr(sb, "_probe_spawn_unavailable_logged", False)
         assert sb._probe_unshare_via_spawn() is None

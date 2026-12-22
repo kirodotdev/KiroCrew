@@ -104,6 +104,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_list,
     api_artifact_read,
 )
+from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
@@ -339,6 +340,8 @@ def register(app: web.Application) -> None:
     # No bearer and entry port only: an entry grant's secret buys its token here.
     app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
+    # Only an installed App's credential makes a Bot from its template (crew_api_bot_create).
+    app.router.add_post("/v1/crew/bots", api_bot_create)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)

@@ -210,6 +210,10 @@ function harness({
   internalSecret = "",
   getRequiredChannel = undefined,
   relayCrewOpenerOverride = null,
+  // The gateway credential chain main.js wires in, and Electron's net.fetch.
+  fetchGatewayAuth = null,
+  cookieHeader = null,
+  netFetch = null,
   detectWsl = async () => ({
     available: true,
     distros: [],
@@ -297,6 +301,7 @@ function harness({
       },
     },
     webContents: { getAllWebContents: () => [liveContents, destroyedContents] },
+    ...(netFetch ? { net: { fetch: netFetch } } : {}),
     clipboard: {
       formats: [],
       clears: 0,
@@ -442,6 +447,8 @@ function harness({
     ...(downloadExpectations ? { downloadExpectations } : {}),
     ...(getRequiredChannel ? { getRequiredChannel } : {}),
     relayCrewOpenerOverride,
+    fetchGatewayAuth,
+    cookieHeader,
     // Like main.js's readInternalSecret: the secret belongs to one gateway
     // URL, so a read that names no URL gets nothing.
     readInternalSecret: (gatewayUrl) => {

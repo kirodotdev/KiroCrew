@@ -419,6 +419,7 @@ def build_member_section(
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
     dashboard_state: Any = None,
+    crew_text_out: list[str] | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -426,6 +427,10 @@ def build_member_section(
     ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
     delivery can acknowledge them apart from the rest: both change on their own,
     the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``crew_text_out``, when given, receives each piece of Kiro Crew's own text
+    the identity carries (the Slack seat's brief), so the essentials cap can
+    count it on top as it counts a conductor's charter.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
     handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
@@ -575,6 +580,15 @@ def build_member_section(
         # ordinary chat, a cron turn or a delegate on this member's store is
         # not that thread, so the sentence goes with the desk layers.
         identity.append(_prompt("conductor.dm_thread"))
+        # A Slack grant delivers into this thread, and only a tool call answers on
+        # Slack: said once here, where a compaction re-injects it.
+        from kiro_crew.channel_host.bot_grant import slack_chat_brief
+
+        slack_brief = slack_chat_brief(crew_key)
+        if slack_brief:
+            identity.append(slack_brief)
+            if crew_text_out is not None:
+                crew_text_out.append(slack_brief)
         # The member's own record, named here so the model knows the tools exist
         # (Tool Search defers their schemas): what is its to change at once and
         # what is the user's to grant through a card. Only when its sessions
@@ -787,6 +801,7 @@ def build_v2_essentials(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
     briefing: list[str] = []
+    crew_text: list[str] = []
     identity = builder._build_member_section(
         owner,
         strict=True,
@@ -795,6 +810,7 @@ def build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing,
         soul_override=soul_override,
+        crew_text_out=crew_text,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -942,6 +958,10 @@ def build_v2_essentials(
         for source, body in documents
         if source in generated_sources
     )
+    # Kiro Crew's own text in the identity (the Slack seat's brief) is not the
+    # user's: it rides on top of the cap too, so a grant never fails the desk.
+    # Measured from what the identity build inserted, never looked up again.
+    allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
     documents, left_out = _fit_member_guides_into_envelope(
         documents, guide_sources, identity=identity, owner=owner, allowance=allowance
     )

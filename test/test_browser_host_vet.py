@@ -138,7 +138,9 @@ def test_a_name_with_a_private_benchmark_or_nat64_answer_is_admitted(
     assert out["ok"] is True, out
 
 
-@pytest.mark.parametrize("url", ["http://10.0.0.5/", "http://[fd00::1]/", "http://198.18.0.7/"])
+@pytest.mark.parametrize(
+    "url", ["http://10.0.0.5/", "http://10.0.0.5../", "http://[fd00::1]/", "http://198.18.0.7/"]
+)
 def test_a_literal_private_ip_url_is_still_refused(url: str) -> None:
     """Only DNS answers get the narrower rule; the literal gate is unchanged."""
     assert url_gate.url_allowed(url, frozenset(), 5476) is False
@@ -314,6 +316,52 @@ def test_the_remote_address_is_read_for_the_landed_host(lookups: list[str], tmp_
     assert browser.remote_hosts == ["nowhere.example"]
 
 
+#: Spellings a browser reads as host names (or refuses the URL) that the gate would
+#: otherwise judge as a literal: Python's ``int(part, 0)`` folds the first four to an
+#: address (three public, then loopback), and the last is a public one with two
+#: trailing dots.
+_NAME_SPELLINGS = [
+    "1_572_395_022",
+    "0b1011101101110001101011100001110",
+    "+1572395022",
+    "1_27.0.0.1",
+    "93.184.215.14..",
+]
+
+
+@pytest.mark.parametrize("host", _NAME_SPELLINGS)
+def test_a_host_a_browser_reads_as_a_name_is_judged_by_its_answers(
+    lookups: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setitem(ANSWERS, host, ["127.0.0.1"])
+    browser = _Browser("https://public.example/")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.helpers["list_tabs"] = [{"targetId": "T-agent", "url": f"http://{host}/", "title": "t"}]
+    ctx = browser.ctx(tmp_path)
+    out = run(ops.run_op("navigate", {"url": f"http://{host}/"}, ctx))
+    assert out.get("code") == "url_blocked" and "goto" not in [h for h, _ in browser.calls], out
+    assert run(ops.run_op("tabs", {"action": "list"}, ctx))["tabs"] == []
+    assert host in lookups
+
+
+@pytest.mark.parametrize("host", _NAME_SPELLINGS)
+def test_a_host_a_browser_reads_as_a_name_that_does_not_resolve_is_judged_on_landing(
+    lookups: list[str], tmp_path: Path, host: str
+) -> None:
+    browser = _Browser(f"http://{host}/")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.remote = _REMOTE_LOOP
+    out = run(ops.run_op("navigate", {"url": f"http://{host}/"}, browser.ctx(tmp_path)))
+    assert out.get("code") == "redirect_refused", out
+    assert browser.remote_hosts == [host]
+
+
+def test_the_gateways_own_origin_is_matched_as_the_browser_reads_the_host() -> None:
+    own = ("http://93.184.216.14",)
+    assert url_gate.url_allowed("http://1572395022./", frozenset(), 5476, own) is False
+    assert url_gate.url_allowed("http://1_572_395_022/", frozenset(), 5476, own) is True
+
+
 @pytest.mark.parametrize(
     ("url", "remote", "inward"),
     [
@@ -401,18 +449,21 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
     browser = _Browser("https://public.example/")
     browser.helpers["http_get"] = "ok"
-    ctx = browser.ctx(tmp_path, frozenset({"localhost:5173"}))
+    ctx = browser.ctx(tmp_path, frozenset({"localhost:5173", "127.0.0.1:5173", "10.0.0.1:80"}))
     for url in (
         "https://public.example/a",
         "https://nowhere.example/a",
         "https://93.184.215.14/a",
+        "http://127.0.0.1:5173/a",
+        "http://10.0.0.1/a",
         "http://localhost:5173/a",
     ):
         assert run(raw_ops.http_get(ctx, {"url": url}))["ok"] is True, url
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
-    # Unresolved: an empty list, so the worker checks its own lookup. A literal and a
-    # listed loopback origin have no name to judge: as before.
-    assert sent == [ANSWERS["public.example"], [], None, None]
+    # Unresolved: an empty list, so the worker checks its own lookup. A literal, listed
+    # or not, is pinned to the address the gate judged it as. A listed loopback name has
+    # no address to judge: as before.
+    assert sent == [ANSWERS["public.example"], [], [PUBLIC], ["127.0.0.1"], ["10.0.0.1"], None]
 
 
 def test_the_worker_judges_an_answer_as_the_gateway_does() -> None:

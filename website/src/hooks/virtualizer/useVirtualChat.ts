@@ -286,7 +286,7 @@ export function useVirtualChat<T>(
     shift.rebasedInRenderRef.current = true
     if (windowRange.start !== target.start || windowRange.end !== target.end) setWindowRange(() => target)
   }
-  useTailAppendMount({ items, getKey, itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
+  useTailAppendMount({ itemCount, overscan, sessionId, windowRange, setWindowRange, resolveWindowRange, scrollerRef, shift, follow })
   // The committed-window mirror advances at COMMIT, right after the shift
   // capture's own baseline mirror and for the same reason: a discarded
   // concurrent attempt advancing it in render made the committing attempt's

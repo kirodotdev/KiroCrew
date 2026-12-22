@@ -440,7 +440,27 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
         raise ServiceInstallError(user_unit_refusal(user_state))
 
     needs_profile, profile_reason = apparmor.should_install()
-    write_res = _write_unit_via_sudo(render_unit(headless=headless))
+
+    def _unit_snapshot() -> object:
+        try:
+            st = UNIT_PATH.lstat()  # never followed: a link's target may be a stalled mount
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return object()  # cannot look: never "unchanged"
+        if UNIT_PATH.is_symlink():
+            return object()  # `sudo install` may write past a link: never "unchanged"
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_ctime_ns)
+
+    # A Ctrl+C here (the first sudo prompt) is a cancel, not a crash, when the unit is no link
+    # and its inode, mode, owner and ctime are as before; otherwise it is raised unchanged.
+    unit_before = _unit_snapshot()
+    try:
+        write_res = _write_unit_via_sudo(render_unit(headless=headless))
+    except KeyboardInterrupt:
+        if _unit_snapshot() == unit_before:
+            raise ServiceInstallError("Cancelled: nothing was installed or changed.") from None
+        raise
     if write_res.returncode != 0:
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "

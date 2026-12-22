@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _safe_int,
         _usage_scrape_argv,
         _whoami_says_signed_out,
+        _windows_reading_is_current,
         _wrap_argv_at_configured_tier,
         _wrap_argv_whoami,
     )
@@ -315,11 +316,12 @@ if TYPE_CHECKING:
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, usage_limit_pause
 from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.kas_machine import person_vault_fenced
+from kiro_crew.dashboard import usage_limit_refresh as _limit_refresh
 from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, plan_credit_alerts
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
@@ -629,11 +631,16 @@ def _publish_usage(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_vault_fp, _vault_signin_marker
     global _usage_cache_user_id
+    if _names_account(payload):
+        # Another account's usage-limit hold ends here.
+        usage_limit_pause.note_account((vault_fp, user_id))
     _usage_cache = payload
     _usage_cache_ts = time.time()
     _usage_cache_vault_fp = vault_fp
     _usage_cache_user_id = user_id
     _vault_signin_marker = None
+    # Only a reading that passed the account checks tells the pause rule its windows.
+    usage_limit_pause.note_published_windows(payload.get("windows"))
     from kiro_crew.shared_crew.owner import set_login_email  # owner_name follows it
 
     set_login_email(payload.get("email"))
@@ -644,6 +651,7 @@ def _drop_for_account_change() -> None:
     global _usage_cache_ts
     _publish_usage({})
     _usage_cache_ts = 0.0
+    usage_limit_pause.forget_account()  # the old account's hold is not the new one's
 
 
 def _cache_vault_failure(
@@ -666,6 +674,9 @@ def _cache_vault_failure(
         _usage_cache = {**_usage_cache, "stale": True}
         _usage_cache_ts = time.time()
         return
+    if vault_fp:
+        # Known here even when the marker names no account (a key with no balance).
+        usage_limit_pause.note_account((vault_fp, None))
     unavailable: dict[str, object] = {"available": False}
     if reason is not None:
         unavailable["reason"] = reason
@@ -1332,6 +1343,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 "Kiro usage: sessions run on KIRO_API_KEY but kiro-cli reports its own "
                 "login; not showing the login's balance as this session's usage"
             )
+            if _usage_cache.get("reason") != _REASON_API_KEY:
+                usage_limit_pause.forget_account()  # the login's hold is not the key's
             _publish_usage({"available": False, "reason": _REASON_API_KEY})
             return None
         if skip_usage_api:
@@ -1803,6 +1816,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # spawns no kiro-cli, so the gate (whose only risk is that spawn) does not
     # apply; the verdict travels into the refresh so it cannot fall back.
     vault_owned = await _vault_owns_usage()
+    _limit_refresh.bind(request.app["state"])  # the read a Kiro 402 waits for
     if not vault_owned:
         # A claude default with no slot routed to kiro or kas runs nothing on
         # kiro-cli's sign-in, so there is no kiro-cli reading to show. Answer "no
@@ -1825,7 +1839,8 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # await between them, and _publish_usage writes both without yielding), so
     # the foreign check below judges exactly what this response serves.
     served, served_fp = _usage_cache, _usage_cache_vault_fp
-    refresh_now = account_moved
+    # A Kiro 402 since the last poll asks for a reading now (usage_limit_pause).
+    refresh_now = account_moved or usage_limit_pause.take_refresh_request()
     not_servable = await _reading_not_servable(vault_owned, served, served_fp)
     if not_servable == "foreign":
         # The cached reading belongs to another identity (an earlier Crew
@@ -1833,6 +1848,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         # loading (``{}``), not as "no reading": the new account's is on its way.
         served = {}
         refresh_now = True
+        usage_limit_pause.forget_account()  # its windows and hold are not the new account's
     elif vault_owned:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
@@ -1880,7 +1896,9 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
     * :func:`reject_if_kiro_unverified` -- the scrape shells out to ``kiro-cli
       chat``, which opens a browser login while signed out (same as the GET).
       Skipped, as on the GET, when :func:`_vault_owns_usage` holds: that
-      refresh reads Crew's own sign-in and spawns no kiro-cli.
+      refresh reads Crew's own sign-in and spawns no kiro-cli. On a Claude main
+      with nothing on kiro-cli (``_whoami_skip_allowed``) the answer is the GET's
+      "no reading", with no gate and no refresh.
     * Single flight -- while a refresh is in progress (the timer's or another
       click's) a second POST is refused with 409 ``refresh_in_flight`` rather
       than started: a refresh is a whoami + scrape subprocess pair that can
@@ -1900,6 +1918,9 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
     """
     vault_owned = await _vault_owns_usage()
     if not vault_owned:
+        # As on the GET: nothing here signs in via kiro-cli, so there is no reading.
+        if await asyncio.to_thread(_whoami_skip_allowed):
+            return web.json_response({"usage": {"available": False}})
         blocked = await reject_if_kiro_unverified(request)
         if blocked is not None:
             return blocked

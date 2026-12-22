@@ -337,8 +337,8 @@ class ComputerUseBackend(abc.ABC):
         raise and never move the pointer.
 
         The default refuses with ``unsupported``, so a backend that does not stream
-        (the upstream driver, a remote executor, the Linux drivers) refuses by
-        inheritance and the stream ends for it.
+        (the upstream driver, a remote executor) refuses by inheritance and the stream
+        ends for it.
         """
         # Imported here: the MCP servers load this module before their tool list, under a
         # fixed module budget (test_mcp_listing_import_budget), and only the stream asks.
@@ -353,6 +353,18 @@ class ComputerUseBackend(abc.ABC):
         nothing; the Windows driver frees the thread's UI Automation client.
         """
         return None
+
+    def live_streams_here(self) -> bool:
+        """Whether :meth:`live_frame` can return a frame in this session.
+
+        Read with the live view's start facts, before any stream opens: it opens and
+        sends nothing, and it must never raise. ``False`` means no stream opens and each
+        watching panel is told ``unsupported`` once, where every tick would only refuse.
+        The default is True; a backend that keeps the inherited :meth:`live_frame` is
+        found by that instead. The native Linux driver answers False on routes other
+        than ``x``.
+        """
+        return True
 
     def session_refusal(self) -> "str | None":
         """Why no call can run in this process's desktop session, or ``None``.

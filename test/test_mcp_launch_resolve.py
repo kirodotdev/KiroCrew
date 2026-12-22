@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from kiro_crew.mcp_gateway import launch_resolve, rewriter
+from kiro_crew.testing.links import make_dir_link
 
 ENFORCE_LAUNCH_APPROVAL = True
 
@@ -19,7 +20,7 @@ def test_launch_probe_ignores_a_planted_overlay_symlink(tmp_path, monkeypatch):
     old_scratch.mkdir(parents=True)
     attacker = tmp_path / "attacker"
     attacker.mkdir()
-    (old_scratch / "agents").symlink_to(attacker, target_is_directory=True)
+    make_dir_link(old_scratch / "agents", attacker)
     monkeypatch.setattr(tempfile, "mkdtemp", lambda **_kwargs: str(old_scratch))
     monkeypatch.setattr(
         launch_resolve,

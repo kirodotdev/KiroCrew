@@ -33,11 +33,13 @@ _WSL_WINDOWS_USERS = "/mnt/c/Users"
 
 _WSL_LISTING_LOCK = threading.Lock()
 #: ``(users folder, future, missed a deadline)`` of the last pooled listing, in one slot.
-_wsl_listing: list[tuple[str, Future[tuple[str, ...]], bool] | None] = [None]
+_wsl_listing: list[tuple[str, Future[tuple[tuple[str, str], ...]], bool] | None] = [None]
 
 
-def _wsl_windows_profiles() -> tuple[str, ...]:
-    """The Windows profile folders this WSL host mounts, or ``()`` off WSL.
+def _wsl_windows_profiles() -> tuple[tuple[str, str], ...]:
+    """Each Windows profile folder this WSL host mounts and the folder it resolves to.
+
+    ``()`` off WSL. A profile that is not a link resolves to itself.
 
     Under a resolution deadline the listing runs on the resolver pool's threads and the
     caller waits at most until that deadline, so a slow mount refuses each decision that
@@ -80,19 +82,28 @@ def _wsl_windows_profiles() -> tuple[str, ...]:
         return ()
 
 
-def _profiles_under(users: str) -> tuple[str, ...]:
-    """Every folder directly in *users*, a link to one included. A failed listing raises.
+def _profiles_under(users: str) -> tuple[tuple[str, str], ...]:
+    """Every folder directly in *users*, a link to one included, and the folder it resolves to.
 
-    DrvFs reports an NTFS junction as a link, so a profile moved with ``mklink /J`` is a
-    link here. A broken link is no profile. Listing only adds anchors, so a link such as
-    ``All Users`` costs one more stat and allows nothing that was refused before.
+    A failed listing raises. DrvFs reports an NTFS junction as a link, so a profile moved
+    with ``mklink /J`` is a link here. A link that does not reach a folder, or one that
+    cannot be read, is no profile. A link is resolved here once, so the floor resolves its
+    entries under the folder it reaches and not through the link one entry at a time:
+    Windows' own ``All Users`` and ``Default User`` are links, and resolving each entry
+    through them would read the mount once per entry and set ``resolution_differed`` on
+    every build. So a link repointed after a build is seen at the next build, within the
+    adaptive expiry; changing an entry of ``C:\\Users`` takes Windows administrator rights.
     """
+    found: list[tuple[str, str]] = []
     with os.scandir(users) as entries:
-        # ``os.path.isdir`` follows the link and answers False instead of raising.
-        return tuple(
-            sorted(
-                e.path
-                for e in entries
-                if e.is_dir(follow_symlinks=False) or (e.is_symlink() and os.path.isdir(e.path))
-            )
-        )
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                found.append((e.path, e.path))
+            elif e.is_symlink():
+                try:
+                    # ``os.path.isdir`` follows the link and answers False instead of raising.
+                    if os.path.isdir(e.path):
+                        found.append((e.path, os.path.realpath(e.path)))
+                except (OSError, RecursionError):
+                    continue
+    return tuple(sorted(found))

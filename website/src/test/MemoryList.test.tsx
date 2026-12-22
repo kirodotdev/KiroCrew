@@ -70,6 +70,14 @@ describe('the memory list selection', () => {
     expect(within(screen.getByRole('toolbar')).getByRole('button', { name: /^Edit/ })).toBeDisabled()
   })
 
+  it('offers no page pick on a page whose only rows are removed', async () => {
+    const removed = { ...LESSON, removed: true, metadata: { pending_conflicts: 1, revision: 3 } }
+    api.memoryRecords.mockResolvedValue({ entries: [removed], total: 1, removed: 1, has_more: false, facets: FACETS })
+    renderWithProviders(<List selecting />)
+    expect(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ })).toBeDisabled()
+    expect(screen.queryByRole('checkbox', { name: 'Select this page' })).toBeNull()
+  })
+
   it('keeps hand-picked rows when the local day turns over with no date range set', async ({ onTestFinished }) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     onTestFinished(() => { vi.useRealTimers() })

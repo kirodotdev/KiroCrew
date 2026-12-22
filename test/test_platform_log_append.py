@@ -92,7 +92,21 @@ def test_fifo_does_not_block(path):
         pla.append_line(path, b"{}\n")
 
 
-def test_short_writes_and_eintr_preserve_whole_utf8_row(path, monkeypatch):
+def test_short_writes_and_eintr_preserve_whole_utf8_row(path, monkeypatch, manual_clock):
+    """Two-byte writes and one EINTR still land the whole row.
+
+    The open runs on real time; only the write deadline is frozen, so the result
+    depends on the retry loop alone and not on how fast the worker runs it.
+    The deadline has its own tests.
+    """
+    original_enter = pla._enter_log_fd
+
+    def enter_then_freeze(stack, path, deadline):
+        fd = original_enter(stack, path, deadline)
+        manual_clock.install(monkeypatch, pla)
+        return fd
+
+    monkeypatch.setattr(pla, "_enter_log_fd", enter_then_freeze)
     original = os.write
     calls = 0
 

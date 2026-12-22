@@ -198,31 +198,38 @@ def live_hold_reason(snap: Snapshot) -> str:
 
 
 #: How long a live walk may serve as the walk before the next frame's capture: the
-#: longest gap the duty cap leaves between two ticks of a stream that has not stalled.
-#: A younger walk that permits a screenshot serves even after a pause, and the walk
-#: after that capture still decides whether its frame leaves; an older one never serves.
+#: longest gap the duty cap leaves after a tick that has not stalled. A younger walk that
+#: permits a screenshot serves even after a pause, and the walk after that capture still
+#: decides whether its frame leaves; an older one never serves, so a stream whose turn
+#: comes later, behind the other streams, walks its window again.
 LIVE_WALK_REUSE_SECS = live_source.LIVE_SLOW_CALL_SECS / live_source.LIVE_TARGET_DUTY
+
+#: A kept walk: the window and budget it read, when it was read, and the walk.
+_KeptWalk = tuple[tuple[int, int, SnapshotRequest], float, Snapshot]
 
 
 class LiveWalks:
-    """The last walk of the owner's live stream, kept so the next frame is captured after it.
+    """The last walk of each live stream's window, kept so its next frame is captured after it.
 
     The walk after one frame's capture serves as the walk before the next frame's, so a
-    stream that keeps running walks once per frame. One walk is kept, with the window
-    and budget it read and when it was read, and it serves one capture at most.
+    stream that keeps running walks once per frame. One walk is kept per window, with the
+    budget it read and when it was read, for at most ``live_source.MAX_LIVE_STREAMS``
+    windows (the oldest kept is dropped first), and each serves one capture at most.
     Thread-safe; each backend holds its own.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._lock = threading.Lock()
-        self._kept: "tuple[tuple[int, int, SnapshotRequest], float, Snapshot] | None" = None
+        #: (pid, window id) -> the walk kept for that window, the oldest first.
+        self._kept: dict[tuple[int, int], _KeptWalk] = {}
 
     def take(self, app: AppRef, req: SnapshotRequest) -> "Snapshot | None":
-        """The kept walk, once, when it read *app*'s window at *req*'s budget less than
-        :data:`LIVE_WALK_REUSE_SECS` ago and permits a screenshot; otherwise ``None``."""
+        """The walk kept for *app*'s window, once, when it read that window at *req*'s
+        budget less than :data:`LIVE_WALK_REUSE_SECS` ago and permits a screenshot;
+        otherwise ``None``."""
         with self._lock:
-            kept, self._kept = self._kept, None
+            kept = self._kept.pop((app.pid, app.window_id), None)
         if kept is None:
             return None
         key, read_at, snap = kept
@@ -235,7 +242,11 @@ class LiveWalks:
     def keep(self, app: AppRef, req: SnapshotRequest, snap: Snapshot) -> None:
         """Keep *snap*, a walk of *app*'s window at *req*'s budget read just now."""
         with self._lock:
-            self._kept = (_walk_key(app, req), self._clock(), snap)
+            window = (app.pid, app.window_id)
+            self._kept.pop(window, None)
+            self._kept[window] = (_walk_key(app, req), self._clock(), snap)
+            while len(self._kept) > live_source.MAX_LIVE_STREAMS:
+                del self._kept[next(iter(self._kept))]
 
 
 def _walk_key(app: AppRef, req: SnapshotRequest) -> "tuple[int, int, SnapshotRequest]":

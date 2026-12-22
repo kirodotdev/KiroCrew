@@ -11,7 +11,9 @@ orphaned kiro-cli session file is deleted so it does not pollute
 
 Contract:
 - ``POST /api/chat/slots/{slot}/rewind``
-- Body: ``{at_message_index: int, content: str}`` (or ``{ts, content}``)
+- Body: ``{at_message_index: int, content: str}`` (or ``{ts, content}``), plus an
+  optional ``at_message_id``: the row's ``meta.mid``. A chat with archived rows is
+  edited by that id alone (``rotated_edit``); without it such a chat refuses.
 - Prepares and persists the truncated history before replacing the live slot,
   discards the current ACP conversation, deletes the orphaned kiro-cli session
   file (best-effort), and re-runs from the edited prompt against a fresh ACP
@@ -26,6 +28,7 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.dashboard import rotated_edit
 from kiro_crew.dashboard.chat_delivery import queued_text_for_display
 from kiro_crew.dashboard.chat_persistence import (
     _save_slot_to_history,
@@ -106,15 +109,15 @@ async def _delete_orphan_kiro_session(session_id: str) -> None:
 
 
 def _rotated(conv_log, key: str) -> bool:
-    """Whether a rewind of this chat refuses because rotation archived some of its rows. BLOCKING.
+    """Whether rotation archived some of this chat's rows. BLOCKING.
 
     A chat that rotated keeps its oldest rows in the archive, and slot detail
     counts them in the positions a rewind is sent in. Neither an index nor a
     ``ts`` places a row against the archive safely (rows can be redacted, and
-    stamps follow the clock that wrote them, not the row order), so every
-    rewind of a rotated chat refuses. Any error reading that state refuses
-    too: the guard fails closed, never a 500 and never a rewind it cannot
-    vouch for.
+    stamps follow the clock that wrote them, not the row order), so a rewind of
+    a rotated chat goes by the row's id (:mod:`rotated_edit`) or refuses. Any
+    error reading that state counts as rotated: the guard fails closed, never a
+    500 and never a rewind it cannot vouch for.
     """
     from kiro_crew.dashboard.archived_prefix import count
 
@@ -144,15 +147,37 @@ def _rotation_probe(conv_log, key: str) -> tuple[int | None, bool]:
     return generation, _rotated(conv_log, key)
 
 
-def _rotated_since(conv_log, key: str, basis: int | None) -> bool:
-    """Whether *key*'s ``rotation_generation`` moved past *basis*; unreadable counts."""
+def _live_tail(
+    conv_log, key: str, mid: str | None, window: list[dict], slot_generation: int, basis: int | None
+) -> rotated_edit.LiveTail | None:
+    """What a rotated chat's edit of the row *mid* drops, or ``None`` to refuse. BLOCKING.
+
+    The window must have been loaded at *basis*: an older one can hold rows the
+    rotation moved, and its count of older rows then names other rows. Generation 0
+    with archived rows is a rotation the file has no record of, so nothing says
+    which side of it the window was loaded on.
+    """
+    if not basis or slot_generation != basis:
+        return None
+    return rotated_edit.read(conv_log, key, mid, window)
+
+
+def _rotated_since(
+    conv_log, key: str, basis: int | None, tail: rotated_edit.LiveTail | None = None
+) -> bool:
+    """Whether *key*'s ``rotation_generation`` moved past *basis*; unreadable counts.
+
+    With *tail*, whether the rows an edit of a rotated chat was allowed on changed too.
+    """
     if conv_log is None or basis is None:
         return False
     try:
-        return conv_log.rotation_generation(key) != basis
+        if conv_log.rotation_generation(key) != basis:
+            return True
     except Exception:  # noqa: BLE001 - unreadable rotation state refuses the rewind
         logger.warning("rewind: rotation generation of %s unreadable", key, exc_info=True)
         return True
+    return tail is not None and not rotated_edit.holds(conv_log, key, tail)
 
 
 def _near_rotation(conv_log, key: str) -> bool:
@@ -190,8 +215,15 @@ def _headerless(conv_log, key: str) -> bool:
         return True
 
 
-def _save_refused_by_rotation(conv_log, key: str) -> bool:
-    """Whether a refused truncating save was the rotation guard's; unreadable counts."""
+def _save_refused_by_rotation(
+    conv_log, key: str, basis: int | None = None, tail: rotated_edit.LiveTail | None = None
+) -> bool:
+    """Whether a refused truncating save was the rotation guard's; unreadable counts.
+
+    An edit allowed on a rotated chat (*tail*) is the guard's only when the files moved.
+    """
+    if tail is not None:
+        return _rotated_since(conv_log, key, basis, tail)
     if _rotated(conv_log, key):
         return True
     try:
@@ -213,8 +245,8 @@ def _slot_rebound_refusal() -> web.Response:
 
 
 def _rotated_chat_refusal(
-    error: str = "this chat moved its older messages to an archive, and editing "
-    "a message in it is not supported yet; fork the chat to edit it",
+    error: str = "this chat moved its older messages to an archive, and this message "
+    "can't be edited safely; fork the chat to edit it",
 ) -> web.Response:
     return web.json_response({"error": error, "code": "rewind_rotated_chat"}, status=409)
 
@@ -241,7 +273,7 @@ def _native_fork_point(prefix: list[dict]) -> str:
 async def api_chat_slot_rewind(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/rewind — edit a past message and re-run in place.
 
-    Body: ``{at_message_index?: int, ts?: str, content: str}``
+    Body: ``{at_message_index?: int, ts?: str, at_message_id?: str, content: str}``
 
     Effect: replaces the slot's ACP session with a fresh one primed only with
     messages up to (but not including) ``at_message_index``, then runs the
@@ -316,6 +348,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         return web.json_response({"error": "content is required"}, status=400)
     if len(content) > 32_768:
         return web.json_response({"error": "content too long (max 32768 chars)"}, status=400)
+    from kiro_crew.dashboard.chat_fork import message_id_refusal
+
+    at_message_id = body.get("at_message_id")
+    bad_message_id = message_id_refusal(at_message_id)
+    if bad_message_id is not None:
+        return bad_message_id
 
     # The stored conductor mode pause is read (off the loop) before the pause
     # check under the lock, so a paused crew's history is not rewritten
@@ -354,6 +392,19 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         rotation_basis, rotated = await asyncio.to_thread(
             _rotation_probe, state.conversation_log, rotation_key
         )
+        live_tail = (
+            await asyncio.to_thread(
+                _live_tail,
+                state.conversation_log,
+                rotation_key,
+                at_message_id,
+                list(slot.messages),
+                slot._disk_older_generation,
+                rotation_basis,
+            )
+            if rotated
+            else None
+        )
         # A swap cannot be undone if the save then refuses, so the swap path
         # refuses where a rotation could land during it.
         near_rotation = keep_children and await asyncio.to_thread(
@@ -373,9 +424,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         if state._slots.get(name) is not slot:
             # Closed or replaced during the reads above.
             return slot_not_found()
-        if rotated:
+        live_index = rotated_edit.window_index(slot.messages, live_tail)
+        if rotated and live_index is None:
             return _rotated_chat_refusal()
-        if swap_headerless:
+        if swap_headerless or (rotated and keep_children):
+            # A rotated chat's save also refuses when a row lands in its files
+            # after the read above, and a finished sub-agent run can add one.
             return _rotated_chat_refusal(
                 "this chat can't be edited while its sub-agents are running; "
                 "fork the chat to edit it"
@@ -414,8 +468,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         chained_len = disk_older + len(msgs)
 
         # Resolve the index. ``ts`` takes precedence over ``at_message_index``
-        # so frontends can route around message-list reordering.
-        if ts:
+        # so frontends can route around message-list reordering. A rotated chat's
+        # row was placed by its id above, and by nothing else.
+        if live_index is not None:
+            index = live_index
+        elif ts:
             if not isinstance(ts, str):
                 return web.json_response({"error": "ts must be a string"}, status=400)
             index = next(
@@ -769,7 +826,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             # A rotation since the probe refuses here, before the teardown, so
             # the refused edit leaves the native conversation resumable.
             if await asyncio.to_thread(
-                _rotated_since, state.conversation_log, rotation_key, rotation_basis
+                _rotated_since, state.conversation_log, rotation_key, rotation_basis, live_tail
             ):
                 state.push_slots_update()
                 return _rotated_chat_refusal()
@@ -1227,6 +1284,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                             expected_history_key=expected_history_key,
                             expected_disk_older_count=pre_await_disk_older_count,
                             expected_rotation_generation=rotation_basis,
+                            expected_live_tail=live_tail,
                             expected_slot_name=name,
                             takeover_basis=takeover_basis,
                         )
@@ -1343,7 +1401,11 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 )
                 state.push_slots_update()
                 if await asyncio.to_thread(
-                    _save_refused_by_rotation, state.conversation_log, slot_history_key(slot)
+                    _save_refused_by_rotation,
+                    state.conversation_log,
+                    slot_history_key(slot),
+                    rotation_basis,
+                    live_tail,
                 ):
                     # A rotation won the race with this rewind.
                     return _rotated_chat_refusal()

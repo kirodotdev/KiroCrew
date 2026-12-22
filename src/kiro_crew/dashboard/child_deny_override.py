@@ -133,6 +133,9 @@ def spawned_child_chat_yolo(root_session_key: str, info: Any, *, state: Any = No
     try:
         if getattr(info, "_deny_follows_chat_mode", False) is not True:
             return False
+        # Nor a run a non-owner's channel turn reached (``messaging.owner_grants``).
+        if getattr(info, "_owner_grants_withheld", False) is True:
+            return False
         _, slot = _root_chat(root_session_key, state)
         if slot is None:
             return False

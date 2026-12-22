@@ -8,7 +8,8 @@ and reactions are SQL views over it. ``cursors`` holds each bot's acked event
 Row types (``events.type``) and their ``data``:
 
 ======================  ====================================================
-``channel.created``     ``{title}``
+``channel.created``     ``{title, private, home_of}``; ``home_of`` names the one Bot
+                        whose home channel it is (missing on any other channel)
 ``member.added``        ``{member, kind}``; kind is ``bot`` or ``person``
 ``member.removed``      ``{member}``
 ``message.posted``      ``{text, thread}``
@@ -252,14 +253,38 @@ class Store:
         )
         return [{"id": m, "kind": k} for m, k in rows]
 
+    def member_names(self, channel: str) -> dict[str, str]:
+        """``{member: name}`` for each member whose latest join named one (a home channel's people)."""
+        rows = self.db.execute(
+            "SELECT json_extract(data, '$.member'), json_extract(data, '$.name') FROM events "
+            "WHERE channel = ? AND type = 'member.added' ORDER BY seq",
+            (channel,),
+        )
+        return {str(m): str(n) for m, n in rows if n}
+
     def channels_of(self, member: str, kind: str) -> list[dict[str, Any]]:
         rows = self.db.execute(
-            "SELECT c.id, c.title, (SELECT count(*) FROM members n WHERE n.channel = c.id) "
+            "SELECT c.id, c.title, (SELECT count(*) FROM members n WHERE n.channel = c.id), "
+            "(SELECT json_extract(e.data, '$.home_of') FROM events e WHERE e.channel = c.id "
+            "AND e.type = 'channel.created') "
             "FROM channels c JOIN members m ON m.channel = c.id "
             "WHERE m.member = ? AND m.kind = ? ORDER BY c.id",
             (member, kind),
         )
-        return [{"id": i, "title": t or "", "member_count": n} for i, t, n in rows]
+        return [
+            {"id": i, "title": t or "", "member_count": n, "home_of": h or ""}
+            for i, t, n, h in rows
+        ]
+
+    def home_of(self, channel: str) -> str:
+        """The Bot whose home channel *channel* is, or ``""``: one indexed read of its
+        ``channel.created`` row, which never changes."""
+        row = self.db.execute(
+            "SELECT json_extract(data, '$.home_of') FROM events "
+            "WHERE channel = ? AND type = 'channel.created' ORDER BY seq LIMIT 1",
+            (channel,),
+        ).fetchone()
+        return str(row[0] or "") if row else ""
 
     def message(self, channel: str, message_id: int) -> dict[str, Any] | None:
         row = self.db.execute(
@@ -310,13 +335,20 @@ class Store:
     def all_channels(self, only: str | None = None) -> list[dict[str, Any]]:
         rows = self.db.execute(
             "SELECT channel, json_extract(data, '$.title'), json_extract(data, '$.private'), "
-            "\"by\", ts FROM events WHERE type = 'channel.created' AND (? IS NULL OR channel = ?) "
-            "ORDER BY seq",
+            "json_extract(data, '$.home_of'), \"by\", ts FROM events WHERE type = 'channel.created' "
+            "AND (? IS NULL OR channel = ?) ORDER BY seq",
             (only, only),
         )
         return [
-            {"id": c, "title": t or "", "private": bool(p), "created_by": b, "created_ts": ts}
-            for c, t, p, b, ts in rows
+            {
+                "id": c,
+                "home_of": h or "",
+                "title": t or "",
+                "private": bool(p),
+                "created_by": b,
+                "created_ts": ts,
+            }
+            for c, t, p, h, b, ts in rows
         ]
 
     def listen_mode(self, channel: str, bot: str, before: int | None = None) -> str:

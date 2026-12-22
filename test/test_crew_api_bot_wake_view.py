@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from test_crew_workers_mate_root import _open_gate  # noqa: F401 -- fixture
 from test_crew_workers_mate_root import MATE, _req, _row, _state
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
+from kiro_crew import crew_mode
 from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
 from kiro_crew.members_parts.member_space import DM_SLOT_MODE
 from kiro_crew.testing.wait import async_wait_until
@@ -211,6 +213,29 @@ async def test_a_bot_threads_list_counts_the_wakes_it_no_longer_holds(
     body = json.loads(resp.text)
     assert body["wakes_omitted"] == 2
     assert sum(1 for w in body["workers"] if w.get("woken_by")) == wake_view.ENDED_KEPT
+
+
+@pytest.mark.asyncio
+async def test_a_closed_bot_threads_list_holds_its_wakes_and_their_count(
+    _open_gate,  # noqa: F811
+) -> None:
+    wake_view.started("resp-g-wlive", BOT, "Notely")
+    for n in range(wake_view.ENDED_KEPT + 1):
+        slot = type("S", (), {"key": f"resp-g-w{n}", "messages": []})()
+        wake_view.started(slot.key, BOT, "Notely")
+        wake_view.ended(slot, "completed")
+    crew_mode._known_mate_roots.add(MATE)
+    state = _stamped_state([r for r in _mate_rows() if r["key"] != MATE])
+    saved = {f"dashboard:{MATE}": {"title": "Ada", "agent": BOT}}
+    state.conversation_log = SimpleNamespace(get_metadata=saved.get)
+
+    resp = await _open_gate.api_crew_workers(_req("GET", state, {"slot": MATE}))
+
+    body = json.loads(resp.text)
+    assert body["root_closed"] is True
+    woken = [w["key"] for w in body["workers"] if w.get("woken_by")]
+    assert len(woken) == wake_view.ENDED_KEPT + 1 and woken[0] == "resp-g-wlive"
+    assert body.get("wakes_omitted") == 1
 
 
 @pytest.mark.asyncio

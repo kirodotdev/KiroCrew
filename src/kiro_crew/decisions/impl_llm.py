@@ -158,7 +158,13 @@ def _settle(call: "asyncio.Task[str]") -> None:
         call.exception()
 
 
-async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
+async def _call_on_own_session(
+    sessions: Any,
+    prompt: str,
+    model: str,
+    *,
+    surface: str = f"bg:{_SEL_SOURCE}",
+) -> str:
     """One call on a session of its own, for a backend with no shared runtime.
 
     There the background session is ONE persistent conversation: its handle cannot
@@ -170,7 +176,11 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
     The prompt is sent text-only: it quotes evidence nobody vetted, so a picture
     path inside it is text to judge, never a file to attach, the same rule the
     shared-runtime call follows.
+
+    *surface* labels the call's usage row: the judge's by default, as the
+    shared-runtime call bills it; the memory provider bench passes its own surface.
     """
+    from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 
     # Counted per chunk as the response arrives, so a runaway generation is refused
@@ -188,13 +198,16 @@ async def _call_on_own_session(sessions: Any, prompt: str, model: str) -> str:
         key, agent=JUDGE_AGENT_NAME, model=model or None
     )
     try:
-        return await stream_and_collect(
-            provider,
-            prompt,
-            approval_policy=ToolApprovalPolicy.REJECT_ALL,
-            on_chunk=_bound,
-            allow_image=False,
-        )
+        async with turn_usage_row(
+            key, provider, surface=surface, trigger="system", agent=JUDGE_AGENT_NAME
+        ):
+            return await stream_and_collect(
+                provider,
+                prompt,
+                approval_policy=ToolApprovalPolicy.REJECT_ALL,
+                on_chunk=_bound,
+                allow_image=False,
+            )
     finally:
         try:
             sessions.release(key)

@@ -362,6 +362,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         refuses,
     )
     from kiro_crew.shared_crew.admission_entry import run_initiator  # noqa: F401
+    from kiro_crew.usage_limit_cron_hold import usage_limit_wait  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         _MODEL_NAME_RE,
         ALLOWED_LESSON_SCOPES,

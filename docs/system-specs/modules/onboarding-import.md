@@ -499,9 +499,9 @@ ledger but already present at the destination is `existing`, not a re-import.
 | `memories` | episodic: `has_episodic_text()` exact match. semantic: `set_semantic_if_absent()`; same key + different value → `conflict` |
 | `skills` | Per-file byte comparison. All files present and identical → `existing`; a subset present → `conflict` |
 | `mcp_servers` | Same name → deep-equal spec? `existing` : `conflict`. Plus `configured_mcp_aliases()` alias-collision check across every effective MCP source |
-| `workspaces` | Resolved path already registered → `existing` |
+| `workspaces` | Resolved path (a relative `dir` under the data home, as the load places it) already registered in the table that loads (`config.local.json`'s entries deep-merged over `config.json`'s, so a base entry whose `dir` the overlay replaces does not count) → `existing`; a derived name either file holds is taken |
 | `schedules` | `_same_schedule()` (name + message + timezone + trigger) |
-| `settings` | `_merge_missing()` — never overwrites an existing value |
+| `settings` | `_merge_missing()` — never overwrites an existing value; a key `config.local.json` sets (or a section it replaces with a non-object, `null` included) is left out, since the overlay's value is what loads, so a fully shadowed item is `existing` |
 
 **Known limitation.** Exact-match dedupe for episodic memory means an upstream
 edit of one character produces a new chunk and therefore a second, near-identical

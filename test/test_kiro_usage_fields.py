@@ -1,11 +1,11 @@
 """Usage windows on a GetUsageLimits answer (``kiro_usage_fields``).
 
-Today's answers must map to exactly the reading they mapped to before, with the
-``usage_limit_windows`` preview on or off. With it on, an answer that reports windows
-gains Kiro Crew's own ``windows`` (and ``pack``) fields, and one with windows but no
-credit limit is a reading of those windows instead of "a plan with no credit limit".
-The window wire names are the contract module's assumption, read from it here so a
-change of assumption needs no edit to this file.
+The windows are read from the plan pool's ``usageWindows`` (the
+``usageBreakdownList`` entry the credit reading comes from). An answer without them
+maps to exactly the monthly reading it always did. An answer with them gains Kiro
+Crew's own ``windows`` and drops the monthly credit fields, and one with windows but
+no credit limit is a reading of those windows instead of "a plan with no credit
+limit". The wire names are read from the contract module.
 """
 
 from __future__ import annotations
@@ -20,16 +20,54 @@ import kiro_crew.dashboard.handlers.kiro_usage_api as api
 import kiro_crew.dashboard.handlers.kiro_usage_fields as fields
 import kiro_crew.dashboard.handlers.sessions as sessions_mod
 import kiro_crew.usage_limit_contract as contract
+from kiro_crew import usage_limit_pause
 from kiro_crew.dashboard import kas_local_commands
-from kiro_crew.dashboard.handlers.kiro_usage_fields import has_reading, names_reading, window_fields
+from kiro_crew.dashboard.handlers.kiro_usage_fields import (
+    has_reading,
+    names_reading,
+    window_fields,
+    window_lines,
+)
 
 _RESET = 1_797_400_000.0
 _NOW = _RESET - 3_600
 
+#: The monthly fields a reading with windows never carries.
+_MONTHLY = {
+    "credits_used",
+    "credits_plan",
+    "credits_overage",
+    "credits_covered",
+    "credits_no_limit",
+    "percentage",
+    "resets",
+}
 
-def _credit(**over: object) -> dict[str, object]:
+
+def _windows() -> list[dict[str, object]]:
+    return [
+        {
+            contract.WINDOW_NAME_KEY: "5-hour limit",
+            contract.WINDOW_PERCENT_KEY: 42.46,
+            contract.WINDOW_RESET_KEY: _RESET,
+        },
+        # Not started: no reset, so it reads 0% whatever the percent says.
+        {contract.WINDOW_NAME_KEY: "Weekly limit", contract.WINDOW_PERCENT_KEY: 18},
+    ]
+
+
+#: What :func:`_windows` publishes.
+_PUBLISHED = [
+    {"name": "5-hour limit", "percent": 42.5, "resets_at": int(_RESET)},
+    {"name": "Weekly limit", "percent": 0.0},
+]
+
+
+def _credit(*, windows: object = None, **over: object) -> dict[str, object]:
     pool: dict[str, object] = {"resourceType": "CREDIT", "currentUsage": 636, "usageLimit": 2_000}
     pool.update(over)
+    if windows is not None:
+        pool[contract.USAGE_WINDOWS_KEY] = windows
     return {
         "usageBreakdownList": [pool],
         "subscriptionInfo": {"subscriptionTitle": "KIRO PRO+"},
@@ -37,44 +75,13 @@ def _credit(**over: object) -> dict[str, object]:
     }
 
 
-def _windows() -> list[dict[str, object]]:
-    return [
-        {
-            contract.USAGE_WINDOW_TYPE_KEY: "FIVE_HOUR",
-            contract.USAGE_WINDOW_PERCENT_KEY: 42.46,
-            contract.USAGE_WINDOW_RESET_KEY: _RESET,
-        },
-        {contract.USAGE_WINDOW_TYPE_KEY: "WEEKLY", contract.USAGE_WINDOW_PERCENT_KEY: 18},
-    ]
-
-
-def _with_windows(body: dict[str, object], *, pack: object = None) -> dict[str, object]:
-    out = {**body, contract.USAGE_WINDOWS_KEY: _windows()}
-    if pack is not None:
-        out[contract.USAGE_PACK_KEY] = pack
-    return out
-
-
-#: The answers the service sends today, none with a window: a credit plan, a pool
-#: whose limit is 0, a pool with no limit key, a pool with no used amount, no pool.
-TODAY = {
-    "plan": _credit(),
-    "usage_limit_zero": _credit(usageLimit=0),
-    "usage_limit_absent": _credit(usageLimit=None),
-    "no_used": _credit(currentUsage=None),
-    "no_pool": {"usageBreakdownList": []},
-}
-
-
-@pytest.fixture
-def preview(monkeypatch):
-    """Set the ``usage_limit_windows`` preview; the clock is pinned at ``_NOW``."""
-    monkeypatch.setattr(fields, "_now", lambda: _NOW)
-
-    def _set(on: bool) -> None:
-        monkeypatch.setattr(contract, "usage_limit_windows_on", lambda cfg=None: on)
-
-    return _set
+@pytest.fixture(autouse=True)
+def _pinned(_floor_monkeypatch):
+    """The clock pinned at ``_NOW`` and a fresh pause rule."""
+    _floor_monkeypatch.setattr(fields, "_now", lambda: _NOW)
+    usage_limit_pause.reset_state()
+    yield
+    usage_limit_pause.reset_state()
 
 
 def _read(monkeypatch, body: object, *, token_type: str = "") -> api.UsageResult | None:
@@ -84,72 +91,120 @@ def _read(monkeypatch, body: object, *, token_type: str = "") -> api.UsageResult
     ).result
 
 
-@pytest.mark.parametrize("name", sorted(TODAY))
-@pytest.mark.parametrize("token_type", ["", api.TOKEN_TYPE_API_KEY])
-def test_today_s_answers_read_the_same_with_the_preview_on_or_off(
-    monkeypatch, preview, name, token_type
-):
-    preview(False)
-    off = _read(monkeypatch, TODAY[name], token_type=token_type)
-    preview(True)
-    assert _read(monkeypatch, TODAY[name], token_type=token_type) == off
-
-
-def test_the_windows_are_ignored_with_the_preview_off(monkeypatch, preview):
-    preview(False)
-    assert _read(monkeypatch, _with_windows(_credit())) == _read(monkeypatch, _credit())
-    percent_only = _with_windows(_credit(usageLimit=None))
-    result = _read(monkeypatch, percent_only)
-    assert result is not None and result.usage is None and result.plan_without_limit is True
+@pytest.mark.parametrize("windows", [None, [], "nope", [{"displayName": ""}]])
+def test_an_answer_without_a_window_to_draw_reads_monthly(monkeypatch, windows):
+    result = _read(monkeypatch, _credit(windows=windows))
+    assert result is not None and result.usage is not None
+    assert result.usage == _read(monkeypatch, _credit()).usage
+    assert "windows" not in result.usage
+    assert result.usage["credits_used"] == 636.0 and result.usage["credits_plan"] == 2_000.0
 
 
 @pytest.mark.parametrize("token_type", ["", api.TOKEN_TYPE_API_KEY])
-def test_a_credit_answer_gains_one_bar_per_window_and_the_pack(monkeypatch, preview, token_type):
-    preview(True)
-    body = _with_windows(_credit(), pack={contract.USAGE_WINDOW_PERCENT_KEY: 3})
-    result = _read(monkeypatch, body, token_type=token_type)
+def test_a_credit_answer_with_windows_drops_the_monthly_fields(monkeypatch, token_type):
+    result = _read(monkeypatch, _credit(windows=_windows()), token_type=token_type)
     assert result is not None and result.usage is not None
     usage = result.usage
-    assert usage["credits_plan"] == 2_000.0
-    assert usage["windows"] == [
-        {"window": "five_hour", "percent": 42.5, "resets_at": int(_RESET)},
-        {"window": "weekly", "percent": 18.0},
-    ]
-    assert usage["pack"] == {"percent": 3.0}
+    assert usage["windows"] == _PUBLISHED
+    assert not _MONTHLY & set(usage)
+    assert usage["plan"] == "KIRO PRO+" and usage["source"] == "api"
+    assert has_reading(usage)
 
 
 @pytest.mark.parametrize("limit", [None, 0])
-def test_a_percent_only_answer_is_a_reading_not_a_plan_with_no_limit(monkeypatch, preview, limit):
-    preview(True)
-    result = _read(monkeypatch, _with_windows(_credit(usageLimit=limit)))
+def test_a_percent_only_answer_is_a_reading_not_a_plan_with_no_limit(monkeypatch, limit):
+    result = _read(monkeypatch, _credit(windows=_windows(), usageLimit=limit))
     assert result is not None and result.plan_without_limit is False
     usage = result.usage
     assert usage is not None and has_reading(usage)
-    assert "credits_plan" not in usage
+    assert not _MONTHLY & set(usage)
     assert usage["plan"] == "KIRO PRO+" and usage["source"] == "api"
-    assert [w["window"] for w in usage["windows"]] == ["five_hour", "weekly"]
+    assert usage["windows"] == _PUBLISHED
 
 
-def test_a_windows_only_answer_with_no_pool_is_a_reading(monkeypatch, preview):
-    preview(True)
-    result = _read(monkeypatch, {contract.USAGE_WINDOWS_KEY: _windows()})
-    assert result is not None and result.usage is not None
-    assert has_reading(result.usage)
-
-
-def test_entries_it_cannot_draw_are_dropped_and_a_pack_alone_reads_nothing():
-    entries = [
-        {contract.USAGE_WINDOW_TYPE_KEY: "DAILY", contract.USAGE_WINDOW_PERCENT_KEY: 5},
-        {contract.USAGE_WINDOW_TYPE_KEY: "WEEKLY"},
-        {contract.USAGE_WINDOW_TYPE_KEY: "WEEKLY", contract.USAGE_WINDOW_PERCENT_KEY: 5_000},
-        {contract.USAGE_WINDOW_TYPE_KEY: "WEEKLY", contract.USAGE_WINDOW_PERCENT_KEY: True},
-        "not a mapping",
-    ]
-    assert window_fields({contract.USAGE_WINDOWS_KEY: entries}, _NOW) == {}
-    assert (
-        window_fields({contract.USAGE_PACK_KEY: {contract.USAGE_WINDOW_PERCENT_KEY: 3}}, _NOW) == {}
+def test_a_windows_reading_with_no_monthly_limit_keeps_its_balances(monkeypatch):
+    body = _credit(
+        windows=_windows(),
+        usageLimit=None,
+        currency="USD",
+        bonuses=[
+            {
+                "displayName": "Welcome bonus",
+                "currentUsage": 5,
+                "usageLimit": 50,
+                "usedAmount": 0.5,
+                "limitAmount": 5.0,
+            }
+        ],
+        addOnMetadata={"addOnTotalUsage": 100, "addOnTotalLimit": 400},
     )
-    assert window_fields({contract.USAGE_WINDOWS_KEY: "nope"}, _NOW) == {}
+    result = _read(monkeypatch, body)
+    assert result is not None and result.usage is not None
+    usage = result.usage
+    assert usage["windows"] == _PUBLISHED and not _MONTHLY & set(usage)
+    assert usage["bonus_credits"][0]["name"] == "Welcome bonus"
+    assert usage["bonus_credits"][0]["used_amount"] == 0.5 and usage["currency"] == "USD"
+    assert usage["add_on_credits"] == {"left": 300.0, "total": 400.0}
+
+
+def test_windows_outside_the_plan_pool_are_not_read(monkeypatch):
+    body = {**_credit(), contract.USAGE_WINDOWS_KEY: _windows()}
+    result = _read(monkeypatch, body)
+    assert result is not None and result.usage is not None
+    assert "windows" not in result.usage
+
+
+def test_window_fields_rounds_and_omits_a_missing_reset():
+    windows = [
+        contract.UsageWindowReading("5-hour limit", 42.46, _RESET + 0.7),
+        contract.UsageWindowReading("Weekly limit", 0.0),
+    ]
+    assert window_fields(windows) == [
+        {"name": "5-hour limit", "percent": 42.5, "resets_at": int(_RESET)},
+        {"name": "Weekly limit", "percent": 0.0},
+    ]
+    assert window_fields([]) == []
+
+
+def test_a_window_short_of_the_limit_is_never_published_as_spent():
+    near = [
+        {
+            contract.WINDOW_NAME_KEY: "Weekly limit",
+            contract.WINDOW_PERCENT_KEY: 99.96,
+            contract.WINDOW_RESET_KEY: _RESET,
+        },
+        {
+            contract.WINDOW_NAME_KEY: "5-hour limit",
+            contract.WINDOW_PERCENT_KEY: 100.0,
+            contract.WINDOW_RESET_KEY: _RESET,
+        },
+    ]
+    readings = contract.usage_windows_of({contract.USAGE_WINDOWS_KEY: near}, _NOW) or []
+    assert [w["percent"] for w in window_fields(readings)] == [99.9, 100.0]
+
+
+def test_only_a_published_reading_tells_the_pause_rule_its_windows():
+    pool = _credit(windows=_windows())["usageBreakdownList"][0]
+    seen: list[list[contract.UsageWindowReading]] = []
+    with patch.object(usage_limit_pause, "note_usage_windows", lambda w: seen.append(list(w))):
+        reading = fields.with_windows({"credits_plan": 1.0}, _credit(), pool)
+        assert seen == []  # mapping a reading has no side effect
+        sessions_mod._publish_usage(reading)
+    assert [(w.name, w.percent, w.reset_at) for w in seen[0]] == [
+        ("5-hour limit", 42.5, float(int(_RESET))),
+        ("Weekly limit", 0.0, None),
+    ]
+
+
+def test_with_windows_and_no_credit_reading_makes_the_windows_the_reading():
+    data = _credit()
+    pool = _credit(windows=_windows())["usageBreakdownList"][0]
+    assert fields.with_windows(None, data, pool) == {
+        "source": "api",
+        "plan": "KIRO PRO+",
+        "windows": _PUBLISHED,
+    }
+    assert fields.with_windows(None, data, None) is None
 
 
 @pytest.mark.parametrize(
@@ -157,36 +212,62 @@ def test_entries_it_cannot_draw_are_dropped_and_a_pack_alone_reads_nothing():
     [
         ({"credits_plan": 100.0}, True),
         ({"credits_plan": 0.0}, True),
-        ({"windows": [{"window": "weekly", "percent": 1.0}]}, True),
+        ({"credits_no_limit": True, "credits_used": 3.0}, True),
+        ({"credits_no_limit": True}, False),
+        ({"windows": [{"name": "Weekly limit", "percent": 1.0}]}, True),
         ({"windows": []}, False),
         ({"available": False, "reason": "plan_without_limit"}, False),
         ({}, False),
         (None, False),
+        ([{"credits_plan": 1.0}], False),
     ],
 )
-def test_has_reading(preview, usage, expected):
-    preview(True)
+def test_has_reading_and_names_reading(usage, expected):
     assert has_reading(usage) is expected
+    assert names_reading(usage) is expected
 
 
-def test_a_windows_only_reading_is_no_reading_once_the_preview_is_off(preview):
-    preview(False)
-    assert names_reading({"windows": [{"window": "weekly", "percent": 1.0}]}) is True
-    assert has_reading({"windows": [{"window": "weekly", "percent": 1.0}]}) is False
-    assert has_reading({"credits_plan": 100.0, "windows": [{"window": "weekly", "percent": 1.0}]})
+class TestWindowLines:
+    def test_one_line_per_window_in_order(self):
+        usage = {"windows": [*_PUBLISHED, {"name": "Monthly limit", "percent": 100}]}
+        assert window_lines(usage) == [
+            "- 5-hour limit: 42.5% used, resets 2026-12-16 05:46 UTC",
+            "- Weekly limit: 0% used, starts with your next request",
+            "- Monthly limit: 100% used, starts with your next request",
+        ]
+
+    @pytest.mark.parametrize(
+        "windows",
+        [
+            None,
+            "nope",
+            [],
+            ["junk", {"percent": 1.0}, {"name": "x"}, {"name": "x", "percent": True}],
+            [{"name": 5, "percent": 1.0}, {"name": "x", "percent": "1"}],
+        ],
+    )
+    def test_nothing_it_cannot_read(self, windows):
+        assert window_lines({"windows": windows}) == []
+
+    def test_an_unreadable_reset_reads_as_not_started(self):
+        usage = {"windows": [{"name": "Weekly limit", "percent": 5, "resets_at": "soon"}]}
+        assert window_lines(usage) == ["- Weekly limit: 5% used, starts with your next request"]
 
 
 class TestAWindowsOnlyReadingIsKeptLikeACreditReading:
     """The usage cache keeps, preserves and attributes a windows-only reading as it does a credit one."""
 
     @pytest.fixture(autouse=True)
-    def _restore(self, preview):
-        preview(True)
+    def _restore(self):
         orig = sessions_mod._usage_cache
         yield
         sessions_mod._usage_cache = orig
 
-    _READING = {"windows": [{"window": "weekly", "percent": 18.0}], "source": "api", **_IDENTITY_A}
+    _READING = {
+        "windows": [{"name": "Weekly limit", "percent": 18.0}],
+        "source": "api",
+        **_IDENTITY_A,
+    }
 
     def test_a_failed_refresh_keeps_it_stale_for_the_same_account(self):
         sessions_mod._usage_cache = dict(self._READING)
@@ -202,23 +283,10 @@ class TestAWindowsOnlyReadingIsKeptLikeACreditReading:
     def test_it_names_an_account(self):
         assert sessions_mod._names_account(self._READING) is True
 
-    @pytest.mark.parametrize("on", [True, False])
-    def test_it_names_its_account_whatever_the_preview(self, preview, on):
-        preview(on)
-        assert sessions_mod._names_account(self._READING) is True
-
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("on", [True, False])
-    async def test_it_is_foreign_to_another_sign_in_whatever_the_preview(self, preview, on):
-        preview(on)
+    async def test_it_is_foreign_to_another_sign_in(self):
         with patch.object(sessions_mod, "_vault_fingerprint", AsyncMock(return_value="fp-b")):
             assert await sessions_mod._cached_reading_is_foreign(self._READING, "fp-a") is True
-
-    def test_it_is_not_kept_once_the_preview_is_off(self, preview):
-        preview(False)
-        sessions_mod._usage_cache = dict(self._READING)
-        sessions_mod._cache_transient_failure(_IDENTITY_A, reason="plan_without_limit")
-        assert sessions_mod._usage_cache == {"available": False, "reason": "plan_without_limit"}
 
 
 class TestChatUsageNamesTheWindows:
@@ -233,22 +301,64 @@ class TestChatUsageNamesTheWindows:
 
     @pytest.mark.asyncio
     async def test_a_windows_only_reading_lists_each_window(self):
-        text, kind = await self._text(
-            {
-                "windows": [
-                    {"window": "five_hour", "percent": 42.5, "resets_at": 1_797_400_000},
-                    {"window": "weekly", "percent": 18.0},
-                ],
-                "pack": {"percent": 3.0},
-            }
-        )
+        text, kind = await self._text({"windows": _PUBLISHED})
         assert kind == "shown"
         assert text.splitlines() == [
             "Usage limits:",
             "- 5-hour limit: 42.5% used, resets 2026-12-16 05:46 UTC",
-            "- Weekly limit: 18% used",
-            "- Add-on pack: 3% used",
+            "- Weekly limit: 0% used, starts with your next request",
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_windows_reading_keeps_the_packs_and_the_shared_pool(self):
+        served = {
+            "windows": _PUBLISHED[:1],
+            "add_on_credits": {"left": 300.0, "total": 400.0},
+            "credit_pool": {"used": 900.0, "total": 1500.0},
+        }
+        lines = (await self._text(served))[0].splitlines()
+        assert lines[2] == "- Additional credits: 300 left of 400"
+        assert lines[3].startswith("- Organization")
+        money = {
+            **served,
+            "add_on_credits": {
+                **served["add_on_credits"],
+                "used_amount": 100.0,
+                "limit_amount": 400.0,
+            },
+            "currency": "USD",
+        }
+        assert (await self._text(money))[0].splitlines()[2] == (
+            "- Additional credits: 100 of 400 USD used"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_windows_reading_lists_its_bonuses(self):
+        served = {
+            "windows": _PUBLISHED[:1],
+            "currency": "USD",
+            "bonus_credits": [
+                {"name": "Welcome bonus", "used": 5.0, "total": 50.0},
+                {
+                    "name": "Promo",
+                    "used": 1.0,
+                    "total": 10.0,
+                    "used_amount": 0.5,
+                    "limit_amount": 5.0,
+                },
+            ],
+        }
+        lines = (await self._text(served))[0].splitlines()
+        assert lines[2:4] == [
+            "- Welcome bonus: 5 of 50 credits used",
+            "- Promo: 0.50 of 5 USD used",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_window_whose_reset_passed_reads_as_not_started(self):
+        spent = [{"name": "5-hour limit", "percent": 100.0, "resets_at": int(_NOW) - 60}]
+        lines = (await self._text({"windows": spent}))[0].splitlines()
+        assert lines[1] == "- 5-hour limit: 0% used, starts with your next request"
 
     @pytest.mark.asyncio
     async def test_a_credit_reading_without_windows_reads_as_before(self):
@@ -256,23 +366,104 @@ class TestChatUsageNamesTheWindows:
         assert (text, kind) == ("Credits: 10 of 100 used.", "shown")
 
 
-def test_a_monthly_window_and_a_pack_keep_a_reset_weeks_ahead():
-    reset = _NOW + 20 * 86_400
-    out = window_fields(
-        {
-            contract.USAGE_WINDOWS_KEY: [
-                {
-                    contract.USAGE_WINDOW_TYPE_KEY: "MONTHLY",
-                    contract.USAGE_WINDOW_PERCENT_KEY: 40,
-                    contract.USAGE_WINDOW_RESET_KEY: reset,
-                }
-            ],
-            contract.USAGE_PACK_KEY: {
-                contract.USAGE_WINDOW_PERCENT_KEY: 3,
-                contract.USAGE_WINDOW_RESET_KEY: reset,
-            },
-        },
-        _NOW,
+class TestMoneyAmounts:
+    """Bonus and add-on money (``kiro_usage_api._amounts``) in the pool's ``currency``."""
+
+    @staticmethod
+    def _body(*, currency: object = "USD", meta: object = None, bonus: object = None) -> dict:
+        body = _credit(windows=_windows())
+        pool = body["usageBreakdownList"][0]
+        if currency is not None:
+            pool[contract.CURRENCY_KEY] = currency
+        pool[contract.ADD_ON_METADATA_KEY] = (
+            {
+                contract.ADD_ON_TOTAL_USED_KEY: 150,
+                contract.ADD_ON_TOTAL_LIMIT_KEY: 500,
+                contract.ADD_ON_TOTAL_USED_AMOUNT_KEY: 6,
+                contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY: 20,
+            }
+            if meta is None
+            else meta
+        )
+        pool["bonuses"] = [
+            {
+                "displayName": "Welcome bonus",
+                "currentUsage": 25,
+                "usageLimit": 100,
+                contract.USED_AMOUNT_KEY: 1,
+                contract.LIMIT_AMOUNT_KEY: 4,
+                **(bonus or {}),
+            }
+        ]
+        return body
+
+    def test_amounts_ride_the_bonus_and_the_add_on_totals(self, monkeypatch):
+        usage = _read(monkeypatch, self._body()).usage
+        assert usage["currency"] == "USD"
+        assert usage["add_on_credits"] == {
+            "left": 350.0,
+            "total": 500.0,
+            "used_amount": 6.0,
+            "limit_amount": 20.0,
+        }
+        assert usage["bonus_credits"] == [
+            {
+                "name": "Welcome bonus",
+                "used": 25.0,
+                "total": 100.0,
+                "used_amount": 1.0,
+                "limit_amount": 4.0,
+            }
+        ]
+
+    def test_the_currency_is_upper_cased(self, monkeypatch):
+        assert _read(monkeypatch, self._body(currency="usd")).usage["currency"] == "USD"
+
+    @pytest.mark.parametrize("currency", [None, "", "US", "DOLLARS", 840, "U$D"])
+    def test_without_a_valid_currency_the_amounts_are_dropped(self, monkeypatch, currency):
+        usage = _read(monkeypatch, self._body(currency=currency)).usage
+        assert "currency" not in usage
+        assert usage["add_on_credits"] == {"left": 350.0, "total": 500.0}
+        assert usage["bonus_credits"][0] == {"name": "Welcome bonus", "used": 25.0, "total": 100.0}
+
+    def test_no_amount_means_no_currency(self, monkeypatch):
+        body = self._body(
+            meta={contract.ADD_ON_TOTAL_USED_KEY: 150, contract.ADD_ON_TOTAL_LIMIT_KEY: 500},
+            bonus={contract.LIMIT_AMOUNT_KEY: None},
+        )
+        usage = _read(monkeypatch, body).usage
+        assert "currency" not in usage
+        assert usage["add_on_credits"] == {"left": 350.0, "total": 500.0}
+        assert "used_amount" not in usage["bonus_credits"][0]
+
+    @pytest.mark.parametrize("limit_amount", [0, -1, "x"])
+    def test_an_amount_needs_a_limit_above_zero(self, monkeypatch, limit_amount):
+        body = self._body(bonus={contract.LIMIT_AMOUNT_KEY: limit_amount})
+        usage = _read(monkeypatch, body).usage
+        assert "used_amount" not in usage["bonus_credits"][0]
+        assert usage["add_on_credits"]["used_amount"] == 6.0
+
+    def test_the_add_on_totals_win_over_the_listed_packs(self, monkeypatch):
+        body = self._body()
+        body["usageBreakdownList"][0]["overageCredits"] = [{"currentUsage": 1, "usageLimit": 9}]
+        assert _read(monkeypatch, body).usage["add_on_credits"]["total"] == 500.0
+
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            "nope",
+            {contract.ADD_ON_TOTAL_USED_KEY: 1},
+            {contract.ADD_ON_TOTAL_USED_KEY: 1, contract.ADD_ON_TOTAL_LIMIT_KEY: 0},
+        ],
     )
-    assert out["windows"] == [{"window": "monthly", "percent": 40.0, "resets_at": int(reset)}]
-    assert out["pack"] == {"percent": 3.0, "resets_at": int(reset)}
+    def test_unreadable_totals_fall_back_to_the_listed_packs(self, monkeypatch, meta):
+        body = self._body(meta=meta)
+        body["usageBreakdownList"][0]["overageCredits"] = [{"currentUsage": 1, "usageLimit": 9}]
+        assert _read(monkeypatch, body).usage["add_on_credits"] == {"left": 8.0, "total": 9.0}
+
+    def test_spent_totals_leave_nothing(self, monkeypatch):
+        meta = {contract.ADD_ON_TOTAL_USED_KEY: 900, contract.ADD_ON_TOTAL_LIMIT_KEY: 500}
+        assert _read(monkeypatch, self._body(meta=meta)).usage["add_on_credits"] == {
+            "left": 0.0,
+            "total": 500.0,
+        }

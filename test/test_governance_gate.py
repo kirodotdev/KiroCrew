@@ -203,3 +203,59 @@ def test_file_read_title_not_name_gate_governed(profiles_dir, monkeypatch):
     hooks = HookManager()
     result = hooks.on_tool_call("Reading /home/user/project/file.txt", session_key="dashboard:s")
     assert result.action != TOOL_DENY
+
+
+def test_a_surface_profile_refusal_names_its_layer_and_bind(profiles_dir, monkeypatch):
+    _install_ceiling(monkeypatch, {"version": 1, "boot": {"fail_closed": True}})
+    _write(
+        profiles_dir,
+        "cron",
+        {
+            "name": "cron",
+            "bind": {"type": "surface", "id": "cron"},
+            "mcp": {"mode": "deny", "deny": ["@kirocrew-cron"]},
+        },
+    )
+    result = HookManager().on_tool_call("mcp__kirocrew-cron__cron_add", session_key="cron:job-1")
+    assert result.action == TOOL_DENY
+    assert result.security_deny is False
+    assert result.tier == "governance"
+    assert (result.governance_layer, result.governance_bind) == ("profile", "surface")
+
+
+def test_an_agent_task_profile_refusal_names_the_task_bind(profiles_dir, monkeypatch):
+    _install_ceiling(monkeypatch, {"version": 1, "boot": {"fail_closed": True}})
+    _write(
+        profiles_dir,
+        "cron",
+        {"name": "cron", "bind": {"type": "surface", "id": "cron"}, "tools": {"mode": "deny"}},
+    )
+    _write(
+        profiles_dir,
+        "researcher",
+        {
+            "name": "researcher",
+            "bind": {"type": "task", "id": "researcher"},
+            "tools": {"mode": "allow", "allow": ["read"]},
+        },
+    )
+    result = HookManager().on_tool_call(
+        "execute_bash", session_key="cron:job-1", agent="researcher"
+    )
+    assert result.action == TOOL_DENY
+    assert (result.governance_layer, result.governance_bind) == ("profile", "task")
+
+
+def test_a_policy_ceiling_refusal_names_the_policy_layer(profiles_dir, monkeypatch):
+    _install_ceiling(
+        monkeypatch,
+        {
+            "version": 1,
+            "boot": {"fail_closed": True},
+            "commands": {"mode": "deny", "deny": ["whoami"]},
+        },
+    )
+    result = HookManager().on_tool_call("whoami", session_key="cli_chat")
+    assert result.action == TOOL_DENY
+    assert result.tier == "governance"
+    assert (result.governance_layer, result.governance_bind) == ("policy", "")

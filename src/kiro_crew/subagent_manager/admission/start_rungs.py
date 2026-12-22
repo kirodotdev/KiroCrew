@@ -1,0 +1,72 @@
+"""The rungs that start a run the model asked for with no prompt, first match wins.
+
+One ladder for two kinds of start: a sub-agent spawn (``gate.py``) and a dynamic
+workflow the model starts while the gateway's approval mode is ``interactive`` or
+``reads`` (``dashboard/handlers/workflow_start_ask.py``). Past every rung the start
+asks a person through the manager's spawn approval callback, or is refused when
+there is none.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def lineage_root(manager: Any, parent_key: str, parent_run_id: str | None) -> str:
+    """The session a line of runs started from, for the rung that reads a chat's YOLO.
+
+    *parent_run_id* is the sub-agent run *parent_key* names
+    (``admission.taskq_parent_id_for``), ``""`` for any other caller. A sub-agent's
+    live record carries its root (else its own parent); any other key is its own root.
+    """
+    if not parent_run_id:
+        return parent_key
+    record = next(
+        (
+            agent
+            for agent in manager._agents.values()
+            if not agent.done
+            and (getattr(agent, "conversation_key", "") or f"subagent:{agent.id}") == parent_key
+        ),
+        manager._agents.get(parent_run_id),
+    )
+    if record is None:
+        return parent_key
+    return getattr(record, "root_session_key", "") or record.parent_session_key
+
+
+def admitting_rung(
+    manager: Any,
+    parent_key: str,
+    root_key: str = "",
+    approval_mode: str | None = "",
+    *,
+    owner_grants: bool = True,
+) -> str:
+    """The rung that starts this request now, or ``""`` when a person must answer.
+
+    ``"yolo"``: the YOLO override is on (``manager._is_yolo``). ``"approval_mode_auto"``:
+    the request's own ``approval_mode="auto"``, unless a ``permission_mode`` deny of
+    ``trust`` refuses it. ``"parent_trusted"``: the session that asked has an ``auto``
+    approval policy (``turn_session.parent_auto_starts_spawn``: Trust on the chat, a
+    cron job set to auto). ``"tool_calls_gated"``: ``hooks.auto_approve_subagent_spawn``
+    is ``true``. The names are the ``reason`` the start's audit row records. With
+    *owner_grants* false (a run a non-owner's channel turn asked for,
+    ``messaging.owner_grants``) only the request's own ``approval_mode="auto"`` is read.
+    """
+    if owner_grants and manager._is_yolo and manager._is_yolo():
+        return "yolo"
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    if approval_mode == "auto" and session_mode_permitted("trust"):
+        return "approval_mode_auto"
+    if not owner_grants:
+        return ""
+    from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
+
+    if parent_auto_starts_spawn(manager, parent_key, root_key):
+        return "parent_trusted"
+    hooks = manager._ctx_builder.hooks if manager._ctx_builder else None
+    if hooks and hooks.auto_approve_subagent_spawn is True:
+        return "tool_calls_gated"
+    return ""

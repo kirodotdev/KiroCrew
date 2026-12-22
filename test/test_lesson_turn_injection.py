@@ -475,6 +475,20 @@ class TestSessionLifecycle:
         assert HEADER not in prefixed
         assert ROLLBACK in later
 
+    def test_a_turn_the_person_did_not_write_does_not_spend_the_lesson_its_words_name(
+        self, builder, home
+    ) -> None:
+        # A runner continuation matches the person's last request, not its own words,
+        # so the lesson those words name is still unshown when the person asks.
+        enable(home, inject_lessons_per_turn=True)
+        turn(builder, "please list the open files", directive_user_origin=True)
+
+        continued = turn(builder, "the flywheel telemetry canary job died", skill_trigger_text="")
+        later = turn(builder, "the flywheel telemetry canary is noisy", directive_user_origin=True)
+
+        assert HEADER not in continued
+        assert ROLLBACK in later
+
     def test_user_text_behind_a_prefix_still_gets_its_lesson(self, builder, home) -> None:
         enable(home, inject_lessons_per_turn=True)
         prefix = "[Turn cancelled] the previous turn was stopped before it finished\n\n"
@@ -836,6 +850,41 @@ class TestCompactionReinjection:
         )
 
         assert lesson_budget._present(finding, after_compaction(context, "prompted", ""))
+
+    def test_a_resume_re_sends_by_the_last_request(self, bench) -> None:
+        """A resume opened by a turn the person did not write re-sends by their request."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "asked", directive_user_origin=True)
+        resumed, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "asked", resumed=True, skill_trigger_text=""
+        )
+        unasked, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "new", resumed=True, skill_trigger_text=""
+        )
+
+        assert lesson_budget._present(finding, resumed)
+        assert not lesson_budget._present(finding, unasked)
+
+    def test_session_start_ranks_by_the_last_request(self, bench) -> None:
+        """A session started again on its history by a turn the person did not write ranks
+        session start by their request; a new conversation's first such turn ranks nothing."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "asked", directive_user_origin=True)
+        replayed, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG,
+            True,
+            "asked",
+            compressed_history="[earlier turns of this chat]",
+            skill_trigger_text="",
+        )
+        started, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "new", skill_trigger_text=""
+        )
+
+        assert lesson_budget._present(finding, replayed)
+        assert not lesson_budget._present(finding, started)
 
     def test_the_record_keeps_the_head_of_a_long_request(self, builder, caplog) -> None:
         """Past the message cap later turns rank by the request's head; the cut is logged."""

@@ -7,6 +7,7 @@ service is installed, and the per-platform installed signal.
 
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,6 +23,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _restart_settle_without_waiting,
 )
 
+from conftest import requires_symlinks
 from kiro_crew.service import controller
 from kiro_crew.service.common import LAUNCHD_LABEL, RESTART_REFUSED, SERVICE_NAME, Platform
 
@@ -519,6 +521,127 @@ class TestControllerDispatch:
         captured = capsys.readouterr()
         assert rc == 1
         assert "simulated failure" in captured.err
+
+    @pytest.mark.parametrize("existing", ["absent", "unit"])
+    def test_install_systemd_ctrl_c_at_the_sudo_prompt_is_a_cancel(
+        self, monkeypatch, tmp_path, capsys, existing
+    ):
+        """Ctrl+C at the password prompt of the unit write, over an absent or existing
+        unit, ends the install with one line on stderr and exit 1, and no later step
+        runs."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", tmp_path)
+        monkeypatch.setattr(svc_linux.selinux, "blocks_system_unit", lambda _p: (False, "allowed"))
+        calls = []
+
+        def _run(argv, *_a, **_k):
+            calls.append(list(argv))
+            if argv[:2] == ["sudo", "install"]:
+                raise KeyboardInterrupt
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch.object(controller, "current_platform", return_value=Platform.SYSTEMD),
+            patch("kiro_crew.service.common.shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=_run),
+        ):
+            if existing == "unit":
+                svc_linux.UNIT_PATH.parent.mkdir()
+                svc_linux.UNIT_PATH.write_text(
+                    svc_linux.render_unit(headless=False), encoding="utf-8"
+                )
+            try:
+                rc = controller.install_service(headless=False)
+            except KeyboardInterrupt:
+                # Raised through, it would end the whole pytest session.
+                pytest.fail("Ctrl+C at the sudo prompt escaped install_service")
+
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "Cancelled: nothing was installed or changed." in err
+        assert calls[-1][:2] == ["sudo", "install"], calls
+        assert not os.path.exists(calls[-1][-2])
+
+    @pytest.mark.parametrize(
+        "left",
+        [
+            "written",
+            "mode",
+            pytest.param("dangling", marks=requires_symlinks),
+            pytest.param("linked", marks=requires_symlinks),
+        ],
+    )
+    def test_install_systemd_ctrl_c_after_the_unit_write_is_not_reported_as_nothing_changed(
+        self, monkeypatch, tmp_path, capsys, left
+    ):
+        """A Ctrl+C after `sudo install` wrote the unit, changed only its mode, or removed
+        a dangling link, is raised unchanged and never reported as "nothing changed", and
+        no later step runs. Over a linked unit, which `sudo install` may write past and which
+        is never followed before the prompt, it is raised even when nothing changed."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setattr(svc_linux.os, "geteuid", lambda: 1000, raising=False)
+        monkeypatch.setattr(svc_linux, "_SYSTEMD_BOOTED_DIR", tmp_path)
+        monkeypatch.setattr(svc_linux.selinux, "blocks_system_unit", lambda _p: (False, "allowed"))
+        calls = []
+
+        def _run(argv, *_a, **_k):
+            calls.append(list(argv))
+            if argv[:2] == ["sudo", "install"]:
+                if left == "written":
+                    os.makedirs(os.path.dirname(argv[-1]), exist_ok=True)
+                    with open(argv[-2], "rb") as src, open(argv[-1], "wb") as dst:
+                        dst.write(src.read())
+                elif left == "mode":
+                    os.chmod(argv[-1], 0o644)  # same inode, same bytes
+                elif left == "dangling":
+                    os.unlink(argv[-1])  # install unlinks the old entry before it creates one
+                raise KeyboardInterrupt
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch.object(controller, "current_platform", return_value=Platform.SYSTEMD),
+            patch("kiro_crew.service.common.shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.service.linux.subprocess.run", side_effect=_run),
+        ):
+            if left == "mode":
+                # This install's own unit, already in place but read-only. Not 0640: a
+                # Windows st_mode keeps only the write bit, so 0640 and 0644 read the same.
+                unit = svc_linux.UNIT_PATH
+                unit.parent.mkdir()
+                unit.write_text(svc_linux.render_unit(headless=False), encoding="utf-8")
+                os.chmod(unit, 0o444)
+            elif left == "dangling":
+                # A linked unit whose source was moved away: the link stays, its target is gone.
+                svc_linux.UNIT_PATH.parent.mkdir()
+                svc_linux.UNIT_PATH.symlink_to(tmp_path / "moved-away.service")
+            elif left == "linked":
+                source = tmp_path / "linked-source.service"
+                source.write_text(svc_linux.render_unit(headless=False), encoding="utf-8")
+                svc_linux.UNIT_PATH.parent.mkdir()
+                svc_linux.UNIT_PATH.symlink_to(source)
+                path_type = type(svc_linux.UNIT_PATH)
+                real_stat = path_type.stat
+
+                def _stat(path, *, follow_symlinks=True):
+                    # The target may sit on a stalled mount: following it can hang the prompt.
+                    if follow_symlinks and path == svc_linux.UNIT_PATH:
+                        pytest.fail("the unit link was followed before the sudo prompt")
+                    return real_stat(path, follow_symlinks=follow_symlinks)
+
+                monkeypatch.setattr(path_type, "stat", _stat)
+            with pytest.raises(KeyboardInterrupt):
+                controller.install_service(headless=False)
+
+        err = capsys.readouterr().err
+        assert "nothing was installed or changed" not in err
+        assert calls[-1][:2] == ["sudo", "install"], calls
+        assert calls[-1][-1] == str(svc_linux.UNIT_PATH), calls
+        assert not os.path.exists(calls[-1][-2])
 
     def test_install_routes_to_macos(self, capsys):
         from kiro_crew.service import controller

@@ -1385,14 +1385,40 @@ class TestComputeNextRunTs:
         )
         assert compute_next_run_ts(job, now=now) == future_ts
 
-    def test_at_schedule_past_returns_none(self) -> None:
+    def test_an_enabled_at_schedule_past_its_time_is_due_now(self) -> None:
+        # Still enabled, the one-shot is still queued: the timer attempts it now.
         job = CronJob(
             id="j1",
             name="test",
             message="msg",
             schedule=CronSchedule(kind="at", at_ts=1000.0),
         )
-        assert compute_next_run_ts(job, now=5000.0) is None
+        assert compute_next_run_ts(job, now=5000.0) == 5000.0
+
+    def test_a_one_shot_whose_fire_never_started_is_next_attempted_one_poll_later(
+        self,
+    ) -> None:
+        job = CronJob(
+            id="j1",
+            name="test",
+            message="msg",
+            schedule=CronSchedule(kind="at", at_ts=1000.0),
+            last_run_ts=4990.0,
+        )
+        assert compute_next_run_ts(job, now=5000.0) == 4990.0 + _TIMER_POLL_SECS
+
+    def test_a_one_shot_attempted_ahead_of_a_stepped_back_clock_is_due_now(self) -> None:
+        # The attempt was stamped before the host clock stepped back an hour: the
+        # timer still tries the one-shot on its next poll, so the list says now.
+        now = time.time()
+        job = CronJob(
+            id="j1",
+            name="test",
+            message="msg",
+            schedule=CronSchedule(kind="at", at_ts=now - 7200),
+            last_run_ts=now + 3600,
+        )
+        assert compute_next_run_ts(job, now=now) == now
 
     def test_cron_schedule(self, monkeypatch) -> None:
         monkeypatch.setattr(
@@ -1444,8 +1470,8 @@ class TestComputeNextRunTs:
         # 0.0 + 300 = 300.0, which is < now, so returns now
         assert compute_next_run_ts(job, now=now) == now
 
-    def test_at_schedule_exact_now_returns_none(self) -> None:
-        """at_ts exactly equal to now is treated as expired."""
+    def test_at_schedule_exact_now_is_due_now(self) -> None:
+        """at_ts exactly equal to now is due at once."""
         now = 5000.0
         job = CronJob(
             id="j1",
@@ -1453,7 +1479,7 @@ class TestComputeNextRunTs:
             message="msg",
             schedule=CronSchedule(kind="at", at_ts=now),
         )
-        assert compute_next_run_ts(job, now=now) is None
+        assert compute_next_run_ts(job, now=now) == now
 
 
 def _due_runs(job: CronJob, start: float, minutes: int, run_secs: float = 5.0) -> list[float]:

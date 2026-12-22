@@ -119,8 +119,9 @@ const MIN = 60_000
 const ago = (ms: number) => new Date(PIN.getTime() - ms).toISOString()
 
 /** A row in folder `fid` ('' for the root lane). Pinned rows carry a stored
- *  rank, as on a gateway where the person has reordered pins; the fork has none
- *  and so follows them, at the end of the pinned run. */
+ *  rank, as on a gateway where the person has reordered pins; the fork has none.
+ *  Under the default "Newest" sort the ranks are not read: the pinned run is
+ *  newest first, so the fork, the freshest pin, leads it. */
 const row = (key: string, fid: string, lastMs: number, pin?: { rank?: number }): ChatSlot => ({
   key, title: key, messages: 1, running: false, mode: '', created: '', last_ts: ago(lastMs),
   pinned: !!pin, ...(pin?.rank != null ? { pin_rank: pin.rank } : {}),
@@ -223,7 +224,7 @@ describe('ChatSidebar – a fork of a pinned session keeps one pinned divider', 
     hover('u1')
     await rerender([...world(''), fork('')])
 
-    expect(shape()).toEqual(['p0', 's0', 'fork', '|', 'u1', 'u0'])
+    expect(shape()).toEqual(['fork', 'p0', 's0', '|', 'u1', 'u0'])
   })
 
   it('folder lane: the fork joins the pinned run while the pointer rests below it', async () => {
@@ -232,7 +233,7 @@ describe('ChatSidebar – a fork of a pinned session keeps one pinned divider', 
 
     hover('u1')
     await rerender([...world('f1'), fork('f1')])
-    expect(shape()).toEqual(['p0', 's0', 'fork', '|', 'u1', 'u0'])
+    expect(shape()).toEqual(['fork', 'p0', 's0', '|', 'u1', 'u0'])
   })
 
   it('folder lane: one divider after the pinned run once the pointer leaves', async () => {
@@ -240,7 +241,7 @@ describe('ChatSidebar – a fork of a pinned session keeps one pinned divider', 
     hover('u1')
     await rerender([...world('f1'), fork('f1')])
     leaveSidebar()
-    expect(shape()).toEqual(['p0', 's0', 'fork', '|', 'u1', 'u0'])
+    expect(shape()).toEqual(['fork', 'p0', 's0', '|', 'u1', 'u0'])
   })
 
   it('still holds an unpinned row among unpinned rows that re-sort around it', async () => {

@@ -541,8 +541,12 @@ def _read_backend_choice(
     read the field default: Crew bots follow the Settings harness through
     :func:`~kiro_crew.agent_sdk.backends.crewmate_inherited_backend` (Kiro CLI
     reads as KAS; a harness Crew bots cannot run on runs them on KAS, logged).
-    So the loaded field is the one answer every reader of the Crew bot backend
-    gets, and a stored value, the legacy setting, still wins over inheritance.
+    Where a policy denies KAS they land where a Bot pin does
+    (:func:`~kiro_crew.crewmate_harness.bot_fallback_backend`): the gate's own
+    fallback when it carries a Bot, else the first selectable harness that does,
+    and the gate's fallback anyway when none here does. So the loaded field is
+    the one answer every reader of the Crew bot backend gets, and a stored value,
+    the legacy setting, still wins over inheritance.
     """
     from kiro_crew.acp_backends import backend_from_stored, selectable_backends
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
@@ -558,9 +562,14 @@ def _read_backend_choice(
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
         inherited, fell_back = crewmate_inherited_backend(inherit)
-        if fell_back:
-            _note_member_fallback(inherit, inherited)
-        value = inherited if inherited in selectable_backends() else None
+        landed: str | None = inherited
+        if inherited not in selectable_backends():
+            from kiro_crew.crewmate_harness import bot_fallback_backend
+
+            landed = bot_fallback_backend()
+        if fell_back and landed is not None:
+            _note_member_fallback(inherit, landed)
+        value = landed
     elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
@@ -599,15 +608,16 @@ def _note_kas_bundle_ignored(stored: object) -> None:
     )
 
 
-#: The inherited harnesses whose Crew bot fallback was logged in this process.
-_member_fallback_logged: set[str] = set()
+#: ``(inherited, used)`` pairs whose Crew bot fallback was logged in this process. A
+#: load before a policy narrows the registry can land elsewhere than a later one.
+_member_fallback_logged: set[tuple[str, str]] = set()
 
 
 def _note_member_fallback(inherited: str, used: str) -> None:
-    """Say once per process per harness that Crew bots cannot follow ``agent.acp_backend``."""
-    if inherited in _member_fallback_logged:
+    """Say once per process per landing that Crew bots cannot follow ``agent.acp_backend``."""
+    if (inherited, used) in _member_fallback_logged:
         return
-    _member_fallback_logged.add(inherited)
+    _member_fallback_logged.add((inherited, used))
     logger.warning(
         "agent.acp_backend is %r, which Crew bots cannot run on (no saved spec, dispatch "
         "tools or worker kit there); Crew bot chats and their workers run on %r instead. "

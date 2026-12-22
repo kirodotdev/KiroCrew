@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew.crew_packaging.build import _STAGING_OWNED_TOP_LEVEL as OWNED
 from kiro_crew.crew_packaging.build import _is_shape_this_build_never_writes as odd
+from kiro_crew.testing.links import make_dir_link
 
 from .test_producer import load_build, make_crew
 
@@ -201,7 +202,7 @@ def test_a_link_with_an_owned_name_is_refused(tmp_path):
 def test_a_link_to_a_directory_with_an_owned_name_is_refused(tmp_path):
     (tmp_path / "real").mkdir()
     link = tmp_path / "skills"
-    os.symlink(tmp_path / "real", link)
+    make_dir_link(link, tmp_path / "real")
     assert _old_predicate(link, tmp_path) is False
     assert _new_predicate(link, tmp_path) is True
 

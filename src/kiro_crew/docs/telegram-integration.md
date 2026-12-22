@@ -216,7 +216,11 @@ Only the owner (the same person `/yolo` names) answers these prompts. A turn
 someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
 approval is denied, and their press on Approve or Trust counts as Deny. The same
 holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
-approves a tool for someone else on the list. Teams and Webex keep the same owner
+approves a tool for someone else on the list. A sub-agent their turn or `/spawn`
+starts, continues or steers, and every run under it, gets neither grant nor
+`hooks.auto_approve_subagent_spawn`: its start asks, and only the owner answers.
+A Task Runner run their turn or `/task run` starts gets neither grant either.
+Teams and Webex keep the same owner
 rule but still post the prompt, in the chat the turn runs in, and anyone else's
 press there counts as Deny.
 

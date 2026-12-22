@@ -7,6 +7,7 @@ import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
 import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
+import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
 import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
@@ -120,6 +121,8 @@ export function useMessageActions({
   const handleEditResend = useCallback((index: number, ts: string, newContent: string): boolean | void => {
     if (!activeSlot || slotRunning || activeSlotRemoteBound) return false
     const snapshot = [...messagesRef.current]
+    // The edited row's own id, never a guess: a just-sent row has none yet.
+    const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
     dispatch(truncateAfterIndex(index))
     dispatch(appendMessage({ role: 'user', content: newContent, cls: '', ts: new Date().toISOString() }))
     announceSent?.(newContent)
@@ -143,7 +146,7 @@ export function useMessageActions({
       dispatch(replaceMessages(snapshot))
       // Name the server's reason, or the restored edit reads as a lost click.
       showRefusedPress('edit_resend', e)
-    })
+    }, typeof mid === 'string' ? mid : undefined)
   }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing
@@ -257,13 +260,14 @@ export function useMessageActions({
   //    shrinks when the panel opens, which would oscillate beside <-> fill.
   const railWidth = useRailWidth()
   const winW = useWindowWidth()
+  const insetX = useSafeAreaSideX()
   // sidebarWidth is the width ChatSidebar reports its root paints at, already
   // held to this view and this window (see sidebarPaintWidth); the stored
   // preference stays with the sidebar for a wider window or for board view.
   // The embed chat frame and the pop-out session window mount no sidebar, so the
   // shared stored width takes no room from their row. A companion chat keeps it:
   // in the main window that chrome is really beside it.
-  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW, railW: railWidth })
+  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW: winW - insetX, railW: railWidth })
   const toggleAct = useCallback(() => {
     // Opening with no tabs shows the empty-state launcher grid (no seeded
     // default view) -- the user picks what to open.

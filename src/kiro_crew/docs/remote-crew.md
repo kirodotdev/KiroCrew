@@ -569,6 +569,12 @@ connection, still shows on the Tunnel tile, and so does a failure it can't recov
 you turned on with `remote-control on` shows every reason on the Tunnel tile in
 Settings → About.
 
+While Remote Control is connected, the Remote Control card shows this Crew's relay
+**Endpoint ID** with a copy button. A relay admin maps a Slack channel to that id.
+The row is hidden while Remote Control is stopped or locked, and after any failed
+read of the card's status, since the id it last read may be stale.
+`/api/remote-control` carries it as `endpoint_id` only while connected.
+
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:
 

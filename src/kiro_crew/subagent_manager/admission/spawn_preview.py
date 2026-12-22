@@ -16,14 +16,16 @@ TASK_PREVIEW_CHARS = 80
 TASK_HIDDEN = "task hidden: it holds characters that change how it reads"
 
 
-def spawn_approval_reason(task: str) -> str:
+def spawn_approval_reason(task: str, tool: str = "spawn_run") -> str:
     """``spawn_run(<preview>)`` for *task*, redacted, screened, then clipped.
 
     The screen reads the whole redacted task, not just the part shown, so a
     character past the cut still hides it. A cut preview ends in `` …`` and
     names how many characters it leaves out, inside the parentheses so the
     dashboard's parser (``website/src/utils/spawnApprovalText.ts``) still takes
-    the task as the text before the one final ``)``.
+    the task as the text before the one final ``)``. *tool* names the call for
+    another start that asks through the same prompt: a workflow the model starts
+    (``dashboard/handlers/workflow_start_ask.py``) passes ``workflow_run``.
     """
     # Imported here: loading ``kiro_crew.messaging`` at import would pull the
     # channel stack into a dashboard start that runs no channel.
@@ -34,9 +36,9 @@ def spawn_approval_reason(task: str) -> str:
     safe, _ = redact_exfiltration_urls(task)
     safe, _ = redact_credentials(safe)
     if _has_hidden_chars(safe):
-        return f"spawn_run({TASK_HIDDEN})"
+        return f"{tool}({TASK_HIDDEN})"
     preview = clip_preview(safe, TASK_PREVIEW_CHARS)
     if preview == safe:
-        return f"spawn_run({safe})"
+        return f"{tool}({safe})"
     missing = len(safe) - len(preview[:-1].rstrip())
-    return f"spawn_run({preview} [+{missing} characters not shown])"
+    return f"{tool}({preview} [+{missing} characters not shown])"

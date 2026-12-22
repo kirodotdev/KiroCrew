@@ -39,6 +39,10 @@ def _governance_denial(
 ) -> str | None:
     """Return a denial reason if governance forbids *tool_name*, else None.
 
+    A ceiling-or-profile refusal is a ``PolicyRefusal`` carrying the decision's
+    ``rule`` and ``layer`` and the ``bind`` type of the active profile; a spawn
+    policy or evaluation-error refusal is a plain string.
+
     *own_scopes* is ``gate_decision``'s: the scopes a proven non-shell call is
     judged in (``GateFacts.governance_own_scopes``), or ``()``. *shell_command* is
     ``gate_decision``'s too: a shell call's recovered command, or ``""``. A shell
@@ -121,7 +125,13 @@ def _governance_denial(
             # subject is whichever of them the rule matched, not always the title.
             subject = getattr(decision, "item", "") or tool_name or mcp_ref
             _audit_governance(session_key, agent, subject, decision)
-            return f"Blocked by governance policy: {decision.reason}"
+            from kiro_crew.hook_event_governance import PolicyRefusal
+
+            # A profile is indexed by its own bind, so that bind is the one that selected it.
+            bind = getattr(getattr(profile, "bind", None), "type", "") or ""
+            return PolicyRefusal(
+                f"Blocked by governance policy: {decision.reason}", decision, bind=bind
+            )
         if spawn_target or subagent_tool:
             return _spawn_policy_denial(ceiling, profile, spawn_target, session_key, agent)
         return None
