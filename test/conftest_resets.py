@@ -1921,19 +1921,6 @@ def _forget_crew_api_grant_request_counts():
 
 
 @per_test_guard
-def _forget_hibernation_marks():
-    """Drop the sessions a test's idle sweep hibernated (``session_hibernate._left_early``).
-
-    A mark left by one test would put the "tools restarted" line into the first prompt a
-    later test builds under the same key. Not imported here: off, nothing loads it.
-    """
-    yield
-    hibernate = sys.modules.get("kiro_crew.session_hibernate")
-    if hibernate is not None:
-        hibernate._left_early.clear()
-
-
-@per_test_guard
 def _reset_materialized_agents_snapshot():
     """Reset the materialized-agents process-wide snapshot before and after each test.
 
