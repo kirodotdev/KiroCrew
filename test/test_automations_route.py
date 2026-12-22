@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -86,7 +87,6 @@ def test_subscriptions_count_as_running_only_once_the_service_holds_the_store(
 
 @pytest.mark.asyncio
 async def test_cron_counts_as_running_from_start_to_stop(tmp_path) -> None:
-    from types import SimpleNamespace
 
     from kiro_crew.dashboard.handlers.automations import _cron_running
 
@@ -123,3 +123,35 @@ def test_a_real_autonudge_service_reports_its_load_refusal(tmp_path) -> None:
     assert svc.load_refused is False
     svc._store.load_refused = True
     assert svc.load_refused is True
+
+
+class _Task:
+    def __init__(self, done: bool) -> None:
+        self._done = done
+
+    def done(self) -> bool:
+        return self._done
+
+
+@pytest.mark.parametrize(
+    "task, running", [(None, False), (_Task(done=True), False), (_Task(done=False), True)]
+)
+def test_the_heartbeat_counts_as_running_only_while_its_loop_runs(task, running) -> None:
+    from kiro_crew.dashboard.handlers.automations import _heartbeat_running
+    from kiro_crew.heartbeat import HeartbeatService
+
+    svc = HeartbeatService.__new__(HeartbeatService)
+    svc._task = task
+    assert svc.running is running
+    assert _heartbeat_running(SimpleNamespace(heartbeat_svc=svc)) is running
+    assert _heartbeat_running(SimpleNamespace()) is False
+
+
+def test_autonudge_lists_only_the_loops_the_running_service_holds() -> None:
+    from kiro_crew.dashboard.handlers.automations import _LIVE_LOOP_FIELDS, _autonudge_loaded
+
+    loop = SimpleNamespace(id="n1", **{name: name for name in _LIVE_LOOP_FIELDS})
+    service = SimpleNamespace(load_refused=False, list_all=lambda: [loop])
+    assert _autonudge_loaded(service) == {"n1": {name: name for name in _LIVE_LOOP_FIELDS}}
+    assert _autonudge_loaded(None) is None
+    assert _autonudge_loaded(SimpleNamespace(load_refused=True, list_all=lambda: [loop])) is None

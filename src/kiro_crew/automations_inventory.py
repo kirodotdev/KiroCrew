@@ -49,6 +49,7 @@ STORE_UNREADABLE = "unreadable"
 
 #: A saved row whose service is not running in this gateway: it fires nothing.
 _NOT_RUNNING = "not running ({service} is not running)"
+_NOT_LOADED = "not running (AutoNudge did not load this loop)"
 
 #: Longest name, owner or target string a row carries.
 TEXT_MAX_CHARS = 160
@@ -112,10 +113,17 @@ def _read_bytes(path: Path) -> bytes | None:
         return None
 
 
-def _report(source: str, path: Path, build: Callable[[bytes], list[AutomationRow]]) -> StoreReport:
-    """Read *path* and turn its bytes into rows with *build*; never raises."""
-    report = StoreReport(source=source, path=str(path))
+def _report(
+    source: str, locate: Callable[[], Path], build: Callable[[bytes], list[AutomationRow]]
+) -> StoreReport:
+    """Find the store with *locate*, read it and turn its bytes into rows with
+    *build*; never raises. Locating can fail too (the cron store's location
+    checks a marker in a directory the gateway may not search), and then only
+    this store is unreadable."""
+    report = StoreReport(source=source, path="")
     try:
+        path = locate()
+        report.path = str(path)
         raw = _read_bytes(path)
     except OSError as exc:
         report.state, report.error = STORE_UNREADABLE, _text(f"{type(exc).__name__}: {exc}")
@@ -267,7 +275,7 @@ def _loop_kind(row: dict) -> str:
     return "loop"
 
 
-def _loop_state(row: dict) -> str:
+def _loop_state(row: Mapping[str, Any]) -> str:
     if row.get("active") is not True:
         reason = row.get("stopped_reason")
         return f"stopped ({reason})" if isinstance(reason, str) and reason else "stopped"
@@ -278,9 +286,18 @@ def _loop_state(row: dict) -> str:
     return "on"
 
 
-def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
+def _loop_rows(
+    raw: bytes,
+    service_running: bool = True,
+    loaded: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[AutomationRow]:
     """*service_running*: this gateway holds a live AutoNudge service. Without one
     no saved loop fires, so each reads not running.
+
+    *loaded*: the loops that service accepted, by id, in the saved row's field
+    names. A saved row it did not accept (one its load could not parse is kept
+    in the file but arms no timer) reads not running, and an accepted one takes
+    its state and deadline from the service. ``None``: the saved rows stand.
 
     A next fire is shown only for a loop whose state is ``on``: a stopped loop, or
     one held for an approval or a person, keeps its stored deadline but starts no
@@ -299,7 +316,16 @@ def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
         slot = row.get("slot_key") if isinstance(row.get("slot_key"), str) else ""
         monitor = row.get("monitor")
         target = (monitor.get("target") if isinstance(monitor, dict) else None) or slot
-        state = _loop_state(row) if service_running else _NOT_RUNNING.format(service="AutoNudge")
+        row_id = row.get("id")
+        live: Mapping[str, Any] | None = (
+            row if loaded is None else loaded.get(row_id if isinstance(row_id, str) else "")
+        )
+        if not service_running:
+            state = _NOT_RUNNING.format(service="AutoNudge")
+        elif live is None:
+            state = _NOT_LOADED
+        else:
+            state = _loop_state(live)
         rows.append(
             AutomationRow(
                 source="autonudge",
@@ -308,8 +334,8 @@ def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
                 name=_text(row.get("banner") or ""),
                 owner=_text("gateway" if row.get("default_patrol") is True else slot),
                 target=_text(target),
-                next_fire=_stamp(row.get("next_due_ts")) if state == "on" else None,
-                last_fire=_stamp(row.get("last_fire_ts")),
+                next_fire=_stamp(live.get("next_due_ts")) if live and state == "on" else None,
+                last_fire=_stamp((live or row).get("last_fire_ts")),
                 state=state,
                 # A loop bound to a messaging session (`slack:<ts>`) has no dashboard
                 # slot of that key, so it gets no link, as `_chat_link` does.
@@ -326,12 +352,20 @@ def _loop_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
 # ── HEARTBEAT.md ──
 
 
-def _heartbeat_rows(raw: bytes) -> list[AutomationRow]:
+def _heartbeat_rows(raw: bytes, service_running: bool = True) -> list[AutomationRow]:
+    """*service_running*: the gateway started its heartbeat service. It starts
+    only after memory preparation, so a gateway still recovering runs no task."""
     from kiro_crew import heartbeat
 
     # As the heartbeat reads its file (`_read_heartbeat_file`): a leading BOM is
     # dropped, so a file saved as "UTF-8 with BOM" lists the tasks it runs.
     content = raw.decode("utf-8-sig").strip()
+    if not heartbeat.tasks_enabled():
+        state = "off (KIROCREW_HEARTBEAT_TASKS)"
+    elif not service_running:
+        state = _NOT_RUNNING.format(service="The heartbeat")
+    else:
+        state = "on"
     rows = []
     for index, (task, deliver) in enumerate(heartbeat._extract_tasks(content)):
         rows.append(
@@ -344,7 +378,7 @@ def _heartbeat_rows(raw: bytes) -> list[AutomationRow]:
                 target=_text(deliver or "default"),
                 next_fire=None,
                 last_fire=None,
-                state="on" if heartbeat.tasks_enabled() else "off (KIROCREW_HEARTBEAT_TASKS)",
+                state=state,
                 open=None,
                 managed=True,
             )
@@ -513,6 +547,12 @@ def _resource_rows(raw: bytes, service_running: bool = True) -> list[AutomationR
 
 def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
     """Where each store lives under the data *home* and the *workspace*."""
+    return {source: locate() for source, locate in _store_locators(home, workspace).items()}
+
+
+def _store_locators(home: Path, workspace: Path) -> dict[str, Callable[[], Path]]:
+    """Each store's location, resolved only when called, so one that cannot be
+    resolved fails its own store alone."""
     from kiro_crew import webhooks
     from kiro_crew.autonudge_service.store import _NUDGES_FILE
     from kiro_crew.cron_service.store_location import store_path
@@ -520,12 +560,12 @@ def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
     from kiro_crew.mcp_gateway.resource_subscription_store import STORE_DIR_LEAF, STORE_LEAF
 
     return {
-        "cron": store_path(home),
-        "autonudge": home / _NUDGES_FILE,
-        "heartbeat": workspace / HEARTBEAT_FILE,
-        "webhook_source": webhooks.WebhookTokenStore(home).path,
-        "register_hook": home / webhooks.CONTEXT_REGISTRATIONS_FILENAME,
-        "resource_subscription": home / STORE_DIR_LEAF / STORE_LEAF,
+        "cron": lambda: store_path(home),
+        "autonudge": lambda: home / _NUDGES_FILE,
+        "heartbeat": lambda: workspace / HEARTBEAT_FILE,
+        "webhook_source": lambda: webhooks.WebhookTokenStore(home).path,
+        "register_hook": lambda: home / webhooks.CONTEXT_REGISTRATIONS_FILENAME,
+        "resource_subscription": lambda: home / STORE_DIR_LEAF / STORE_LEAF,
     }
 
 
@@ -537,6 +577,8 @@ def collect(
     legacy_webhook_token: bool = False,
     cron_running: bool = True,
     autonudge_running: bool = True,
+    autonudge_loaded: Mapping[str, Mapping[str, Any]] | None = None,
+    heartbeat_running: bool = True,
     subscriptions_running: bool = True,
     bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -545,22 +587,24 @@ def collect(
     *legacy_webhook_token* says ``hooks.webhook_token`` is set in config: intake
     accepts it whether or not the token store exists, so it is a webhook source
     row either way, unless the store is unreadable, which intake refuses too.
-    *cron_running*, *autonudge_running* and *subscriptions_running* say the
-    gateway runs that service: a saved row of a service that is not running is listed, as not running. The caller reads config and the
+    *cron_running*, *autonudge_running*, *heartbeat_running* and
+    *subscriptions_running* say the gateway runs that service: a saved row of a
+    service that is not running is listed, as not running. *autonudge_loaded* is
+    what :func:`_loop_rows` takes as *loaded*. The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
     """
     stamp = time.time() if now is None else now
-    paths = store_paths(home, workspace)
+    locators = _store_locators(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
         "cron": _cron_rows(stamp, bot_names or {}, cron_running),
-        "autonudge": lambda raw: _loop_rows(raw, autonudge_running),
-        "heartbeat": _heartbeat_rows,
+        "autonudge": lambda raw: _loop_rows(raw, autonudge_running, autonudge_loaded),
+        "heartbeat": lambda raw: _heartbeat_rows(raw, heartbeat_running),
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
         "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_running),
     }
-    reports = [_report(source, paths[source], build) for source, build in builders.items()]
+    reports = [_report(source, locators[source], build) for source, build in builders.items()]
     hooks = next(r for r in reports if r.source == "webhook_source")
     if legacy_webhook_token and hooks.state == STORE_MISSING:
         # No store file: intake still accepts the config token, with the switch on.

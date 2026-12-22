@@ -535,3 +535,55 @@ def test_paths_follow_the_stores_own_locations(tmp_path) -> None:
     assert paths["heartbeat"] == tmp_path / "ws" / "HEARTBEAT.md"
     assert paths["register_hook"] == tmp_path / "hooks.json"
     assert os.fspath(paths["webhook_source"]).startswith(os.fspath(tmp_path))
+
+
+def test_a_cron_location_that_cannot_be_resolved_fails_only_the_cron_store(
+    stores, monkeypatch
+) -> None:
+    from kiro_crew.cron_service import store_location
+
+    home, workspace, _ = stores
+
+    def _denied(_store_dir):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(store_location, "store_path", _denied)
+    payload = inv.collect(home, workspace)
+    states = {s["source"]: s["state"] for s in payload["stores"]}
+    assert states.pop("cron") == inv.STORE_UNREADABLE
+    assert set(states.values()) == {"ok"}
+    assert payload["total"] == sum(s["rows"] for s in payload["stores"]) > 0
+
+
+def test_a_saved_loop_the_service_did_not_load_reads_not_running(stores) -> None:
+    home, workspace, ids = stores
+    (loop,) = _by_source(inv.collect(home, workspace, autonudge_loaded={}))["autonudge"]
+    assert (loop["state"], loop["next_fire"]) == (inv._NOT_LOADED, None)
+
+
+def test_a_loaded_loop_takes_its_state_and_deadline_from_the_service(stores) -> None:
+    home, workspace, ids = stores
+    live = {
+        "active": True,
+        "stopped_reason": "",
+        "approval_stalled": False,
+        "waiting_on_person": False,
+        "next_due_ts": 1_900_000_000.0,
+        "last_fire_ts": 1_800_000_000.0,
+    }
+    loaded = {ids["loop"]: live}
+    (loop,) = _by_source(inv.collect(home, workspace, autonudge_loaded=loaded))["autonudge"]
+    assert (loop["state"], loop["next_fire"], loop["last_fire"]) == (
+        "on",
+        1_900_000_000.0,
+        1_800_000_000.0,
+    )
+    live["approval_stalled"] = True
+    (loop,) = _by_source(inv.collect(home, workspace, autonudge_loaded=loaded))["autonudge"]
+    assert loop["state"] == "held (approval)" and loop["next_fire"] is None
+
+
+def test_heartbeat_tasks_read_not_running_until_the_service_starts(stores) -> None:
+    home, workspace, _ = stores
+    rows = _by_source(inv.collect(home, workspace, heartbeat_running=False))["heartbeat"]
+    assert {r["state"] for r in rows} == {"not running (The heartbeat is not running)"}

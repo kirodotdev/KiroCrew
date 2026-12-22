@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from aiohttp import web
 
@@ -49,6 +50,35 @@ def _autonudge_running(service: object) -> bool:
     return bool(service is not None and not getattr(service, "load_refused", True))
 
 
+#: The live loop's fields the tab reads, named as the saved row names them.
+_LIVE_LOOP_FIELDS = (
+    "active",
+    "stopped_reason",
+    "approval_stalled",
+    "waiting_on_person",
+    "next_due_ts",
+    "last_fire_ts",
+)
+
+
+def _autonudge_loaded(service: Any) -> dict[str, dict[str, Any]] | None:
+    """The loops a running AutoNudge service accepted, by id; ``None`` when it
+    does not run. Read on the event loop, which is the thread that changes them."""
+    if not _autonudge_running(service):
+        return None
+    return {
+        loop.id: {name: getattr(loop, name) for name in _LIVE_LOOP_FIELDS}
+        for loop in service.list_all()
+    }
+
+
+def _heartbeat_running(state: object) -> bool:
+    """Whether the heartbeat service runs: the gateway starts it only after memory
+    preparation completes, and hands it to the dashboard then."""
+    service = getattr(state, "heartbeat_svc", None)
+    return bool(service is not None and getattr(service, "running", False))
+
+
 def _subscriptions_running(service: object) -> bool:
     """Whether the subscription service holds the saved rows: started, and its
     startup read of the store succeeded, as the subscription routes require.
@@ -60,9 +90,9 @@ def _subscriptions_running(service: object) -> bool:
     )
 
 
-def _snapshot(cron_running: bool) -> dict:
-    """Read every store in one worker-thread call, so the answer is one point in time."""
-    from kiro_crew import autonudge
+def _snapshot(live: dict[str, Any]) -> dict:
+    """Read every store in one worker-thread call, so the answer is one point in
+    time. *live* is what the event loop read off the running services."""
     from kiro_crew.automations_inventory import collect
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.handlers import resource_subscriptions
@@ -73,10 +103,9 @@ def _snapshot(cron_running: bool) -> dict:
         data_home(),
         workspace_dir(),
         legacy_webhook_token=bool(_legacy_hook_token()),
-        cron_running=cron_running,
-        autonudge_running=_autonudge_running(autonudge.get_instance()),
         subscriptions_running=_subscriptions_running(resource_subscriptions._service()),
         bot_names=_bot_names(),
+        **live,
     )
 
 
@@ -94,8 +123,17 @@ async def api_automations(request: web.Request) -> web.Response:
             {"error": "The Automations preview is off.", "code": "preview_off"},
             status=404,
         )
-    cron_running = _cron_running(request.app.get("state"))
-    payload = await asyncio.to_thread(_snapshot, cron_running)
+    from kiro_crew import autonudge
+
+    state = request.app.get("state")
+    nudges = autonudge.get_instance()
+    live = {
+        "cron_running": _cron_running(state),
+        "autonudge_running": _autonudge_running(nudges),
+        "autonudge_loaded": _autonudge_loaded(nudges),
+        "heartbeat_running": _heartbeat_running(state),
+    }
+    payload = await asyncio.to_thread(_snapshot, live)
     sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="automations.read",
