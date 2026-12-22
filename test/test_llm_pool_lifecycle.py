@@ -33,7 +33,7 @@ from kiro_crew.knowledge.llm_pool import (
     Worker,
     _get_idle_ttl,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 # Tests: idle-TTL config reader
 
@@ -491,7 +491,7 @@ class TestWorkerConversationRecycle:
 
         async def _ensure_ready() -> None:
             entered.set()
-            await release.wait()
+            await asyncio.wait_for(release.wait(), timeout=default_timeout())
 
         client.ensure_ready = AsyncMock(side_effect=_ensure_ready)
         with (
@@ -501,12 +501,14 @@ class TestWorkerConversationRecycle:
             patch("kiro_crew.knowledge.llm_pool.unregister_protected_pid"),
         ):
             start = asyncio.create_task(worker.start())
-            await entered.wait()
-            await worker.shutdown()
-            shutdowns_before_spawn_ended = client.shutdown.await_count
-            release.set()
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=default_timeout())
+                await worker.shutdown()
+                shutdowns_before_spawn_ended = client.shutdown.await_count
+            finally:
+                release.set()
             with pytest.raises(RuntimeError, match="shut down while starting"):
-                await start
+                await asyncio.wait_for(start, timeout=default_timeout())
 
         assert client.shutdown.await_count == shutdowns_before_spawn_ended + 1
         register.assert_not_called()

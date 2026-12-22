@@ -1038,7 +1038,8 @@ class AcpWorker(Worker):
         if epoch is not None and self._shutdowns != epoch:
             # shutdown() ran while ensure_ready() spawned the child: it had no process
             # to stop, so this start closes the client it just brought up.
-            self._client = None
+            if self._client is client:
+                self._client = None
             try:
                 await client.shutdown()
             except Exception:
