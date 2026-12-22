@@ -79,14 +79,6 @@ export interface TipPos {
   floor?: number
   /** Set for a `flow` anchor: the bubble draws its pointer arrow. */
   flow?: boolean
-  /** `align: 'end'`: the anchor's right edge, which the bubble's right edge
-   *  meets, and its centre, which the arrow points at. For an anchor at the end
-   *  of a row, so the bubble opens back over the row instead of past it. */
-  end?: { right: number; center: number }
-  /** The left and right content edges of the anchor's nearest
-   *  `[data-tip-within]` ancestor: the bubble stays inside them, as it stays
-   *  inside the viewport. */
-  within?: { left: number; right: number }
 }
 export type TipPlacement = 'above' | 'below'
 /** What a consumer may ask for. `flow` is decided per show (`flowPlacement`):
@@ -266,11 +258,8 @@ function resumeYieldedHints() {
  * `openDelayMs`: the pointer's intent window before the bubble opens
  * (`OPEN_DELAY_MS` unless asked). Keyboard focus still shows at once.
  */
-export function useInstantTip({ hold = 0, placement = 'above', align = 'start', openOnTap = false, openOnTouchRelease = false, openDelayMs = OPEN_DELAY_MS }: { hold?: boolean | number; placement?: TipPlacementOption; align?: 'start' | 'end'; openOnTap?: boolean; openOnTouchRelease?: boolean; openDelayMs?: number } = {}) {
+export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false, openOnTouchRelease = false, openDelayMs = OPEN_DELAY_MS }: { hold?: boolean | number; placement?: TipPlacementOption; openOnTap?: boolean; openOnTouchRelease?: boolean; openDelayMs?: number } = {}) {
   const [tip, setTip] = useState<TipPos | null>(null)
-  // The open tip, for listeners registered once per open.
-  const tipRef = useRef<TipPos | null>(null)
-  tipRef.current = tip
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const anchorRef = useRef<HTMLElement | null>(null)
   // The last element the user hovered, focused or pressed, kept across a hide
@@ -365,13 +354,7 @@ export function useInstantTip({ hold = 0, placement = 'above', align = 'start', 
       return
     }
     const b = el.getBoundingClientRect()
-    const end = align === 'end' ? { right: b.right, center: b.left + b.width / 2 } : undefined
-    // Its content box: the padding keeps the bubble off the box's own border.
-    const boxEl = el.closest<HTMLElement>('[data-tip-within]')
-    const box = boxEl?.getBoundingClientRect()
-    const pad = boxEl ? getComputedStyle(boxEl) : undefined
-    const within = box && pad ? { left: box.left + (parseFloat(pad.paddingLeft) || 0), right: box.right - (parseFloat(pad.paddingRight) || 0) } : undefined
-    setTip({ ...above, flip: placement === 'above' ? { top: b.bottom + 8, left: b.left } : undefined, flow, end, within })
+    setTip({ ...above, flip: placement === 'above' ? { top: b.bottom + 8, left: b.left } : undefined, flow })
   }
   const hide = () => {
     openBubbles.delete(entry)
@@ -453,17 +436,12 @@ export function useInstantTip({ hold = 0, placement = 'above', align = 'start', 
         && (anchorRef.current?.contains(e.target) || document.getElementById(tipId)?.contains(e.target))
       if (!holdRef.current && !inside) dismiss()
     }
-    // A bubble held inside a [data-tip-within] box was fitted to that box's
-    // width when it opened; a resize can narrow the box under it, so it closes.
-    const onResize = () => { if (tipRef.current?.within) hide() }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    window.addEventListener('resize', onResize)
     if (openOnTouchRelease) window.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true })
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('scroll', onScroll, { capture: true })
-      window.removeEventListener('resize', onResize)
       if (openOnTouchRelease) window.removeEventListener('pointerdown', onPointerDown, { capture: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -597,16 +575,11 @@ export function InstantTip({ tip, tipId, className = '', arrow = false, children
     if (placement === 'above' && tip.flow && top - el.offsetHeight < 8) {
       top = el.offsetHeight + 8
     }
-    // End-aligned: the bubble's right edge on the anchor's, the arrow (8px,
-    // drawn 6px in from `nub`) on the anchor's centre.
-    if (tip.end) left = tip.end.right - el.offsetWidth
-    const anchorLeft = tip.end ? tip.end.center - 10 : left
-    // Inside the `[data-tip-within]` box first, then the viewport, which wins.
-    if (tip.within) left = Math.max(tip.within.left, Math.min(left, tip.within.right - el.offsetWidth))
+    const anchorLeft = left
     const maxLeft = window.innerWidth - 8 - el.offsetWidth
     left = Math.max(8, Math.min(left, maxLeft))
     const nub = Math.max(0, Math.min(anchorLeft - left, el.offsetWidth - 24))
-    if (top !== tip.top || left !== tip.left || placement !== wanted || tip.end || tip.within) setFit({ top, left, placement, nub })
+    if (top !== tip.top || left !== tip.left || placement !== wanted) setFit({ top, left, placement, nub })
   }, [tip])
   if (!tip) return null
   const placement = fit?.placement ?? tip.placement ?? 'above'
@@ -621,14 +594,7 @@ export function InstantTip({ tip, tipId, className = '', arrow = false, children
       data-placement={placement}
       {...trustRoot}
       className={`fixed z-[9999] ${edge}rounded-lg border border-border-strong bg-bg-elevated px-2.5 py-1.5 text-[11px] leading-snug shadow-lg pointer-events-none ${className}`}
-      // Never wider than its [data-tip-within] box, so a position inside the box exists,
-      // nor than the consumer's own cap: an inline max-width beats a class, so a
-      // consumer with a cap also sets it as `--tip-cap` (e.g. `[--tip-cap:20rem]`).
-      style={{
-        top: fit?.top ?? tip.top,
-        left: fit?.left ?? tip.left,
-        ...(tip.within ? { maxWidth: `min(var(--tip-cap, 100vw), ${tip.within.right - tip.within.left}px)` } : {}),
-      }}
+      style={{ top: fit?.top ?? tip.top, left: fit?.left ?? tip.left }}
     >
       {children}
       {/* A rotated square astride the edge that faces the anchor, painted in

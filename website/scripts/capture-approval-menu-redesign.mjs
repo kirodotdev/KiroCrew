@@ -5,15 +5,13 @@
  *   sessions       Settings > Chat > Sessions, around Default Memory Mode
  *   highlight      the same page opened by the menu's "Change default mode" link
  *   dropdown       (after only) the Default Approval Mode list open
- *   changed        (after only) Reads picked: the note and "Use in open chats too"
- *   use-open-tip   (after only) the tip a mouse resting on that button opens,
- *                  end-aligned to the button, at 1280px and 390px wide
+ *   changed        (after only) Reads picked: the note, and "Apply to open chats" off
  *   info-tip       (after only) the row's info mark, opened by keyboard focus
  *   menu-yolo      (after only) the menu with YOLO offered per chat
- *   applied / not-saved / apply-failed / apply-changed / overlay  (after only)
- *                  the note after a press: done, done but not confirmed saved,
+ *   toggle-on / not-saved / apply-failed / apply-changed / overlay  (after only)
+ *                  "Apply to open chats" turned on: on, on but not confirmed saved,
  *                  refused, changed in another window, held by config.local.json
- *   gateway-yolo   (after only) YOLO holds the whole gateway: no press
+ *   gateway-yolo   (after only) YOLO holds the whole gateway: the switch is off and locked
  *   afm            (after only) the note after picking Approve for me
  *   policy         (after only) Trust stored while the policy disables it, at rest and list open
  *
@@ -149,7 +147,7 @@ for (const theme of ['light', 'dark']) {
     }
     // ---- the info mark's popover, on keyboard focus
     await apRow.getByRole('button', { name: 'More information' }).focus()
-    const info = page.getByRole('tooltip').filter({ hasText: 'Applies to new chats only' })
+    const info = page.getByRole('tooltip').filter({ hasText: 'New chats start on this mode' })
     await info.waitFor()
     await page.waitForTimeout(200)
     if (check(`info-tip-${theme}`, await info.isVisible())) {
@@ -157,36 +155,6 @@ for (const theme of ['light', 'dark']) {
     }
   }
   await page.close()
-
-  // ---- the button's tip, on hover, at a desktop and a phone width
-  if (PHASE === 'after') {
-    for (const width of [1280, 390]) {
-      page = await newPage(theme, width, 900)
-      await page.goto(`${BASE}/settings/chat/sessions`)
-      const row = page.locator('[data-setting-key="dashboard.default_approval_mode"]')
-      await row.waitFor({ timeout: 30000 })
-      await row.scrollIntoViewIfNeeded()
-      await row.getByRole('combobox').click()
-      await page.getByRole('option', { name: 'Reads' }).click()
-      const useOpen = page.getByTestId('default-approval-mode-use-open')
-      await useOpen.scrollIntoViewIfNeeded()
-      await useOpen.hover()
-      const tip = page.getByRole('tooltip').filter({ hasText: 'including chats with their own pick' })
-      await tip.waitFor()
-      await page.waitForTimeout(250)
-      const card = page.locator('[data-settings-card]').filter({ has: row }).first()
-      const t = await tip.boundingBox()
-      const c = await card.boundingBox()
-      // Inside the card, and no wider than its own 20rem (320px) cap: the card bound must not lift it.
-      const inside = t.x >= c.x && t.x + t.width <= c.x + c.width && t.width <= 321
-      if (check(`use-open-tip-${width}-${theme}`, inside, `tip ${Math.round(t.x)}..${Math.round(t.x + t.width)} card ${Math.round(c.x)}..${Math.round(c.x + c.width)}`)) {
-        const b = await useOpen.boundingBox()
-        const y = Math.max(0, t.y - 120)
-        await page.screenshot({ path: `${OUT}/after-sessions-use-open-tip-${width}-${theme}.png`, clip: { x: Math.max(0, c.x - 16), y, width: Math.min(width - Math.max(0, c.x - 16), c.width + 32), height: Math.min(900 - y, b.y + b.height + 120 - y) } })
-      }
-      await page.close()
-    }
-  }
 
   if (PHASE === 'after') {
     // ---- the menu with YOLO offered per chat
@@ -200,7 +168,7 @@ for (const theme of ['light', 'dark']) {
 
     // ---- the note after a press: done, not confirmed saved, refused
     for (const [scene, allChats, text] of [
-      ['applied', null, 'Done. Applied to 3 open chats.'],
+      ['toggle-on', null, null],
       ['not-saved', 'not_saved', 'could not save the default'],
       ['apply-failed', 'fail', 'Could not change the open chats'],
       ['apply-changed', 'changed', 'Another window changed the default'],
@@ -210,8 +178,9 @@ for (const theme of ['light', 'dark']) {
       await page.goto(`${BASE}/settings/chat/sessions`)
       const row = page.locator('[data-setting-key="dashboard.default_approval_mode"]')
       await row.waitFor({ timeout: 30000 })
-      await page.getByTestId('default-approval-mode-use-open').click()
-      const shown = page.getByText(text, { exact: false }).first()
+      await page.getByRole('switch', { name: 'Apply to open chats' }).click()
+      // On: the switch itself is the result, so wait for it to settle on.
+      const shown = text ? page.getByText(text, { exact: false }).first() : page.locator('[role="switch"][aria-checked="true"]:not([aria-busy="true"])')
       await shown.waitFor({ timeout: 15000 })
       await page.mouse.move(5, 5)
       await page.waitForTimeout(400)
@@ -226,7 +195,7 @@ for (const theme of ['light', 'dark']) {
     const yoloLine = page.getByText('YOLO is on for the whole gateway', { exact: false })
     await yoloLine.waitFor({ timeout: 15000 })
     await page.waitForTimeout(300)
-    if (check(`gateway-yolo-${theme}`, await page.getByTestId('default-approval-mode-use-open').isDisabled())) await shotSessions(page, `after-sessions-gateway-yolo-${theme}`, 60)
+    if (check(`gateway-yolo-${theme}`, await page.getByRole('switch', { name: 'Apply to open chats' }).getAttribute('aria-disabled') === 'true')) await shotSessions(page, `after-sessions-gateway-yolo-${theme}`, 60)
     await page.close()
 
     // ---- the note after picking Approve for me
@@ -258,7 +227,7 @@ for (const theme of ['light', 'dark']) {
     await prow.getByRole('combobox').click()
     await page.getByRole('option', { name: 'Approve for me' }).waitFor()
     await page.waitForTimeout(300)
-    const noButton = await page.getByTestId('default-approval-mode-use-open').count() === 0
+    const noButton = await page.getByRole('switch', { name: 'Apply to open chats' }).count() === 0
       && await page.getByRole('option', { name: 'Trust' }).count() === 0
     if (check(`policy-${theme}`, noButton)) await shotSessions(page, `after-sessions-policy-${theme}`, 120)
     await page.close()

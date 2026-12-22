@@ -6,11 +6,11 @@
  *       the one the chat menu's links use: closed, no row;
  *   (2) a pick is saved as the new-chat default only (Normal as All chats off),
  *       and changes no open chat;
- *   (3) "Use in open chats too" sends the stored default through the All chats
- *       route with that value as `shown`, says how it went (not saved, changed
- *       elsewhere, refused), and its tip says it reaches chats with their own pick;
+ *   (3) turning on "Apply to open chats" sends the stored default through the
+ *       All chats route with that value as `shown` and says how it went (not
+ *       saved, changed elsewhere, refused); a new pick turns it back off;
  *   (5) modes the policy disables are not offered, except the stored one;
- *   (4) the info mark says the setting applies to new chats only.
+ *   (4) the info mark says new chats start on it and what the switch reaches.
  *
  * The touch path renders a native <select>, which jsdom can drive directly.
  */
@@ -49,6 +49,8 @@ function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: Quer
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
   return Object.assign(render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
 }
+
+const applySwitch = () => screen.getByRole('switch', { name: 'Apply to open chats' })
 
 async function select(): Promise<HTMLSelectElement> {
   const el = await screen.findByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement
@@ -103,26 +105,67 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'off' }))
   })
 
-  it('"Use in open chats too" sends the stored default as shown, with no pick first', async () => {
+  it('turning on "Apply to open chats" applies the stored default, with no pick first', async () => {
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
-    // At rest the row says what the press reaches, in view for a touch press.
-    expect(screen.getByRole('status')).toHaveTextContent('“Use in open chats too” changes your open chats, chats you set by hand included. A crewmate’s chat keeps its own mode.')
-    const button = screen.getByTestId('default-approval-mode-use-open')
-    expect(button).toHaveTextContent('Use in open chats too')
-    await act(async () => { fireEvent.click(button) })
+    // Off by default, and at rest the row says nothing: the (i) carries the reach.
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
     expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('trust', '', 'trust')
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Done. Applied to 3 open chats.')
-    // The button stays: another window may move the chats again.
-    expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
+    // The switch shows the result: on, and no receipt line under it.
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    // Off applies nothing: open chats keep the mode they have.
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the switch off again after a reload: it is not saved anywhere', async () => {
+    server.mode = 'trust'
+    const view = renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    view.unmount()
+    renderSetting([], 'off', lastQc)
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
+  })
+
+  it('has no tip of its own: the (i) on Default Approval Mode explains it', async () => {
+    renderSetting()
+    await select()
+    const sw = applySwitch()
+    act(() => { sw.focus() })
+    fireEvent.mouseEnter(sw)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(sw).not.toHaveAccessibleDescription()
+  })
+
+  it('picking another mode turns the switch back off, so it never overrides chats on its own', async () => {
+    server.mode = 'trust'
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    fireEvent.change(await select(), { target: { value: 'trust_reads' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(await screen.findByText('Your open chats keep their mode.')).toBeInTheDocument()
+    // The new mode reached new chats only: the route was not called again.
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(1)
   })
 
   it('sends the All chats mode it read as shown, and refreshes each chat\'s Approve for me read', async () => {
     renderSetting()
     await select()
     const spy = vi.spyOn(lastQc, 'invalidateQueries')
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('normal', '', 'off')
     expect(spy).toHaveBeenCalledWith({ queryKey: ['slot-selection-capabilities'] })
   })
@@ -131,20 +174,19 @@ describe('DefaultApprovalModeSetting', () => {
     server.mode = 'normal'
     renderSetting()
     await select()
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('normal', '', 'normal')
   })
 
-  it('offers the button again when another window changes the default after a press', async () => {
+  it('turns the switch off when another window changes the default after it applied', async () => {
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    await screen.findByText('Done. Applied to 3 open chats.')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
     server.mode = 'trust_reads'
     await act(async () => { await lastQc.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
-    await waitFor(() => expect(screen.queryByText('Done. Applied to 3 open chats.')).toBeNull())
-    expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'false'))
   })
 
   it('reads the default again when the window regains focus, so another window\'s save shows', async () => {
@@ -169,7 +211,7 @@ describe('DefaultApprovalModeSetting', () => {
   it('offers no press while YOLO holds the whole gateway, and says why', async () => {
     renderSetting([], 'gateway')
     await select()
-    expect(screen.getByTestId('default-approval-mode-use-open')).toBeDisabled()
+    expect(applySwitch()).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByText(/YOLO is on for the whole gateway, so open chats stay on it\./)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
   })
@@ -179,7 +221,7 @@ describe('DefaultApprovalModeSetting', () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'yolo', JSON.stringify({ code: 'gateway_yolo_on', error: 'YOLO is on' })))
     const view = renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     const refused = await screen.findByTestId('default-approval-mode-yolo-refused')
     // An error for the press, not a muted status line.
     expect(refused.querySelector('[role="alert"]')).toHaveTextContent('YOLO is on for the whole gateway, so open chats stay on it.')
@@ -196,33 +238,19 @@ describe('DefaultApprovalModeSetting', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
     const store = createTestStore({ dashboard: { status: null } as never })
     render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>)
-    const button = await screen.findByTestId('default-approval-mode-use-open')
-    expect(button).toBeDisabled()
+    const button = await screen.findByRole('switch', { name: 'Apply to open chats' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(button)
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
-  it('says chats that cannot use Approve for me are on Normal, beside the count', async () => {
+  it('says chats that cannot use Approve for me are on Normal, under the switch', async () => {
     server.mode = 'approve_for_me'
     mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'approve_for_me', applied: 2 })
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('approve_for_me'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    expect(await screen.findByTestId('default-approval-mode-afm-note')).toHaveTextContent('Chats that cannot use Approve for me are on Normal.')
-  })
-
-  it('counts the chats the gateway applied the mode to, and says when it reached none', async () => {
-    server.mode = 'trust'
-    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1 })
-    renderSetting()
-    await waitFor(async () => expect((await select()).value).toBe('trust'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    expect(await screen.findByTestId('default-approval-mode-changed')).toHaveTextContent('Done. Applied to 1 open chat.')
-    // A newer pick won every chat: the gateway skipped them all and says applied 0.
-    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 0 })
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    expect(await screen.findByText('Not applied to any open chat.')).toBeInTheDocument()
-    expect(screen.queryByText(/^Done\./)).toBeNull()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(await screen.findByTestId('default-approval-mode-afm-note')).toHaveTextContent("Chats that can't use Approve for me are on Normal.")
   })
 
   it('says so when the disk did not keep it', async () => {
@@ -230,9 +258,9 @@ describe('DefaultApprovalModeSetting', () => {
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     // A partial error notice, not the muted receipt: the counted chats took it, the save did not.
-    const notice = await screen.findByText('Applied to 1 open chat, but Kiro Crew could not save the default. Press “Use in open chats too” again.')
+    const notice = await screen.findByText('Applied to 1 open chat, but Kiro Crew could not save the default. Turn Apply to open chats off and on to try again.')
     expect(screen.getByTestId('default-approval-mode-changed').querySelector('[role="status"].text-muted')).toHaveTextContent(/^$/)
     expect(notice).toBeInTheDocument()
   })
@@ -244,12 +272,12 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(async () => expect((await select()).value).toBe('trust'))
     // The refetch after the answer is still in flight: the row shows the answer's mode now.
     server.hold = true
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText('Another window changed the default. This page now shows it.')).toBeInTheDocument()
     expect((screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement).value).toBe('normal')
     // A second press sends what the row now shows, not the stale Trust.
     mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'normal', applied: 1 })
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('normal', '', 'normal')
   })
 
@@ -257,7 +285,7 @@ describe('DefaultApprovalModeSetting', () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'held', JSON.stringify({ code: 'all_chats_overlay_owned', error: 'dashboard.default_approval_mode is set in config.local.json, which overrides All chats. Change or remove it there.' })))
     renderSetting()
     await select()
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText(/is set in config.local.json/)).toBeInTheDocument()
     expect(screen.queryByText('Could not change the open chats. Try again.')).toBeNull()
   })
@@ -268,25 +296,26 @@ describe('DefaultApprovalModeSetting', () => {
     expect(await screen.findByText(/New chats that can use Approve for me start on it; the rest start on Normal/)).toBeInTheDocument()
   })
 
-  it('a failed repeat press clears the earlier receipt', async () => {
+  it('a failed second turn-on says so and puts the switch back off', async () => {
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
-    await screen.findByText('Done. Applied to 3 open chats.')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
     mocks.chatAllChatsMode.mockRejectedValueOnce(new Error('down'))
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText('Could not change the open chats. Try again.')).toBeInTheDocument()
-    expect(screen.queryByText('Done. Applied to 3 open chats.')).toBeNull()
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('says so when the open chats could not be changed, and keeps the button', async () => {
+  it('says so when the open chats could not be changed, and puts the switch back off', async () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new Error('down'))
     renderSetting()
     await select()
-    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText('Could not change the open chats. Try again.')).toBeInTheDocument()
-    expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
   it('offers no mode the policy disables, and shows a stored one as Normal with the reason', async () => {
@@ -299,7 +328,7 @@ describe('DefaultApprovalModeSetting', () => {
     expect(names).toEqual(['Normal', 'Approve for me'])
     // New chats start on Normal, and no press is offered for a mode the route refuses.
     expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent("Your organization's policy blocks Trust, so new chats start on Normal.")
-    expect(screen.queryByTestId('default-approval-mode-use-open')).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Apply to open chats' })).toBeNull()
     // Picking Normal in the field changes nothing, so a press stores it.
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-reset')) })
     expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'off' })
@@ -313,31 +342,11 @@ describe('DefaultApprovalModeSetting', () => {
     expect(el).toBeDisabled()
   })
 
-  it('the button\'s tip, on keyboard focus and on hover, says it reaches chats with their own pick', async () => {
-    renderSetting()
-    fireEvent.change(await select(), { target: { value: 'trust' } })
-    await waitFor(() => expect(screen.getByTestId('default-approval-mode-changed')).toHaveTextContent('Your open chats keep their mode.'))
-    const button = await screen.findByTestId('default-approval-mode-use-open')
-    const tipText = 'Sets your open chats to Trust where they can use it, including chats with their own pick. New chats already use the default.'
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    act(() => { button.focus() })
-    expect(screen.getByRole('tooltip')).toHaveTextContent(tipText)
-    expect(button).toHaveAccessibleDescription(tipText)
-    act(() => { button.blur() })
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    fireEvent.pointerEnter(button, { pointerType: 'mouse' })
-    fireEvent.mouseEnter(button)
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(tipText)
-    fireEvent.mouseLeave(button)
-    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
-    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
-  })
-
-  it('the info mark says it applies to new chats only', async () => {
+  it('the info mark says new chats start on it and what the switch reaches', async () => {
     renderSetting()
     await select()
     const mark = screen.getByRole('button', { name: /more info|info/i })
     act(() => { mark.focus() })
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Applies to new chats only. Each chat can still change its own mode.')
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand.')
   })
 })

@@ -229,6 +229,10 @@ type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
  * settingsManual.ts entry; "transient" means it is not a persistent setting.
  */
 const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string }> = {
+  'DefaultApprovalModeSetting.tsx': {
+    counts: { Toggle: 1 },
+    reason: '"Apply to open chats" is an action, not a stored setting: it applies the default to open chats once and is off again after a reload, so search lands on the Default Approval Mode row it sits in (dashboard.default_approval_mode)',
+  },
   'BrowserCredentialDomains.tsx': {
     counts: { Input: 1 },
     reason: "the chip editor's entry field for a new sign-in domain -- part of the browser.credentials.domains composite the extractor indexes whole (the list carries the configKey)",

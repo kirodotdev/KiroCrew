@@ -2,26 +2,25 @@
  * Settings ▸ Chat ▸ Sessions ▸ Default Approval Mode.
  *
  * The mode new chats start on (`dashboard.default_approval_mode`). A pick here
- * reaches new chats only. "Use in open chats too" then moves the open chats the
+ * reaches new chats only. Turning on "Apply to open chats" then moves the open chats the
  * owner drives as well, a chat whose mode was picked by hand included, through
  * the All chats route (`POST /api/chat/all-chats-mode`); a chat that cannot hold
- * Approve for me gets Normal, as the route decides.
+ * Approve for me gets Normal, as the route decides. A new pick turns the switch back off.
  *
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
  * chat menu's "Change default mode" link uses; anyone else's save is refused.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * as Normal, where new chats start, with a note naming the blocked mode.
  */
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
-import { Btn } from '../../components/ui'
+import { Btn, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
 import { useCanSetApprovalModes } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
@@ -73,8 +72,13 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
   // Whether this page picked the mode since it opened: the note under the row says so.
   const [picked, setPicked] = useState(false)
-  // The answer to the last "Use in open chats too": how many chats it applied to, and
-  // whether the default was saved. A chat already on the mode counts; one a newer pick won does not.
+  // "Apply to open chats" is on for the mode it applied, and only while that mode is
+  // still the default: picking another mode here, or another window's, turns it off,
+  // so it never stands for a mode it did not apply.
+  const [onFor, setOnFor] = useState<StartMode | null>(null)
+  const switchId = useId()
+  // The answer to the switch: how many chats it applied to, and whether the default
+  // was saved. A chat already on the mode counts; one a newer pick won does not.
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
   // The route refused the press because YOLO holds the whole gateway, which the
@@ -84,9 +88,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const [refusedFrame, setRefusedFrame] = useState<typeof status | undefined>(undefined)
   const yoloRefused = refusedFrame !== undefined
   const pressPending = useAllChatsPressInFlight()
-  // What the button reaches, on hover and keyboard focus: every open chat.
-  // End-aligned: the button ends the row, so the bubble opens back over it.
-  const { tip, tipHandlers, tipId } = useInstantTip({ align: 'end' })
   const save = useMutation({
     mutationFn: (m: StartMode) => api.updateDashboardConfig({ default_approval_mode: stored(m) }),
     onSuccess: (_data, m) => {
@@ -123,6 +124,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     },
     onError: (e: unknown) => {
+      // Nothing was applied: the switch goes back off.
+      setOnFor(null)
       const { code, error, mode } = failure(e)
       if (OVERLAY_CODES.has(code) && error) setApplyFailed(error)
       else if (code === 'all_chats_changed') {
@@ -144,31 +147,34 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     },
   })
   if (!canSet) return null
-  const applyToOpenChats = () => {
-    // Until the first status frame the policy is unknown: the press could send a blocked mode.
+  const applyOn = onFor !== null && onFor === current
+  const setApplyToOpenChats = (on: boolean) => {
+    if (!on) {
+      // Off applies nothing: open chats keep the mode they have.
+      setOnFor(null)
+      setApplied(null)
+      return
+    }
+    // Until the first status frame the policy is unknown: the switch could send a blocked mode.
     if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
     setRefusedFrame(undefined)
-    // Only this press may write a receipt: an older one must not stand beside its failure.
+    // Only this answer may write a receipt: an older one must not stand beside its failure.
     setApplied(null)
+    setOnFor(current)
     apply.mutate(current)
   }
 
-  // The receipt of the last press, while the default is still its mode. The button
-  // stays: another window may have moved the chats since, and pressing again is safe.
-  const done = applied !== null && applied.mode === current
+  // The receipt of the switch, while it is on.
+  const done = applyOn && applied !== null && applied.mode === current
   const note = blocked
     ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) })
     : done
-      // A press the disk did not keep is an error notice below, not a receipt.
-      ? applied.saved
-        ? applied.count > 0
-          ? i18nT('settings.chat.defaultApprovalMode.applied', { count: applied.count })
-          : i18nT('settings.chat.defaultApprovalMode.applied_none')
-        : ''
-      // At rest, what the button reaches, in view and not only in its tip: a
-      // touch press gets no hover first.
-      : !picked ? i18nT('settings.chat.defaultApprovalMode.reach_note')
+      // The switch itself shows the result; a save the disk did not keep is an
+      // error notice below.
+      ? ''
+      // At rest the row says nothing: the (i) says what the switch reaches.
+      : !picked ? ''
         // Approve for me reaches only a new chat that can hold it; the rest start on Normal.
         : current === 'approve_for_me'
           ? i18nT('settings.chat.defaultApprovalMode.changed_afm')
@@ -176,9 +182,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
           : i18nT('settings.chat.defaultApprovalMode.changed')
 
   return (
-    // data-tip-within: the button's tip stays inside this row, so inside the card.
     // The row is the card's own child, so it keeps the card's row padding.
-    <div className="flex flex-col gap-2" data-tip-within="">
+    <div className="flex flex-col gap-2">
     {/* A trust root, as the chat picker is: no guide resolves or points at a grant. */}
     <GuideTrustRootRegion>
       <SettingsSelect
@@ -187,7 +192,12 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
-        onChange={v => { if (!refused(v as StartMode)) save.mutate(v as StartMode) }}
+        onChange={v => {
+          if (refused(v as StartMode)) return
+          // A new default never rides the switch: it goes back off, so open chats keep their mode.
+          setOnFor(null)
+          save.mutate(v as StartMode)
+        }}
         disabled={disabled || !loaded || !statusKnown || pressPending}
         busy={save.isPending}
         // A literal: the settings-search extractor reads it from the source.
@@ -204,8 +214,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         />
       )}
       {loaded && (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-dashed border-border pt-2" data-testid="default-approval-mode-changed">
-          <span role="status" className="text-[12.5px] text-muted">{note}</span>
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2" data-testid="default-approval-mode-changed">
+          <span role="status" className="mr-auto text-[12.5px] text-muted">{note}</span>
           {/* The field shows Normal for a blocked stored mode, so picking Normal there
               changes nothing: this press stores it. */}
           {blocked && (
@@ -214,16 +224,17 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
             </Btn>
           )}
           {!blocked && (
-            <>
-              <Btn type="button" onClick={applyToOpenChats} disabled={!statusKnown || pressPending || save.isPending || gatewayYolo} data-testid="default-approval-mode-use-open" {...tipHandlers}>
-                {i18nT('settings.chat.defaultApprovalMode.use_in_open_chats')}
-              </Btn>
-              <InstantTip tip={tip} tipId={tipId} arrow className="w-max max-w-[min(20rem,calc(100vw-1rem))] [--tip-cap:min(20rem,calc(100vw-1rem))] whitespace-normal break-words">
-                <span data-testid="default-approval-mode-use-open-tip">
-                  {i18nT('settings.chat.defaultApprovalMode.use_in_open_chats_tip', { mode: modeLabel(current) })}
-                </span>
-              </InstantTip>
-            </>
+            <span className="flex items-center gap-2" data-testid="default-approval-mode-apply-open">
+              <label htmlFor={switchId} className="text-[12.5px] text-text">{i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}</label>
+              <Toggle
+                id={switchId}
+                checked={applyOn}
+                onChange={setApplyToOpenChats}
+                disabled={disabled || !statusKnown || save.isPending || gatewayYolo}
+                busy={pressPending}
+                label={i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}
+              />
+            </span>
           )}
           {/* No hand-off, for the same New Session Folders draft as the save notice. */}
           {applyFailed && <div className="basis-full"><ErrorNotice variant="inline" message={applyFailed} /></div>}

@@ -15,17 +15,6 @@ function Harness() {
   )
 }
 
-/** An anchor that ends its row: the bubble opens back over the row. */
-function EndHarness({ within = false }: { within?: boolean } = {}) {
-  const { tip, tipHandlers, tipId } = useInstantTip({ align: 'end' })
-  return (
-    <div data-testid="row" {...(within ? { 'data-tip-within': '' } : {})}>
-      <button type="button" {...tipHandlers}>anchor</button>
-      <InstantTip tip={tip} tipId={tipId} arrow>bubble content</InstantTip>
-    </div>
-  )
-}
-
 /** Same consumer inside a [data-tip-boundary] wrapper, anchor NOT in the first
  *  row: the bubble must lift to the boundary's top, not the anchor's. */
 function BoundaryHarness() {
@@ -551,74 +540,6 @@ describe('InstantTip', () => {
       const left = parseFloat(screen.getByRole('tooltip').style.left)
       expect(left + 300).toBeLessThanOrEqual(1024 - 8)
       expect(left).toBeGreaterThanOrEqual(8)
-    } finally {
-      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', saved)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
-    }
-  })
-
-  it('end-aligned, puts the bubble\'s right edge on the anchor\'s and the arrow on its centre', () => {
-    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 300 })
-    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
-    try {
-      render(<EndHarness />)
-      const anchor = screen.getByRole('button', { name: 'anchor' })
-      // A 160px button whose right edge is 1100: a start-aligned bubble would run to 1200.
-      anchor.getBoundingClientRect = () => ({ top: 400, left: 940, right: 1100, bottom: 430, width: 160, height: 30, x: 940, y: 400, toJSON: () => ({}) }) as DOMRect
-      fireEvent.focus(anchor)
-      const bubble = screen.getByRole('tooltip')
-      expect(parseFloat(bubble.style.left)).toBe(1100 - 300)
-      // The arrow (8px, 6px in from its offset) centres on the button: 1020.
-      const arrow = screen.getByTestId('instant-tip-arrow')
-      expect(800 + parseFloat(arrow.style.left) + 4).toBe(1020)
-    } finally {
-      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', saved)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
-    }
-  })
-
-  it('end-aligned on a narrow window, still keeps the bubble inside the left edge', () => {
-    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 374 })
-    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-    try {
-      render(<EndHarness />)
-      const anchor = screen.getByRole('button', { name: 'anchor' })
-      anchor.getBoundingClientRect = () => ({ top: 400, left: 200, right: 370, bottom: 430, width: 170, height: 30, x: 200, y: 400, toJSON: () => ({}) }) as DOMRect
-      fireEvent.focus(anchor)
-      const left = parseFloat(screen.getByRole('tooltip').style.left)
-      expect(left).toBeGreaterThanOrEqual(8)
-      expect(left + 374).toBeLessThanOrEqual(390 - 8)
-    } finally {
-      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', saved)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
-    }
-  })
-
-  it('keeps the bubble inside its [data-tip-within] box when the anchor sits at the box\'s left', () => {
-    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, value: 300 })
-    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
-    try {
-      render(<EndHarness within />)
-      const row = screen.getByTestId('row')
-      row.style.paddingLeft = '16px'
-      row.style.paddingRight = '16px'
-      row.getBoundingClientRect = () => ({ top: 380, left: 16, right: 374, bottom: 460, width: 358, height: 80, x: 16, y: 380, toJSON: () => ({}) }) as DOMRect
-      const anchor = screen.getByRole('button', { name: 'anchor' })
-      // A wrapped button at the row's left: end-aligned alone, the bubble would start at 8.
-      anchor.getBoundingClientRect = () => ({ top: 420, left: 32, right: 202, bottom: 450, width: 170, height: 30, x: 32, y: 420, toJSON: () => ({}) }) as DOMRect
-      fireEvent.focus(anchor)
-      const left = parseFloat(screen.getByRole('tooltip').style.left)
-      expect(left).toBe(32)
-      expect(left + 300).toBeLessThanOrEqual(374 - 16)
-      // Never wider than the box (374 - 16 - (16 + 16) = 326), nor than the
-      // consumer's `--tip-cap`: an inline bound must not lift the class cap.
-      expect(screen.getByRole('tooltip').style.maxWidth).toBe('min(var(--tip-cap, 100vw), 326px)')
-      // A resize can narrow the box under the bubble: it closes.
-      act(() => { window.dispatchEvent(new Event('resize')) })
-      expect(screen.queryByRole('tooltip')).toBeNull()
     } finally {
       if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', saved)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
