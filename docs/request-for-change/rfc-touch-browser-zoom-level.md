@@ -38,7 +38,7 @@ In a phone browser there is no way to make the dashboard bigger.
 - The View menu's Content Text Size ladder is in the desktop app only (#41910).
 - Settings > Chat > Message Font Size works in a browser, but scales the conversation only.
 
-A user reported this on 2026-12-14 from the iOS AEA Browser on a large iPhone: "Font is
+A user reported this on 2026-12-14 from an iPhone browser on a large iPhone: "Font is
 too small for me to read", "all the default font in kirocrew". The only size setting
 the Settings search found was the Terminal one, and "It doesn't have option for Kiro
 Crew the normal pages". Issue #49712 records two more users on iOS Safari and Android
@@ -151,7 +151,7 @@ is one follow-up change to #53041, built only if Sign-off item 2 fails. It passe
 ## Sign-off
 
 1. A maintainer accepts the change on #49712 or on this PR.
-2. One manual run on an iPhone (Safari or the AEA Browser) at 150%: the top bar and the
+2. One manual run on an iPhone (Safari) at 150%: the top bar and the
    message box stay on screen, the keyboard opens without zooming the page, a spread
    (pinch out) at 150% leaves the page at 150%, and 100% brings back the shipped
    viewport.

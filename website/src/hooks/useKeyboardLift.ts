@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { pageScale } from '../utils/viewportScale'
+import { userPinchScale } from '../utils/viewportScale'
 
 /**
  * Extra bottom padding a focused dock needs to clear the keyboard.
@@ -51,7 +51,7 @@ export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boo
       }
       // Leave pinch zoom to the browser instead of adding keyboard padding.
       // Zoom Level's page scale (utils/viewportScale.ts) is not a pinch.
-      const zoomed = Math.abs((vv.scale ?? 1) / pageScale() - 1) > 0.01
+      const zoomed = Math.abs(userPinchScale() - 1) > 0.01
       const bottom = el ? el.getBoundingClientRect().bottom : 0
       const gap = zoomed ? 0 : bottom - vv.offsetTop - vv.height
       const nextLift = focused ? Math.max(0, Math.round(gap)) : 0

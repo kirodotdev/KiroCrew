@@ -1,7 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   applyViewportScale, clampViewportScale, stepViewportScale, viewportContentFor, pageScale, userPinchScale,
-  __resetViewportScaleForTests, VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN,
+  __resetViewportScaleForTests, VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN, installViewportScaleRotationReapply,
 } from '../utils/viewportScale'
 import { pinchZoomed } from '../hooks/useVisualViewport'
 
@@ -89,6 +89,143 @@ describe('a page scale is not a pinch', () => {
     expect(pageScale()).toBe(1)
     setScale(1.5)
     expect(pinchZoomed()).toBe(true)
+  })
+})
+
+describe('a rotation puts a dropped page scale back', () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+  // A stand-in visualViewport whose scale the test sets, with real resize events.
+  let vv: EventTarget & { scale: number }
+  let teardown: () => void
+  let writes: string[]
+  beforeEach(() => {
+    vv = Object.assign(new EventTarget(), { scale: 1 })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv })
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 1 })
+    applyViewportScale(150)
+    vv.scale = 1.5
+    teardown = installViewportScaleRotationReapply()
+    writes = []
+    const set = meta.setAttribute.bind(meta)
+    vi.spyOn(meta, 'setAttribute').mockImplementation((name, value) => { writes.push(value); set(name, value) })
+  })
+  afterEach(() => {
+    teardown()
+    vi.restoreAllMocks()
+    if (original) Object.defineProperty(window, 'visualViewport', original)
+    else delete (window as { visualViewport?: VisualViewport }).visualViewport
+    document.body.innerHTML = ''
+  })
+  const flush = () => new Promise(r => setTimeout(r, 0))
+  const rotate = async () => {
+    window.dispatchEvent(new Event('orientationchange'))
+    vv.dispatchEvent(new Event('resize'))
+    await flush()
+  }
+  const touch = (type: string, count: number) => {
+    const e = new Event(type) as Event & { touches: { length: number } }
+    Object.defineProperty(e, 'touches', { value: { length: count } })
+    document.dispatchEvent(e)
+  }
+
+  it('writes the meta again, ending on the saved scale, when the browser dropped it', async () => {
+    vv.scale = 1
+    await rotate()
+    const real = viewportContentFor(SHIPPED, 150)
+    expect(writes.length).toBe(2)
+    expect(writes[0]).not.toBe(real)
+    expect(writes[1]).toBe(real)
+    expect(meta.content).toBe(real)
+  })
+
+  it('leaves the meta alone when the scale held', async () => {
+    await rotate()
+    expect(writes).toEqual([])
+  })
+
+  it('leaves it alone at 100%, where there is no page scale to keep', async () => {
+    applyViewportScale(100)
+    await flush()
+    writes = []
+    vv.scale = 0.8
+    await rotate()
+    expect(writes).toEqual([])
+  })
+
+  it('waits for a pinch to end before it checks', async () => {
+    vv.scale = 1
+    touch('touchstart', 2)
+    await rotate()
+    expect(writes).toEqual([])
+    touch('touchend', 0)
+    await flush()
+    expect(meta.content).toBe(viewportContentFor(SHIPPED, 150))
+    expect(writes.length).toBe(2)
+  })
+
+  it('waits while the keyboard is open, then checks on the resize the closing keyboard fires', async () => {
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    vv.scale = 1
+    await rotate()
+    expect(writes).toEqual([])
+    input.blur()
+    vv.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(writes.length).toBe(2)
+    expect(meta.content).toBe(viewportContentFor(SHIPPED, 150))
+  })
+
+  it('does nothing on a resize with no rotation before it', async () => {
+    vv.scale = 1
+    vv.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(writes).toEqual([])
+  })
+
+  it('tries once per rotation, so a browser that refuses the scale is not looped on', async () => {
+    vv.scale = 1
+    await rotate()
+    vv.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(writes.length).toBe(2)
+  })
+
+  it('closes the check a moment after a rotation whose resize came first', async () => {
+    vi.useFakeTimers()
+    try {
+      window.dispatchEvent(new Event('orientationchange'))
+      vi.advanceTimersByTime(1000)
+      // Held at the second look, so a later unrelated drop is not this rotation's.
+      vv.scale = 1
+      vv.dispatchEvent(new Event('resize'))
+      expect(writes).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the second look puts the scale back when the browser dropped it late', async () => {
+    vi.useFakeTimers()
+    try {
+      window.dispatchEvent(new Event('orientationchange'))
+      vv.scale = 1
+      // Fake timers own requestAnimationFrame too: the second look, then one frame.
+      vi.advanceTimersByTime(1000 + 20)
+      expect(writes.length).toBe(2)
+      expect(meta.content).toBe(viewportContentFor(SHIPPED, 150))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops listening after teardown', async () => {
+    teardown()
+    vv.scale = 1
+    await rotate()
+    expect(writes).toEqual([])
+    teardown = () => {}
   })
 })
 

@@ -2,7 +2,7 @@ import { useState, useEffect, useLayoutEffect, useCallback } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { isTouchFirst } from '../lib/touchLayoutForm'
 import { isEmbeddedPane } from '../lib/embedded'
-import { VIEWPORT_SCALE_KEY, applyViewportScale, clampViewportScale, stepViewportScale } from '../utils/viewportScale'
+import { VIEWPORT_SCALE_KEY, applyViewportScale, clampViewportScale, installViewportScaleRotationReapply, stepViewportScale } from '../utils/viewportScale'
 import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK, ATKINSON_BODY_STACK, ATKINSON_MONO_STACK } from '../utils/fontFamilyOptions'
 import { resolveCustomFontFamily, CUSTOM_FONT_STORAGE_KEY, CUSTOM_FONT_LIGATURES_STORAGE_KEY } from '../utils/customFont'
 
@@ -95,6 +95,8 @@ export function useZoom() {
   useLayoutEffect(() => {
     if (pageZoom) applyViewportScale(zoom)
   }, [pageZoom, zoom])
+  // A rotation can drop the page scale; this puts it back (utils/viewportScale.ts).
+  useEffect(() => (pageZoom ? installViewportScaleRotationReapply() : undefined), [pageZoom])
   const setPageZoom = useCallback((pct: number) => {
     const next = clampViewportScale(pct)
     safeSetItem(VIEWPORT_SCALE_KEY, String(next))

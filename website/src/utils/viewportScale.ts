@@ -26,6 +26,7 @@
  */
 
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { deepActiveElement, isTypingElement } from './editableTarget'
 
 /** This browser's choice, in percent. Saved on this browser only. */
 export const VIEWPORT_SCALE_KEY = 'kc-viewport-scale'
@@ -96,6 +97,86 @@ export function applyViewportScale(pct: number): void {
   const next = viewportContentFor(baseContent, clamped)
   if (meta.getAttribute('content') !== next) meta.setAttribute('content', next)
   appliedFactor = clamped / 100
+}
+
+/** How far `visualViewport.scale` may drift from the page scale and still count
+ *  as held (the same margin the keyboard readers use). */
+const SCALE_TOLERANCE = 0.01
+/** How long after `orientationchange` the rotation check waits for its resize. */
+const ROTATION_SETTLE_MS = 1000
+
+/** After a rotation, put the page scale back when the browser dropped it.
+ *
+ *  A browser may pick its own scale when the phone turns (WebKit refits the page
+ *  to the new width), and the viewport meta is written only when Zoom Level
+ *  changes, so nothing else would set it again. Each rotation gets one check:
+ *  on `orientationchange` and on the `visualViewport` resizes that follow it,
+ *  until the rotation's resize has landed. When the scale no longer matches,
+ *  the meta is written once with a scale a hair off and then with the real one,
+ *  because a browser applies a viewport meta only when its content changes.
+ *
+ *  The check waits while two fingers are down (a pinch is the person's, not the
+ *  rotation's) and while a text field has focus (the keyboard is open, and the
+ *  keyboard code reads the scale at that moment). The resize that the closing
+ *  keyboard fires runs it then.
+ *
+ *  Returns the teardown. */
+export function installViewportScaleRotationReapply(): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const vv = window.visualViewport
+  let pending = false
+  let rotationResized = false
+  let touches = 0
+  let frame = 0
+  let settle = 0
+
+  const check = () => {
+    if (!pending || touches > 1 || isTypingElement(deepActiveElement())) return
+    const scale = vv?.scale
+    const meta = viewportMeta()
+    if (appliedFactor === 1 || typeof scale !== 'number' || !meta || baseContent === null) {
+      pending = false
+      return
+    }
+    if (Math.abs(scale / appliedFactor - 1) <= SCALE_TOLERANCE) {
+      if (rotationResized) pending = false
+      return
+    }
+    // One write per rotation: a browser that refuses the scale must not loop.
+    pending = false
+    const pct = Math.round(appliedFactor * 100)
+    const real = viewportContentFor(baseContent, pct)
+    meta.setAttribute('content', viewportContentFor(baseContent, pct - 0.1))
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => { frame = 0; meta.setAttribute('content', real) })
+  }
+  // A browser may fire the rotation's resize before `orientationchange`, so a
+  // second look a moment later stands in for a resize that never comes.
+  const onRotate = () => {
+    pending = true
+    rotationResized = false
+    check()
+    clearTimeout(settle)
+    settle = window.setTimeout(() => { if (pending) rotationResized = true; check() }, ROTATION_SETTLE_MS)
+  }
+  const onResize = () => { if (pending) rotationResized = true; check() }
+  const onTouches = (e: TouchEvent) => { touches = e.touches.length; if (touches < 2) check() }
+
+  window.addEventListener('orientationchange', onRotate)
+  vv?.addEventListener('resize', onResize)
+  // Capture phase: a component that stops a touch event must not leave the count stale.
+  for (const type of ['touchstart', 'touchend', 'touchcancel'] as const) {
+    document.addEventListener(type, onTouches, { passive: true, capture: true })
+  }
+  return () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(settle)
+    window.removeEventListener('orientationchange', onRotate)
+    vv?.removeEventListener('resize', onResize)
+    for (const type of ['touchstart', 'touchend', 'touchcancel'] as const) {
+      document.removeEventListener(type, onTouches, { capture: true })
+    }
+  }
 }
 
 /** Test seam: forget the shipped content read from the page. */

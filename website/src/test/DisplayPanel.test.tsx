@@ -814,6 +814,8 @@ describe('DisplayPanel – zoom setting', () => {
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
     expect(zoomInput().value).toBe('125')
+    // The keyboard hint the touch-browser test expects to be absent.
+    expect(screen.getByTitle(/Native window zoom/)).toBeInTheDocument()
     // Single zoom control only — the legacy Font Size stepper must be gone.
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
 
