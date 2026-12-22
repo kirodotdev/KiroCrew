@@ -435,6 +435,22 @@ def test_a_damaged_declared_before_record_holds_every_added_entry(tmp_path, dama
     assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
 
 
+def test_the_declared_before_record_keeps_what_it_stored_and_marks_entries_past_its_limits(
+    monkeypatch,
+):
+    monkeypatch.setattr(protected_app_state, "MAX_DECLARED_ENTRIES", 2)
+    protected_app_state.record_declared(APP, {}, {"events": ["notification"]})
+    long_entry = "x" * (protected_app_state.MAX_DECLARED_ENTRY_CHARS + 1)
+
+    protected_app_state.record_declared(APP, {}, {"members": [long_entry, "a", "b"]})
+
+    assert protected_app_state.read_declared_before(APP) == {
+        "events": frozenset({"notification"}),
+        "members": frozenset({"a"}),
+        protected_app_state.HISTORY_INCOMPLETE: frozenset({"true"}),
+    }
+
+
 def test_an_app_json_that_dropped_a_waiting_entry_does_not_approve_it(tmp_path):
     from kiro_crew.apps.manager_records import app_dir
 

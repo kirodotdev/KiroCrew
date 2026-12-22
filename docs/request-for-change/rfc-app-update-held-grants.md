@@ -123,8 +123,8 @@ Stated limits, both for that one seed only:
 - The seed reads the installed `app.json`, which something that can write the app tree
   could have rewritten without a waiting entry before that first update. Such a writer
   can already change the app's own code and pages, which run with the grants the owner
-  approved, so the seed adds no reach the owner had not granted; it can only bring
-  back an entry in a family an update approves anyway.
+  approved. So the first update after the seed may approve entries the owner left
+  waiting and has not pressed yet, in families an update approves anyway.
 
 ## When what came before is lost
 
@@ -134,6 +134,11 @@ and a record that no longer parses names nothing. Either way the update marks th
 update of that app approves an added entry by itself: each one waits for the owner, as
 before this change. The mark stays until an uninstall, because no later update can bring
 back what was lost. This case is rare, so a prompt there is fine.
+
+The record keeps at most `MAX_DECLARED_ENTRIES` entries of at most
+`MAX_DECLARED_ENTRY_CHARS` characters, plus the `historyIncomplete` mark. A version that declares past those limits keeps
+what is stored, leaves out the rest and marks the record `historyIncomplete` the same
+way: the owner sees every entry a later update adds waiting on the app's page.
 
 ## The audit row
 
