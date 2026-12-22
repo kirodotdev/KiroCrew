@@ -173,7 +173,8 @@ class TestOn:
         outside = tmp_path / "outside"
         outside.mkdir()
         scratch._folder(engine.window, CHAT_A).symlink_to(outside)
-        assert "shellEnvironment" not in await _kiro_meta(engine, CHAT_A)
+        meta = await _kiro_meta(engine, CHAT_A)
+        assert _shell_scratch(meta, engine.cwd) == engine.window
 
     async def test_a_window_that_is_gone_is_not_built_back(self, engine) -> None:
         gone = engine.window.with_name("0badc0de")
@@ -229,7 +230,9 @@ class TestOn:
 
         for _start in range(2):  # and again after a gateway restart
             assert await launch(CHAT_A, recorded=True) == str(engine.window)
-            assert "shellEnvironment" not in await _kiro_meta(engine, CHAT_A, load=True)
+            # Named to the engine: its own environment may hold another chat's folder.
+            meta = await _kiro_meta(engine, CHAT_A, load=True)
+            assert _shell_scratch(meta, engine.cwd) == engine.window
             assert _binding(engine, CHAT_A) == str(engine.window)
             other = _shell_scratch(await _kiro_meta(engine, CHAT_B), engine.cwd)
             assert other.parent == engine.window

@@ -146,15 +146,19 @@ def _roots(cwd: str) -> set[str]:
 async def with_session_scratch(
     runtime: Any, params: dict[str, Any], session_key: str
 ) -> dict[str, Any]:
-    """*params* of a ``session/new`` or ``session/load`` with the session's own scratch folder.
+    """*params* of a ``session/new`` or ``session/load`` with the session's scratch directory.
 
-    Unchanged for another harness, a session with no key yet, a session whose shell runs on
-    another machine, and one that gets no folder. The caller's dicts are not mutated.
+    Its own folder, or the process's directory where it stays on that: named too, because
+    the process's own environment holds the folder of the chat that started it. Unchanged
+    for another harness, a session with no key yet, a session whose shell runs on another
+    machine, and a process with no scratch directory. The caller's dicts are not mutated.
     """
     folder = None
     if runtime.acp_backend == ACP_BACKEND_KAS and not getattr(runtime, "_remote_workspace", None):
         window = getattr(runtime, "work_scratch_dir", None)
-        folder = await asyncio.to_thread(open_folder, session_key, window, ACP_BACKEND_KAS)
+        if session_key and isinstance(window, Path):
+            folder = await asyncio.to_thread(open_folder, session_key, window, ACP_BACKEND_KAS)
+            folder = folder or window
     if folder is None:
         return params
     meta = dict(params.get("_meta") or {})
