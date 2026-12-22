@@ -44,6 +44,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_sse_fallback_failure,
     is_sse_passing_failure,
     is_start_timeout_failure,
+    reattempt_front_now,
     start_reattempt_reason,
 )
 from kiro_crew.acp.mcp_session_report import (
@@ -1152,6 +1153,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
     if not isinstance(servers, list):
         return
     present: set[str] = set()
+    lost_front: list[str] = []
     dropped = max(0, len(servers) - STATUS_CAP)
     for server in servers[:STATUS_CAP]:
         if not isinstance(server, dict) or not isinstance(server.get("name"), str):
@@ -1213,6 +1215,9 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             error = server.get("errorMessage")
             if is_recoverable_auth_failure(error) or is_start_timeout_failure(error):
                 self._mcp_reattempt_waiting.add(name)
+            elif start_reattempt_reason(error, self, name):
+                self._mcp_reattempt_waiting.add(name)
+                lost_front.append(name)
             elif is_sse_fallback_failure(error):
                 self._probe_mcp_sign_in(name, passing=is_sse_passing_failure(error))
             elif inherited and room:
@@ -1224,6 +1229,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
     self._mcp_reattempt_waiting &= present
     self._mcp_reattempt_dropped &= self._mcp_reattempt_waiting
     self._sync_mcp_reattempting()
+    reattempt_front_now(self, lost_front)
     if dropped != self._mcp_sign_in_dropped:
         self._mcp_sign_in_dropped = dropped
         if dropped:

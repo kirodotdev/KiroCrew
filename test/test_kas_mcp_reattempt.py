@@ -193,6 +193,75 @@ def test_a_start_that_never_finishes_in_time_spends_only_the_budget():
     assert begun == [("s1", "aws")] * MAX_ATTEMPTS
 
 
+@pytest.fixture
+def front_served(monkeypatch):
+    """This session was granted ``aws`` and ``kirocrew-core`` on Crew's loopback front."""
+    from kiro_crew.mcp_gateway import http_session
+
+    frame = {"servers": {"aws": ["stub"], "kirocrew-core": ["stub"]}}
+    record = http_session._Granted("/tmp/gw.sock", frame, 4242, 7)
+    monkeypatch.setitem(http_session._GRANTED, "front-token", record)
+
+    def handle(begun: list, accept: bool = True) -> AcpSessionHandle:
+        made = _handle(begun, accept)
+        made.stub_session_token = "front-token"
+        return made
+
+    return handle
+
+
+def test_a_server_that_lost_the_front_is_connected_again_at_once(runtime_fabric_on, front_served):
+    """A gatewayd restart closed the connect; the next one waits for the next gatewayd."""
+    begun: list = []
+    handle = front_served(begun)
+    lost = _status(_failed(error="fetch failed"))
+    handle._note_mcp_sign_in_status(lost, offer=False)
+    handle._note_mcp_sign_in_status(lost, offer=False)  # the snapshot before the reset acts
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+
+
+def test_a_server_that_keeps_losing_the_front_spends_only_the_budget(
+    runtime_fabric_on, front_served
+):
+    begun: list = []
+    handle = front_served(begun)
+    for _ in range(MAX_ATTEMPTS + 2):
+        handle._note_mcp_sign_in_status(_status(_failed(error="fetch failed")), offer=False)
+        handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")] * MAX_ATTEMPTS
+
+
+def test_a_refused_reset_of_a_lost_front_server_waits_for_the_next_turn(
+    runtime_fabric_on, front_served
+):
+    begun: list = []
+    handle = front_served(begun, accept=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error="fetch failed")), offer=False)
+    assert handle._mcp_reattempt_waiting == {"aws"} and handle._mcp_reattempt_counts == {}
+
+
+def test_crews_own_server_that_lost_the_front_is_left_to_the_readiness_barrier(
+    runtime_fabric_on, front_served
+):
+    begun: list = []
+    handle = front_served(begun)
+    lost = _failed("kirocrew-core", error="fetch failed")
+    handle._note_mcp_sign_in_status(_status(lost), offer=False)
+    assert begun == [] and handle._mcp_reattempt_waiting == {"kirocrew-core"}
+
+
+def test_off_a_fetch_failure_is_left_alone_as_on_main(monkeypatch, front_served):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    begun: list = []
+    handle = front_served(begun)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error="fetch failed")), offer=False)
+    assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
 def test_a_refused_start_spends_no_attempt():
     begun: list = []
     handle = _handle(begun, accept=False)
