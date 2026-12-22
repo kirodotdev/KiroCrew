@@ -64,6 +64,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_slack.py`, `config/sections_telegram.py`, `config/sections_channels.py` | The messaging channels: Slack with its per-channel records and the activation modes; Telegram; and the others with the coercers they share. |
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
+| `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -2107,6 +2108,27 @@ resolves `0` (auto) values against a caller-supplied automatic Crew width and ca
 per-person limits at the Crew's. Every switch that changes behaviour is off by
 default. Defaults and meanings: [shared-crew.md](shared-crew.md) section 4, Defaults
 and API.
+
+## Pod sign-in (`pods.sign_in`)
+
+`config/sections_pods.py` owns the section. `pods.sign_in` is `host` (the default),
+`api_key` or `host_login`; any other value reads as `host`. No running gateway reads it: a pod's boot
+reads it from the host's `config.json` through `build_config(read_config_document())`
+under `run_with_data_home`, without the loader's write-back, so it carries no
+`restart=True` mark. The Kiro API key it refers to is not a config value: it is
+`POD_KIRO_API_KEY` in the data home's `.env`, the one member of
+`loader_credentials.UNEXPORTED_CREDENTIAL_KEYS`, which `load_credentials` and
+`apply_env_credential_changes` never write into `os.environ` (they remove it). `POST /api/pods/sign-in` writes the field
+under the shared config lock, config first and `.env` second, and refuses with `locked`
+or `local_override` when this build or `config.local.json` holds a `pods` key the
+request writes, or with 409 `file_pending_review` while
+`config.json` has an edit waiting for review. It writes only a value that changes: one already in effect is neither
+written nor checked against an override. The writes run under `asyncio.shield`, so a
+cancelled request still finishes them (or rolls config back) and writes its audit row.
+A key a container launch set is neither replaced nor removed there
+(`launch_key`). Settings ->
+Advanced shows it read-only (`WHY_SIGN_IN`). What each mode does at boot:
+[`pod/README.md`](../../../src/kiro_crew/pod/README.md), "Sign in with a Kiro API key".
 
 ## Connected computers (`dashboard.feature_previews.connected_computers`)
 

@@ -1067,6 +1067,13 @@ edited on Settings → Browser and applies without a restart.
 | `files.diff_cache_max_bytes` | The most disk space, in bytes, the file viewer's diff cache (`~/.kiro/crew/file-diff-cache`) may use. When a new diff takes it past this size, the diffs you looked at longest ago are deleted first. Loads clamped to 64 MiB to 1 TiB. Read when each diff is stored, so a change needs no restart | `4294967296` |
 | `files.snapshot_store_max_bytes` | Disk space, in bytes, for the whole before and after copies of large files a chat turn changed, kept under `~/.kiro/crew/file-snapshots/` so the Files tab can show the complete diff of a change too large for the chat record. Past it the least recently viewed copies are removed, and that change's diff says its snapshot expired. `0` keeps no copies | `2147483648` |
 
+### Pods
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `pods.sign_in` | How a pod that `kirocrew pod up` starts signs in to Kiro. `host` changes nothing: the pod signs in as it did before. `api_key` starts each new pod signed in with the Kiro API key saved for pods (`POD_KIRO_API_KEY` in the data home's `.env`), with no setup in the pod. `host_login` lets each new pod borrow this computer's Kiro Crew sign-in (`kirocrew kas login`; access tokens only), once the machine owner chose it from their own dashboard. Only the machine owner saves that key, through `POST /api/pods/sign-in`; it is never stored in `config.json` and no route returns it. With no key saved a pod signs in as with `host`. `kirocrew pod up --sign-in host\|api-key\|host-login\|none` overrides it for one pod. Read when a pod boots, so `pod restart` applies a change on Linux and macOS; on Windows, where `pod restart` is not available, a change reaches the next pod `pod up` starts | `"host"` |
+| `pods.host_login_allowed` | `true` once the machine owner chose `host_login` for pods through `POST /api/pods/sign-in` from their own dashboard: a pod in `host_login` mode then borrows this computer's sign-in without the `pod_host_sign_in` Feature Preview, and an app may switch pods to `host_login`. Only the owner turns it off (`host_login_allowed: false`). Ignored in an LTS build. Read when a pod boots and on each lend | `false` |
+
 ### Skills
 
 | Key | Description | Default |
