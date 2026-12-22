@@ -177,6 +177,107 @@ async def test_failed_write_publishes_nothing(tmp_path, monkeypatch, existing):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial", ["", "standard"])
+async def test_linked_open_stages_every_record_before_publishing(tmp_path, monkeypatch, initial):
+    import errno
+
+    from kiro_crew import atomic_write
+
+    state = _state(tmp_path, monkeypatch)
+    linked = "cron:linked-floor"
+    slot = state.get_or_create_slot(name=KEY, app=APP, linked_session_key=linked)
+    sdk = ChatSlotSDK(APP)
+    await sdk.open(state, KEY, sandbox=initial or None)
+    paths = [_path(linked), _path()]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    cache = dict(chat_sandbox_floor._FLOORS)
+    status = sdk.status(state, KEY)
+    write = atomic_write.atomic_write
+    writes = []
+
+    def fail_second(path, content, **kwargs):
+        writes.append(path)
+        if len(writes) == 2:
+            raise OSError(errno.ENOSPC, "floor record disk full")
+        return write(path, content, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_write, "atomic_write", fail_second)
+        with pytest.raises(OSError, match="floor record disk full"):
+            await sdk.open(state, KEY, sandbox="strict")
+    assert len(writes) == 2
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+    assert chat_sandbox_floor._FLOORS == cache
+    assert sdk.status(state, KEY) == status
+    assert state.get_slot(KEY) is slot
+    assert set(paths[0].parent.iterdir()) == {path for path in paths if path.exists()}
+
+    await sdk.open(state, KEY, sandbox="strict")
+    assert [chat_sandbox_floor.read_floor(key) for key in (SESSION, linked)] == ["strict"] * 2
+    assert [chat_sandbox_floor.floor_for(key) for key in (SESSION, linked)] == ["strict"] * 2
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert set(paths[0].parent.iterdir()) == set(paths)
+
+
+@pytest.mark.asyncio
+async def test_linked_open_keeps_stricter_records_after_a_publish_failure(tmp_path, monkeypatch):
+    from kiro_crew import atomic_write
+
+    state = _state(tmp_path, monkeypatch)
+    linked = "cron:linked-floor"
+    state.get_or_create_slot(name=KEY, app=APP, linked_session_key=linked)
+    sdk = ChatSlotSDK(APP)
+    await sdk.open(state, KEY, sandbox="standard")
+    publish = atomic_write.publish_replacement
+    replaced = []
+
+    def fail_second(staged, path, **kwargs):
+        if path.name.endswith(".floor.json"):
+            if replaced:
+                raise OSError("floor replace failed")
+            replaced.append(path)
+        return publish(staged, path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_write, "publish_replacement", fail_second)
+        with pytest.raises(OSError, match="floor replace failed"):
+            await sdk.open(state, KEY, sandbox="strict")
+    assert replaced == [_path(linked)]
+    assert [chat_sandbox_floor.read_floor(key) for key in (linked, SESSION)] == [
+        "strict",
+        "standard",
+    ]
+    assert [chat_sandbox_floor.floor_for(key) for key in (linked, SESSION)] == [
+        "strict",
+        "standard",
+    ]
+    assert (sdk.status(state, KEY) or {})["sandbox_floor"] == "strict"
+    assert set(_path().parent.iterdir()) == {_path(), _path(linked)}
+    await sdk.open(state, KEY, sandbox="strict")
+    assert [chat_sandbox_floor.read_floor(key) for key in (linked, SESSION)] == ["strict"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", ["standard", "strict"])
+async def test_a_save_removes_unpublished_stage_leftovers(tmp_path, monkeypatch, requested):
+    from kiro_crew import atomic_write
+
+    _state(tmp_path, monkeypatch)
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, "standard")
+    staged = _path().with_suffix(".json.stage")
+    atomic_write.atomic_write(
+        staged, json.dumps({"session_key": transcript_stem(SESSION), "floor": "cc"}), fsync=True
+    )
+    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
+    await asyncio.to_thread(chat_sandbox_floor.warm_saved_floors)
+    assert chat_sandbox_floor.floor_for(SESSION) == "standard"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, SESSION, requested)
+    assert chat_sandbox_floor.read_floor(SESSION) == requested
+    assert chat_sandbox_floor.floor_for(SESSION) == requested
+    assert not staged.exists()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_raises_are_serialized_off_loop(tmp_path, monkeypatch):
     from kiro_crew import atomic_write
 

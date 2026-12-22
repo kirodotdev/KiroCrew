@@ -3531,6 +3531,25 @@ and never the harness.
   session gone and re-enters the claim, so the eviction does not wait for it. A
   session the Kiro account check also flagged (`retire_on_identity_change`) keeps that
   retirement's eviction (`end_reason=evicted`).
+- **A new chat session.** After warm-pool claim or cold start, the allocator
+  checks the provider against the key's current chat floor at the final handoff
+  (`session_allocation_parts/handoff.retire_below_floor`). Registration, lease
+  acquisition, scratch persistence, the start crumb, SID promotion and queue
+  adoption have finished, and the caller holds the turn permit. Checking before
+  registration would miss raises during those awaited writes. The passing check
+  reads memory only and returns without yielding; a raise completed before this
+  boundary is seen, and a raise after it belongs to the next claim.
+  A looser provider takes the same `_evict_stale_session` recycle as a live
+  session, with `held_by_caller=True`: the queue is parked, the permit and lease
+  are returned, the crumb is consumed, and shutdown finishes before retry. The
+  session map keeps the resumable SID. The startup PID shield has already been
+  removed. Shared chat runtimes use their own shutdown, leaving co-tenants alive.
+  Retry uses the existing `won_race_max_retries` budget; exhaustion raises a
+  sandbox-floor error after retirement and never hands out the looser provider.
+  `open_task_session` makes the same check after its final model-setup await and
+  retries through `get_or_create` on a dedicated provider, because the chosen
+  shared host cannot change its launch tier. Unfloored chats incur no new IO.
+  Linked floor records are fully staged before any replacement or cache update; write failures change neither, while a publish failure retains already replaced stricter records, refreshes the cache from disk and raises.
 - **A claim held for life.** A channel member and a workflow pool worker claim
   once and reuse the session, so they never meet that check. The member's
   listening loop calls `SessionManager.recycle_if_sandbox_tightened` before each

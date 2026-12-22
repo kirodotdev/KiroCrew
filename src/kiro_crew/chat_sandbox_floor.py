@@ -142,24 +142,43 @@ def warm_saved_floors() -> None:
 
 
 def save_floor(session_key: str, floor: str, sources: Iterable[str] = ()) -> str:
-    """Read, raise and cache under one lock; unchanged records need no write. Blocking."""
+    """Stage every changed record before publishing and refreshing the cache. Blocking.
+
+    A publish failure keeps stricter records already replaced and caches what disk holds.
+    """
     from kiro_crew import atomic_write, platform_compat
 
     keys = tuple(dict.fromkeys(_key(k) for k in (session_key, *sources) if k))
     with _WRITE_LOCK:
         saved = {key: read_floor(key) for key in keys}
         raised = strictest(floor, *saved.values())
-        for key, previous in saved.items():
-            if raised != previous:
-                path = floor_path(key)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                platform_compat.restrict_dir_to_owner(path.parent)
-                atomic_write.atomic_write(
-                    path, json.dumps({"session_key": key, "floor": raised}), fsync=True
-                )
-            # After the write, so a floor a link already noted never reads as none meanwhile.
-            _cache_floor(key, raised)
-        return raised
+        paths = {key: floor_path(key) for key in keys}
+        # The lock serializes these names; a later save also removes crash leftovers.
+        staged = {key: path.with_suffix(".json.stage") for key, path in paths.items()}
+        try:
+            for key, path in paths.items():
+                if raised != saved[key]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    platform_compat.restrict_dir_to_owner(path.parent)
+                    atomic_write.atomic_write(
+                        staged[key], json.dumps({"session_key": key, "floor": raised}), fsync=True
+                    )
+            try:
+                for key, path in paths.items():
+                    if raised != saved[key]:
+                        atomic_write.publish_replacement(str(staged[key]), path)
+                        atomic_write.fsync_dir(path.parent)
+            except OSError:
+                for key in keys:
+                    _cache_floor(key, read_floor(key))
+                raise
+            # After the writes, so a floor a link already noted never reads as none meanwhile.
+            for key in keys:
+                _cache_floor(key, raised)
+            return raised
+        finally:
+            for stage in staged.values():
+                atomic_write.discard_replacement(str(stage))
 
 
 def note_floor(session_key: str, floor: str) -> None:

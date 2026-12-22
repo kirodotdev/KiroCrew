@@ -47,6 +47,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SessionEndingError,
     TaskSessionModelError,
 )
+from kiro_crew.session_allocation_parts.handoff import retire_below_floor
 from kiro_crew.session_idle_clock import release_ends_a_turn, turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
@@ -1267,6 +1268,16 @@ class SessionAllocationService:
             # Gives the permit back unless a teardown during the call already did.
             self._release_reacquired(key, session)
             raise
+        if await retire_below_floor(self, key, session, _won_race_retries):
+            # A shared host cannot raise its spawn tier; retry on a dedicated provider.
+            return await owner.get_or_create(
+                key,
+                agent=agent,
+                cwd=cwd,
+                approval_policy=approval_policy,
+                _won_race_retries=_won_race_retries + 1,
+                start_priority=start_priority,
+            )
         return session.provider, True, False
 
     def record_success(self, key: str) -> None:

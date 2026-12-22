@@ -825,3 +825,292 @@ async def test_a_linked_floor_never_reads_as_none_while_it_is_saved(tmp_path, mo
     await chat_sandbox_floor.restore_saved_floor(target)
     assert seen == ["strict"]
     assert chat_sandbox_floor.read_floor(target) == "strict"
+
+
+def _handoff_manager(monkeypatch, *, shared=False):
+    """Real allocation/retirement, with inert processes and observable leases."""
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import session as session_module
+    from kiro_crew.metrics import sessions as metrics
+    from kiro_crew.session_allocation_parts import get_or_create as allocation
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    manager = session_manager()
+    providers, rows, killed = [], [], []
+    factory = manager._provider_factory
+
+    def make(key, **kwargs):
+        provider = factory(key, **kwargs)
+        provider._shared_runtime = shared
+        provider._runtime_lease = None
+        provider.work_scratch_dir = None
+        provider.test_pid = UNALLOCATABLE_PID + len(providers)
+
+        async def acquire():
+            provider._runtime_lease = f"lease-{provider.test_pid}"
+
+        async def release():
+            provider._runtime_lease = None
+
+        async def shutdown():
+            await release()
+            provider.is_alive.return_value = provider.is_process_alive.return_value = False
+
+        provider.acquire_runtime_lease = AsyncMock(side_effect=acquire)
+        provider.release_runtime_lease = AsyncMock(side_effect=release)
+        provider.shutdown = AsyncMock(side_effect=shutdown)
+        providers.append(provider)
+        return provider
+
+    service = manager._allocation_boundary()
+    session_factory = service._deps.session_factory
+
+    def make_row(**kwargs):
+        row = session_factory(**kwargs)
+        rows.append(row)
+        return row
+
+    service._deps = replace(service._deps, session_factory=make_row)
+    monkeypatch.setattr(manager, "_provider_factory", make)
+    monkeypatch.setattr(manager, "_schedule_replenish", lambda: None)
+    monkeypatch.setattr(session_module, "_sync_kill_provider", killed.append)
+    monkeypatch.setattr(allocation, "spawn_pid", lambda p: p.test_pid)
+    monkeypatch.setattr(metrics, "_crumbs_enabled", lambda: True)
+    return manager, providers, rows, killed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("at", ["pool", "start", "record"])
+async def test_new_provider_handoff_rechecks_the_current_floor(monkeypatch, at, shared):
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.metrics import sessions as metrics
+    from kiro_crew.session_allocation_parts import get_or_create as allocation
+    from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, take_parked_queue
+
+    key = "dashboard:handoff"
+    manager, providers, rows, killed = _handoff_manager(monkeypatch, shared=shared)
+    decisions = []
+    monkeypatch.setattr(manager, "_record_pool_decision", lambda why, key: decisions.append(why))
+    entry = ("queued-turn", "follow up", {})
+    _park_queue(manager, key, (entry,))
+    original = manager._provider_factory
+
+    async def raise_floor():
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        if at == "start" and len(providers) == 1:
+            provider.start.side_effect = raise_floor
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    if at == "pool":
+        monkeypatch.setattr(allocation.background_tasks, "jobs_need_cold_start", lambda *a: False)
+        pooled = original(key)
+
+        async def claim(*args):
+            await raise_floor()
+            return pooled
+
+        monkeypatch.setattr(manager._pool, "_pool_size", 1)
+        monkeypatch.setattr(manager, "_drain_and_claim", AsyncMock(side_effect=claim))
+    elif at == "record":
+        record = allocation.record_session_started
+
+        async def recorded(*args):
+            await record(*args)
+            await raise_floor()
+
+        monkeypatch.setattr(allocation, "record_session_started", recorded)
+    try:
+        provider, _, _ = await manager.get_or_create(key)
+        if at == "pool":
+            assert manager._drain_and_claim.await_count == 1, decisions
+        assert provider.sandbox_mode == "strict"
+        assert providers == [rows[0].provider, provider]
+        assert manager.get_provider(key) is provider
+        assert manager.session_keys() == {key}
+        providers[0].shutdown.assert_awaited_once()
+        assert killed == ([] if shared else [providers[0]])
+        assert providers[0]._runtime_lease is None
+        assert rows[0].semaphore._value == 1
+        assert rows[0].turn_owner is None
+        assert not manager._allocation_boundary()._starting_pids
+        assert list(rows[-1].queue) == [entry]
+        assert take_parked_queue(key) == ()
+        assert len(list(metrics._crumb_dir().glob("*.json"))) == 1
+        manager.release(key)
+        assert rows[-1].semaphore._value == 1
+    finally:
+        await manager.close_all()
+    assert all(p._runtime_lease is None for p in providers)
+    assert not list(metrics._crumb_dir().glob("*.json"))
+
+
+@pytest.mark.asyncio
+async def test_new_provider_handoff_bounds_repeated_floor_raises(monkeypatch):
+    from kiro_crew import session as session_module
+    from kiro_crew.metrics import sessions as metrics
+    from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, take_parked_queue
+
+    monkeypatch.setattr(session_module, "_WON_RACE_MAX_RETRIES", 1)
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    key = "dashboard:bounded-handoff"
+    entry = ("queued-turn", "follow up", {})
+    _park_queue(manager, key, (entry,))
+    original = manager._provider_factory
+    floors = iter(("cc", "strict"))
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+
+        async def raise_floor():
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, next(floors))
+
+        provider.start.side_effect = raise_floor
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    try:
+        with pytest.raises(RuntimeError, match="sandbox floor.*1.*retries"):
+            await manager.get_or_create(key)
+        assert len(providers) == len(rows) == 2
+        assert killed == providers
+        assert not manager.session_keys()
+        assert not manager._allocation_boundary()._starting_pids
+        assert not manager._allocation_boundary()._allocation_reservations
+        assert not manager._lifecycle_boundary().state.orphaned_holders
+        assert take_parked_queue(key) == (entry,)
+        for provider, row in zip(providers, rows):
+            provider.shutdown.assert_awaited_once()
+            assert provider._runtime_lease is None
+            assert row.semaphore._value == 1
+            assert row.turn_owner is None
+        assert not list(metrics._crumb_dir().glob("*.json"))
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_new_provider_handoff_ignores_an_unrelated_floor(monkeypatch):
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    original = manager._provider_factory
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+
+        async def raise_other_floor():
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, "dashboard:other", "strict")
+
+        provider.start.side_effect = raise_other_floor
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    try:
+        provider, _, _ = await manager.get_or_create("dashboard:unchanged")
+        assert provider.sandbox_mode == "auto"
+        assert providers == [provider]
+        assert not killed
+        provider.shutdown.assert_not_awaited()
+        manager.release("dashboard:unchanged")
+        assert rows[0].semaphore._value == 1
+    finally:
+        await manager.close_all()
+    provider.shutdown.assert_awaited_once()
+    assert provider._runtime_lease is None
+
+
+@pytest.mark.asyncio
+async def test_new_provider_handoff_keeps_the_resumed_conversation(monkeypatch):
+    from dataclasses import replace
+
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    service = manager._allocation_boundary()
+    service._deps = replace(service._deps, is_claude_provider=lambda p: True)
+    key, sid = "dashboard:resume-handoff", "saved-conversation"
+    manager._session_map.set(
+        key, sid, provider=service._deps.constants.provider_label_claude, cwd="/ws", kas_memory=""
+    )
+    original = manager._provider_factory
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        provider.session_id = sid
+
+        async def raise_floor():
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+
+        provider.start.side_effect = raise_floor
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    try:
+        provider, _, _ = await manager.get_or_create(key)
+        assert provider.sandbox_mode == "strict"
+        assert len(providers) == 2
+        for candidate in providers:
+            candidate.set_resume_session_id.assert_called_once_with(sid)
+        assert manager._session_map.get(key) == sid
+        providers[0].shutdown.assert_awaited_once()
+        manager.release(key)
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["create", "model"])
+async def test_task_provider_handoff_rechecks_the_current_floor(monkeypatch, at):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import session as session_module
+    from kiro_crew import session_allocation
+
+    manager, providers, rows, killed = _handoff_manager(monkeypatch, shared=True)
+    key = "dashboard:task-handoff"
+    handle = SimpleNamespace(kas_memory_mode="off")
+
+    async def raise_floor():
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
+
+    async def create(**kwargs):
+        if at == "create":
+            await raise_floor()
+        return handle
+
+    runtime = SimpleNamespace(
+        sandbox_mode="auto", acp_backend="", create_session=AsyncMock(side_effect=create)
+    )
+
+    def wrap(handle, runtime, **kwargs):
+        provider = manager._provider_factory(key)
+        provider.sandbox_mode = runtime.sandbox_mode
+        return provider
+
+    async def model(*args):
+        if at == "model":
+            await raise_floor()
+
+    monkeypatch.setattr(manager, "_bg_backend_supports_runtime", lambda: True)
+    monkeypatch.setattr(session_module, "_load_acp_session_provider_type", lambda: wrap)
+    monkeypatch.setattr(
+        session_allocation, "serve_kiro_cli_default_model", AsyncMock(side_effect=model)
+    )
+    try:
+        provider, _, _ = await manager.open_task_session("dashboard:host", key, runtime=runtime)
+        assert provider.sandbox_mode == "strict"
+        assert len(providers) == 2
+        providers[0].shutdown.assert_awaited_once()
+        assert not killed
+        assert providers[0]._runtime_lease is None
+        assert rows[0].semaphore._value == 1
+        assert manager.session_keys() == {key}
+        manager.release(key)
+        assert rows[-1].semaphore._value == 1
+    finally:
+        await manager.close_all()

@@ -90,6 +90,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
+from kiro_crew.session_allocation_parts.handoff import retire_below_floor
 from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
     _model_is_a_launch_argument,
@@ -1937,32 +1938,33 @@ async def _get_or_create_impl(
                 first_turn.is_new,
                 first_turn.resumed,
             )
-        maximum = constants.won_race_max_retries
-        if _won_race_retries >= maximum:
-            raise RuntimeError(
-                f"get_or_create({key!r}) exceeded {maximum} won-race retries — "
-                "session kept going stale between acquire and re-validate"
-            )
-        return await owner.get_or_create(
-            key,
-            agent=session_agent,
-            channel_id=channel_id,
-            approval_policy=approval_policy,
-            model=model,
-            cwd=cwd,
-            extra_env=caller_env,
-            speculative=speculative,
-            speculative_resume=speculative_resume,
-            wait_if_busy=wait_if_busy,
-            _won_race_retries=_won_race_retries + 1,
-            start_priority=start_priority,
-            focus_resume=focus_resume,
-            app_name=app_name,
-            app_launch_agent=app_launch_agent,
-            owning_app=owning_app,
-            fallback_hidden_cwd=fallback_hidden_cwd,
-            scratch_parent=scratch_parent,
-            **extra_factory_kwargs,
-        )
+    elif not await retire_below_floor(self, key, session, _won_race_retries):
+        return result
 
-    return result
+    maximum = constants.won_race_max_retries
+    if _won_race_retries >= maximum:
+        raise RuntimeError(
+            f"get_or_create({key!r}) exceeded {maximum} won-race retries — "
+            "session kept going stale between acquire and re-validate"
+        )
+    return await owner.get_or_create(
+        key,
+        agent=session_agent,
+        channel_id=channel_id,
+        approval_policy=approval_policy,
+        model=model,
+        cwd=cwd,
+        extra_env=caller_env,
+        speculative=speculative,
+        speculative_resume=speculative_resume,
+        wait_if_busy=wait_if_busy,
+        _won_race_retries=_won_race_retries + 1,
+        start_priority=start_priority,
+        focus_resume=focus_resume,
+        app_name=app_name,
+        app_launch_agent=app_launch_agent,
+        owning_app=owning_app,
+        fallback_hidden_cwd=fallback_hidden_cwd,
+        scratch_parent=scratch_parent,
+        **extra_factory_kwargs,
+    )
