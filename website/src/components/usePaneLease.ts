@@ -67,7 +67,15 @@ interface Lease {
   givenUp: boolean
   /** Readiness was cleared by this lease, so a reply may restore it. */
   revoked: boolean
+  /** The document the lease revoked (see `documentKey`): only it may be restored. */
+  revokedDocument: string
 }
+
+// What `setWarm` reloads the pane on (instancesSlice): a relayed pane's URL holds
+// only its capability, a direct pane's its port and token. A different key means
+// a replacement document has started, even before its iframe `load` fires.
+const documentKey = (w: { port: number; token: string; relayCapability?: string } | undefined): string =>
+  !w ? '' : w.relayCapability ? `relay|${w.relayCapability}` : `${w.port}|${w.token}`
 
 export interface PaneLease {
   /** Tell the pane its readiness was recorded, so it stops re-announcing,
@@ -117,7 +125,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false, revoked: false }
+        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false, revoked: false, revokedDocument: '' }
         leasesRef.current.set(id, l)
       }
       return l
@@ -129,14 +137,18 @@ export function usePaneLease(opts: {
       return true
     }
     const revoke = (id: string, l: Lease, after: 'load' | 'check') => {
-      l.replacing = true
       const wasReady = !!store.getState().instances.ready?.[id]
       paneLog('lease-lost', { id, after, wasReady })
       if (!wasReady) return
       dispatch(clearPaneReady(id))
       l.revoked = true
+      l.revokedDocument = documentKey(store.getState().instances.warm[id])
       if (remintedRef.current.has(id)) return
       remintedRef.current.add(id)
+      // Only a document whose loss started a replacement is charged: a newer
+      // document that timed out while still booting was never ready, so it
+      // returns above and its later answer can still reopen the budget.
+      l.replacing = true
       void optsRef.current.remint(id)
     }
     const stopTimer = (l: Lease) => {
@@ -192,6 +204,13 @@ export function usePaneLease(opts: {
         l.nonces.clear()
         l.misses = 0
         if (!l.replacing) remintedRef.current.delete(id)
+        // A replacement already started (a new token or capability): the reply
+        // is from the document being replaced and must not mark its successor
+        // ready. Drop the restore and the old nonces now, not at the next load.
+        if (l.revoked && documentKey(store.getState().instances.warm[id]) !== l.revokedDocument) {
+          l.revoked = false
+          return true
+        }
         if (l.revoked) {
           l.revoked = false
           dispatch(setPaneReady(id))

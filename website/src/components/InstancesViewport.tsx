@@ -419,6 +419,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       refreshingRef.current.add(id)
       try {
         const res = await api.refreshInstanceToken(id)
+        // Evicted or disconnected while the mint was in flight: re-warming it
+        // here would remount it and evict a different pane.
+        if (!warmRef.current[id]) {
+          paneLog('remint-dropped', { id })
+          return
+        }
         const port = res.local_port || warmRef.current[id]?.port
         if (res.token && port) {
           // The gateway re-minted for its own port; this page may be on another.

@@ -1022,6 +1022,60 @@ describe('InstancesViewport pane ready lease', () => {
     expect(p.isReady()).toBe(true)
   })
 
+  it('a late reply from the replaced document does not mark the re-minted replacement ready', async () => {
+    vi.mocked(api.refreshInstanceToken).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok2' })
+    const p = await mountReadyPane()
+    await p.load()
+    const replaced = p.lastNonce()
+    await p.advance(15_000)
+    // The lease re-mint has installed the new token; the replacement's iframe
+    // `load` has not fired yet.
+    expect(p.store.getState().instances.warm['cd-1'].token).toBe('tok2')
+    expect(p.isReady()).toBe(false)
+    await p.alive(replaced)
+    expect(p.isReady()).toBe(false)
+    // The replacement is ready once its own app announces it.
+    await p.load()
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    expect(p.isReady()).toBe(true)
+  })
+
+  it('a replacement that timed out while booting, then answered, keeps the re-mint budget open', async () => {
+    const p = await mountReadyPane()
+    const announce = () => act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // The re-minted document loads but takes over 15 s to boot.
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    // It boots, announces ready and answers: a healthy document.
+    await announce()
+    await p.alive(p.lastNonce())
+    expect(p.isReady()).toBe(true)
+    // Its own later loss gets an automatic re-mint.
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(2)
+  })
+
+  it('a lease re-mint that completes after the pane was evicted does not re-warm it', async () => {
+    let resolve: (v: { state: string; local_port: number; token: string }) => void = () => {}
+    vi.mocked(api.refreshInstanceToken).mockImplementation(() => new Promise(r => { resolve = r }))
+    const p = await mountReadyPane()
+    await p.load()
+    await p.advance(15_000)
+    expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
+    await act(async () => { p.store.dispatch(removeWarm('cd-1')) })
+    await act(async () => { resolve({ state: 'connected', local_port: 7778, token: 'tok2' }) })
+    expect(p.store.getState().instances.warm['cd-1']).toBeUndefined()
+  })
+
   it('a healthy hidden warm pane keeps ready', async () => {
     const p = await mountReadyPane()
     await act(async () => { p.store.dispatch(setActiveId(null)) })
