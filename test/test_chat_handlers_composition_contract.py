@@ -626,10 +626,10 @@ session_relaunch | api_chat_slot_reload | async function
 session_relaunch | reload_slot_session | async function
 session_relaunch | api_chat_slot_workspace | async function
 session_relaunch | api_chat_slot_project | async function
-slot_approval | _internal_session_approval_refusal | async function
-slot_approval | deny_session_approval_caller | async function
-slot_approval | bare_approval_decide_allowed | function
-slot_approval | _approval_target_required | function
+approval_gates | _internal_session_approval_refusal | async function
+approval_gates | deny_session_approval_caller | async function
+approval_gates | bare_approval_decide_allowed | function
+approval_gates | _approval_target_required | function
 slot_approval | _end_trust_scopes | async function
 slot_approval | _still_owning | function
 slot_approval | _end_trust_scope | async function

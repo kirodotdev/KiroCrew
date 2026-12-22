@@ -232,9 +232,13 @@ def launch_on_arrival(
         key = request.headers.get("X-Session-Key", "")
         key = "" if key == _DASHBOARD_PAGE_KEY else key
         arrived = None
-        if request.get("internal_auth") is not True and not is_host_owner_dashboard_request(
-            request
-        ):
+        try:
+            trusted = request.get("internal_auth") is True or is_host_owner_dashboard_request(
+                request
+            )
+        except KeyError:  # an app with no dashboard state has no owner
+            trusted = False
+        if not trusted:
             arrived = _Arrival(key, RunLaunch(state, key, teammates=True))
         elif launches is not None:
             arrived = _Arrival(key, launches.read(key))

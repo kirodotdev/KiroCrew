@@ -182,11 +182,11 @@ def read_arrival(request: web.Request) -> Arrival:
     from kiro_crew.dashboard.workflow_step_mode import RunLaunch, launch_read
     from kiro_crew.messaging import owner_grants
 
-    state = request.app["state"]
     session_key = request.headers.get("X-Session-Key", "")
     if request.get("internal_auth") is not True:
         # It never asks (model_start_refusal).
-        return Arrival(launch=RunLaunch(state, session_key), withheld=False)
+        return Arrival(launch=RunLaunch(None, session_key), withheld=False)
+    state = request.app["state"]
     return Arrival(
         launch=launch_read(state, session_key),
         withheld=owner_grants.dispatch_withheld(state, session_key, run_of_key=_run_of_key),

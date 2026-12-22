@@ -20,6 +20,7 @@ from ..subagent_persistence import (
     write_run_agent,
 )
 from ..subagent_wait_reasons import DEFERRED_QUEUED_REASONS
+from ..tool_permission import ParentPolicyAuto  # noqa: F401 -- a base public name of this module
 from ..tool_permission import (
     GATE_GRANT,
     Ask,
