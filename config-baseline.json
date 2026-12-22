@@ -3240,7 +3240,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "sign_in_notice": true
+        "sign_in_notice": true,
+        "max_workers": 4
       }
     },
     {
@@ -3256,6 +3257,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "cron.max_workers",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron worker pool size",
+      "help": "How many script and command crons run at the same time; more wait in line. From 1 to 32: a value out of range is held to the nearest end, and anything that is not a whole number reads as the default, 4. Agent crons are not counted here. Takes effect at the next gateway start.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4,
+      "requiresRestart": true
     },
     {
       "path": "cron_history",

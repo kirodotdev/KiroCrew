@@ -111,6 +111,7 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META  # noqa: F401
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
     _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
@@ -663,6 +664,7 @@ logger = logging.getLogger("kiro_crew.config.loader")
 #: Owner modules, lowest layer first: the first one binding a name answers a read of it.
 _OWNERS = (
     "kiro_crew.config.sections_defaults",
+    "kiro_crew.config.sections_agent_capacity",
     "kiro_crew.config.sections_agent_env",
     "kiro_crew.config.sections_agent_fields",
     "kiro_crew.config.sections_agent",

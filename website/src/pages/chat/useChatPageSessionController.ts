@@ -28,6 +28,7 @@ import { isSafeReload } from '../../lib/safeReload'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { stageExternalPendingInput } from '../../utils/externalPrefill'
+import { PREFILL_HANDOFF_PARAM } from '../../utils/navIntent'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
 import { callerPushedOpen, isTopLevelDocument, liveEntrySid, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
@@ -1184,6 +1185,7 @@ export function useChatPageSessionController({
     next.set('sid', activeSlot)
     next.delete('slot')
     next.delete('prefill')
+    next.delete(PREFILL_HANDOFF_PARAM)
     next.delete('autoSend')
     next.delete('newSession')
     next.delete('msg')
