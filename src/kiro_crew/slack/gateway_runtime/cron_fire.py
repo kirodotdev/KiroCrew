@@ -1124,6 +1124,72 @@ def _resolve_cron_agent(
         return None, None, None
 
 
+def _worker_turn_pins(job: CronJob, execution: ExecutionContext, cfg: Any) -> tuple[str, str, str]:
+    """``(model, effort, retry_effort)`` a scheduled turn on a Bot's worker starts on.
+
+    The pair a hand-off to that worker takes (``worker_session_defaults``): the
+    Bot's ``worker_model`` / ``worker_reasoning_effort`` when set, else its own
+    ``model`` / ``reasoning_effort``. The job's own ``model`` wins, and then only
+    the worker effort rides it, as ``session_create`` rules. ``retry_effort`` is
+    the level kept when the model falls back to the default: the Bot's own effort
+    was chosen for the Bot's own model and drops with it. Any other turn, or a Bot
+    the live config does not resolve, keeps the job's model and no effort. A Bot
+    model the worker's harness would discard is dropped before the session
+    starts, as a hand-off drops it, and the Bot's own effort with it.
+    """
+    from kiro_crew.config.sections import coerce_effort, worker_session_defaults
+    from kiro_crew.execution_context import member_config_for_id
+    from kiro_crew.mate_worker import is_own_worker_execution
+
+    if not is_own_worker_execution(execution):
+        return job.model, "", ""
+    try:
+        name, crew = member_config_for_id(cfg, execution.member_id or "")
+        worker_model, worker_effort = worker_session_defaults(crew)
+        explicit_effort = coerce_effort(crew.worker_reasoning_effort)
+    except Exception:
+        logger.debug("cron '%s': Bot worker pins unreadable", job.name, exc_info=True)
+        return job.model, "", ""
+    if job.model:
+        return job.model, explicit_effort, explicit_effort
+    from_worker_pin = bool((crew.worker_model or "").strip())
+    if worker_model:
+        worker_model = _accepted_bot_pin(job, cfg, name, worker_model, from_worker_pin)
+        if not worker_model:
+            return "", explicit_effort, explicit_effort
+    return worker_model, worker_effort, explicit_effort
+
+
+def _accepted_bot_pin(job: CronJob, cfg: Any, crew: str, model: str, from_worker_pin: bool) -> str:
+    """The id the hand-off's guards accept for the Bot's *model* pin, ``""`` when they drop it."""
+    from kiro_crew.dashboard.chat_utils import _normalize_model
+    from kiro_crew.dashboard.session_control import (
+        _child_model_pin,
+        _inherited_pin_foreign_to_child,
+    )
+    from kiro_crew.mate_worker import crewmate_worker_backend
+
+    try:
+        backend = crewmate_worker_backend(cfg, crew)
+        pin, reason = _child_model_pin(_normalize_model(model.strip()), backend)
+        if reason is None:
+            reason = _inherited_pin_foreign_to_child(
+                pin, cfg, backend, validated_for_worker=from_worker_pin, crew=crew
+            )
+    except Exception:
+        # The worker's harness is unreadable: its own start reports that.
+        logger.debug("cron '%s': Bot model pin not judged", job.name, exc_info=True)
+        return model
+    if reason is None:
+        return pin
+    # Neither the pin nor the reason: a refused pin can be a pasted credential.
+    logger.warning(
+        "Cron '%s': the Bot's model setting was refused for its worker; using the default",
+        job.name,
+    )
+    return ""
+
+
 async def _acquire_with_model_fallback(
     self: GatewayOrchestrator,
     job: CronJob,
@@ -1136,8 +1202,9 @@ async def _acquire_with_model_fallback(
     execution: ExecutionContext | None = None,
     replace_execution: bool = False,
 ) -> "tuple[LLMProvider, bool, bool, bool, Any]":
-    """get_or_create honoring job.model; if that model is
-    unavailable, retry once with the registry default.
+    """get_or_create honoring job.model, or on a Bot's worker the pins
+    ``_worker_turn_pins`` reads; if that model is unavailable, retry once
+    with the registry default.
     Returns (client, is_new, resumed, downgraded, claim_token).
 
     ``agent_id`` is the RESOLVED kiro agent mode (an alias must be
@@ -1180,6 +1247,10 @@ async def _acquire_with_model_fallback(
     from kiro_crew.mate_worker import note_worker_session
 
     note_worker_session(key, bound_execution)
+    # The worker starts on the Bot's model and effort, as a hand-off's does.
+    model, effort, retry_effort = _worker_turn_pins(
+        job, bound_execution, live.snapshot() or getattr(self, "_cfg", None)
+    )
     modes = getattr(self.ctx_builder, "_session_memory_modes", None)
     if isinstance(modes, dict):
         # A separately scheduled run is durable work, not a child
@@ -1224,9 +1295,10 @@ async def _acquire_with_model_fallback(
             crew_agent=crew_agent,
             channel_id=job.channel,
             approval_policy=job_session_approval_policy(job.approval_mode),
-            model=job.model or None,
+            model=model or None,
             extra_env=_cron_extra_env(job),
             cwd=cwd,
+            reasoning_effort_override=effort or None,
         )
         # A retained session keeps an earlier fire's Trust otherwise.
         settle_job_session_policy(self.sessions, key, job.approval_mode)
@@ -1239,6 +1311,28 @@ async def _acquire_with_model_fallback(
         # A config-option backend refuses a pin without raising and
         # stays on its default: the same downgrade as the except
         # below, so report it the same way.
+        if is_new and retry_effort and provider_model_pin_refused(client):
+            # A worker never claims a warm process, and a cold start keys the effort
+            # to the refused model, so no level reached the model that serves: the
+            # Bot's own needs no undoing, and the worker effort is written here.
+            from kiro_crew.workflows.agent_exec import apply_step_effort
+
+            try:
+                await apply_step_effort(client, retry_effort)
+            except asyncio.CancelledError:
+                # Nothing returned, so the caller cannot release this claim.
+                self.sessions.release(key)
+                raise
+            except Exception as effort_exc:
+                # The claim is held and the caller releases only what returns: a
+                # failed write leaves the session at the effort it runs, as a
+                # refused level does, rather than reaching the model retry below.
+                logger.warning(
+                    "Cron '%s': worker effort %r not applied (%s)",
+                    job.name,
+                    retry_effort,
+                    effort_exc,
+                )
         return (
             client,
             is_new,
@@ -1247,19 +1341,19 @@ async def _acquire_with_model_fallback(
             _token,
         )
     except Exception as model_exc:
-        if not job.model:
+        if not model:
             raise
         # Only fall back when the failure plausibly implicates the
         # pinned model; unrelated session-creation errors (provider
         # spawn, missing factory, transient I/O) must propagate so
         # they are not misreported as a model downgrade.
         _err = str(model_exc).lower()
-        if "model" not in _err and job.model.lower() not in _err:
+        if "model" not in _err and model.lower() not in _err:
             raise
         logger.warning(
             "Cron '%s': model %r unavailable (%s); retrying with default",
             job.name,
-            job.model,
+            model,
             model_exc,
         )
         client, is_new, resumed = await self.sessions.get_or_create(
@@ -1270,13 +1364,16 @@ async def _acquire_with_model_fallback(
             approval_policy=job_session_approval_policy(job.approval_mode),
             extra_env=_cron_extra_env(job),
             cwd=cwd,
+            reasoning_effort_override=retry_effort or None,
         )
         settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
         await asyncio.to_thread(note_stateless_run_session, key, client)
         await _rebind_prepared_execution(client)
-        return client, is_new, resumed, True, _token
+        # A Bot's stale pin is dropped, as a hand-off drops it; only the job's own
+        # model is reported as downgraded, the one its warning names.
+        return client, is_new, resumed, bool(job.model), _token
 
 
 def _retained_session_agent_mismatch(

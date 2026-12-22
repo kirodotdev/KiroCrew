@@ -575,6 +575,7 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
+    _accepted_bot_pin,
     _annotate_model_downgrade,
     _app_job_lacks_agent,
     _app_job_names_bot,
@@ -584,6 +585,7 @@ from kiro_crew.slack.gateway_runtime.cron_fire import (
     _job_is_an_apps,
     _job_owning_app,
     _skips_for_paused_bot,
+    _worker_turn_pins,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,

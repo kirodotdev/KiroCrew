@@ -5683,7 +5683,15 @@ parts:
   turn on the worker, which refuses it. Read from
   the gateway's live config, and
   `cron_fire._resolve_cron_agent` dispatches the worker in the Bot's
-  workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
+  workspace with no crew alias, as a hand-off opens it. That worker starts on
+  the pair a hand-off takes (`cron_fire._worker_turn_pins`, through
+  `worker_session_defaults`): the job's own `model` wins, with only the
+  `worker_reasoning_effort` riding it; a Bot model the hand-off's guards drop
+  for the worker's harness is dropped first, the Bot's own effort with it, and
+  one they respell starts under the id they accept; a
+  model the session refuses retries on
+  the default with that worker effort alone, and a fresh session that declines
+  the model without raising takes that worker effort on the model it runs. An app's turn for one of its own Bots
   (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
   worker the same way (`cron_worker_execution`, the app named on the record, in the
   Bot's workspace folder), on a
