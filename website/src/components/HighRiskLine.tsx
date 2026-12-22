@@ -1,6 +1,6 @@
 import { AlertTriangle } from 'lucide-react'
 import { i18nT } from '../i18n/t'
-import { coversIrreversible } from './chat-input/sessionAllow'
+import { coversIrreversible, sessionAllowLabel } from './chat-input/sessionAllow'
 
 /** The line saying a command cannot be undone, with the catalog's own reason. *session*:
  *  the yes covers more than this call, so the line promises no "once". */
@@ -16,7 +16,7 @@ export function HighRiskLine({ why, session }: { why?: string; session: boolean 
   )
 }
 
-/** That line for a card outside the chat, whose one button gives the whole session's yes. */
+/** That line for a card outside the chat, in the words of what its one button allows. */
 export function SessionRiskLine({ sessionAllow, className = 'text-[12px]' }: { sessionAllow: unknown; className?: string }) {
-  return coversIrreversible(sessionAllow) ? <div className={className}><HighRiskLine session /></div> : null
+  return coversIrreversible(sessionAllow) ? <div className={className}><HighRiskLine session={!!sessionAllowLabel(sessionAllow)} /></div> : null
 }

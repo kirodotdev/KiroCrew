@@ -3,7 +3,7 @@ import { CheckCircle, ChevronDown, ShieldCheck } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type SoftConfirmAllowScope, type SoftConfirmData } from '../../api/client'
 import { i18nT } from '../../i18n/t'
-import { allowLabel } from './sessionAllow'
+import { allowLabel, sessionAllowLabel } from './sessionAllow'
 import { HighRiskLine } from '../HighRiskLine'
 import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
@@ -22,7 +22,7 @@ export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
 export function SoftConfirmWarning({ why, sessionAllow }: { why?: string; sessionAllow?: string }) {
   return (
     <div role="alert" data-testid="soft-confirm-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
-      <HighRiskLine why={why} session={!!sessionAllow} />
+      <HighRiskLine why={why} session={!!sessionAllowLabel(sessionAllow)} />
       <a href={SOFT_CONFIRM_SETTINGS_URL} className="mt-0.5 inline-block text-accent hover:underline">{i18nT('components.softConfirm.manage_link')}</a>
     </div>
   )

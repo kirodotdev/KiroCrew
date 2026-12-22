@@ -20,10 +20,11 @@ export function asNamed<T extends ApprovalTarget>(target: T, sessionAllow: unkno
   return kept(sessionAllow) ? { ...target, scope: 'session' } : target
 }
 
-/** Whether the yes covers cloud commands for the session: only ones that cannot be undone
- *  are held, so every button that gives it stands beside `HighRiskLine`. */
+/** Whether the card holds a cloud command: only ones that cannot be undone are held, so
+ *  every button that allows it stands beside `HighRiskLine`, a relayed pane's one-call
+ *  button too. */
 export function coversIrreversible(value: unknown): boolean {
-  return lines(kept(value)).some(line => !line.startsWith(LIMIT))
+  return typeof value === 'string' && lines(value).some(line => !line.startsWith(LIMIT))
 }
 
 /** A button's words for a yes that covers *first*, when given, and every scope of *value*. */

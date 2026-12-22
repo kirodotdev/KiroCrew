@@ -39,8 +39,9 @@ describe('sessionAllowLabel', () => {
     pane.relayed = true
     const target = { origin: 'native' as const, id: 'r1', slot: 's1', mid: 'm1' }
     expect(allowLabel('aws ec2')).toBe('Allow once')
-    expect(coversIrreversible('aws ec2')).toBe(false)
     expect(asNamed(target, 'aws ec2')).toBe(target)
+    // One call that cannot be undone is still one that cannot be undone.
+    expect(coversIrreversible('aws ec2')).toBe(true)
   })
 
   it('shows the command as sent, never as a placeholder to fill', () => {

@@ -390,7 +390,8 @@ async def _answer_permission_request(
     _yolo_now = _yolo_for(turn, session_key)
     _trust_held = left_to_person(
         _held,
-        owners_mode=not is_shared_listed(turn.user_id)
+        owners_mode=bool(_held)
+        and not is_shared_listed(turn.user_id)
         and (_yolo_now or is_session_trusted(session_key)),
     )
     if approval_mode == APPROVAL_AUTO and not _trust_held:
