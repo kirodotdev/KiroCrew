@@ -58,10 +58,12 @@ READERS = {
     ("cli_commands_security.py", "_security"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
+    ("dashboard/handlers/knowledge_lifecycle.py", "_create_embedder"): "default",
     ("dashboard/handlers_channel.py", "_load_presets"): "default",
     ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",
     ("embeddings_settings.py", "_read_memory_config"): "default",
     ("knowledge/llm_pool.py", "_read_config"): "default",
+    ("mcp_core.py", "_get_knowledge_search"): "default",
     ("mcp_gateway/pool.py", "_resolve_spill_threshold"): "default",
     ("mcp_gateway/read_limits.py", "config_read_buffer_limit"): "default",
     ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
@@ -433,6 +435,30 @@ def test_the_knowledge_pool_settings_read_as_none_from_an_unreadable_config() ->
     assert llm_pool._read_config()["knowledge"] == {"marker": 1}
     with _unreadable(config):
         assert llm_pool._read_config() == {}
+
+
+def test_the_knowledge_embedders_take_the_built_in_budget_from_an_unreadable_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import mcp_core
+    from kiro_crew.config import config_dir
+    from kiro_crew.dashboard.handlers import knowledge_lifecycle
+    from kiro_crew.knowledge.embedder import InProcessEmbedder
+
+    def budgets() -> tuple[int, int]:
+        db_path = config_dir() / "workspace" / "knowledge" / "knowledge.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        store, search = mcp_core._get_knowledge_search(db_path, config_dir() / "config.json")
+        store.close()
+        return knowledge_lifecycle._create_embedder(None).content_budget, search.content_budget
+
+    monkeypatch.setattr(mcp_core, "_KNOWLEDGE_CACHE", None)
+    config = _crew_config({"knowledge": {"embed_content_budget": 1234}})
+    assert budgets() == (1234, 1234)
+    # The cached search pair is not reset in between: the mode change alone rebuilds it.
+    with _unreadable(config):
+        assert budgets() == (InProcessEmbedder().content_budget,) * 2
+    assert budgets() == (1234, 1234)
 
 
 def test_the_container_key_switch_reads_off_from_an_unreadable_config() -> None:

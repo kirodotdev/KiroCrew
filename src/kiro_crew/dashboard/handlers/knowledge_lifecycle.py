@@ -8,7 +8,6 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 
@@ -16,7 +15,7 @@ from aiohttp import web
 
 from kiro_crew.artifacts import get_default_store
 from kiro_crew.config import live
-from kiro_crew.config.loader import KiroCrewConfig, config_dir, read_config_text
+from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.dashboard.handlers.knowledge_access import _task_registry
 from kiro_crew.dashboard.handlers.knowledge_agent_context import (
     add_agent_document_route,
@@ -78,14 +77,13 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
 def _create_embedder(app):
     """Create embedder from Kiro Crew config. Returns None if disabled/unavailable."""
-    cfg_path = config_dir() / "config.json"
-    try:
-        cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
-    except Exception:
-        cfg = {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    return create_embedder_from_config(cfg)
+    from kiro_crew.config.loader import read_merged_config_files
+
+    home = config_dir()
+    # config.local.json is an overlay whose keys win, as the loader merges it.
+    return create_embedder_from_config(
+        read_merged_config_files(home / "config.json", home / "config.local.json")
+    )
 
 
 async def _reclaim_interrupted_ingest_jobs(app: web.Application) -> None:

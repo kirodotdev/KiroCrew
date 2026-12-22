@@ -39,6 +39,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     outbox_dir,
     read_config_text,
     read_local_secret,
+    read_merged_config_files,
     resolve_agent_bindings,
 )
 from kiro_crew.config.sections_defaults import (  # noqa: F401
@@ -219,10 +220,10 @@ _SKILL_FETCH_MAX_CHARS = 32 * 1024
 # DELETE transaction, and a full SELECT of all entities/relations into the
 # in-memory graph; rebuilding the embedder re-runs the model availability probe
 # (up to 3s when configured). We cache both, keyed on a signature of the DB
-# files (main + -wal, since WAL commits land in -wal) and config.json, so
-# out-of-band dashboard ingestion or config edits trigger a rebuild on the next
-# call. The MCP stdio loop services calls serially, but a lock keeps this safe
-# if that ever changes.
+# files (main + -wal, since WAL commits land in -wal) and the config.json and
+# config.local.json files, so out-of-band dashboard ingestion or a config edit
+# that moves the signature triggers a rebuild on the next call. The MCP stdio
+# loop services calls serially, but a lock keeps this safe if that ever changes.
 _KNOWLEDGE_CACHE_LOCK = threading.Lock()
 # (signature_tuple, KnowledgeStore, embedder_or_None)
 _KNOWLEDGE_CACHE: tuple[tuple, Any, Any] | None = None
@@ -231,17 +232,29 @@ _KNOWLEDGE_CACHE: tuple[tuple, Any, Any] | None = None
 def _knowledge_db_signature(db_path: Path, cfg_path: Path) -> tuple:
     """Cheap fingerprint of the knowledge DB (+WAL) and config files.
 
-    Any ingestion (which writes the main DB or its -wal sidecar) or config edit
-    changes this, busting the cache so a fresh search sees new data / embedder.
+    Any ingestion (which writes the main DB or its -wal sidecar) changes this,
+    and so does a config edit that moves a field below, busting the cache so a
+    fresh search sees new data / embedder.
+    Each file gives its device, inode, change time, modification time, size and
+    mode, the fields the config loader's own fingerprint takes, so a replace is
+    an edit too. On POSIX so is a mode change, and so is a rewrite in place that
+    keeps the size and the modification time unless it lands in the timestamp
+    tick of the file's last change. Windows reports the creation time as the
+    change time and an access-control change in none of these fields, so there
+    such a rewrite, or a file made unreadable or readable again, is seen only
+    at the file's next change that moves one.
     """
     sig: list = []
     wal_path = db_path.with_name(db_path.name + "-wal")
-    for p in (db_path, wal_path, cfg_path):
+    for p in (db_path, wal_path, cfg_path, cfg_path.with_name("config.local.json")):
         try:
             st = p.stat()
-            sig.append((str(p), st.st_mtime_ns, st.st_size))
         except OSError:
             sig.append((str(p), None))
+            continue
+        sig.append(
+            (str(p), st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size, st.st_mode)
+        )
     return tuple(sig)
 
 
@@ -263,12 +276,8 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
         # cache entry intact for the next caller.
         prev = _KNOWLEDGE_CACHE
         store = KnowledgeStore(str(db_path))
-        try:
-            cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
-        except Exception:
-            cfg = {}
-        if not isinstance(cfg, dict):
-            cfg = {}
+        # config.local.json is an overlay whose keys win, as the loader merges it.
+        cfg = read_merged_config_files(cfg_path, cfg_path.with_name("config.local.json"))
         embedder = create_embedder_from_config(cfg)
         # Close the stale store only AFTER the full rebuild (store + cfg +
         # embedder) succeeds. If any step above raised, the existing cache entry
