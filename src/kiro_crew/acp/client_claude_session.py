@@ -17,7 +17,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
-``_claude_sent_settings_over_stdin``, ``_claude_side_read_denies``, ``_claude_start_response``,
+``_claude_sent_settings_fit_argv``, ``_claude_sent_settings_over_stdin``,
+``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
 ``_harness_native_documents``, ``claude_mode_pinned_notice``.
 
@@ -25,7 +26,8 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
 ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
-``_claude_write_asks``, ``_governance_app``, ``_include_memory``, ``_mcp_strict``, ``_model``,
+``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
+``_include_memory``, ``_mcp_strict``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
@@ -1562,9 +1564,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             fits=_fits_credential_ask_argv_budget,
             log_credential_over=_log_credential_asks_over_argv_budget,
         )
-    # Recorded with the envelope: a refused start retries in the flag only when this
-    # start sent its settings over stdin (client_claude_mode_seams).
-    self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)
+    # Recorded with the envelope: a refused start retries in the flag when it sent its
+    # settings over stdin or, after a refused resume, named the flag for stdin settings
+    # that fit the budget whole, which go in --settings (client_claude_mode_seams).
+    stdin = _claude_settings_over_stdin(self)
+    fit = stdin and _fits_credential_ask_argv_budget(options.get("settings") or {})
+    self._claude_sent_settings_fit_argv = fit
+    whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
+    self._claude_sent_settings_over_stdin = stdin and not whole
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)

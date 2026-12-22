@@ -965,7 +965,11 @@ A module first imported while a patch is active binds the patched object by name
 (`from x import f` copies the object), so the patch outlives itself in that
 module. For `kiro_agents_dir` and `kiro_sessions_dir`, redirect through
 `config.paths._agents_dir_override` / `_sessions_dir_override`, which every
-binding reads inside the function body.
+binding reads inside the function body. A Runtime Fabric module is always imported this
+late, on the first call with the switch on, so one that a test's patch can reach reads
+the name on its owner per call (`fabric_session_create.record_spawn`) and never compares
+a binding with a copy it kept at import (`fabric_runtime_process_tree._defined_as` reads
+the function's own module and name instead).
 
 The opposite mistake is a patch WIDER than the caller under test. A patch on a
 module global is seen by every thread in the process, so a stub with a side effect
@@ -3628,6 +3632,11 @@ teardown order.
 A test that fails with the switch on because the behaviour it pins differs on by design
 has one line in `test/runtime_fabric_on_differs.tsv`: its node id, the row of
 `test/runtime_fabric_on_rows.tsv` that says what differs and why, a class and a reason.
+A line holds only a red every run gives: one that depends on the length of `TMPDIR`, the
+order of the tests or the speed of the machine fails the lane as "Ledgered, but passed on"
+on another runner. A test whose stand-in daemon is fit to adopt adds
+`mcp_pong_helpers.pong_mode_fields()` to its pong, and one that sets a clock on a module
+sets it on that module's fabric half too.
 `test/runtime_fabric_off_exceptions.tsv` lists what differs with the switch off, each with
 what pins it. No line may name a `NEVER_LEDGER` file (`scripts/ci_runtime_fabric_on_lane.py`):
 the sandbox and app ceiling pins, `test_denied_commands_security.py` and

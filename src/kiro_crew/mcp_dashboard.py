@@ -286,6 +286,8 @@ from kiro_crew.mcp_dashboard_folder_tree import (  # noqa: E402, F401
     _NEG_INF,
     _POS_INF,
     _SIDEBAR_MAX_DRAWN_DEPTH,
+    SESSION_SORT_DEFAULT,
+    SESSION_SORT_MANUAL,
     _chat_folder_children,
     _chat_folder_created,
     _chat_folder_name_key,
@@ -296,11 +298,14 @@ from kiro_crew.mcp_dashboard_folder_tree import (  # noqa: E402, F401
     _chat_folder_siblings,
     _chat_folder_sort_key,
     _chat_folder_sort_mode,
+    _chat_session_sort_mode,
     _free_slot_order,
     _pinned_sidebar_order,
     _read_folder_sort_setting,
+    _read_session_sort_setting,
     _sidebar_group_order,
     _slot_group,
+    _stored_pin_order_note,
 )
 from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _CHAT_FOLDER_ID_RE,
@@ -506,7 +511,11 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
     from kiro_crew.conductor_patrol import reply_line  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
-    from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES  # noqa: F401
+    from kiro_crew.config.sections import (  # noqa: F401
+        FOLDER_SORT_DEFAULT,
+        FOLDER_SORT_MODES,
+        SESSION_SORT_MODES,
+    )
     from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES  # noqa: F401
     from kiro_crew.dashboard.folder_ownership import (  # noqa: F401
         _folder_owner_app,

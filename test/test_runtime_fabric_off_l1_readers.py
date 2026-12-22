@@ -131,3 +131,13 @@ def test_the_watch_sees_a_cpu_weight_change_only_on(fabric, expected, monkeypatc
         cfg.resource_limits.background_cpu_weight = weight
         docs.append(watch_document(cfg))
     assert sorted(diff_config_docs(docs[0], docs[1])) == expected
+
+
+@pytest.mark.parametrize("fabric, listed", [("0", True), ("1", False)])
+def test_an_overlay_fabric_setting_is_not_in_effect_only_off(fabric, listed, monkeypatch):
+    from kiro_crew.config.resolution import overlay_keys_not_in_effect
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    # MAIN_BASE value: main lists each of the 5 as an unmodelled overlay key
+    want = {tuple(path.split(".")) for path in _KEYS} if listed else set()
+    assert overlay_keys_not_in_effect(_STORED, KiroCrewConfig) == want

@@ -212,8 +212,11 @@ beforeEach(() => {
   gw.manual = { order: [], stored: false, rev: 100 }
   gw.search = []
   vi.mocked(api.setManualOrder).mockClear()
-  vi.mocked(api.patchConfig).mockClear()
-  vi.mocked(api.setPinnedOrder).mockClear()
+  vi.mocked(api.patchConfig).mockReset().mockImplementation(async (path, value) => {
+    if (path === 'dashboard.session_sort') gw.config.dashboard.session_sort = value
+    return { ok: true }
+  })
+  vi.mocked(api.setPinnedOrder).mockReset()
   vi.mocked(api.setSlotFolder).mockClear()
   dnd.handlers = {}
   dnd.overId = null
@@ -419,6 +422,32 @@ const CONFLICT_SAVED = 'Your sessions changed while you were moving one, so your
 const UNSAVED = 'Nothing is saved in Manual yet, so new sessions show first. Drag a session to try again.'
 const pickManual = () => pickSortByLabel('Manual')
 
+describe('a drop superseded by a sort pick', () => {
+  it.each(['move', 'seed'] as const)('a pending %s cannot restore Undo after picking Name', async (operation) => {
+    if (operation === 'move') gw.manual = { order: ['a', 'b', 'c'], stored: true, rev: 100 }
+    let releaseWrite!: () => void
+    const writeHeld = new Promise<void>(resolve => { releaseWrite = resolve })
+    vi.mocked(api.setManualOrder).mockImplementationOnce(body => writeHeld.then(() => fakeManualWrite(body)))
+    const { store, rerenderFromStore } = renderSidebar(operation === 'move' ? RANKED_ABC : ABC, 'date-desc')
+
+    drop('c', onRow('a'))
+    await waitFor(() => expect(manualWrites()).toMatchObject([{ op: operation }]))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+    expect(store.getState().dashboard.pendingManualOrder).toEqual(['c', 'a', 'b'])
+    await pickNameDesc()
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'name-desc']))
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+
+    await act(async () => { releaseWrite(); await writeHeld })
+    await waitFor(() => expect(store.getState().dashboard.pendingManualOrder).toBeNull())
+    rerenderFromStore()
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+    expect(order(['a', 'b', 'c'])).toEqual(['c', 'b', 'a'])
+    expect(sortWrites()).toEqual(['manual', 'name-desc'])
+    expect(manualWrites()).toHaveLength(1)
+  })
+})
+
 describe('a drop whose write does not take', () => {
   it('in Newest with nothing saved: the seed fails, the notice shows and the sort goes back', async () => {
     vi.mocked(api.setManualOrder).mockImplementationOnce(async () => { throw writeFailed() })
@@ -606,7 +635,19 @@ describe('drops that are not between two rows', () => {
     expect(sortWrites()).toEqual([])
   })
 
-  it('a pinned row reorders the pinned order only, in its own sort', async () => {
+  it('a pinned row reorders the pinned order only, under Manual', async () => {
+    renderSidebar([
+      slot('a', '2026-03-01T00:00:00Z', { pinned: true }),
+      slot('b', '2026-02-01T00:00:00Z', { pinned: true }),
+      slot('c', '2026-01-01T00:00:00Z'),
+    ], 'manual')
+    drop('a', { id: 'pinned-session:list:b', data: { type: 'pinned-session', key: 'b', container: 'root' } }, 'root', true)
+    await waitFor(() => expect(api.setPinnedOrder).toHaveBeenCalled())
+    expect(manualWrites()).toEqual([])
+    expect(sortWrites()).toEqual([])
+  })
+
+  it('a pinned row moved in another sort seeds the unpinned rows on screen, as a pick of Manual does', async () => {
     renderSidebar([
       slot('a', '2026-03-01T00:00:00Z', { pinned: true }),
       slot('b', '2026-02-01T00:00:00Z', { pinned: true }),
@@ -614,8 +655,8 @@ describe('drops that are not between two rows', () => {
     ])
     drop('a', { id: 'pinned-session:list:b', data: { type: 'pinned-session', key: 'b', container: 'root' } }, 'root', true)
     await waitFor(() => expect(api.setPinnedOrder).toHaveBeenCalled())
-    expect(manualWrites()).toEqual([])
-    expect(sortWrites()).toEqual([])
+    await waitFor(() => expect(manualWrites()).toEqual([{ op: 'seed', keys: ['c'] }]))
+    expect(sortWrites()).toEqual(['manual'])
   })
 
   it('a drop while a search ranks the list writes nothing', async () => {
@@ -831,6 +872,272 @@ describe('the Manual sort', () => {
     })
     rerenderFromStore()
     expect(order(['a', 'b'])).toEqual(['b', 'a'])
+  })
+})
+
+describe('a pinned move outside Manual', () => {
+  // Drawn newest first: a, b, c. The stored pinned order says c, b, a.
+  const PINS = ABC.map((s, i) => ({ ...s, pinned: true, pin_rank: 2 - i }))
+  const pinWrites = () => vi.mocked(api.setPinnedOrder).mock.calls
+    .filter(([, onlyIfUnset]) => !onlyIfUnset).map(([keys]) => keys)
+  const onPin = (key: string) =>
+    ({ id: `pinned-session:list:${key}`, data: { type: 'pinned-session', key, container: 'root' } })
+
+  it('does not write the pin order when the switch from Newest to Manual is refused', async () => {
+    vi.mocked(api.patchConfig).mockImplementationOnce(async () => { throw writeFailed() })
+    const { qc, store, rerenderFromStore } = renderSidebar(PINS, 'date-desc')
+
+    drop('c', onPin('a'), 'root', true)
+    await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+    await waitFor(() => expect(qc.isMutating()).toBe(0))
+    await waitFor(() => expect(store.getState().dashboard.pendingPinOrder).toBeNull())
+    rerenderFromStore()
+    expect(api.setPinnedOrder).not.toHaveBeenCalled()
+    expect(gw.config.dashboard.session_sort).toBe('date-desc')
+    expect(screen.getByText('“Manual” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
+    expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
+    expect(store.getState().dashboard.pinOrderError).toBe('')
+  })
+
+  it.each(['drag', 'Alt+Arrow'] as const)('gates a second %s pin move on the pending Manual save', async gesture => {
+    let releaseSort!: () => void
+    const sortHeld = new Promise<void>(resolve => { releaseSort = resolve })
+    vi.mocked(api.patchConfig).mockImplementationOnce(async () => {
+      await sortHeld
+      throw writeFailed()
+    })
+    const { qc, store, rerenderFromStore } = renderSidebar(PINS, 'date-desc')
+
+    drop('c', onPin('a'), 'root', true)
+    try {
+      await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+      rerenderFromStore()
+      expect(order(['a', 'b', 'c'])).toEqual(['c', 'a', 'b'])
+      if (gesture === 'drag') {
+        drop('b', onPin('a'), 'root', true)
+      } else {
+        const row = document.querySelector<HTMLElement>('[data-session-row="b"][data-session-scope="list"]')!
+        fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true })
+      }
+      rerenderFromStore()
+      expect(order(['a', 'b', 'c'])).toEqual(['c', 'b', 'a'])
+      expect(api.setPinnedOrder).not.toHaveBeenCalled()
+      vi.mocked(api.chatSlots).mockClear()
+    } finally {
+      await act(async () => { releaseSort(); await sortHeld })
+    }
+    await waitFor(() => expect(qc.isMutating()).toBe(0))
+    await waitFor(() => expect(store.getState().dashboard.pendingPinOrder).toBeNull())
+    rerenderFromStore()
+    expect(api.setPinnedOrder).not.toHaveBeenCalled()
+    expect(api.chatSlots).toHaveBeenCalledTimes(1)
+    expect(sortWrites()).toEqual(['manual'])
+    expect(gw.config.dashboard.session_sort).toBe('date-desc')
+    expect(screen.getByText('“Manual” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
+    expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
+  })
+
+  it('waits for the switch from Newest to Manual to save before writing the pin order', async () => {
+    let releaseSort!: () => void
+    const sortHeld = new Promise<void>(resolve => { releaseSort = resolve })
+    const writes: string[] = []
+    vi.mocked(api.patchConfig).mockImplementationOnce(async (path, value) => {
+      await sortHeld
+      if (path === 'dashboard.session_sort') gw.config.dashboard.session_sort = value
+      writes.push('sort saved')
+      return { ok: true }
+    })
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async keys => {
+      writes.push('pin order sent')
+      return { ok: true, order: keys, rev: 1 }
+    })
+    const { rerenderFromStore } = renderSidebar(PINS, 'date-desc')
+
+    drop('c', onPin('a'), 'root', true)
+    try {
+      await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+      rerenderFromStore()
+      expect(order(['a', 'b', 'c'])).toEqual(['c', 'a', 'b'])
+      expect(api.setPinnedOrder).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => { releaseSort(); await sortHeld })
+    }
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+    expect(writes).toEqual(['sort saved', 'pin order sent'])
+    expect(gw.config.dashboard.session_sort).toBe('manual')
+  })
+
+  it('a drop moves the pin in the order drawn and switches to Manual without Undo', async () => {
+    const { rerenderFromStore } = renderSidebar(PINS)
+    expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
+
+    // c dropped onto a: it moved up, so it lands above a, in the order on screen.
+    drop('c', onPin('a'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+    expect(manualWrites()).toEqual([])
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+    rerenderFromStore()
+    expect(order(['a', 'b', 'c'])).toEqual(['c', 'a', 'b'])
+  })
+
+  it.each(['unpinned seed', 'unpinned move'] as const)('a sort pick retires the %s Undo offer and keeps the picked sort', async kind => {
+    if (kind === 'unpinned move') gw.manual = { order: ['a', 'b', 'c'], stored: true, rev: 100 }
+    const rows = kind === 'unpinned move' ? RANKED_ABC : ABC
+    const { rerenderFromStore } = renderSidebar(rows, 'date-desc')
+    drop('c', onRow('a'))
+    await screen.findByTestId('manual-sort-undo')
+    await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+    rerenderFromStore()
+    expect(order(['a', 'b', 'c'])).toEqual(['c', 'a', 'b'])
+
+    await pickNameDesc()
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'name-desc']))
+    await waitFor(() => expect(screen.queryByTestId('manual-sort-undo')).toBeNull())
+    expect(gw.config.dashboard.session_sort).toBe('name-desc')
+    rerenderFromStore()
+    expect(order(['a', 'b', 'c'])).toEqual(['c', 'b', 'a'])
+    expect(sortWrites()).toEqual(['manual', 'name-desc'])
+  })
+
+  it('Alt+Arrow moves the pin in the order drawn and switches to Manual', async () => {
+    renderSidebar(PINS)
+    const row = document.querySelector<HTMLElement>('[data-session-row="a"][data-session-scope="list"]')!
+    expect(row.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp Alt+ArrowDown')
+    // a is drawn first; the stored order moved the same way would give c, a, b.
+    fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true })
+    await waitFor(() => expect(pinWrites()).toEqual([['b', 'a', 'c']]))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual']))
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+  })
+
+  it.each(['seed', 'move'] as const)('a failed pin move restores its sort after an older unpinned %s lands', async kind => {
+    let releaseManual!: () => void
+    let releasePin!: () => void
+    const manualHeld = new Promise<void>(resolve => { releaseManual = resolve })
+    const pinHeld = new Promise<void>(resolve => { releasePin = resolve })
+    if (kind === 'move') gw.manual = { order: ['a', 'b', 'c'], stored: true, rev: 100 }
+    vi.mocked(api.setManualOrder).mockImplementationOnce(async body => {
+      await manualHeld
+      return fakeManualWrite(body)
+    })
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async () => {
+      await pinHeld
+      throw writeFailed()
+    })
+    const { store } = renderSidebar([
+      ...(kind === 'move' ? RANKED_ABC : ABC),
+      slot('p', '2026-03-01T00:00:00Z', { pinned: true, pin_rank: 0 }),
+      slot('q', '2026-02-01T00:00:00Z', { pinned: true, pin_rank: 1 }),
+    ])
+    drop('c', onRow('a'))
+    await waitFor(() => expect(manualWrites()).toHaveLength(1))
+    await pickNameDesc()
+    drop('p', onPin('q'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['p', 'q']]))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'name-desc', 'manual']))
+
+    await act(async () => { releaseManual(); await manualHeld })
+    await waitFor(() => expect(store.getState().dashboard.pendingManualOrder).toBeNull())
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+    await act(async () => { releasePin(); await pinHeld })
+    await waitFor(() => expect(store.getState().dashboard.pinOrderError).not.toBe(''))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'name-desc', 'manual', 'name-desc']))
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+  })
+
+  it('a drop whose pinned write fails puts the sort back and offers no Undo', async () => {
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async () => { throw writeFailed() })
+    renderSidebar(PINS)
+    drop('c', onPin('a'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'date-desc']))
+    await waitFor(() => expect(screen.queryByTestId('manual-sort-undo')).toBeNull())
+  })
+
+  it('a self-drop while a pin write is pending still restores Newest when that write fails', async () => {
+    let releasePin!: () => void
+    const pinHeld = new Promise<void>(resolve => { releasePin = resolve })
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async () => {
+      await pinHeld
+      throw writeFailed()
+    })
+    const { store, rerenderFromStore } = renderSidebar(PINS, 'date-desc')
+    drop('c', onPin('a'), 'root', true)
+    try {
+      await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+      rerenderFromStore()
+      drop('a', onPin('a'), 'root', true)
+      expect(sortWrites()).toEqual(['manual'])
+      expect(pinWrites()).toHaveLength(1)
+    } finally {
+      await act(async () => { releasePin(); await pinHeld })
+    }
+    await waitFor(() => expect(store.getState().dashboard.pinOrderError).not.toBe(''))
+    await waitFor(() => expect(sortWrites()).toEqual(['manual', 'date-desc']))
+    expect(gw.config.dashboard.session_sort).toBe('date-desc')
+    rerenderFromStore()
+    expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
+  })
+
+  it('a later pin move under Manual keeps the new order without an Undo offer', async () => {
+    const { rerenderFromStore } = renderSidebar(PINS)
+    drop('c', onPin('a'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+    rerenderFromStore()
+    // Now under Manual: b dropped onto c moves up above it.
+    drop('b', onPin('c'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b'], ['b', 'c', 'a']]))
+    await waitFor(() => expect(screen.queryByTestId('manual-sort-undo')).toBeNull())
+    expect(sortWrites()).toEqual(['manual'])
+  })
+
+  it('a failed pin write keeps Manual when a later pin move was made under it', async () => {
+    let releasePin!: () => void
+    const pinHeld = new Promise<void>(resolve => { releasePin = resolve })
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async () => {
+      await pinHeld
+      throw writeFailed()
+    })
+    const { store, rerenderFromStore } = renderSidebar(PINS, 'date-desc')
+    drop('c', onPin('a'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b']]))
+    rerenderFromStore()
+    // Under the Manual the first move switched to: b dropped onto c moves up above it.
+    drop('b', onPin('c'), 'root', true)
+
+    await act(async () => { releasePin(); await pinHeld })
+    await waitFor(() => expect(store.getState().dashboard.pinOrderError).not.toBe(''))
+    await waitFor(() => expect(pinWrites()).toEqual([['c', 'a', 'b'], ['b', 'c', 'a']]))
+    expect(sortWrites()).toEqual(['manual'])
+    expect(gw.config.dashboard.session_sort).toBe('manual')
+  })
+
+  it('a failed unpinned drop under Manual keeps the Manual a pending pin move switched to', async () => {
+    let releasePin!: () => void
+    const pinHeld = new Promise<void>(resolve => { releasePin = resolve })
+    gw.manual = { order: ['a', 'b', 'c'], stored: true, rev: 100 }
+    vi.mocked(api.setPinnedOrder).mockImplementationOnce(async keys => {
+      await pinHeld
+      return { ok: true, order: keys, rev: 1 }
+    })
+    vi.mocked(api.setManualOrder).mockImplementationOnce(async () => { throw writeFailed() })
+    const { store, rerenderFromStore } = renderSidebar([
+      ...RANKED_ABC,
+      slot('p', '2026-03-01T00:00:00Z', { pinned: true, pin_rank: 0 }),
+      slot('q', '2026-02-01T00:00:00Z', { pinned: true, pin_rank: 1 }),
+    ], 'date-desc')
+    drop('p', onPin('q'), 'root', true)
+    await waitFor(() => expect(pinWrites()).toEqual([['q', 'p']]))
+    rerenderFromStore()
+    drop('c', onRow('a'))
+    expect(await screen.findByText(FAILED_SAVED)).toBeTruthy()
+
+    await act(async () => { releasePin(); await pinHeld })
+    await waitFor(() => expect(store.getState().dashboard.pendingPinOrder).toBeNull())
+    expect(sortWrites()).toEqual(['manual'])
+    expect(gw.config.dashboard.session_sort).toBe('manual')
   })
 })
 

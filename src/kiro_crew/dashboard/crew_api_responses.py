@@ -1334,7 +1334,12 @@ async def _run(
             with state.suspend_slots_push():
                 state.push_slots_update()
             answering = _Answering(
-                response_id, int(time.time()), parsed, conversation_id, app=grant is not None
+                response_id,
+                int(time.time()),
+                parsed,
+                conversation_id,
+                app=grant is not None,
+                slot=slot,
             )
 
             async def _keep(response: dict[str, Any], stream: dict[str, Any] | None) -> None:

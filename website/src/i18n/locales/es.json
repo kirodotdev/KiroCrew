@@ -215,8 +215,9 @@
       "file_pending_review_outside_app_exit": "No se pudo guardar. Este archivo de ajustes se cambió fuera de {{productName}}. Pulsa {{control}}, revisa el cambio en Ajustes → Seguridad y vuelve a intentarlo.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Ejecuta kirocrew token en una terminal, pega abajo la URL de inicio de sesión y pulsa Intro.",
+      "browser_not_signed_in": "Este navegador no ha iniciado sesión.",
       "session_expired": "La sesión ha caducado.",
-      "session_expired_sign_in_again": "Tu inicio de sesión ya no es válido. Ejecuta kirocrew token en una terminal y pega la URL de inicio de sesión en el banner de la parte superior de esta página para volver a iniciar sesión.",
+      "session_expired_sign_in_again": "Para iniciar sesión, ejecuta kirocrew token en una terminal y pega la URL de inicio de sesión en el banner de la parte superior de esta página.",
       "stale_owner_session": "Esta sesión es anterior al propietario configurado. Vuelve a iniciar sesión.",
       "stale_owner_session_sign_in_again": "Esta sesión es anterior al propietario configurado (se inició antes de establecer KIROCREW_OWNER_ID). Ejecuta kirocrew token en una terminal y pega la URL de inicio de sesión en el banner de la parte superior de esta página para volver a iniciar sesión.",
       "stream_ended_without_completion": "La transmisión terminó sin completarse",
@@ -276,6 +277,7 @@
     "host_offline_title": "No se puede acceder al gateway.",
     "host_offline_reconnects": "Si el gateway está en este equipo, inícialo desde una terminal con {{command}}. Si accedes a él a través de un reenvío de puerto, comprueba que el reenvío siga activo. Esta página se volverá a conectar cuando vuelva.",
     "host_offline_sessions_kept": "Tus sesiones se conservan.",
+    "not_signed_in_see_banner_above": "No has iniciado sesión — consulta el aviso de arriba",
     "gateway_offline_session_expired_see_banner_above": "Gateway sin conexión — la sesión ha caducado, consulta el aviso de arriba",
     "i_d_like_to_request_a_feature": "¡Quiero solicitar una función!",
     "iam_identity_center": "IAM Identity Center",
@@ -3569,32 +3571,14 @@
       "hide_resolved_count_other": "Ocultar {{count}} resueltos"
     },
     "computerUseLiveView": {
-      "close": "Cerrar",
-      "close_live_desktop_view": "Cerrar la vista del escritorio en vivo",
-      "desktop": "Escritorio",
-      "desktop_app": "Escritorio — {{name}}",
-      "desktop_live": "Escritorio — en directo",
-      "drag_to_resize": "Arrastra para cambiar el tamaño",
-      "enlarge": "Ampliar",
-      "enlarge_live_desktop_view": "Ampliar la vista del escritorio en directo",
+      "agents_window": "Ventana del agente",
+      "ended": "Finalizado",
       "live_desktop_view": "Vista del escritorio en vivo",
-      "minimize_live_desktop_view_to_corner": "Minimizar la vista del escritorio en vivo a la esquina",
-      "minimize_to_corner": "Minimizar a la esquina",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Todavía no hay fotogramas del escritorio. Los fotogramas aparecen cuando el agente lee una ventana de una app — y nunca para una ventana con un campo de contraseña.",
+      "no_picture_yet": "Todavía no hay imagen.",
+      "password_windows_never_shown": "Las ventanas con un campo de contraseña nunca se muestran.",
       "read_only": "Solo lectura",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Solo lectura — transmitido desde las capturas de pantalla del propio agente",
-      "resize_live_desktop_view_bottom": "Redimensionar la vista del escritorio en vivo (abajo)",
-      "resize_live_desktop_view_bottom_left": "Redimensionar la vista del escritorio en vivo (abajo a la izquierda)",
-      "resize_live_desktop_view_bottom_right": "Redimensionar la vista del escritorio en vivo (abajo a la derecha)",
-      "resize_live_desktop_view_left": "Redimensionar la vista del escritorio en vivo (izquierda)",
-      "resize_live_desktop_view_right": "Redimensionar la vista del escritorio en vivo (derecha)",
-      "resize_live_desktop_view_top": "Redimensionar la vista del escritorio en vivo (arriba)",
-      "resize_live_desktop_view_top_left": "Redimensionar la vista del escritorio en vivo (arriba a la izquierda)",
-      "resize_live_desktop_view_top_right": "Redimensionar la vista del escritorio en vivo (arriba a la derecha)",
-      "show_live_desktop_view": "Mostrar la vista del escritorio en vivo",
-      "shrink": "Reducir",
-      "shrink_live_desktop_view": "Reducir la vista del escritorio en directo",
-      "updated": "actualizado"
+      "updated": "actualizado",
+      "view_full_screen": "Ver en pantalla completa"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "Los cambios actualizan la vista previa mientras escribes.",
@@ -4529,6 +4513,7 @@
       "set_up_kiro": "Configurar Kiro",
       "setup": "Configuración",
       "setup_check_unavailable": "Comprobación de la configuración no disponible",
+      "sign_in_to_continue": "Inicia sesión para continuar.",
       "sign_in_again_to_continue": "Vuelve a iniciar sesión para continuar.",
       "sign_in_bundled_hint": "La ruta larga es la copia de Kiro CLI que trae la aplicación de escritorio ({{binary}}). Ejecuta uno de estos comandos exactamente como se muestra.",
       "sign_in_bundled_hint_windows": "La primera parte, la larga, abre PowerShell y ejecuta la copia de Kiro CLI que trae la aplicación de escritorio ({{binary}}) con su actualización automática desactivada. Ejecuta uno de estos comandos exactamente como se muestra, en PowerShell o en el Símbolo del sistema.",
@@ -4592,6 +4577,12 @@
       "agent_install_adapter_on_host": "Instala el adaptador ACP de {{name}} ({{components}}) en el host del gateway.",
       "agent_cli_found": "Se encontró la CLI de {{name}} en el host del gateway.",
       "agent_missing_components": "Componentes faltantes: {{components}}",
+      "server_copy_antigravity_install": "Descarga {{url}} y descomprime {{server}} y {{helper}} en un mismo directorio del PATH, o define ANTIGRAVITY_ACP_BIN con su ejecutable agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} solo verifica Google Antigravity ACP {{versions}} y rechaza otras versiones hasta que se verifiquen.",
+      "server_copy_antigravity_install_any_host": "Instala {{version}}: descarga agy-acp-server-{{version}}-PLATFORM.zip desde https://dl.google.com/agy-extensions/releases/OS/ (OS es macos, linux o windows; PLATFORM es darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 o windows-arm64), o define ANTIGRAVITY_ACP_BIN con su ejecutable agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP inicia sesión por su cuenta. En una terminal del host del gateway, define auth.type como oauth-personal en $GEMINI_HOME/antigravity-acp/settings.json e inicia un chat nuevo; el entorno de ejecución abre el inicio de sesión de Google en el navegador.",
+      "server_copy_host_terminal_note": "Después de la configuración, el propietario del gateway puede abrir esa terminal desde el panel Terminal del tablero, donde ese panel esté activado.",
+      "server_copy_antigravity_verified_only": "{{productName}} solo verifica Google Antigravity ACP {{versions}} y rechaza otras versiones.",
       "agent_install_needs_node": "Este comando necesita Node.js y npm en el host del gateway. <0>Descargar Node.js</0>",
       "agent_install_then_check": "Después de instalarlo, pulsa Comprobar de nuevo para que el gateway vuelva a buscar {{name}}.",
       "agent_recheck_still_missing": "Comprobado: {{name}} no está listo para usar en el host del gateway.",
@@ -6014,6 +6005,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Más abajo",
+      "resize_section_list": "Redimensionar la lista de secciones",
       "update_available": "actualización disponible"
     },
     "sideSheet": {
@@ -7955,6 +7947,7 @@
       "status_applying": "Aplicando…",
       "status_applying_step": "Aplicando el paso {{done}} de {{total}}…",
       "status_previewing": "Actualizando la vista previa…",
+      "status_stopped_step": "El paso {{step}} de {{total}} no terminó. Pulsa Continuar para volver a empezar desde ese paso.",
       "status_undoing": "Deshaciendo…",
       "status_waiting_signin": "Esperando a que termines de iniciar sesión…",
       "title_hook_create": "Añadir hook: {{name}}",
@@ -8735,6 +8728,7 @@
     },
     "externalOpenFailed": {
       "title": "No se pudo abrir el navegador",
+      "editor_title": "No se pudo abrir tu editor",
       "copy": "Copiar enlace",
       "copied": "Copiado"
     },
@@ -8865,7 +8859,9 @@
     },
     "computerUseLive": {
       "live": "En vivo · solo lectura",
-      "last_screenshot": "Última captura",
+      "live_view_off": "La vista en vivo está desactivada",
+      "not_updating": "Sin actualizar",
+      "turn_on_in_settings": "Activar en Ajustes",
       "reason_secure_field": "Pausa: contraseña",
       "reason_walk_incomplete": "Pausa: ventana muy grande",
       "reason_window_unavailable": "Pausa: ventana inaccesible",
@@ -8879,10 +8875,11 @@
       "reason_not_driving": "Detenido: agente inactivo",
       "reason_consent_pending": "Esperando captura inicial",
       "reason_stalled": "Detenido: captura lenta",
-      "reason_busy": "Detenido: otro chat en vivo",
+      "reason_busy": "Empieza cuando termine la vista en vivo de otro chat.",
       "reason_disabled": "Detenido: sin Computer Use",
       "reason_live_off": "Detenido: sin vista en vivo",
       "reason_unsupported": "No disponible aquí",
+      "reason_another_window": "Pausa: esperando la ventana de otro chat",
       "reason_other": "En pausa"
     },
     "yoloMigrationNotice": {
@@ -12178,6 +12175,10 @@
         "move_all_waiting": "Una tarea que espera tu aprobación aún no puede pasar a segundo plano.",
         "move_all_failed": "No se pudieron mover las tareas en curso a segundo plano.",
         "panel_keys_tip": "X detiene la tarea resaltada. Mayús+X detiene todas las tareas en segundo plano en curso de este chat, también las que aún no aparecen, y el turno del agente para una tarea en segundo plano."
+      },
+      "cronForkHint": {
+        "fork": "Continuar en un chat nuevo",
+        "hint": "El chat de esta tarea programada tiene permisos limitados. Un chat nuevo usa tus permisos habituales."
       }
     },
     "chatPage": {
@@ -13001,6 +13002,7 @@
       "muted": "Silenciada: sin sonido, aviso ni insignia",
       "process_released": "En reposo: despierta con el próximo mensaje",
       "chat_with_folder": "Chat con {{folder}}",
+      "open_bot_of_folder": "Abrir {{name}}",
       "conductor_tag": "conductor",
       "models": "Filtrar por modelo",
       "model_default_label": "Sin modelo elegido (predeterminado del agente)",
@@ -14699,6 +14701,16 @@
         "extraction_effort_label": "Esfuerzo de extracción",
         "effort_hint": "Por defecto se usa effort High hasta que elijas un nivel.",
         "effort_model_unknown_hint": "El modelo se elige en tiempo de ejecución, así que el effort solo se aplica cuando el modelo resuelto lo admite. Por defecto se usa effort High."
+      },
+      "audience": {
+        "all_sources": "Todas las fuentes",
+        "global": "Global (todos los Bots)",
+        "global_only": "Solo global",
+        "show_documents_for": "Bot",
+        "bots_failed": "No se pudieron cargar los Bots.",
+        "for_bot": "Solo para el Bot {{name}}",
+        "removed_bot": "un Bot eliminado",
+        "add_for": "Disponible para"
       }
     },
     "localStorageDebug": {
@@ -20395,6 +20407,8 @@
       },
       "remoteControlCard": {
         "title": "Control remoto",
+        "endpoint_id": "ID de endpoint",
+        "copy_endpoint_id": "Copiar ID de endpoint",
         "on": "El control remoto está activado. Tu cuenta de Kiro puede acceder a {{productName}} desde tus otros dispositivos.",
         "not_connected": "Control remoto está activado pero no conectado. Si lo configuraste desde el último inicio de {{productName}}, reinicia {{productName}}. Si el mosaico Túnel en Resumen muestra un error, ese error indica el motivo. Si Control remoto usa el inicio de sesión de Kiro de este Crew, necesita un inicio de sesión SSO de empresa vigente. Inicia sesión con el SSO de tu empresa en Ajustes → Cuenta de Kiro.",
         "connecting": "El control remoto está activado y conectándose. No hace falta reiniciar.",
@@ -21158,6 +21172,7 @@
       "bot_channels_restart_note": "Los chats abiertos se desconectan un momento. Si hay trabajo en curso, {{productName}} pregunta antes de detenerlo.",
       "bot_channels_status_connected": "Conectado",
       "bot_channels_status_restart": "Reinicia {{productName}} para conectar",
+      "bot_channels_status_needs_tokens": "Necesita un token de bot y un token de app para Socket Mode",
       "bot_channels_status_denied": "Desactivado por la política de canales de tu organización",
       "bot_channels_status_hand": "Configurado en config.json",
       "bot_channels_load_error": "No se pudieron cargar los canales de este Bot.",
@@ -21171,6 +21186,7 @@
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot de Slack que pongas aquí puede ejecutar herramientas sin preguntarte, como una persona que pongas. * deja que todas las personas de los canales y mensajes directos de grupo de abajo hagan lo mismo, nunca un bot ni un mensaje directo entre dos.",
       "bot_channels_conversations": "En qué canales escucha",
       "bot_channels_conversations_hint": "Vacío significa todos los canales donde está la app; los mensajes directos individuales siempre llegan. Invita antes la app: escribe /invite @ y su nombre en el canal. Para copiar un ID de canal, haz clic en su nombre y baja en About.",
+      "bot_channels_relay_conversations_hint": "Indica al menos un ID de canal: el Bot solo escucha en esos canales, nunca en mensajes directos.",
       "bot_channels_preview_off": "Actívalo en {{place}} para conectar una app de chat",
       "bot_channels_sender_owner": "Propietario",
       "bot_channels_sender_not_shared": "Invitado: no está en Compartir acceso a Slack",
@@ -21195,6 +21211,7 @@
       "bot_channels_err_everyone": "Para usar *, agrega al menos un canal en En qué canales escucha.",
       "bot_channels_err_conversations": "Un ID de canal de Slack se parece a C0123ABC.",
       "bot_channels_err_owner": "Un ID de miembro de Slack se parece a U0123ABC.",
+      "bot_channels_err_relay_channel": "Con el Kiro relay, añade al menos un ID de canal, como C0123ABC. Los mensajes directos no cuentan.",
       "bot_channels_err_generic": "Algo salió mal. Inténtalo de nuevo.",
       "drawer_delegated_working": "Tareas delegadas en curso",
       "details": "Detalles",
@@ -22775,6 +22792,7 @@
     "preview_expiry": "La vista previa vence a las {{time}}. Vuelve a generarla después.",
     "previous": "Página anterior",
     "removed": "Se olvidará este recuerdo.",
+    "removed_record": "Eliminado",
     "replace": "Buscar y reemplazar",
     "replace_hint": "Actualiza texto y valores de cadena JSON. Conserva las claves, el origen y el ámbito.",
     "replace_title": "Editar recuerdos seleccionados",
@@ -22806,6 +22824,12 @@
     "restore_version": "Restaurar «{{value}}»",
     "restore_title": "Restaurar una versión anterior",
     "restore_hint": "Al restaurar, este valor se guarda como una versión nueva. Las versiones anteriores siguen en el historial.",
+    "restore_removed_title": "Recuperar este recuerdo",
+    "bring_back": "Recuperar",
+    "keep_removed": "Mantener eliminado",
+    "keep_removed_title": "Mantener este recuerdo eliminado",
+    "closes_proposals": "Cierra propuestas pendientes: {{count}}",
+    "show_all_proposals": "Mostrar todas las propuestas ({{count}})",
     "restored": "Versión restaurada",
     "restore_now": "Ahora",
     "restore_after": "Tras restaurar"
@@ -22999,6 +23023,8 @@
     "copy_reason_bot_deleted": "{{target}} se eliminó. Para deshacer esto, crea un bot con su memoria.",
     "copy_reason_restored": "Detenida: la memoria de {{store}} se restauró desde una copia de seguridad. Copia de nuevo para continuar.",
     "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar.",
+    "knowledge_docs_failed": "No se pudieron leer las fuentes de Knowledge de este Bot.",
+    "knowledge_docs": "Conocimiento de este Bot: {{formatted}}",
     "undecodable_files_title": "Fuera de la memoria: no es UTF-8 válido",
     "undecodable_files_fix": "Guarda cada archivo de la carpeta de memoria como texto UTF-8: {{files}}",
     "undecodable_files_more": "+{{more}} más"

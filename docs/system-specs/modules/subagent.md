@@ -441,7 +441,9 @@ start that shares its parent's process is judged for that process's backend, not
 default, at the gate, the pump's pick and the release alike (`fairness_fabric._judged_backend`):
 on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
 (`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
-the pick passes over it while held without re-entering the gate. A shared row refilled from the
+the pick passes over it while held without re-entering the gate. No start's floor is lifted
+while the host is at or below main's danger line (`fabric_engine_capacity.EngineCapacity.below_line`,
+Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
 store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
 parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
@@ -2486,6 +2488,16 @@ Spawn flow (`subagent_manager/admission/gate.py`), first matching rung wins:
    parent, see `turn_session.approval_policy_of` (step 1 of the `parent_policy`
    chain below)
 4. **`hooks.auto_approve_subagent_spawn`**: skips approval, runs immediately
+
+A run a non-owner's channel turn started, continued or steered, or one under such
+a run (`SubagentInfo._owner_grants_withheld`, `messaging/owner_grants.py`), skips
+rungs 1, 3 and 4, and `resolve_parent_policy` gives it no `"auto"` from the
+parent's or founder's stored policy or from YOLO; rung 2's `"auto"` is not granted
+to it from the parent's Trust (`_granted_approval_mode`). A run such a turn steers
+loses, from its next call, the `"auto"` its own spawn mode, its parent's Trust or
+YOLO gave it. The `agent.approval_mode` fallback and
+`hooks.auto_approve_subagent_tools` are unchanged.
+
 5. **`on_spawn_approval` configured**: enters `_spawn_with_approval`, which
    requests interactive approval through that callback. The wait is the
    callback's own: the dashboard gate allows 2 hours for an attended prompt
@@ -3522,6 +3534,10 @@ straggler like the rest. Pinned by
 
 ### `steer_run(agent_id, message) -> (ok, detail)` / `follow_up_run(agent_id, message) -> (ok, detail)`
 Two delivery modes for `spawn_steer` (REST `POST /api/spawn/{id}/steer`, body `mode`: `"interrupt"` default / `"follow_up"`). `steer_run` injects into the RUNNING turn via the provider's `steer`, with a bounded startup-grace poll for a live run whose session has not registered yet. `follow_up_run` never interrupts: it queues the message on `SubagentInfo.pending_followups` and arms a one-per-run watcher (`_deliver_followups`, registered in the manager-owned `_followup_watchers` dict — NOT the global `_safe_fire` set — because a watcher can spawn a brand-new run and must therefore be reachable by `cancel_all()`, per the same containment contract as `_schedule_cancel_recovery`; `cancel_all` cancels watchers BEFORE the run tasks so none can dispatch into a shutting-down gateway, and the watcher re-checks `_shutting_down` before dispatch). The watcher waits for the run to complete (`info.done` AND its task popped from `_tasks`, so teardown is finished), then dispatches the whole queue as ONE `continue_conversation` on the run's own conversation, started in the run's `recorded_cwd(<run id>)`, read off the loop as the other async continuation callers do (messages joined in arrival order — three corrections cost one continuation, not three). Companion `_followup_watcher_parents` and `_followup_watcher_infos` maps retain the parent and exact run record independently of `_agents`; pending-work queries count each live parent-owned watcher, and parent-end cancellation can still reach an owner after completed-record eviction. The continuation is a normal new run on the same parent session, under the followed-up run's own `max_turns` (as a restart resume and a dashboard retry pass it; a run spawned with none keeps the configured default), so its result arrives as a separate completion event. A follow-up of a continuation run is dispatched by its conversation's root id, so it shares the root's busy check and claim, and passes `_settings_from=<followed-up run>` as a restart resume does: its launch settings (model, effort, silence and the rest of the launch record the continuation prelude reads) come from the followed-up run, not the root. OUTCOME-AWARE: a run the user explicitly STOPPED (`user_stopped`) suppresses dispatch (`followup_suppressed` audit) — resurrecting killed work is the opposite of "the correction can wait"; error/timeout terminals still dispatch (the continuation carries the conversation's context, so "fix what broke" is legitimate). Other undeliverable paths (user stop, watcher expiry, dispatch failure) announce a SYNTHETIC failure completion event through the normal `_on_done` path, because the spawn_steer reply promised the parent an event — `followup_expired`/`followup_failed`/`followup_suppressed` SEL audits alone would leave the parent blocked on an event that never comes. Deliberately a per-run poller, NOT a hook in `_run`'s 3-guard finalization: completion is reached from many terminal paths (normal/error/timeout/cancel-recovery/reaper) and a watcher observes the outcome without adding an obligation to any of them. Bounded everywhere: poll cadence 2s; the run's captured `timeout_secs` plus a 300s grace (`_FOLLOWUP_TEARDOWN_GRACE_SECS`); a run that captured no deadline is waited for as long as it runs, and once it is done its teardown gets the same grace, so a task entry that is never popped cannot keep the watcher; and residual `conversation_busy` after done gets a bounded retry. Typed refusals mirror steer: `not_found`, and `not_running` (use `spawn_continue` directly on a finished run). All three `not_running` refusals (`steer_run` on a finished run or one that finishes during the startup grace, and `follow_up_run`) come from `continuation._not_running`, which keeps the `not_running:` prefix the steer route matches to answer 409 `code: not_running` and names the call that works, `spawn_continue(conversation="<run id>", task=...)`; `follow_up_run` also answers `shutting_down` while the gateway is stopping. `steer_run` additionally answers `session_starting` when a live run's session has not registered within the startup grace, and `steer_unsupported` when the run's backend cannot guarantee a mid-turn steer (`provider.steer_needs_loss_recovery`, codex): the caller sends `mode="follow_up"` instead.
+A non-owner's channel turn steering a live run whose `owner_grants_withheld` mark could not
+be saved to its `state.json` is refused before anything is delivered, with 503
+`code: owner_grants_unsaved` and `Retry-After`. A run whose `state.json` is not written yet
+(a start waiting on approval) takes the mark in memory, and its session record saves it.
 
 ### Properties
 
@@ -5516,7 +5532,34 @@ when the parent's own call already returned every member it carries:
   lost relay left open (`_emit_error_frames`; the model may then go on and the
   turn land), and a reply reported in another session confirm nothing, and their completions are delivered. A parked cron
   completion is counted for the cron cleanup unless every child it carries was
-  confirmed there. `spawn_status` sends no relayed mark.
+  confirmed there. With the runtime fabric off, `spawn_status` sends no relayed mark.
+  With the runtime fabric on, `kirocrew-core` is a shared stub for every chat, so
+  every such reply is a relayed one, and the chat would be woken once per child its
+  own call returned. The gateway then also holds a relayed mark for a parent on a
+  harness in `spawn_receipts_fabric.REPORTING_BACKENDS` (every selectable harness
+  but Antigravity, whose terminal frame carries no result), and the session handle
+  notes each `completed` result of the parent's own session that names its run
+  (`note_result`). It matches the digest alone, not the tool's name, which half of
+  these harnesses leave off the frame: the reply holds each child's random run id,
+  so only a session that received the whole reply can report it. A `spawn_status`
+  read that would settle its run on a direct server sends the relayed mark too
+  (`subagent_read_collected_fabric`); its reply ends with `[sub-agent run <id>]`,
+  so its digest names one run. The harnesses above confirm that read the same way,
+  and so would kiro-cli (no stored choice selects it: `"kiro"` reads as KAS): the
+  shared parser notes only its `spawn_sub_agents` calls, so `note_result` notes its
+  `completed` results that end with that tag. Antigravity
+  confirms neither reply, so its chat is woken once more for each child it already
+  read. KAS cuts each string of a tool result on the ACP wire from 30,000 UTF-16 units
+  on, to its first 500, `...[truncated N chars]...` and its last 500 (an MCP result's own
+  text is `rawOutput.response`; `message` and `content` then hold the notice the model
+  gets), so with the fabric
+  on `reply_digest` hashes a reply that long in that form on both ends
+  (`spawn_reply_cut_fabric.cut_as_kas`), whether the harness reports it cut or whole. The
+  form still names one call: the head holds the first child's run id, the tail a status
+  read's run tag. Whether a harness other than KAS cuts a long result is not known; one
+  that does confirms nothing for it. A reply the broker spilled (`response_spill_threshold_bytes`,
+  256 KiB a line) confirms nothing either. An unreported reply still delivers every
+  completion.
 - **Only the caller's own children are marked.** `mark-collected` sets
   `SubagentInfo._collected_inline` on each named record whose
   `parent_session_key` is the authorised claim; an unknown id, another parent's

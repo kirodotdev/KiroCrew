@@ -11,6 +11,12 @@ Each of the three therefore clears its own dumpable flag: the supervisor before 
 spawns anything, the front and the sidecar at the start of their ``main``, before they
 read their settings. It has to be each process's own call: ``exec`` sets the flag again,
 so a parent that clears it for itself protects none of its children.
+
+That leaves the time between a child's ``exec`` and its call, while it imports its
+package. The supervisor keeps it clear of any worker by starting the front and the
+sidecar before the backend and starting the backend only once both have cleared the
+flag. Each child then waits in :func:`hold_until_started` until the backend is ready,
+so nothing after that call runs before the backend is ready.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+from typing import BinaryIO
 
 from .config import ConfigError
 
@@ -80,3 +87,16 @@ def make_non_dumpable(*, process: str, clear=_clear_dumpable) -> None:
             "tool it calls on untrusted prompt content. Refusing to start."
         )
     log.warning("not making the %s non-dumpable (%s): %s", process, sys.platform, reason)
+
+
+def hold_until_started(stream: BinaryIO | None = None) -> bool:
+    """Wait for the supervisor's go on *stream* (stdin): ``True`` on it, ``False`` on EOF.
+
+    Call it right after :func:`make_non_dumpable`. The supervisor writes two bytes. This
+    reads the first at once, and the supervisor takes that read as the proof that this
+    process's ``prctl`` has run, so it starts the backend only then. The second comes once
+    the backend is ready. End of file before it means the supervisor is gone, and the
+    caller then returns without reading its settings or doing any work.
+    """
+    source = sys.stdin.buffer if stream is None else stream
+    return bool(source.read(1)) and bool(source.read(1))

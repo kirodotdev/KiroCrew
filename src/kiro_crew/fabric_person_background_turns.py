@@ -102,6 +102,7 @@ async def person_background_turn(
     """Yield a provider over *person*'s session for ONE turn, then destroy it and account."""
     from kiro_crew.agent_sdk.person_background import AcpSessionProvider
     from kiro_crew.session import BACKGROUND_AGENT  # circular import
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
 
     client = AcpSessionProvider(person.handle, person.runtime, agent=BACKGROUND_AGENT)
     stats_before = _billing_stats(client)
@@ -109,7 +110,8 @@ async def person_background_turn(
     block_completed = False  # as main's background_turn: a failed or cut block reports no event
     try:
         await _apply_background_effort(person.handle, sessions, BACKGROUND_AGENT)
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        # As main's ``background_turn``: no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:

@@ -51,6 +51,12 @@ READ_ONLY_POST_ROUTES = {
     ("POST", "/api/knowledge/remote-search"),
 }
 
+# A route only an agent's MCP tool calls: it refuses every caller without the
+# internal secret, the owner's own dashboard included, before it reads anything.
+AGENT_ONLY_POST_ROUTES = {
+    ("POST", "/api/knowledge/agent-remove-source"),
+}
+
 
 def _caller_middleware(identity: dict, seen: list):
     """Plant one caller class. ``identity`` is copied onto the request as-is,
@@ -103,7 +109,22 @@ def test_route_list_covers_every_mutating_registration():
         if r.method in {"POST", "PUT", "PATCH", "DELETE"}
     }
     listed = {(m, p) for m, p, _ in MUTATING_ROUTES}
-    assert registered == listed | READ_ONLY_POST_ROUTES
+    assert registered == listed | READ_ONLY_POST_ROUTES | AGENT_ONLY_POST_ROUTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [OWNER, NON_OWNER], ids=["owner", "non-owner"])
+async def test_the_agent_only_route_refuses_every_dashboard_caller(user):
+    store = MagicMock()
+    app = web.Application(middlewares=[_caller_middleware({"user": user, "app": ""}, [])])
+    app["state"] = MagicMock(knowledge_store=store)
+    app.router.add_post("/api/knowledge/agent-remove-source", kh.agent_remove_source)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/knowledge/agent-remove-source", json={"source_id": "x"})
+        body = await resp.json()
+    assert resp.status == 403
+    assert body.get("code") == "internal_only"
+    assert store.method_calls == []
 
 
 @pytest.mark.asyncio

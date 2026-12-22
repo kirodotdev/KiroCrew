@@ -33,7 +33,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -69,6 +69,7 @@ from kiro_crew.acp.session_handle_native_children import (
     flush_closed_child_text,
 )
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
+from kiro_crew.acp.session_handle_steering import read_steers
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
@@ -406,7 +407,12 @@ async def _dispatch_events(
                         0.01,
                         min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
                     )
-                msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
+                msg = await workflow_agent_calls.next_frame(
+                    self,
+                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    _get_wait,
+                    none_is_silence=False,
+                )
             except asyncio.TimeoutError:
                 if fabric and (quiet_end := fabric.quiet_end(req_id, observe_idle)):
                     yield quiet_end
@@ -1199,7 +1205,16 @@ async def _dispatch_events(
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-                for ev in self._handle_update(msg):
+                _frame_events = self._handle_update(msg)
+                # A claude steer this frame proves read is reported ahead of the
+                # frame's own events, so its reply comes after the report.
+                for _read_steer in await read_steers(self):
+                    yield AcpEvent(
+                        kind=EVENT_STEER_CONSUMED,
+                        text=_read_steer,
+                        message_id=claude_steer_runs(self).proof_text_id,
+                    )
+                for ev in _frame_events:
                     # Before the yield, so the observation is recorded even for a
                     # consumer that stops pulling: the call already ran, and this
                     # is the only in-band notice that it did.

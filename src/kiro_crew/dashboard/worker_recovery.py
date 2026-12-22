@@ -195,13 +195,37 @@ def _worker_key(session_key: str) -> str:
 
 
 def is_bound(session_key: str) -> bool:
-    """Whether *session_key* holds a work-item binding. One ``stat``, no read."""
+    """Whether *session_key* holds a work-item binding. One ``stat``, no read. BLOCKING."""
     if not session_key:
         return False
     try:
         return work_ledger.binding_path(_worker_key(session_key)).is_file()
     except Exception:  # noqa: BLE001 - an unreadable store reads as "a person's chat"
         return False
+
+
+async def read_bound(turn: Any) -> None:
+    """Read off the loop, once per turn, whether *turn*'s session holds a binding.
+
+    Awaited before :func:`retries_start` and :func:`takes_dead_turn`, which decide on the
+    loop, in one step with the turn's state, and read the answer from the turn. The wait
+    sits in the turn's error arms and its ``finally``, where a cancellation let through
+    would skip the session's release, so it is held on ``turn.bound_read_cancel`` until
+    the answer is in; the turn raises it again at its end. Both are absent from a turn
+    this never ran for.
+    """
+    if getattr(turn, "worker_bound", None) is not None:
+        return
+    read = asyncio.ensure_future(asyncio.to_thread(is_bound, getattr(turn, "session_key", "")))
+    while not read.done():
+        try:
+            await asyncio.wait({read})  # a cancellation here leaves the read running
+        except asyncio.CancelledError as exc:
+            turn.bound_read_cancel = exc
+    try:
+        turn.worker_bound = read.result()
+    except Exception:  # noqa: BLE001 - the hop failed: as an unreadable store
+        turn.worker_bound = False
 
 
 def auto_resume_on() -> bool:
@@ -983,9 +1007,10 @@ def takes_dead_turn(turn: Any, note: str) -> bool:
     Called at the dead-turn bell's one choke point. False leaves the bell to ring
     as today: an unbound session, or a note no resume would cure. A failed start
     :func:`retries_start` handed over only silences the bell; a turn that died
-    before it had a client and was handed over by nothing keeps the bell.
+    before it had a client and was handed over by nothing keeps the bell. Reads the
+    binding from the turn (:func:`read_bound`), never the disk: it runs on the loop.
     """
-    if not is_bound(getattr(turn, "session_key", "")):
+    if not getattr(turn, "worker_bound", False):
         from kiro_crew.dashboard import transient_resume
 
         return transient_resume.takes_dead_turn(turn, note)  # a chat with no item
@@ -1022,9 +1047,10 @@ def retries_start(turn: Any, error_text: str) -> bool:
 
     Only a start whose turn rang the dead-turn bell (``died_notice``) is retried: a
     deterministic refusal (a capability or memory refusal) carries its own fix and
-    a retry repeats it, so it keeps today's ``blocked`` report at once.
+    a retry repeats it, so it keeps today's ``blocked`` report at once. Reads the
+    binding from the turn (:func:`read_bound`), never the disk: it runs on the loop.
     """
-    if not getattr(turn, "died_notice", None) or not is_bound(getattr(turn, "session_key", "")):
+    if not getattr(turn, "died_notice", None) or not getattr(turn, "worker_bound", False):
         return False
     if not auto_resume_on():  # off: reported blocked at once, as for an unbound session
         return False

@@ -30,6 +30,12 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 )
 
 
+#: ``cron.max_workers``: how many script and command crons run at once.
+CRON_MAX_WORKERS_DEFAULT = 4
+CRON_MAX_WORKERS_MIN = 1
+CRON_MAX_WORKERS_MAX = 32
+
+
 @dataclass
 class TaskRunnerConfig:
     enabled: bool = field(
@@ -172,6 +178,28 @@ class CronConfig:
             "whose tools sign in with the host's credential holds a run.",
         ),
     )
+    max_workers: int = field(
+        default=CRON_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Cron worker pool size",
+            "How many script and command crons run at the same time; more wait in line. "
+            f"From {CRON_MAX_WORKERS_MIN} to {CRON_MAX_WORKERS_MAX}: a value out of range "
+            "is held to the nearest end, and anything that is not a whole number reads as "
+            f"the default, {CRON_MAX_WORKERS_DEFAULT}. Agent crons are not counted here. "
+            "Takes effect at the next gateway start.",
+            restart=True,
+            min=CRON_MAX_WORKERS_MIN,
+            max=CRON_MAX_WORKERS_MAX,
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        # A hand-edited value must not wedge cron dispatch: 0 workers runs nothing.
+        value = self.max_workers
+        if isinstance(value, bool) or not isinstance(value, int):
+            self.max_workers = CRON_MAX_WORKERS_DEFAULT
+        else:
+            self.max_workers = min(max(value, CRON_MAX_WORKERS_MIN), CRON_MAX_WORKERS_MAX)
 
 
 @dataclass
