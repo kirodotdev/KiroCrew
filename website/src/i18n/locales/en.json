@@ -9209,6 +9209,8 @@
       },
       "remoteControlCard": {
         "title": "Remote Control",
+        "endpoint_id": "Endpoint ID",
+        "copy_endpoint_id": "Copy endpoint ID",
         "on": "Remote Control is on. Your Kiro account can reach {{productName}} from your other devices.",
         "not_connected": "Remote Control is on but not connected. If you set it up since {{productName}} last started, restart {{productName}}. If the Tunnel tile on Overview shows an error, that error says why. If Remote Control uses this Crew’s Kiro sign-in, it needs a current company SSO sign-in. Sign in with your company SSO from Settings → Kiro account.",
         "connecting": "Remote Control is on and connecting. No restart is needed.",
