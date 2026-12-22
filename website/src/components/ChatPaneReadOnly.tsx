@@ -32,52 +32,38 @@ import ErrorNotice from './ErrorNotice'
 import { AnimatePresence } from 'framer-motion'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 
-/** A conversation card (`cards/ConversationCard`: a change card, a self
- *  change, a lesson, a pinned or received memory) holds every control it
- *  draws, except the ones that only read: a disclosure (Details, a folded
- *  diff), a menu trigger, the memory pager, a pinned memory's Open and a send
- *  outcome's re-read. Held by default, so a writer a card adds later (an Undo,
- *  a Refresh, a field) is held too; a reader it adds is held until named here. */
-const CARD_READERS = [
-  '[aria-expanded]', '[aria-haspopup]', '[data-testid="change-card-memory-prev"]', '[data-testid="change-card-memory-next"]',
+/** Every card a transcript row draws, by its root. In a read-only pane each
+ *  one holds every control it draws except the readers below: one rule for all
+ *  of them, so a writer a card adds later is held without being named. */
+const cardRoots = [
+  '[data-testid="conversation-card"]', // a change card, a self change, a lesson, a pinned or received memory
+  '[data-testid="error-card"]', // an error row and the agent spec choice it draws
+  '[data-testid="blocked-link-entry"]', // a blocked link: Allow and Undo change the workspace's hosts
+  '[data-testid="browser-live-card"]', // the browser card (also drawn view-only): Hand back, Close live
+  '[data-testid="grill-card"]',
+]
+
+/** The only controls a card keeps in a read-only pane: they read, and change
+ *  nothing. A disclosure or a menu trigger, Copy, the memory pager, a pinned
+ *  memory's Open, a send outcome's re-read, and a blocked link's one-time open
+ *  and its confirm panel's Cancel. */
+const readerControls = [
+  '[aria-expanded]', '[aria-haspopup]', '[data-testid="copy-command-button"]', '[data-testid="browser-live-copy-url"]',
+  '[data-testid="change-card-memory-prev"]', '[data-testid="change-card-memory-next"]',
   '[data-testid="pinned-memory-open"]', '[data-testid="change-card-send-read-retry"]',
-].map(r => `:not(${r})`).join('')
-const CONTROL_TAGS = ['button', 'input', 'textarea', 'select', '[role="button"]', '[role="checkbox"]', '[role="switch"]', '[role="radio"]']
-const CARD_CONTROLS = CONTROL_TAGS.map(c => `[data-testid="conversation-card"] ${c}${CARD_READERS}`)
+  '[data-testid="blocked-link-open-once"]', '[data-testid="blocked-link-open-confirmed"]', '[data-testid="blocked-link-cancel"]',
+]
+const notReader = readerControls.map(r => `:not(${r})`).join('')
+const controlTags = ['button', 'input', 'textarea', 'select', '[role="button"]', '[role="checkbox"]', '[role="switch"]', '[role="radio"]']
+const cardControls = cardRoots.flatMap(root => controlTags.map(tag => [root, tag + notReader].join(' ')))
 
-/** An error row (`pages/chat/ErrorCard`, and the agent spec choice it draws)
- *  holds every control it draws but its readers, for the same reason: its
- *  fixes write (pin a spec, restart the gateway, a fresh session, a model,
- *  repair images, the turn limit). Readers: a disclosure, a menu trigger, Copy. */
-const ERROR_READERS = ['[aria-expanded]', '[aria-haspopup]', '[data-testid="copy-command-button"]']
-  .map(r => `:not(${r})`).join('')
-const ERROR_CONTROLS = CONTROL_TAGS.map(c => `[data-testid="error-card"] ${c}${ERROR_READERS}`)
-
-/** The controls a transcript row draws that write when pressed: every card
- *  control above, and outside cards, named one by one so every control that
- *  only reads (Copy, a message's More, Show earlier) keeps working: a guide
- *  offer's Start, Show again and Dismiss, a Grill card's buttons and picture
- *  field, the MCP sign-in notice's send, an error row's auto-continue and the
- *  session turn limit. A row outside a card that adds a writer names it here.
- *  A browser card is not on the list: the pane draws it view-only
- *  (`BrowserLiveCardProps.viewOnly`), with no control to hold. */
-/** The *tag* controls inside each element tested as *id*: a Grill card's
- *  buttons and picture field, an error row's held auto-continue buttons. */
-const insideControls = [
-  ['[data-testid="grill-card"]', 'button'], ['[data-testid="grill-card"]', 'input'],
-  ['[data-testid="error-card-limit-continue"]', 'button'],
-].map(parts => parts.join(' '))
-
-// shortcut: writers are held by selector, one by one; the browser card's
-// Hand back / Close live and the blocked-link card's Allow / Undo are not yet.
-// One read-only context the writing components read replaces this (#57058).
+/** What a read-only pane holds: every card control but its readers, and the
+ *  few writers drawn outside any card (a guide offer's Start, Show again and
+ *  Dismiss, the MCP sign-in notice's send, the session turn limit). */
 const WRITE_CONTROL = [
-  ...CARD_CONTROLS,
-  ...ERROR_CONTROLS,
+  ...cardControls,
   '[data-testid="guide-dismiss"]', '[data-testid="guide-start"]', '[data-testid="guide-replay"]',
-  ...insideControls, '[data-testid="mcp-sign-in-needed-send"]',
-  // An error row's held auto-continue (cancel or arm) and the session's turn limit.
-  '[data-testid="error-card-limit-continue"]',
+  '[data-testid="mcp-sign-in-needed-send"]', '[data-testid="error-card-limit-continue"]',
   '[data-testid="error-card-turn-limit"]', '[data-testid="error-card-session-turn-limit"]',
 ].join(', ')
 

@@ -4,7 +4,7 @@
  * (Copy) still works, and with the guard off nothing changes.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { useRef } from 'react'
+import { useRef, type ReactElement } from 'react'
 import { render, fireEvent } from '@testing-library/react'
 
 import { useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
@@ -97,6 +97,42 @@ describe('useReadOnlyTranscriptGuard', () => {
     expect(onWrite).not.toHaveBeenCalled()
     for (const name of ['Details', 'Copy']) fireEvent.click(view.getByRole('button', { name }))
     expect(onRead).toHaveBeenCalledTimes(2)
+  })
+
+  it('holds every card kind\'s writers by one rule and lets each one\'s readers through', () => {
+    // Each card root with one writer it really draws and one reader.
+    const cards: [root: string, writer: string, reader: ReactElement][] = [
+      ['conversation-card', 'change-card-apply', <button key="r" type="button" aria-expanded={false}>read</button>],
+      ['error-card', 'agent-spec-choice-use', <button key="r" type="button" data-testid="copy-command-button">read</button>],
+      ['blocked-link-entry', 'blocked-link-allow', <button key="r" type="button" data-testid="blocked-link-open-once">read</button>],
+      ['blocked-link-entry', 'blocked-link-undo', <button key="r" type="button" data-testid="blocked-link-cancel">read</button>],
+      ['browser-live-card', 'browser-live-close-live', <button key="r" type="button" data-testid="browser-live-copy-url">read</button>],
+      ['grill-card', 'grill-card-start', <button key="r" type="button" aria-haspopup="menu">read</button>],
+    ]
+    for (const [root, writer, reader] of cards) {
+      const onWrite = vi.fn()
+      const onRead = vi.fn()
+      function Row() {
+        const ref = useRef<HTMLDivElement>(null)
+        useReadOnlyTranscriptGuard(ref, true, 'slot')
+        return (
+          <div ref={ref}>
+            <div data-testid={root} onClick={e => ((e.target as HTMLElement).textContent === 'read' ? onRead : onWrite)()}>
+              <button type="button" data-testid={writer}>write</button>
+              <input aria-label="field" onChange={onWrite} />
+              {reader}
+            </div>
+          </div>
+        )
+      }
+      const view = render(<Row />)
+      fireEvent.click(view.getByRole('button', { name: 'write' }))
+      fireEvent.change(view.getByRole('textbox', { name: 'field' }), { target: { value: 'x' } })
+      fireEvent.click(view.getByRole('button', { name: 'read' }))
+      expect(onWrite, `${root}: ${writer}`).not.toHaveBeenCalled()
+      expect(onRead, `${root}: reader`).toHaveBeenCalledTimes(1)
+      view.unmount()
+    }
   })
 
   it('changes nothing while off', () => {

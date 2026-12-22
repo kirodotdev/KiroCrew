@@ -1001,14 +1001,14 @@ describe('BrowserLiveCard view-only', () => {
     cleanup()
   })
 
-  it('in control (taken elsewhere): only the plain Hand back, no note bar, and it releases', () => {
+  it('in control (taken elsewhere): no Hand back and no note bar; the live view hands back', () => {
     act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
     render(viewOnly())
     act(() => browserLiveStore.applyFrame(frame(1)))
     expect(screen.getByTestId('browser-live-canvas').getAttribute('data-interactive')).toBeNull()
     expect(screen.queryByTestId('browser-live-handback')).toBeNull()
-    fireEvent.click(screen.getByText(i18next.t('pages.chat.browserLiveCard.hand_back')))
-    expect(writes.release).toHaveBeenCalledWith(S)
+    expect(screen.queryByText(i18next.t('pages.chat.browserLiveCard.hand_back'))).toBeNull()
+    expect(writes.release).not.toHaveBeenCalled()
     cleanup()
   })
 

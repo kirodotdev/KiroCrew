@@ -117,6 +117,11 @@ describe('chatOnlyReply', () => {
     expect(chatOnlyReply(turn, [post(0, 'momo', 500), post(1, 'p-joe', 1000)], 'momo')?.at).toBe(3000)
   })
 
+  it('a quiet turn\'s empty row (a zero-width space) is no reply: the transcript does not draw it', () => {
+    const quiet = { role: 'assistant', content: '\u200b', ts: at(3000) } as ChatMessage
+    expect(chatOnlyReply([quiet], [post(1, 'p-joe', 1000)], 'momo')).toBeNull()
+  })
+
   it('no person asked before the reply: nothing to answer here', () => {
     expect(chatOnlyReply([reply], [post(1, 'p-joe', 4000)], 'momo')).toBeNull()
   })

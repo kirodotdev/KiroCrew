@@ -11,7 +11,7 @@
  */
 import CrewAvatar from '../../../components/CrewAvatar'
 import CrewmateTimeDivider, { opensTimeGroup } from '../../../components/chat/CrewmateTimeDivider'
-import { crewmateBubbleClass, type CrewmateRunPosition } from '../../../components/chat/crewmateBubbles'
+import { crewmateBubbleClass, isCrewmateSpeech, type CrewmateRunPosition } from '../../../components/chat/crewmateBubbles'
 import AssistantMessage from '../../chat/AssistantMessage'
 import CrewmateMessage from '../../chat/CrewmateMessage'
 import UserMessage from '../../chat/UserMessage'
@@ -56,7 +56,8 @@ export function asChatRows(msgs: readonly Msg[], bot: string): ChatMessage[] {
 export function chatOnlyReply(chat: readonly ChatMessage[], home: readonly Msg[], bot: string): { ts: string; mid?: string; at: number } | null {
   for (let i = chat.length - 1; i >= 0; i--) {
     const m = chat[i]
-    if (m.role !== 'assistant' || !m.content?.trim() || typeof m.ts !== 'string') continue
+    // Only a reply the transcript draws: a quiet turn's empty row has no target.
+    if (!isCrewmateSpeech(m) || typeof m.ts !== 'string') continue
     const at = new Date(m.ts).getTime()
     if (!Number.isFinite(at)) continue
     let opened: number | null = null

@@ -119,8 +119,8 @@ export interface BrowserLiveCardProps {
   policyOff?: boolean
   /** A read-only transcript (ChatPane `readOnly`): the card shows the picture
    *  and reads only. No Take over, quick ask, hand-back note, Expand, Replay,
-   *  Open live, Open in, or Use Kiro browser (each reaches the live browser), and the picture takes no input; a person already in
-   *  control keeps the plain Hand back, the way out. */
+   *  Open live, Open in, Use Kiro browser, Hand back or Close live (each reaches
+   *  the live browser), and the picture takes no input. */
   viewOnly?: boolean
 }
 

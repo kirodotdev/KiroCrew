@@ -333,7 +333,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
           </DropdownMenuItem>
         )}
         {url && <OpenUrlMenuItem url={url} />}
-        {turn.turnOver && onCloseLive && (
+        {!viewOnly && turn.turnOver && onCloseLive && (
           <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
             <X size={14} aria-hidden="true" />
             {i18nT('pages.chat.browserLiveCard.close_live')}
@@ -357,10 +357,13 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             <span className="text-[13px] font-semibold text-text-strong whitespace-nowrap">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             <span className="hidden sm:inline text-[12px] text-muted truncate min-w-0">{i18nT('pages.chat.browserLiveCard.kiro_paused')}</span>
             <span className="flex-1" />
-            <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
-              {i18nT('pages.chat.browserLiveCard.hand_back')}
-              <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
-            </Btn>
+            {/* Hand back is a write too: a view-only card leaves it to the live view. */}
+            {!viewOnly && (
+              <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
+                {i18nT('pages.chat.browserLiveCard.hand_back')}
+                <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
+              </Btn>
+            )}
             {moreMenu}
           </>
         ) : (

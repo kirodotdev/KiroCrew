@@ -275,6 +275,10 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
 
 /** Bring the read-only transcript's answer cards (`data-answer-cards`, drawn by
  *  ChatPane) into view and focus the first control in them. Whether one was there. */
+/** How long the answer jump waits for a card: the pane's first page plus the
+ *  approval card's fade-in, with room for a slow load. */
+const ANSWER_FOCUS_WAIT_MS = 5000
+
 function focusAnswerCards(): boolean {
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-answer-cards]'))
   // A card's own control: not a notice's (a restored question notice's Dismiss
@@ -297,11 +301,13 @@ export function TranscriptReadOnlyBar() {
   const { answer } = useBotMessagingView()
   useEffect(() => {
     if (!answer) return
-    // The cards draw with the pane; try on the next frames until one is there.
-    let tries = 0
+    // The cards draw with the pane, and a card fades in before it takes
+    // focus: try every frame, by time and not by count (a fast display runs
+    // frames quicker than the fade), until focus lands or the wait runs out.
+    const until = performance.now() + ANSWER_FOCUS_WAIT_MS
     let frame = 0
     const step = () => {
-      if (focusAnswerCards() || ++tries > 30) { botMessagingView.answered(); return }
+      if (focusAnswerCards() || performance.now() > until) { botMessagingView.answered(); return }
       frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)

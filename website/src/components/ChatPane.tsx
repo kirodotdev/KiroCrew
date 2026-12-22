@@ -1261,7 +1261,7 @@ export default function ChatPane({
           onOpenChange={onHistorySearchOpenChange}
           slotKey={slotKey}
           bot={crewmate ? { name: crewmate.label || crewmate.name, seed: crewmate.name, avatar: crewmate.avatar } : undefined}
-          onQuoteMessage={messageQuote.quoteMessage}
+          onQuoteMessage={readOnly ? undefined : messageQuote.quoteMessage}
           onQueryChange={setHistoryTerm}
           onShowInChat={showHitInChat}
         />
