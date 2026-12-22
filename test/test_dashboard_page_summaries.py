@@ -481,22 +481,47 @@ def test_nothing_is_sent_when_things_change_while_a_session_is_had(monkeypatch, 
     assert text == "" and sent == []
 
 
-def test_a_cold_fold_is_folded_so_the_tick_still_runs(monkeypatch) -> None:
-    """The worker runs off the request path: a slot with no warm fold is folded there,
-    not left to a prime that never wakes the summary worker again."""
+def test_a_cold_fold_is_primed_in_the_background_and_read_warm(monkeypatch) -> None:
+    """No cold fold on a gateway thread: the prime folds it, the worker waits for it and
+    reads the warm cell, so the tick that found it cold still runs."""
     from types import SimpleNamespace
 
-    from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log import projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
-    seen: list[bool] = []
+    reads: list[bool] = []
+    primed: list[str] = []
+    warm = [False]
 
     def read(_slot, _name, *, cold=True, **_kw):
-        seen.append(cold)
+        reads.append(cold)
+        if not warm[0]:
+            raise SlotFoldNotReady(_slot)
         return SimpleNamespace(value={"latest": {"ci": {"data": {"state": "red"}}}})
 
+    def schedule(slot, name, **_kw):
+        primed.append(name)
+        warm[0] = True  # the background prime publishes the cell
+        return True
+
     monkeypatch.setattr(projection, "read_slot_projection", read)
+    monkeypatch.setattr(slot_prime, "schedule", schedule)
+    monkeypatch.setattr(slot_prime, "wait", lambda *_a: True)
     assert page_summaries.latest_records("s1") == {"ci": {"data": {"state": "red"}}}
-    assert seen == [True]
+    assert reads == [False, False] and primed == ["custom"]
+
+
+def test_a_prime_that_does_not_settle_leaves_nothing_due(monkeypatch) -> None:
+    from kiro_crew.crew_log import projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+    def never(_slot, _name, **_kw):
+        raise SlotFoldNotReady(_slot)
+
+    monkeypatch.setattr(projection, "read_slot_projection", never)
+    monkeypatch.setattr(slot_prime, "schedule", lambda *_a, **_k: True)
+    monkeypatch.setattr(slot_prime, "wait", lambda *_a: False)
+    assert page_summaries.latest_records("s1") == {}
 
 
 def test_a_prompt_refused_before_it_is_sent_books_no_floor(wired, monkeypatch) -> None:

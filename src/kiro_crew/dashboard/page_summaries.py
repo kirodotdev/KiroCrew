@@ -105,13 +105,31 @@ def applied_summaries(slug: str) -> list[dict[str, Any]]:
         return []
 
 
-def latest_records(slot: str) -> dict[str, Any]:
-    """``custom.latest`` of *slot*. Blocking, and off the request path: a cold fold is
-    folded here, so the tick that found it cold still runs its summaries."""
-    from kiro_crew.crew_log import projection
+#: How long a summary pass waits for a cold fold's background prime before it gives up.
+PRIME_WAIT_S: Final[float] = 30.0
 
-    value = projection.read_slot_projection(slot, "custom", cold=True).value
-    return dict((value or {}).get("latest") or {})
+
+def latest_records(slot: str) -> dict[str, Any]:
+    """``custom.latest`` of *slot*, ``{}`` when it cannot be had now. Blocking.
+
+    A cold fold is never folded on a gateway thread: the prime folds it in the
+    background (``slot_prime``), and this worker thread waits for it and reads the
+    warm cell, so the tick that found it cold still runs its summaries. A prime that
+    does not settle in :data:`PRIME_WAIT_S` answers ``{}``: nothing is due, and the
+    next record or Heartbeat ticks again."""
+    from kiro_crew.crew_log import projection, slot_prime
+    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
+
+    for attempt in (1, 2):
+        try:
+            value = projection.read_slot_projection(slot, "custom", cold=False).value
+            return dict((value or {}).get("latest") or {})
+        except SlotFoldNotReady:
+            if attempt == 2:
+                return {}
+            slot_prime.schedule(slot, "custom", for_reader=True)
+            slot_prime.wait(slot, "custom", PRIME_WAIT_S)
+    return {}
 
 
 def _inputs_of(
