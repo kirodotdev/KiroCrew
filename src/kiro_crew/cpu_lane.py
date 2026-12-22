@@ -25,7 +25,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from typing import Any, Callable, Deque, Iterator, Literal, TypeVar
+from typing import Any, Callable, Coroutine, Deque, Iterator, Literal, TypeVar
 
 from kiro_crew.start_priority import StartPriority
 
@@ -56,6 +56,36 @@ _MARKED: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _UNHELD: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "kirocrew_cpu_lane_unheld", default=False
 )
+
+
+#: Whether a person's turn now waits for the running task's start (:func:`person_waits_on`).
+_PERSON_WAITS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kirocrew_cpu_lane_person_waits", default=False
+)
+
+
+def _never_held() -> bool:
+    """Whether neither gate here holds the running task's calls: a person's own work, a
+    start for a person about to type or that a person already waits for, or a holder of
+    something a person's claim also takes.
+
+    A held call waits :data:`THREAD_HOLD_MAX_SECS` for that person's turn to pass, and a
+    session start makes about thirty in a row: a message sent two seconds into its
+    chat's own pre-warm waited 64 s for it, against 3.4 s on main.
+    """
+    return (
+        PRIORITY.get() is StartPriority.FOREGROUND
+        or PERSON_PLACEMENT.get()
+        or _PERSON_WAITS.get()
+        or _UNHELD.get()
+    )
+
+
+def person_waits_on(task: "asyncio.Task[Any] | None") -> None:
+    """A person's turn waits for the background start *task* runs: hold its calls no
+    more. The start keeps its place in every queue; a call held already goes at its bound."""
+    if task is not None and task is not asyncio.current_task() and not task.done():
+        task.get_context().run(_PERSON_WAITS.set, True)
 
 
 class ClaimPathLock(asyncio.Lock):
@@ -113,6 +143,21 @@ def set_priority(priority: StartPriority) -> None:
     """Mark the running task's work as *priority* for the rest of the task."""
     PRIORITY.set(priority)
     _MARKED.set(True)
+
+
+def outliving_task(coro: Coroutine[Any, Any, _T]) -> "asyncio.Task[_T]":
+    """Start *coro* as a task that outlives the work starting it and serves others: the
+    context is the caller's, with no class marked (:data:`_MARKED`).
+
+    A task copies its creator's context, so an engine's reader started by a pre-warm
+    stayed marked background for the engine's life. Every call it made for the chats
+    that joined later then waited :data:`THREAD_HOLD_MAX_SECS` at :class:`ThreadGate`
+    for the very person's turn it was serving: six secret-store reads, 13 s in one
+    ``session/load``. The caller keeps its own mark.
+    """
+    context = contextvars.copy_context()
+    context.run(_MARKED.set, False)
+    return asyncio.get_running_loop().create_task(coro, context=context)
 
 
 def embed_priority() -> int:
@@ -222,13 +267,13 @@ class _BackgroundGate:
         return self.people <= 0 or self.running < BACKGROUND_WIDTH_UNDER_PERSON
 
     async def enter(self) -> bool:
-        """Take a background place; ``False`` for a person's build, or one made under a
-        :class:`ClaimPathLock`, which takes none.
+        """Take a background place; ``False`` for a build that is never held
+        (:func:`_never_held`), which takes none.
 
         Never waits past :data:`THREAD_HOLD_MAX_SECS`, as a held thread call does: a
         build a person's own work ends up waiting on is late, never stuck.
         """
-        if PRIORITY.get() is StartPriority.FOREGROUND or _UNHELD.get() or not _person_first():
+        if _never_held() or not _person_first():
             return False  # lifted (the runtime fabric off): granted at once, nothing counted
         loop = asyncio.get_running_loop()
         deadline = loop.time() + THREAD_HOLD_MAX_SECS
@@ -297,12 +342,10 @@ class ThreadGate:
 
     def background_now(self) -> bool:
         """Whether a call submitted now is background work: marked as a class
-        (:func:`set_priority`) and not a person's or a conductor's, read in the
-        submitting task's context. An unmarked task (a request from the person's
-        own browser) is never held, nor is a holder of a :class:`ClaimPathLock`."""
-        return (
-            _MARKED.get() and PRIORITY.get() is not StartPriority.FOREGROUND and not _UNHELD.get()
-        )
+        (:func:`set_priority`) and one that may be held (:func:`_never_held`), read in
+        the submitting task's context. An unmarked task (a request from the person's
+        own browser) is never held."""
+        return _MARKED.get() and not _never_held()
 
     def person_started(self) -> None:
         with self._lock:
