@@ -134,3 +134,27 @@ def test_a_fence_body_backtick_before_a_nested_span_keeps_a_key_apart() -> None:
 
 def test_an_as_typed_nested_span_escapes_html_in_its_fence_body() -> None:
     assert _md_to_telegram_html("a ` ```<b>&`x``` ` c") == "a ` ```&lt;b&gt;&amp;`x``` ` c"
+
+
+def test_a_redacted_shown_form_is_not_joined_by_the_second_render() -> None:
+    s = github_classic()
+    first = f"[x](https://example.com/**) ** {s[:12]}`**`{s[12:]}"
+    second = f"```\nx`y``` `{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    source = f"{first}\n{second}"
+    assert _default_redactor(source) == source
+    assert s not in _on_screen(source)
+
+
+def test_both_seal_paths_redact_a_key_the_html_would_show_whole() -> None:
+    from kiro_crew.telegram.renderer import TelegramRenderer, md_to_telegram_html_safe
+
+    s = github_classic()
+    source = f"```\nx`y``` `{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    out = md_to_telegram_html_safe(source)
+    assert s not in html.unescape(re.sub(r"<[^>]+>", "", out))
+    assert "[REDACTED" in out
+    renderer = object.__new__(TelegramRenderer)
+    renderer._sent_tail = ""
+    sealed = renderer._seam_safe(source)
+    assert s not in sealed
+    assert "[REDACTED" in sealed

@@ -60,6 +60,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.messaging.approval import APPROVAL_TIMEOUT_S, adoptable_reservation
 from kiro_crew.messaging.display_safety import (
+    DISPLAY_SETTLING_PASSES,
     TELEGRAM_FALLBACK_BOLD_STAR,
     TELEGRAM_FALLBACK_BOLD_USCORE,
     TELEGRAM_FALLBACK_FENCE,
@@ -67,6 +68,7 @@ from kiro_crew.messaging.display_safety import (
     TELEGRAM_FALLBACK_INLINE_CODE,
     TELEGRAM_FALLBACK_LINK,
     TELEGRAM_FALLBACK_LINK_TEXT,
+    outside_redaction_tags,
     redact_for_display,
     safe_split_offset,
     severs_a_credential,
@@ -164,14 +166,22 @@ def _screen_shown_form(safe: str) -> str:
     The screen reads the text in several forms, and the HTML pass pairs backticks in a
     way none of them has to match (a multi-line fence is stashed before an inline span
     is paired). So the text the reader will see is scanned here: the HTML's own output
-    with its tags removed. When the redactor changes it, that redacted text is sent
-    instead of the source.
+    with its tags removed. When the redactor changes it, the redacted text goes back
+    through the screen and this scan, because rendering it again can pair its markup
+    differently. That repeats until neither changes it, as far as
+    ``DISPLAY_SETTLING_PASSES``; at that bound the markup outside the redaction tags is
+    removed, so a further render has nothing left to pair.
     """
     if "`" not in safe:
         return safe
-    shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(safe)))
-    redacted = _default_redactor(shown)
-    return safe if redacted == shown else redacted
+    current = safe
+    for _ in range(DISPLAY_SETTLING_PASSES):
+        shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(current)))
+        redacted = _default_redactor(shown)
+        if redacted == shown:
+            return current
+        current = _display_safe(redacted)
+    return outside_redaction_tags(current, lambda part: re.sub(r"[*_`~\[\]()]", "", part))
 
 
 def md_to_telegram_html_safe(text: str) -> str:
