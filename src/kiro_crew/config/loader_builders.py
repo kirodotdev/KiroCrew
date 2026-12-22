@@ -101,6 +101,7 @@ _JSON_TYPE_LABELS: dict[str, str] = {
 
 
 _POD_ENV = "KIROCREW_POD"
+_SUPERVISED_ENV = "KIROCREW_SUPERVISED"
 
 
 def resolve_loop_stall_exit_after(
@@ -126,32 +127,40 @@ def resolve_loop_stall_exit_after(
     # authority; systemd metadata is ambiguous because descendants inherit
     # INVOCATION_ID. A pod gateway is booted by its own service manager with no
     # desktop app watching it, so the pod marker its boot sets counts too; that
-    # boot never sets the live marker, which the restart checks also read.
-    managed = source.get(_MANAGED_SERVICE_ENV) == "1" or source.get(_POD_ENV) == "1"
+    # boot never sets the live marker, which the restart checks also read. A
+    # supervisor that is neither (a container entrypoint, runit, a restart loop)
+    # declares the same launch class with the supervised marker, which only this
+    # budget reads.
+    managed = any(
+        source.get(name) == "1" for name in (_MANAGED_SERVICE_ENV, _POD_ENV, _SUPERVISED_ENV)
+    )
     return LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT if managed else LOOP_STALL_EXIT_AFTER_DEFAULT
 
 
 def consume_managed_service_launch_environment(
     environ: MutableMapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Remove and return the one-shot managed-service launch marker.
+    """Remove and return the one-shot launch markers a supervisor set for this gateway.
 
-    The generated service definition sets this marker for the gateway itself.
-    Consuming it before the dashboard starts app backends or child terminals
-    prevents those descendants from being misclassified as managed services.
-    A pod marker is copied into the result but left in place, since every
-    descendant of a pod gateway is still in that pod.
+    The generated service definition sets the managed-service marker, and an
+    external supervisor sets the supervised marker, for the gateway itself.
+    Consuming both before the dashboard starts app backends or child terminals
+    keeps a gateway those descendants start from inheriting either launch
+    class. A pod marker is copied into the result but left in place, since
+    every descendant of a pod gateway is still in that pod.
     """
     source = os.environ if environ is None else environ
     launch = {_POD_ENV: "1"} if source.get(_POD_ENV) == "1" else {}
-    value = source.pop(_MANAGED_SERVICE_ENV, None)
-    if value is None:
-        return launch
-    if environ is None:
-        # Consumed for descendants only: the gateway's own exec successor (an
-        # in-app restart) is the same service launch and gets it back.
-        platform_compat.keep_for_reexec(_MANAGED_SERVICE_ENV, value)
-    return {**launch, _MANAGED_SERVICE_ENV: value}
+    for name in (_SUPERVISED_ENV, _MANAGED_SERVICE_ENV):
+        value = source.pop(name, None)
+        if value is None:
+            continue
+        if environ is None:
+            # Consumed for descendants only: the gateway's own exec successor (an
+            # in-app restart) is the same launch and gets it back.
+            platform_compat.keep_for_reexec(name, value)
+        launch[name] = value
+    return launch
 
 
 def launched_as_managed_service() -> bool:

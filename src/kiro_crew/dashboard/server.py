@@ -790,9 +790,10 @@ async def start_dashboard(
     # Close shared admission before the first startup await, not just the UI pointer.
     if task_runner is not None:
         task_runner.defer_workflow_attachment()
-    # The generated service marker describes this launch, not every process the
-    # dashboard may later spawn. Snapshot it before starting app backends or
-    # child terminals, then use only that snapshot to choose the watchdog grace.
+    # The service and supervised markers describe this launch, not every
+    # process the dashboard may later spawn. Snapshot them before starting app
+    # backends or child terminals, then use only that snapshot to choose the
+    # watchdog grace.
     _launch_environment = consume_managed_service_launch_environment()
 
     # Auto-create consolidator if conversation_log available but no consolidator
