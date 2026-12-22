@@ -254,7 +254,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
               </Link>
             </span>
           ) : yoloRefused && (
-            // The press's refusal, before the status frame says YOLO is on.
+            // The press's refusal, before the status frame says YOLO is on. No hand-off,
+            // for the same New Session Folders draft as the save notice.
             <div className="basis-full flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="default-approval-mode-yolo-refused">
               <ErrorNotice variant="inline" message={i18nT('settings.chat.defaultApprovalMode.gateway_yolo')} />
               <Link to={settingsPath({ tab: 'security', sub: 'approval' })} className="text-[12px] text-accent underline underline-offset-2">
