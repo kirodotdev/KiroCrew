@@ -158,6 +158,11 @@ class SelfServedLaunch:
     A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
     folder: :attr:`installs_with_npm_global` covers every such row.
 
+    ``npm_bin_entries`` are the files, relative to ``node_modules``, that the harness's
+    npm package names as its bin, newest layout first. On Windows a ``.cmd`` shim npm
+    wrote for one of them is started as that file instead
+    (``acp.launch.self_served_command``), because ``cmd.exe`` cannot keep a UNC work dir.
+
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
     """
@@ -170,6 +175,7 @@ class SelfServedLaunch:
     protocol_version: int
     missing_hint: str
     install_dirs: tuple[str, ...] = ()
+    npm_bin_entries: tuple[str, ...] = ()
 
     @property
     def spawn_label(self) -> str:
@@ -282,6 +288,8 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
         # The folder OpenCode's own installer (opencode.ai/install) uses.
         install_dirs=("{home}/.opencode/bin",),
+        # 1.16 on ships the native binary as its bin; earlier 1.x a Node script.
+        npm_bin_entries=("opencode-ai/bin/opencode.exe", "opencode-ai/bin/opencode"),
     ),
     ACP_BACKEND_GOOSE: SelfServedLaunch(
         label="goose",
@@ -360,6 +368,8 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         install_command="npm i -g @mimo-ai/cli@0.1",
         protocol_version=1,
         missing_hint="No adapter package is needed: this harness serves ACP itself.",
+        # 0.1.16 on names a Node launcher script; 0.1.15 a Node script under bin/.
+        npm_bin_entries=("@mimo-ai/cli/mimo.js", "@mimo-ai/cli/bin/mimo"),
     ),
 }
 
