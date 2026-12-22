@@ -3,8 +3,8 @@ import { allowLabel, sessionAllowLabel } from './sessionAllow'
 
 describe('sessionAllowLabel', () => {
   it.each([
-    ['aws ec2', 'Allow aws ec2 for this session'],
-    ['aws ec2, aws s3', 'Allow aws ec2, aws s3 for this session'],
+    ['aws ec2', 'Allow all aws ec2 commands for this session'],
+    ['aws ec2, aws s3', 'Allow all aws ec2, aws s3 commands for this session'],
     ['1', 'Allow for this session'],
   ])('names what %s covers', (sent, label) => {
     expect(sessionAllowLabel(sent)).toBe(label)
@@ -18,6 +18,6 @@ describe('sessionAllowLabel', () => {
   })
 
   it('shows the command as sent, never as a placeholder to fill', () => {
-    expect(sessionAllowLabel('gcloud {{productName}}')).toBe('Allow gcloud {{productName}} for this session')
+    expect(sessionAllowLabel('gcloud {{productName}}')).toBe('Allow all gcloud {{productName}} commands for this session')
   })
 })

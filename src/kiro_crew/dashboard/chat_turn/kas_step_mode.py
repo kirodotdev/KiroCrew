@@ -27,7 +27,8 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, 
     router passes whether channel content started the step's run, which it keeps
     from the run's first sighting (:func:`_kas_turn_channel_reader`), as the
     chat's turn passes its own ``_directive_channel_origin``. Read at request
-    time, not captured, so the picker's change reaches the next step.
+    time, not captured, so the picker's change reaches the next step. The reader carries
+    the chat, whose session keeps what its owner already allowed.
     """
 
     def read(from_channel: bool) -> tuple[str, str]:
@@ -40,7 +41,9 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, 
             return "trust_reads", "trust_reads"
         return "normal", ""
 
-    return read
+    from kiro_crew.kas_workflows.router_base import ChatModeReader
+
+    return ChatModeReader(read, slot)
 
 
 def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:

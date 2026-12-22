@@ -4718,7 +4718,16 @@
       "rule_label": "Rule: {{rule}}",
       "override": "Choose how to allow",
       "allow_once": "Allow once — run this command one time",
-      "allow_kind_session": "Allow commands like this for this session",
+      "kind": {
+        "cloud": "Allow cloud resource changes for this session",
+        "permissions": "Allow file permission changes for this session",
+        "wipe": "Allow erasing files for this session",
+        "download_run": "Allow downloading and running scripts for this session",
+        "database": "Allow database deletes for this session",
+        "file_upload": "Allow sending files off this computer for this session",
+        "discard_changes": "Allow discarding code changes for this session",
+        "rule": "Allow what this rule blocks for this session"
+      },
       "session": {
         "git_publish": "Allow for this session: stop this rule from blocking pushes that could land straight on your main branch, until you close this chat (Session options → Close session) or {{productName}} restarts",
         "self_protection": "Allow for this session: stop this rule from blocking commands that could take control of {{productName}} itself, such as stopping, restarting or updating it, until you close this chat (Session options → Close session) or {{productName}} restarts",

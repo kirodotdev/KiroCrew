@@ -460,8 +460,8 @@ project, terminating an instance, releasing an address, and similar commands for
 
 - In every mode but YOLO the call waits on a card that says it is high risk
   and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
-- On Trust the allow button names what your yes covers, for example **Allow aws ec2
-  for this session**. Other such commands of that service then run with no card in that
+- On Trust the allow button names what your yes covers, for example **Allow all aws ec2
+  commands for this session**. Other such commands of that service then run with no card in that
   chat and the sub-agents it starts, until the chat ends or Kiro Crew restarts. A
   command of another service, such as `aws s3`, asks once of its own.
 - **Always allow** (on your own dashboard chat only) stops asking in every chat,

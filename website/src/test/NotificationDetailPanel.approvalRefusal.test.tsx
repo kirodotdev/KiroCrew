@@ -68,7 +68,7 @@ describe('NotificationDetailPanel approval decisions', () => {
     const n: Notification = { ...approvalNote, session_allow: 'aws ec2' }
     const store = createTestStore({ notifications: { items: [n] } as RootState['notifications'] })
     renderWithProviders(<NotificationDetailPanel n={n} onClose={vi.fn()} />, { store })
-    expect(screen.getByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow all aws ec2 commands for this session' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
   })
   it('a decision that lands removes the row and closes the panel', async () => {

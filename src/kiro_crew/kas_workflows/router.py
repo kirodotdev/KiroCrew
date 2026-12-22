@@ -777,7 +777,7 @@ class KasWorkflowRouter:
         # The chat turn's identity and checks, once, before the request can be
         # granted, auto-approved or held: every allow path starts here, a plan
         # handoff's included (router_gate).
-        refusal, gate_held, gate_event = await self._step_refusal(
+        refusal, gate, gate_event = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
         if refusal:
@@ -790,7 +790,7 @@ class KasWorkflowRouter:
         grant_key = None if hold else _step_grant_key(gate_event, command)
         if (
             grant_key is not None
-            and not gate_held
+            and not gate.held
             and await self._apply_step_grant(
                 claim,
                 owner,
@@ -804,7 +804,7 @@ class KasWorkflowRouter:
             return
         if (
             not hold
-            and not gate_held
+            and not gate.held
             and await self._auto_approve(
                 claim, owner, command, options, _redact(full_title), gate_event
             )
@@ -836,7 +836,6 @@ class KasWorkflowRouter:
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
-            gate_held=gate_held,
             claim=claim,
         )
         self._pending[approval.key] = approval
@@ -1019,10 +1018,11 @@ class KasWorkflowRouter:
             raise KasWorkflowError("That option was not offered for this approval.")
         kind = next((o.get("kind") for o in approval.options if o["optionId"] == option_id), None)
         allowed = kind in ("allow_once", "allow_always")
+        limits: tuple[str, ...] = ()
         if allowed:
             # A person's allow meets every admission check again, as the sweep
             # does: a rule added while the step waited still refuses it.
-            refusal, _held = await self._recheck_refusal(approval)
+            refusal, gate = await self._recheck_refusal(approval)
             if self._pending.get(key) is not approval:
                 raise KasWorkflowError("That approval is no longer waiting.")
             if refusal:
@@ -1040,6 +1040,7 @@ class KasWorkflowRouter:
                 raise KasWorkflowError(
                     "Kiro Crew's rules now refuse this step, so it was rejected."
                 )
+            limits = gate.limits
         sent_id = option_id
         if kind == "allow_always" and not approval.is_plan:
             # Crew's Trust model (gap 21): a step's tool is only ever answered
@@ -1069,6 +1070,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError("That approval is no longer waiting.")
         if kind == "allow_always" and not approval.is_plan and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
+        _r_gate._remember_limits(self, approval, limits)
         self._pending.pop(key, None)
         self._decided_under.pop(key, None)
         self.revision += 1

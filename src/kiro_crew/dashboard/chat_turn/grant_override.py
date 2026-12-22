@@ -52,10 +52,6 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import ToolHookResult
 
 
-#: How many rules one call may be passed over before its refusal stands.
-_MAX_RULES_PASSED = 8
-
-
 async def _judge_past_rules(
     turn: _ChatTurn, event: Any, offer: DenyOverrideOffer, answers: Callable[[str, str], str]
 ) -> tuple[ToolHookResult | None, DenyOverrideOffer | None]:
@@ -65,9 +61,10 @@ async def _judge_past_rules(
     asked with each next rule's key and scope stop; what it says is ``""`` for a rule
     that needs its own yes. ``(None, None)`` when the call now passes, else the refusal
     left, with the offer for the rule it names when that rule may be overridden at all.
-    Each rule passed is waived for this request alone (``turn._session_deny_waivers``).
+    Each rule passed is waived for this request alone (``turn._session_deny_waivers``), so
+    each round waives one more, and one that names a rule already waived ends it.
     """
-    for _ in range(_MAX_RULES_PASSED):
+    while True:
         denied = await _rejudge_overridden_call(turn, event, offer)
         if denied is None:
             turn._session_deny_waivers = _override_waivers(turn, offer)
@@ -87,7 +84,6 @@ async def _judge_past_rules(
         )
         if not answers(key, stop):
             return denied, offer
-    return denied, None
 
 
 async def _answer_override_by_grant(

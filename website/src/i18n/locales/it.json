@@ -3098,7 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Consenti una volta",
       "allow_session": "Consenti in questa sessione",
-      "allow_command_session": "Consenti {{command}} in questa sessione",
+      "allow_command_session": "Consenti tutti i comandi {{command}} in questa sessione",
       "approve": "Approva",
       "approve_all": "Approva tutto",
       "approve_sub_agent": "Approva il sotto-agente: {{name}}",
@@ -8341,7 +8341,16 @@
       "rule_label": "Regola: {{rule}}",
       "override": "Scegli come consentire",
       "allow_once": "Consenti una volta — esegui questo comando una sola volta",
-      "allow_kind_session": "Consenti comandi simili in questa sessione",
+      "kind": {
+        "cloud": "Consenti modifiche alle risorse cloud in questa sessione",
+        "permissions": "Consenti modifiche ai permessi dei file in questa sessione",
+        "wipe": "Consenti la cancellazione di file in questa sessione",
+        "download_run": "Consenti di scaricare ed eseguire script in questa sessione",
+        "database": "Consenti eliminazioni nei database in questa sessione",
+        "file_upload": "Consenti l’invio di file fuori da questo computer in questa sessione",
+        "discard_changes": "Consenti di scartare modifiche al codice in questa sessione",
+        "rule": "Consenti ciò che questa regola blocca in questa sessione"
+      },
       "session": {
         "git_publish": "Consenti in questa sessione: questa regola smette di bloccare i push che potrebbero finire direttamente sul tuo branch principale, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",
         "self_protection": "Consenti in questa sessione: questa regola smette di bloccare i comandi che potrebbero prendere il controllo di {{productName}} stesso, per esempio arrestarlo, riavviarlo o aggiornarlo, finché non chiudi questa chat (Opzioni della sessione → Chiudi la sessione) o {{productName}} si riavvia",

@@ -2980,7 +2980,7 @@
       "agent": "代理：{{name}}",
       "allow_once": "允许一次",
       "allow_session": "在本会话中允许",
-      "allow_command_session": "在本会话中允许 {{command}}",
+      "allow_command_session": "在本会话中允许所有 {{command}} 命令",
       "approve": "批准",
       "approve_all": "全部批准",
       "approve_sub_agent": "批准子代理：{{name}}",
@@ -8045,7 +8045,16 @@
       "rule_label": "规则：{{rule}}",
       "override": "选择允许方式",
       "allow_once": "允许一次 — 只运行这一次",
-      "allow_kind_session": "在本会话中允许此类命令",
+      "kind": {
+        "cloud": "在本会话中允许更改云资源",
+        "permissions": "在本会话中允许更改文件权限",
+        "wipe": "在本会话中允许擦除文件",
+        "download_run": "在本会话中允许下载并运行脚本",
+        "database": "在本会话中允许删除数据库数据",
+        "file_upload": "在本会话中允许把文件发送到这台电脑之外",
+        "discard_changes": "在本会话中允许丢弃代码改动",
+        "rule": "在本会话中允许这条规则阻止的命令"
+      },
       "session": {
         "git_publish": "在此会话中允许：这条规则不再阻止可能直接推送到你主分支的操作，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",
         "self_protection": "在此会话中允许：这条规则不再阻止可能控制 {{productName}} 本身的命令，例如停止、重启或更新它，直到你关闭这个聊天（会话选项 → 关闭会话）或 {{productName}} 重启",

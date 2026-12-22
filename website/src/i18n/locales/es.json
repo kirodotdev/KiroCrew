@@ -3098,7 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir una vez",
       "allow_session": "Permitir en esta sesión",
-      "allow_command_session": "Permitir {{command}} en esta sesión",
+      "allow_command_session": "Permitir todos los comandos {{command}} en esta sesión",
       "approve": "Aprobar",
       "approve_all": "Aprobar todo",
       "approve_sub_agent": "Aprobar el subagente: {{name}}",
@@ -8341,7 +8341,16 @@
       "rule_label": "Regla: {{rule}}",
       "override": "Elegir cómo permitir",
       "allow_once": "Permitir una vez — ejecutar este comando una sola vez",
-      "allow_kind_session": "Permitir comandos como este en esta sesión",
+      "kind": {
+        "cloud": "Permitir cambios en recursos de la nube en esta sesión",
+        "permissions": "Permitir cambios de permisos de archivos en esta sesión",
+        "wipe": "Permitir borrar archivos en esta sesión",
+        "download_run": "Permitir descargar y ejecutar scripts en esta sesión",
+        "database": "Permitir borrados en bases de datos en esta sesión",
+        "file_upload": "Permitir enviar archivos fuera de este equipo en esta sesión",
+        "discard_changes": "Permitir descartar cambios de código en esta sesión",
+        "rule": "Permitir lo que bloquea esta regla en esta sesión"
+      },
       "session": {
         "git_publish": "Permitir en esta sesión: esta regla deja de bloquear los push que podrían ir directo a tu rama principal, hasta que cierres este chat (Opciones de la sesión → Cerrar la sesión) o {{productName}} se reinicie",
         "self_protection": "Permitir en esta sesión: esta regla deja de bloquear los comandos que podrían tomar el control del propio {{productName}}, como detenerlo, reiniciarlo o actualizarlo, hasta que cierres este chat (Opciones de la sesión → Cerrar la sesión) o {{productName}} se reinicie",

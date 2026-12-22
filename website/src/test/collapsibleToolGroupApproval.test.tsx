@@ -165,7 +165,7 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
       </CollapsibleToolGroup>,
     )
     expect(screen.queryByText(T('approve_all', { count: 2 }))).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText('Allow aws ec2 for this session'))
+    fireEvent.click(screen.getByText('Allow all aws ec2 commands for this session'))
     await waitFor(() => expect(onApprove).toHaveBeenCalled())
     expect(onApproveBatch).not.toHaveBeenCalled()
   })

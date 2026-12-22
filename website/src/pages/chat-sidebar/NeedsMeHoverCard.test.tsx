@@ -338,7 +338,7 @@ describe('NeedsMeHoverCard', () => {
     })
     mount()
     hover('gate')
-    expect(await screen.findByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Allow all aws ec2 commands for this session' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
   })
 

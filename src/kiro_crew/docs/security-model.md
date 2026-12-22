@@ -147,9 +147,10 @@ They ship off, like every built-in rule. While one is on, Trust and YOLO never a
 its card and never remember your answer. Deleting `/` or your home folder itself is
 always refused, with no card.
 
-**What a yes covers under Trust.** The card's button says it: **Allow commands
-like this for this session** on a denied command, **Allow aws ec2 for this
-session** on a cloud command, **Allow for this session** on a Bot's limit. The yes
+**What a yes covers under Trust.** The card's button names it: for example **Allow
+file permission changes for this session** on a denied command, **Allow all aws ec2
+commands for this session** on a cloud command, **Allow for this session** on a
+Bot's limit. The yes
 covers that chat and the sub-agents it starts, whatever mode the chat is on later,
 until the chat ends or Kiro Crew restarts. A conductor's worker is a session of its
 own, so it asks for itself. A rule held for you offers **Allow once** only.
@@ -190,7 +191,7 @@ denied-command rule refuses a shell command in a dashboard chat, and
 is no card, and the rules you turned on refuse in every mode, YOLO included.) Under
 **Choose how to allow** it offers **Allow once** and **Allow for this session**;
 **Reject** keeps the refusal. With the chat on Trust, the card has one button in place
-of that menu, **Allow commands like this for this session**, and the yes covers every
+of that menu, such as **Allow cloud resource changes for this session**, and the yes covers every
 rule of the same kind, such as every rule on deleting cloud resources (your own
 pattern is a kind of its own). An allow runs the gate again with only the rules it
 covers waived, so any other rule the command breaks still refuses it, and each waiver

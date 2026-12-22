@@ -330,13 +330,17 @@ The router answers a claimed step request in this order:
    turn named (`note_chat_session`); before any turn named one, only the Hooks
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
-   person unless the chat's YOLO answers it, and so does a call no rule may approve
+   person unless the chat's YOLO answers it or, under Trust, the owner already allowed
+   that limit in the chat's session (a person's allow on the step's card is such a yes),
+   and so does a call no rule may approve
    (`person_ask`, as the chat turn asks it: an organization's `ask` on a Kiro Agent web
    term, and in a chat on neither Trust nor YOLO a first use of the AWS access tool). An
    app's chat has no mode here, and nor has any chat for a run channel content started
-   or one with no kept origin (step 8; `router_gate._answering_mode`): its steps meet
-   every deny rule, held rule and first AWS use, and step 8 still decides an ordinary
-   call. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   or one with no kept origin (step 8; `router_gate._answer`, which hands the gate the
+   chat's `answering_mode.Answer`): its steps meet every deny rule, held rule and first
+   AWS use, and step 8 still decides an ordinary call. Under Trust a deny rule the owner
+   set to ask only below Trust, or allowed in the chat's session, passes; any other
+   refuses the step with no card. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
    per step and 512 step sessions) allows it once.
@@ -372,8 +376,9 @@ chat's own held calls: the mode set to Trust or YOLO (`apply_approval_mode`'s sw
 for the chats that sweep reaches), with the step's chat now reading Trust. A change
 to Trust reads, and a Trust, Trust reads or YOLO press on one of the chat's
 permission requests, answer that one request and leave a held step waiting, as they
-leave the chat's own. Plans, unreadable commands, requests a held rule covers and
-requests a person is answering are left alone.
+leave the chat's own. A request a held rule covers, or a first AWS use, is judged in the
+chat's mode as it is now, so it is approved when that mode answers it. Plans, unreadable
+commands and requests a person is answering are left alone.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the

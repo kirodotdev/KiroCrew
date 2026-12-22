@@ -56,6 +56,23 @@ export function denyOverrideSessionLabel(family: string | undefined): string {
   }
 }
 
+/** The one allow a card offers under Trust: it names the kind of command a yes covers for
+ *  the rest of the session, which is the rule's whole family, or this one rule when no
+ *  family covers it (`session_approvals.deny_kind`). Literal keys, so the catalog checks
+ *  see every one. */
+export function denyOverrideKindLabel(family: string | undefined): string {
+  switch (family) {
+    case 'cloud': return i18nT('components.denyOverride.kind.cloud')
+    case 'permissions': return i18nT('components.denyOverride.kind.permissions')
+    case 'wipe': return i18nT('components.denyOverride.kind.wipe')
+    case 'download_run': return i18nT('components.denyOverride.kind.download_run')
+    case 'database': return i18nT('components.denyOverride.kind.database')
+    case 'file_upload': return i18nT('components.denyOverride.kind.file_upload')
+    case 'discard_changes': return i18nT('components.denyOverride.kind.discard_changes')
+    default: return i18nT('components.denyOverride.kind.rule')
+  }
+}
+
 /** The lines under an override card's buttons: what the rule protects, in one
  *  plain sentence in the person's language, that the command did not run, and
  *  the refused command itself. The rule's own expert description and its id sit
@@ -141,7 +158,7 @@ export default function DenyOverrideDropdown({ disabled, className, family, only
   if (only) return (
     <Btn type="button" disabled={disabled} className={`text-left ${className ?? ''}`} data-testid={`deny-override-${only}`} onClick={() => onAction(only === 'once' ? 'deny_override_once' : 'deny_override_session')}>
       <ShieldAlert size={12} className="shrink-0 text-warn" />
-      {only === 'once' ? i18nT('components.chatInput.allow_once') : i18nT('components.denyOverride.allow_kind_session')}
+      {only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideKindLabel(family)}
     </Btn>
   )
 

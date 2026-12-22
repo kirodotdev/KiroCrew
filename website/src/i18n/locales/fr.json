@@ -3098,7 +3098,7 @@
       "agent": "Agent : {{name}}",
       "allow_once": "Autoriser une fois",
       "allow_session": "Autoriser pour cette session",
-      "allow_command_session": "Autoriser {{command}} pour cette session",
+      "allow_command_session": "Autoriser toutes les commandes {{command}} pour cette session",
       "approve": "Approuver",
       "approve_all": "Tout approuver",
       "approve_sub_agent": "Approuver le sous-agent : {{name}}",
@@ -8341,7 +8341,16 @@
       "rule_label": "Règle : {{rule}}",
       "override": "Choisir comment autoriser",
       "allow_once": "Autoriser une fois — exécuter cette commande une seule fois",
-      "allow_kind_session": "Autoriser ce type pour cette session",
+      "kind": {
+        "cloud": "Autoriser les modifications de ressources cloud pour cette session",
+        "permissions": "Autoriser les changements de droits de fichiers pour cette session",
+        "wipe": "Autoriser l’effacement de fichiers pour cette session",
+        "download_run": "Autoriser le téléchargement et l’exécution de scripts pour cette session",
+        "database": "Autoriser les suppressions en base de données pour cette session",
+        "file_upload": "Autoriser l’envoi de fichiers hors de cet ordinateur pour cette session",
+        "discard_changes": "Autoriser l’abandon de modifications de code pour cette session",
+        "rule": "Autoriser ce que cette règle bloque pour cette session"
+      },
       "session": {
         "git_publish": "Autoriser dans cette session : cette règle ne bloque plus les push qui pourraient arriver directement sur ta branche principale, jusqu’à ce que tu fermes ce chat (Options de session → Fermer la session) ou que {{productName}} redémarre",
         "self_protection": "Autoriser dans cette session : cette règle ne bloque plus les commandes qui pourraient prendre le contrôle de {{productName}} lui-même, par exemple l’arrêter, le redémarrer ou le mettre à jour, jusqu’à ce que tu fermes ce chat (Options de session → Fermer la session) ou que {{productName}} redémarre",

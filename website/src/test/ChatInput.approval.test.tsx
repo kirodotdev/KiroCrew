@@ -130,7 +130,7 @@ describe('ChatInput approval flow', () => {
   it('names the service a yes covers for the session, and leaves no "Allowed once" receipt', async () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: 'aws ec2' }) })
     const allow = screen.getByTestId('soft-confirm-allow-once')
-    expect(allow).toHaveTextContent('Allow aws ec2 for this session')
+    expect(allow).toHaveTextContent('Allow all aws ec2 commands for this session')
     expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
     fireEvent.click(allow)
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/)))

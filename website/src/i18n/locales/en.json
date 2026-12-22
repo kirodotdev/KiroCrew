@@ -1516,7 +1516,7 @@
       "add_files_options": "Add files & options",
       "allow_once": "Allow once",
       "allow_session": "Allow for this session",
-      "allow_command_session": "Allow {{command}} for this session",
+      "allow_command_session": "Allow all {{command}} commands for this session",
       "attach_files": "Attach files",
       "editor_unavailable_standard_input": "The upgraded editor could not load, so the standard input is active. Your draft is unchanged.",
       "click_again_to_force_stop": "Click again to force stop",

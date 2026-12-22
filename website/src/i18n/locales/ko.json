@@ -2980,7 +2980,7 @@
       "agent": "에이전트: {{name}}",
       "allow_once": "한 번만 허용",
       "allow_session": "이 세션에서 허용",
-      "allow_command_session": "이 세션에서 {{command}} 허용",
+      "allow_command_session": "이 세션에서 모든 {{command}} 명령 허용",
       "approve": "승인",
       "approve_all": "모두 승인",
       "approve_sub_agent": "하위 에이전트 승인: {{name}}",
@@ -8045,7 +8045,16 @@
       "rule_label": "규칙: {{rule}}",
       "override": "허용 방법 선택",
       "allow_once": "한 번 허용 — 이 명령을 한 번만 실행",
-      "allow_kind_session": "이 세션에서 이런 명령 허용",
+      "kind": {
+        "cloud": "이 세션에서 클라우드 리소스 변경 허용",
+        "permissions": "이 세션에서 파일 권한 변경 허용",
+        "wipe": "이 세션에서 파일 지우기 허용",
+        "download_run": "이 세션에서 스크립트 다운로드 및 실행 허용",
+        "database": "이 세션에서 데이터베이스 삭제 허용",
+        "file_upload": "이 세션에서 이 컴퓨터 밖으로 파일 보내기 허용",
+        "discard_changes": "이 세션에서 코드 변경 버리기 허용",
+        "rule": "이 세션에서 이 규칙이 막는 명령 허용"
+      },
       "session": {
         "git_publish": "이 세션에서 허용: 이 채팅을 닫거나(세션 옵션 → 세션 닫기) {{productName}}이(가) 다시 시작될 때까지 이 규칙이 기본 브랜치에 바로 올라갈 수 있는 푸시를 더 이상 막지 않습니다",
         "self_protection": "이 세션에서 허용: 이 채팅을 닫거나(세션 옵션 → 세션 닫기) {{productName}}이(가) 다시 시작될 때까지 이 규칙이 {{productName}} 자체를 제어할 수 있는 명령(중지, 재시작, 업데이트 등)을 더 이상 막지 않습니다",

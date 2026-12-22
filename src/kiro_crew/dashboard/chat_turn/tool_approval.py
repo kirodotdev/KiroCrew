@@ -776,10 +776,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # needs that sentence once.
     _declined_grant_notices: dict[str, str] = {}
     turn._declined_grant_notices = _declined_grant_notices
-    if turn._web_ask:
-        _declined_grant_notices["web_ask_rule"] = person_ask.card_notice(
-            turn._web_ask, turn._session_label
-        )
+    if turn._web_ask and (_line := person_ask.card_notice(turn._web_ask)):
+        _declined_grant_notices["web_ask_rule"] = _line
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(
@@ -909,7 +907,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
                 if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
                     _bg().note_timed_grant_call(event, _by == "yolo", _bg().grant_chat(slot, turn))
-                    return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
+                    done = await _answer_override_by_grant(turn, event, turn._deny_override, _by)
+                    if done is not None:
+                        return done
+                    # It also breaks a rule that needs its own yes, so that rule's card
+                    # decides, and the note of what passed the first goes.
+                    _bg().call_finished(event.tool_call_id)
+                    _bg().note_card_call(event, slot.key)
+                    return None
                 if slot_takes_chat_mode(slot):
                     _note_deny_kind(turn, _override_key)
                     _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer

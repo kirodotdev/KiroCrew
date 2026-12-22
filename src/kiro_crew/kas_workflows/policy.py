@@ -13,7 +13,10 @@ operator's deny rule is not a question for whoever is watching the run.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
 
 #: Longest command text screened. A longer one is refused unscreened: a deny
 #: regex can only vouch for text it actually read.
@@ -215,6 +218,9 @@ class StepGate:
     refusal: str | None = None
     #: A moved Bot's held rule covers the call: only a person may allow it.
     held: bool = False
+    #: The held Bot limits among what holds it: under Trust one yes covers each for the
+    #: chat's session (``dashboard.session_approvals``).
+    limits: tuple[str, ...] = ()
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -287,17 +293,19 @@ def _chat_hooks_agent(provider: Any, chat_agent: str) -> str:
     return session_agent(provider, "") or chat_agent
 
 
-def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> bool:
-    """Whether a moved Bot's held rule covers *event* under the chat's agent, or under
+def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> list[str]:
+    """The held rules of a moved Bot that cover *event* under the chat's agent, and under
     *step_agent* when a profile is bound to it (:func:`_has_own_profile`)."""
     from kiro_crew import mate_held_rules
 
     agents = [chat_agent]
     if step_agent != chat_agent and _has_own_profile(step_agent):
         agents.append(step_agent)
-    return any(
-        mate_held_rules.held_for(event, session_key=session_key, agent=agent) for agent in agents
-    )
+    return [
+        limit
+        for agent in agents
+        for limit in mate_held_rules.held_for(event, session_key=session_key, agent=agent)
+    ]
 
 
 async def step_gate(
@@ -309,7 +317,7 @@ async def step_gate(
     chat: tuple[str, str] | None,
     step_session: str,
     fire_hooks: bool = True,
-    mode: str = "",
+    answer: Answer | None = None,
     waived: frozenset[str] = frozenset(),
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
@@ -326,10 +334,10 @@ async def step_gate(
     another agent (:func:`_chat_hooks_agent`), a block refusing; then a moved Bot's
     held rules (``mate_held_rules.held_for``)
     and the calls no rule may approve (``person_ask``), which hold the call
-    for a person. *mode* is the chat's own (``"yolo"``, ``"trust"`` or ``""``), which
-    answers of those what it answers on the chat's turn: YOLO a held rule, either a first
-    use of the AWS access tool; *waived* are the deny rules its YOLO passes. The gate and the held rules judge the call
-    as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
+    for a person. *answer* is what answers for the chat now
+    (``dashboard.answering_mode``): of those, what it answers on the chat's turn; *waived*
+    are the deny rules it passes. The gate and the held rules judge the call as the
+    chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
     as the step's *agent* with no app when it is another agent with a profile bound
     to it: either refusal refuses, either hold holds.
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
@@ -359,7 +367,9 @@ async def step_gate(
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
-    held = mode != "yolo" and await asyncio.to_thread(_held, event, session_key, chat[0], agent)
+    limits = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
+    if answer is not None and answer.mode:
+        limits = answer.limits_left(limits)
     # A call no rule may approve (an organization's ``ask`` on a KAS web
     # call, a first use of the AWS access tool), as on a chat turn
     # (``person_ask.needs_person``). Asked on a copy: the AWS source rewrites the
@@ -379,11 +389,11 @@ async def step_gate(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
     phrases = await person_ask.held_phrases(copy.copy(event))
-    if mode:
+    if answer is not None and answer.mode:
         kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}
         phrases = [phrase for phrase in phrases if phrase in kept]
-        person_ask.answered_by_mode(event, mode)
-    return StepGate(held=held or bool(phrases))
+        person_ask.answered_by_mode(event, answer.mode)
+    return StepGate(held=bool(limits or phrases), limits=tuple(limits))
 
 
 def deny_reason(command: str, *, waived: frozenset[str] = frozenset()) -> str | None:

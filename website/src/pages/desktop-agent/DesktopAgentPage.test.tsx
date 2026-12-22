@@ -1026,7 +1026,7 @@ describe('desktop agent panel: approvals', () => {
   })
 
   it.each([
-    ['session', 'Allow commands like this for this session', 'deny_override_session'],
+    ['session', 'Allow file permission changes for this session', 'deny_override_session'],
     ['once', 'Allow once', 'deny_override_once'],
   ])('an override card with one answer (%s) is one button, with no menu', async (only, label, action) => {
     fx.approval = { ...PENDING, approvalDenyRule: 'chmod', approvalDenyFamily: 'permissions', approvalDenyCommand: 'chmod 777 x', approvalDenyOnly: only }
@@ -1040,7 +1040,7 @@ describe('desktop agent panel: approvals', () => {
   it('an ordinary card names what a yes covers for the rest of the session', async () => {
     fx.approval = { ...PENDING, approvalSessionAllow: 'aws ec2' }
     mount(state('running'))
-    expect(await screen.findByTestId('desktop-agent-allow')).toHaveTextContent('Allow aws ec2 for this session')
+    expect(await screen.findByTestId('desktop-agent-allow')).toHaveTextContent('Allow all aws ec2 commands for this session')
   })
 
   it.each([

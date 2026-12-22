@@ -3039,7 +3039,7 @@
       "agent": "Agent: {{name}}",
       "allow_once": "Einmal erlauben",
       "allow_session": "In dieser Sitzung erlauben",
-      "allow_command_session": "{{command}} in dieser Sitzung erlauben",
+      "allow_command_session": "Alle {{command}}-Befehle in dieser Sitzung erlauben",
       "approve": "Genehmigen",
       "approve_all": "Alle genehmigen",
       "approve_sub_agent": "Subagent genehmigen: {{name}}",
@@ -8193,7 +8193,16 @@
       "rule_label": "Regel: {{rule}}",
       "override": "Art der Freigabe wählen",
       "allow_once": "Einmal erlauben — diesen Befehl ein Mal ausführen",
-      "allow_kind_session": "Solche Befehle in dieser Sitzung erlauben",
+      "kind": {
+        "cloud": "Änderungen an Cloud-Ressourcen in dieser Sitzung erlauben",
+        "permissions": "Änderungen an Dateirechten in dieser Sitzung erlauben",
+        "wipe": "Löschen von Dateien in dieser Sitzung erlauben",
+        "download_run": "Herunterladen und Ausführen von Skripten in dieser Sitzung erlauben",
+        "database": "Löschen in Datenbanken in dieser Sitzung erlauben",
+        "file_upload": "Senden von Dateien von diesem Computer in dieser Sitzung erlauben",
+        "discard_changes": "Verwerfen von Codeänderungen in dieser Sitzung erlauben",
+        "rule": "Was diese Regel blockiert, in dieser Sitzung erlauben"
+      },
       "session": {
         "git_publish": "In dieser Sitzung erlauben: Diese Regel blockiert keine Pushes mehr, die direkt auf deinem Hauptbranch landen könnten, bis du diesen Chat schließt (Sitzungsoptionen → Sitzung schließen) oder {{productName}} neu startet",
         "self_protection": "In dieser Sitzung erlauben: Diese Regel blockiert keine Befehle mehr, die {{productName}} selbst steuern könnten, etwa es beenden, neu starten oder aktualisieren, bis du diesen Chat schließt (Sitzungsoptionen → Sitzung schließen) oder {{productName}} neu startet",

@@ -3327,7 +3327,7 @@
       "agent_inherited_default": "Bu oturum varsayılan ajanı ({{name}}) izliyor. Kendi ajanı olmadığından, varsayılan değişirse o da değişir. Bir ajan sabitlemek için tıklayın.",
       "allow_once": "Bir kez izin ver",
       "allow_session": "Bu oturum için izin ver",
-      "allow_command_session": "Bu oturum için {{command}} komutlarına izin ver",
+      "allow_command_session": "Bu oturum için tüm {{command}} komutlarına izin ver",
       "alt_action_hint_queues": "{{chord}} bunun yerine bu mesajı kuyruğa alır",
       "alt_action_hint_steers": "{{chord}} bunun yerine bu mesajla yönlendirir",
       "appSpotLabel": "{{app}} denetimleri",
@@ -4218,7 +4218,16 @@
     },
     "denyOverride": {
       "allow_once": "Bir kez izin ver — bu komutu bir defa çalıştır",
-      "allow_kind_session": "Bu oturumda bu tür komutlara izin ver",
+      "kind": {
+        "cloud": "Bu oturum için bulut kaynağı değişikliklerine izin ver",
+        "permissions": "Bu oturum için dosya izni değişikliklerine izin ver",
+        "wipe": "Bu oturum için dosya silmeye izin ver",
+        "download_run": "Bu oturum için betik indirip çalıştırmaya izin ver",
+        "database": "Bu oturum için veritabanı silmelerine izin ver",
+        "file_upload": "Bu oturum için bu bilgisayardan dosya göndermeye izin ver",
+        "discard_changes": "Bu oturum için kod değişikliklerini atmaya izin ver",
+        "rule": "Bu oturum için bu kuralın engellediklerine izin ver"
+      },
       "command_label": "Seçiminizi bekleyen komut",
       "details": "Teknik ayrıntılar",
       "family": {

@@ -68,7 +68,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
     const row = waiting('w1')
     Object.assign(row.pending_approval_info, { session_allow: 'aws ec2' })
     await renderCards([{ key: 'root', crew_mode_root: true }, row], compact)
-    expect(screen.getByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow all aws ec2 commands for this session' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 

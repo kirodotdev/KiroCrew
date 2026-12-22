@@ -121,17 +121,17 @@ def term_past_mode(term: str, mode: str) -> str:
     return "" if term == PLAN_TERM or (mode and term == aws_hold.TERM) else term
 
 
-def card_notice(term: str, service: str = "") -> str:
-    """The line the approval card shows for a request :func:`needs_person` named.
+def card_notice(term: str) -> str:
+    """The chat line beside the approval card of a request :func:`needs_person` named.
 
-    *service* names the cloud service one yes covers for the session, when it does.
+    None for a dangerous cloud command: its card says it, and what a yes covers.
     """
     if term == aws_hold.TERM:
         return aws_hold.CARD_NOTICE
     if term == PLAN_TERM:
         return f"Auto-approve not applied: {PLAN_HELD_PHRASE}, which a person approves."
     if term == _soft.TERM:
-        return _soft.session_notice(service) if service else _soft.CARD_NOTICE
+        return ""
     return web_ask_rule.card_notice(term)
 
 

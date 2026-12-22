@@ -3098,7 +3098,7 @@
       "agent": "Agente: {{name}}",
       "allow_once": "Permitir uma vez",
       "allow_session": "Permitir nesta sessão",
-      "allow_command_session": "Permitir {{command}} nesta sessão",
+      "allow_command_session": "Permitir todos os comandos {{command}} nesta sessão",
       "approve": "Aprovar",
       "approve_all": "Aprovar tudo",
       "approve_sub_agent": "Aprovar subagente: {{name}}",
@@ -8341,7 +8341,16 @@
       "rule_label": "Regra: {{rule}}",
       "override": "Escolher como permitir",
       "allow_once": "Permitir uma vez — executar este comando só uma vez",
-      "allow_kind_session": "Permitir comandos como este nesta sessão",
+      "kind": {
+        "cloud": "Permitir alterações em recursos de nuvem nesta sessão",
+        "permissions": "Permitir alterações de permissões de arquivos nesta sessão",
+        "wipe": "Permitir apagar arquivos nesta sessão",
+        "download_run": "Permitir baixar e executar scripts nesta sessão",
+        "database": "Permitir exclusões em bancos de dados nesta sessão",
+        "file_upload": "Permitir enviar arquivos para fora deste computador nesta sessão",
+        "discard_changes": "Permitir descartar alterações de código nesta sessão",
+        "rule": "Permitir o que esta regra bloqueia nesta sessão"
+      },
       "session": {
         "git_publish": "Permitir nesta sessão: esta regra deixa de bloquear pushes que poderiam ir direto para sua branch principal, até você fechar este chat (Opções da sessão → Fechar sessão) ou o {{productName}} reiniciar",
         "self_protection": "Permitir nesta sessão: esta regra deixa de bloquear comandos que poderiam assumir o controle do próprio {{productName}}, como pará-lo, reiniciá-lo ou atualizá-lo, até você fechar este chat (Opções da sessão → Fechar sessão) ou o {{productName}} reiniciar",

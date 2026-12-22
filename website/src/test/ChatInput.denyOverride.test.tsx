@@ -157,12 +157,16 @@ describe('ChatInput security-rule override card', () => {
     expect(session.textContent).toBe(label)
   })
 
-  it('under Trust offers one button that allows this kind for the session, with no menu', async () => {
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: '1' })) })
+  it.each([
+    ['cloud', 'Allow cloud resource changes for this session'],
+    ['permissions', 'Allow file permission changes for this session'],
+    ['', 'Allow what this rule blocks for this session'],
+  ])('under Trust offers one button that names the kind a yes covers (%s), with no menu', async (family, name) => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: '1', deny_override_family: family })) })
     expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
     expect(screen.queryByTestId('deny-override-once')).toBeNull()
     expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Allow commands like this for this session' }))
+    fireEvent.click(screen.getByRole('button', { name }))
     await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledExactlyOnceWith('slot-1', 'deny_override_session', expect.objectContaining({ origin: 'native', request_mid: 'mid-1' })))
   })
 

@@ -78,7 +78,7 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     renderFeed([mkN({ ...approval, session_allow: 'aws ec2' })], variant)
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Allow aws ec2 for this session' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Allow all aws ec2 commands for this session' }))
     })
     expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
   })

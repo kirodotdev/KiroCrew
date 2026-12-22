@@ -10,7 +10,7 @@ const one = (only: DenyOverrideOnly, extra: Record<string, unknown> = {}) => {
 
 describe('DenyOverrideDropdown', () => {
   it.each([
-    ['session', 'Allow commands like this for this session', 'deny_override_session'],
+    ['session', 'Allow file permission changes for this session', 'deny_override_session'],
     ['once', 'Allow once', 'deny_override_once'],
   ] as const)('is one plain button when the server takes one answer (%s)', (only, label, action) => {
     const onAction = one(only)

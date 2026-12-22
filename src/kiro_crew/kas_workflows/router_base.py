@@ -248,9 +248,6 @@ class PendingApproval:
     #: answer judge it again (``router_gate._recheck_refusal``). Never sent to a client.
     raw_params: Mapping[str, Any] | None = None
     gate_event: Any = None
-    #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
-    #: answers it, only a person.
-    gate_held: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -380,6 +377,19 @@ MODE_TRUST_READS = "trust_reads"
 #: run channel content started (*from_channel*) or not, and the SEL provenance an
 #: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
 ModeReader = Callable[[bool], tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class ChatModeReader:
+    """A :data:`ModeReader` with the owning *chat*, whose session keeps the kinds its owner
+    already allowed (``dashboard.session_approvals``)."""
+
+    read: ModeReader
+    chat: Any
+
+    def __call__(self, from_channel: bool) -> tuple[str, str]:
+        return self.read(from_channel)
+
 
 #: ``() -> bool``: whether channel content reached the owning chat's running turn
 #: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).

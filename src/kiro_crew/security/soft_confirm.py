@@ -55,14 +55,6 @@ TERM = "soft_confirm"
 HELD_PHRASE = "this cloud command cannot be undone, so a person confirms it once"
 #: The high-risk line every card for a held call shows.
 HIGH_RISK_LINE = "High risk: this cloud command cannot be undone."
-CARD_NOTICE = f"{HIGH_RISK_LINE} Allow once applies to this one call only."
-
-
-def session_notice(service: str) -> str:
-    """:data:`CARD_NOTICE` where one yes covers *service* for the session (Trust)."""
-    return f"{HIGH_RISK_LINE} Allowing it also allows {service} for the rest of this session."
-
-
 #: The keystone ``denied_commands.json`` key holding the rows the owner turned off.
 OFF_IDS_KEY = "soft_confirm_off_ids"
 #: The one flag "Turn all off" sets: every row is off unless :data:`ON_IDS_KEY` names it.

@@ -47,10 +47,11 @@ from test_aws_vend_access_tool import _client as _transport
 from test_deny_session_override import _permission_rows, _scripted_gate, _shell_event
 from test_tool_permission import _low_fidelity_event
 
-from kiro_crew import mate_held_rules
+from kiro_crew import mate_held_rules, security
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.aws_vend import access
 from kiro_crew.aws_vend import state as aws_state
+from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -58,6 +59,7 @@ from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DENY_OVERRIDE_ONCE,
     DENY_OVERRIDE_SESSION,
+    key_may_be_overridden,
 )
 from kiro_crew.dashboard.grant_answers import CARD_TURN_META_KEY
 from kiro_crew.dashboard.handlers import browser_card_ask
@@ -75,7 +77,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     LLMEvent,
 )
-from kiro_crew.security import is_denied, soft_confirm
+from kiro_crew.security import deny_scope, is_denied, soft_confirm
 from kiro_crew.testing.wait import async_wait_until, finished
 
 # ── The commands each row runs. Shell text for the matchers: nothing runs it. ──
@@ -510,6 +512,20 @@ async def test_yolo_passes_every_rule_one_command_breaks(chat_of, kind):
     assert chat.approvals.get("req-1") == {CHMOD_KEY, TEARDOWN_KEY}
 
 
+@pytest.mark.asyncio
+async def test_yolo_passes_however_many_rules_one_command_breaks(chat_of):
+    chat = chat_of(OWNER_CHAT, "yolo")
+    keys = [
+        rule.pattern
+        for rule in security.BUILTIN_DENIED_RULES
+        if deny_scope.rule_stop(rule.pattern) == "trust" and key_may_be_overridden(rule.pattern)
+    ][:12]
+    chat.state.context_builder = _scripted_gate(keys)
+    await chat.turn(shell(1, "a command that breaks them all"))
+    assert chat.cards == {}
+    assert len(keys) == 12 and chat.approvals.get("req-1") == set(keys)
+
+
 @pytest.mark.parametrize("held_first", [False, True], ids=["held_last", "held_first"])
 @pytest.mark.asyncio
 async def test_a_command_under_yolo_that_also_breaks_a_held_rule_asks_for_that_one(
@@ -523,6 +539,18 @@ async def test_a_command_under_yolo_that_also_breaks_a_held_rule_asks_for_that_o
     await chat.turn(shell(1, f"{CHMOD} && {MKFS}"), answers={"req-1": DENY_OVERRIDE_ONCE})
     assert chat.cards["req-1"][DENY_OVERRIDE_META_KEY] == MKFS_KEY
     assert chat.approvals.get("req-1") == {CHMOD_KEY, MKFS_KEY}
+
+
+@pytest.mark.parametrize("command", [CHMOD, f"{CHMOD} && {MKFS}"], ids=["yolo", "person"])
+@pytest.mark.asyncio
+async def test_a_job_ends_with_a_timed_yolo_only_when_yolo_alone_let_its_call_run(chat_of, command):
+    """A call that also breaks a held rule is the person's yes, so its job outlives the
+    grant (``background_tasks.note_timed_grant_call``)."""
+    chat = chat_of(OWNER_CHAT, "yolo")
+    chat.state.context_builder = _scripted_gate([CHMOD_KEY] + [MKFS_KEY] * (MKFS in command))
+    await chat.turn(shell(1, command), answers={"req-1": DENY_OVERRIDE_ONCE})
+    assert chat.approved == ["req-1"]
+    assert ("call-1" in dash_bt._GRANT_CALLS) is (MKFS not in command)
 
 
 @pytest.mark.parametrize(
