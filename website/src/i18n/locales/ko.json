@@ -5797,6 +5797,7 @@
     },
     "sidePanelLayout": {
       "more_below": "아래에 더 있어요",
+      "resize_section_list": "섹션 목록 크기 조절",
       "update_available": "업데이트 가능"
     },
     "sideSheet": {

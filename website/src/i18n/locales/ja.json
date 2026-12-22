@@ -5797,6 +5797,7 @@
     },
     "sidePanelLayout": {
       "more_below": "下にもあります",
+      "resize_section_list": "セクション一覧のサイズを変更",
       "update_available": "アップデート利用可能"
     },
     "sideSheet": {
