@@ -4223,6 +4223,12 @@ components:
             type: string
           description: With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the
             other modes, the Bots currently in the range (read only).
+        app_created_ids:
+          type: array
+          items:
+            type: string
+          description: With mode selected, the Bots this app created that it may use as well, none of them ticked
+            by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
     WakeLimits:
       type: object
       description: Limits for bots:wake. The defaults are proposals.

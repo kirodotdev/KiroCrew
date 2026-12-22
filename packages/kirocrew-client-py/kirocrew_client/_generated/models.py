@@ -276,6 +276,24 @@ class CreateArtifactRequest(BaseModel):
     tags: Annotated[list[str] | None, Field(max_length=16)] = None
 
 
+class CreateBotRequest(BaseModel):
+    """
+    Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(max_length=80)]
+    """
+    The new Bot's name, held to the dashboard's Bot name rules.
+    """
+    template: str
+    """
+    The name of one of the App's own agents, as its agent file declares it.
+    """
+
+
 class CreateCommentRequest(BaseModel):
     parent_id: str | None = None
     """
@@ -473,6 +491,10 @@ class GrantBots(BaseModel):
     The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
     """
 
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     """
     With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
@@ -548,6 +570,10 @@ class GrantRequestDecision(BaseModel):
 
 
 class Bots(BaseModel):
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     mode: str | None = None
     """
@@ -1813,6 +1839,7 @@ class Error1(BaseModel):
                 "entitlement_not_held",
                 "idempotency_key_reused",
                 "idempotency_key_in_use",
+                "name_taken",
                 "idempotency_result_gone",
                 "rate_limited",
                 "concurrency_limit",
