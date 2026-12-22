@@ -48,12 +48,13 @@ const asStartMode = (v: string | undefined): StartMode => (OPTIONS as string[]).
 /** What the store holds for a mode: Normal is All chats off, so it reaches new chats only. */
 const stored = (m: StartMode): string => m === 'normal' ? 'off' : m
 
-/** The answer's error code and message, '' where it has none. */
-function failure(e: unknown): { code: string; error: string } {
+/** The answer's error code, message and current mode, '' where it has none. */
+function failure(e: unknown): { code: string; error: string; mode: string } {
   try {
     const body = e instanceof ApiError ? JSON.parse(e.body || '{}') : {}
-    return { code: typeof body?.code === 'string' ? body.code : '', error: typeof body?.error === 'string' ? body.error : '' }
-  } catch { return { code: '', error: '' } }
+    const str = (v: unknown) => typeof v === 'string' ? v : ''
+    return { code: str(body?.code), error: str(body?.error), mode: str(body?.mode) }
+  } catch { return { code: '', error: '', mode: '' } }
 }
 /** config.local.json holds the default: the gateway's answer says where to change it. */
 const OVERLAY_CODES = new Set(['all_chats_overlay_owned', 'config_overlay_owned'])
@@ -77,8 +78,11 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
   // The route refused the press because YOLO holds the whole gateway, which the
-  // status frame may not say yet: an error with the link to turn it off.
-  const [yoloRefused, setYoloRefused] = useState(false)
+  // status frame may not say yet: an error with the link to turn it off. Holds the
+  // frame that was current then; any later frame decides whether it still stands.
+  const status = useAppSelector(s => s.dashboard.status)
+  const [refusedFrame, setRefusedFrame] = useState<typeof status | undefined>(undefined)
+  const yoloRefused = refusedFrame !== undefined
   const pressPending = useAllChatsPressInFlight()
   // What the button reaches, on hover and keyboard focus: every open chat.
   // End-aligned: the button ends the row, so the bubble opens back over it.
@@ -107,12 +111,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // changed it since, the route applies nothing and says so.
   const shown = config.data?.default_approval_mode ?? 'off'
   const gatewayYolo = yoloScope === 'gateway'
-  // A frame that turns gateway YOLO off ends an earlier refusal: it no longer holds.
-  const [yoloSeen, setYoloSeen] = useState(gatewayYolo)
-  if (gatewayYolo !== yoloSeen) {
-    setYoloSeen(gatewayYolo)
-    if (!gatewayYolo) setYoloRefused(false)
-  }
+  // A frame newer than the refusal that says gateway YOLO is off ends it, even when
+  // the frame before also said off (YOLO went on and off between two frames).
+  if (yoloRefused && status !== refusedFrame && !gatewayYolo) setRefusedFrame(undefined)
   const blocked = refused(current)
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
@@ -122,11 +123,19 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     },
     onError: (e: unknown) => {
-      const { code, error } = failure(e)
+      const { code, error, mode } = failure(e)
       if (OVERLAY_CODES.has(code) && error) setApplyFailed(error)
-      else if (code === 'all_chats_changed') setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
+      else if (code === 'all_chats_changed') {
+        // The row shows the default the answer names at once, so the notice is true
+        // and a second press does not resend the stale one while the refetch runs.
+        if (mode) {
+          qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
+            cached ? { ...cached, default_approval_mode: mode as DashboardConfig['default_approval_mode'] } : cached)
+        }
+        setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
+      }
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
-      else if (code === 'gateway_yolo_on') setYoloRefused(true)
+      else if (code === 'gateway_yolo_on') setRefusedFrame(status)
       else setApplyFailed(saveFailureText(e, i18nT('settings.chat.defaultApprovalMode.apply_failed')))
     },
     onSettled: () => {
@@ -139,7 +148,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
     // Until the first status frame the policy is unknown: the press could send a blocked mode.
     if (!loaded || !statusKnown || save.isPending || blocked || gatewayYolo || !claimAllChatsPress()) return
     setApplyFailed('')
-    setYoloRefused(false)
+    setRefusedFrame(undefined)
     // Only this press may write a receipt: an older one must not stand beside its failure.
     setApplied(null)
     apply.mutate(current)

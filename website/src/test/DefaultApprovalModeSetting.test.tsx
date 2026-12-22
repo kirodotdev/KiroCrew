@@ -24,7 +24,7 @@ import { ApiError } from '../api/apiError'
 
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
-const server = vi.hoisted(() => ({ mode: 'off' }))
+const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
 const gate = vi.hoisted(() => ({ open: true }))
 vi.mock('../components/approvalModeGate', () => ({ useCanSetApprovalModes: () => gate.open }))
 const mocks = vi.hoisted(() => ({
@@ -33,7 +33,8 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../api/client', () => ({
   api: {
-    dashboardConfig: () => Promise.resolve({ default_approval_mode: server.mode }),
+    // `hold`: the read never answers, as a refetch still in flight.
+    dashboardConfig: () => server.hold ? new Promise(() => {}) : Promise.resolve({ default_approval_mode: server.mode }),
     updateDashboardConfig: mocks.updateDashboardConfig,
     chatAllChatsMode: mocks.chatAllChatsMode,
   },
@@ -57,6 +58,7 @@ async function select(): Promise<HTMLSelectElement> {
 
 beforeEach(() => {
   server.mode = 'off'
+  server.hold = false
   gate.open = true
   mocks.updateDashboardConfig.mockReset().mockImplementation((patch: { default_approval_mode: string }) => {
     server.mode = patch.default_approval_mode
@@ -182,8 +184,8 @@ describe('DefaultApprovalModeSetting', () => {
     // An error for the press, not a muted status line.
     expect(refused.querySelector('[role="alert"]')).toHaveTextContent('YOLO is on for the whole gateway, so open chats stay on it.')
     expect(screen.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/security/approval')
-    // A frame says YOLO is on, then one says it is off: the refusal no longer holds.
-    act(() => { view.store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: [], yolo_scope: 'gateway' } }) })
+    // YOLO went on and off between two frames: the next frame still says off, and
+    // being newer than the refusal, it ends it.
     act(() => { view.store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: [], yolo_scope: 'off' } }) })
     expect(screen.queryByTestId('default-approval-mode-yolo-refused')).toBeNull()
     expect(screen.queryByText(/YOLO is on for the whole gateway/)).toBeNull()
@@ -240,8 +242,15 @@ describe('DefaultApprovalModeSetting', () => {
     server.mode = 'trust'
     renderSetting()
     await waitFor(async () => expect((await select()).value).toBe('trust'))
+    // The refetch after the answer is still in flight: the row shows the answer's mode now.
+    server.hold = true
     await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
     expect(await screen.findByText('Another window changed the default. This page now shows it.')).toBeInTheDocument()
+    expect((screen.getByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement).value).toBe('normal')
+    // A second press sends what the row now shows, not the stale Trust.
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'normal', applied: 1 })
+    await act(async () => { fireEvent.click(screen.getByTestId('default-approval-mode-use-open')) })
+    expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('normal', '', 'normal')
   })
 
   it('shows the gateway\'s words when config.local.json holds the default', async () => {
