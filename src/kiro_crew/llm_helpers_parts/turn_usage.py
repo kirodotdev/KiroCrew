@@ -7,7 +7,8 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import sys
+from typing import Any, TypeGuard
 
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     TurnUsage,
@@ -176,6 +177,82 @@ def usage_has_billing(usage: TurnUsage) -> bool:
         or usage.cache_creation_tokens
         or usage.cache_read_tokens
     )
+
+
+_TOKEN_KEYS: tuple[str, ...] = ("input_tokens", "output_tokens", "total_tokens")
+# The engine's own counts that make the Usage's two: the input count includes the
+# prompt tokens read from or written to the engine's cache.
+_ENGINE_COUNTS: tuple[str, ...] = (
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "output_tokens",
+)
+
+
+def _is_count(value: Any) -> TypeGuard[int]:
+    """A token count: an int that is not a bool, and not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def good_amount(value: Any) -> TypeGuard[int | float]:
+    """An amount (credits, a dollar cost): int or float, not a bool, finite, above 0."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        # Not math.isfinite, which raises on an int too large for a float.
+        and 0 < value <= sys.float_info.max
+    )
+
+
+def good_usage(usage: Any) -> dict[str, int | float] | None:
+    """The good items of an untrusted Crew API ``Usage`` mapping; ``None`` when none is.
+
+    The one rule every place that answers, keeps or reads a ``Usage`` applies. It has
+    two items, and a bad one is dropped on its own. The token counts are one item, as
+    the total is their sum: all three ints (not bools), none negative, ``total_tokens``
+    equal to ``input_tokens + output_tokens`` and above 0. ``credits``: an int or float
+    (not a bool), finite and above 0. Any other key is dropped. Never raises.
+    """
+    if not isinstance(usage, dict):
+        return None
+    good: dict[str, int | float] = {}
+    tokens_in, tokens_out, total = (usage.get(name) for name in _TOKEN_KEYS)
+    if (
+        _is_count(tokens_in)
+        and _is_count(tokens_out)
+        and _is_count(total)
+        and total == tokens_in + tokens_out
+        and total > 0
+    ):
+        good.update(input_tokens=tokens_in, output_tokens=tokens_out, total_tokens=total)
+    credits = usage.get("credits")
+    if good_amount(credits):
+        good["credits"] = credits
+    return good or None
+
+
+def crew_api_usage(usage: Any) -> dict[str, int | float] | None:
+    """The Crew API ``Usage`` object for a ``TurnUsage``, by :func:`good_usage`.
+
+    The engine's fields are taken as they are, never converted, so a bool or a fraction
+    stays bad; a missing or ``None`` field counts as 0. When any of the four counts in
+    :data:`_ENGINE_COUNTS` is not a non-negative int, the token item is bad. Never raises.
+    """
+    try:
+        raw = [getattr(usage, name, None) for name in _ENGINE_COUNTS]
+        credits = getattr(usage, "credits", None)
+    except Exception:
+        logger.debug("turn usage read failed", exc_info=True)
+        return None
+    counts = [0 if value is None else value for value in raw]
+    shaped: dict[str, Any] = {"credits": credits}
+    if all(_is_count(value) for value in counts):
+        tokens_in, tokens_out = sum(counts[:3]), counts[3]
+        shaped.update(
+            input_tokens=tokens_in, output_tokens=tokens_out, total_tokens=tokens_in + tokens_out
+        )
+    return good_usage(shaped)
 
 
 def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
