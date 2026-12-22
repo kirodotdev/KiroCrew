@@ -136,7 +136,10 @@ REFUSAL_REASONS: tuple[str, ...] = (
 
 #: The same with the runtime fabric on: plus the refusals only the fabric gives
 #: (``fabric_session_verdict.JOIN_REFUSALS``, a row with no main twin).
-FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + ("session_masks_unreadable",)
+FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
+    "session_masks_unreadable",
+    "session_engine_native",
+)
 
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart

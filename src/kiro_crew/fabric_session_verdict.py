@@ -1,8 +1,9 @@
 """The facts the runtime fabric reads about one session's placement, and three answers.
 
 Fabric-only: with the ``runtime_fabric`` switch off nothing imports it. The share
-placement (``providers.chat_share_fabric``) asks :func:`join_refusal`; the other two
-answers have no caller yet. An answer decides only from the facts here; the checks a
+placement (``providers.chat_share_fabric``) asks :func:`join_refusal`, and a sub-agent or
+workflow step about to run on its parent chat's engine asks the same question through
+:func:`child_may_ride`; the other two answers have no caller yet. An answer decides only from the facts here; the checks a
 caller already makes stay with it (``chat_sharing_ineligible_reason``, ``session_idle_clock.hibernate_limit``,
 ``fabric_runtime_session_setup.session_confined``), and every one of them must agree.
 
@@ -19,10 +20,12 @@ Facts describe the session, never a person: every caller of the gateway shares o
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import logging
 from dataclasses import dataclass, replace
-from typing import Final, Literal
+from pathlib import Path
+from typing import Any, Final, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +63,9 @@ class SessionFacts:
     * ``resumable``: whether a later ``session/load`` can bring the session back
       (``session_parts.policy``). Owner: the idle sweep; decides early hibernation.
     * ``engine_native``: whether the engine starts MCP servers of its own for the
-      session, outside Crew's session scope. UNKNOWN: unreadable. Owner: the share
-      placement; decides joining.
+      session, outside Crew's session scope (``agent_sdk.kas_engine_native``). UNKNOWN:
+      unreadable, which counts as YES. Owner: the share placement; decides joining, and
+      whether a child rides its parent's engine (:func:`child_may_ride`).
     """
 
     bound_work_dir: bool = False
@@ -100,6 +104,7 @@ JOIN_REFUSALS: Final[tuple[RefusalRow, ...]] = (
     RefusalRow("auto_permission_mode", "auto_permission_mode"),
     RefusalRow("native_subagents", "native_subagents"),
     RefusalRow("session_masks_unreadable", None),
+    RefusalRow("session_engine_native", None),
 )
 
 
@@ -113,11 +118,31 @@ def facts_in_memory(session_key: str | None, *, remote_workspace: bool) -> Sessi
     )
 
 
-def facts_at_placement(session_key: str | None, *, remote_workspace: bool) -> SessionFacts:
+def facts_at_placement(
+    session_key: str | None,
+    *,
+    remote_workspace: bool,
+    backend: str,
+    agent: str,
+    work_dir: str | Path | None,
+) -> SessionFacts:
     """The facts of *session_key*'s placement that have a reader today. Blocking: the
-    edition's masks may read the filesystem."""
+    edition's masks may read the filesystem, and the agent's spec is a file."""
     facts = facts_in_memory(session_key, remote_workspace=remote_workspace)
-    return replace(facts, masks=read_masks(session_key))
+    return replace(
+        facts,
+        masks=read_masks(session_key),
+        engine_native=read_engine_native(session_key, backend, agent, work_dir),
+    )
+
+
+def read_engine_native(
+    session_key: str | None, backend: str, agent: str, work_dir: str | Path | None
+) -> Tri:
+    """Whether the engine starts MCP servers itself for *agent* in *work_dir*. Blocking."""
+    from kiro_crew.agent_sdk.kas_engine_native import engine_native
+
+    return engine_native(backend, agent, work_dir, session_key or "")
 
 
 def read_masks(session_key: str | None) -> Tri:
@@ -161,8 +186,8 @@ def join_refusal(facts: SessionFacts) -> str:
     """The :data:`JOIN_REFUSALS` code that keeps the session on its own engine, or ``""``.
 
     The two refusals main has too, in the order ``chat_sharing_ineligible_reason`` asks,
-    then masks that could not be read. Masks that were read refuse nothing: they key the
-    process (:func:`mask_tree`).
+    then masks that could not be read, then an engine that starts MCP servers itself.
+    Masks that were read refuse nothing: they key the process (:func:`mask_tree`).
     """
     if facts.remote_workspace:
         return "session_environment"
@@ -170,12 +195,79 @@ def join_refusal(facts: SessionFacts) -> str:
         return "session_workspace"
     if facts.masks is Tri.UNKNOWN:
         return "session_masks_unreadable"
+    if _engine_native(facts):
+        return "session_engine_native"
     return ""
+
+
+def _engine_native(facts: SessionFacts | None) -> bool:
+    return facts is not None and facts.engine_native in (Tri.YES, Tri.UNKNOWN)
 
 
 def may_join_shared_engine(facts: SessionFacts) -> bool:
     """Whether no fact here keeps the session off a shared engine."""
     return not join_refusal(facts)
+
+
+def child_may_ride(
+    parent: SessionFacts | None, child: SessionFacts | None, *, serves_other_chats: bool
+) -> bool:
+    """Whether a sub-agent or a workflow step may run on its parent chat's engine.
+
+    An engine that serves only the parent's tree takes every child, as on main. One other
+    chats share takes a child only when the engine starts no MCP server itself for the
+    parent or for the child. *child* is ``None`` until it was read (:func:`child_facts`),
+    as when a spawn is priced: the run asks again before it starts.
+    """
+    return not serves_other_chats or not (_engine_native(parent) or _engine_native(child))
+
+
+def _shared_kas_host(sessions: Any, parent_key: str) -> tuple[Any, Any] | None:
+    """The provider and runtime of *parent_key*'s chat when it is a KAS engine other chats
+    may share, else ``None``."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    get_provider = getattr(sessions, "get_provider", None)
+    provider = get_provider(parent_key) if get_provider is not None and parent_key else None
+    client = getattr(provider, "_client", None)
+    runtime = getattr(client, "_runtime", None)
+    shared = getattr(client, "_shared_runtime", False) is True
+    if shared and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
+        return provider, runtime
+    return None
+
+
+async def child_facts(
+    sessions: Any, parent_key: str, child_key: str, *, agent: str, work_dir: str | Path | None
+) -> SessionFacts | None:
+    """The facts :func:`rides_parent` asks of a child about to start, read off the loop.
+
+    ``None`` when the parent's engine is its own, which reads nothing. An unnamed agent or
+    folder is the engine's own, as ``AcpRuntime.create_session`` resolves them.
+    """
+    host = _shared_kas_host(sessions, parent_key)
+    if host is None:
+        return None
+    runtime = host[1]
+    native = await asyncio.to_thread(
+        read_engine_native,
+        child_key,
+        runtime.acp_backend,
+        agent or getattr(runtime, "_agent", "") or "",
+        work_dir or getattr(runtime, "_work_dir", None),
+    )
+    return SessionFacts(engine_native=native)
+
+
+def rides_parent(sessions: Any, parent_key: str, child: SessionFacts | None) -> bool:
+    """:func:`child_may_ride` for the chat *parent_key* as it stands now. Reads memory only."""
+    host = _shared_kas_host(sessions, parent_key)
+    if host is None:
+        return True
+    parent = getattr(host[0], "_session_facts", None)
+    return child_may_ride(
+        parent if isinstance(parent, SessionFacts) else None, child, serves_other_chats=True
+    )
 
 
 def http_replace_scope(facts: SessionFacts) -> HttpScope:

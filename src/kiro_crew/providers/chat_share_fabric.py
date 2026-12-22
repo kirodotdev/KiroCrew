@@ -262,7 +262,13 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
-                facts = await _read_facts(self.session_key, remote_workspace=False)
+                facts = await _read_facts(
+                    self._provider,
+                    self.session_key,
+                    remote_workspace=False,
+                    agent=self._agent,
+                    work_dir=self._work_dir,
+                )
                 turn_timing.lap("place", "_read_facts")
             except BaseException:
                 await main._kill_stranded(
@@ -280,9 +286,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 self._spec_generation.startswith(_UNIQUE_GENERATION_PREFIXES)
                 or generation == self._spec_generation
             )
-            unreadable = facts.masks is Tri.UNKNOWN
+            # A fact that now refuses a shared process, as the admission would have.
+            refusal = fabric_session_verdict.join_refusal(facts)
             # Masks that appeared or went are another key; the tree itself does not move.
-            masks_hold = unreadable or bool(self.key.mask_tree) is (facts.masks is Tri.YES)
+            masks_hold = facts.masks is Tri.UNKNOWN or bool(self.key.mask_tree) is (
+                facts.masks is Tri.YES
+            )
             _keep_facts(self._provider, facts)
             if (
                 generation_holds
@@ -292,12 +301,13 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
             ):
-                if native or unreadable:
+                if native or refusal:
                     # The spec changed after the admission read in a way that
-                    # fixes the process (native subagents, tool surface), or the
-                    # session's masks cannot be read now, so this session takes a
-                    # process nothing else can join.
-                    why = "spec changed" if native else "session masks unreadable"
+                    # fixes the process (native subagents, tool surface), or a fact
+                    # refuses a shared one now (masks unreadable, an engine that
+                    # starts MCP servers itself), so this session takes a process
+                    # nothing else can join.
+                    why = "spec changed" if native else refusal
                     await main._kill_stranded(
                         await _settle_release(placed.lease),
                         f"chat runtime sharing: {why} during placement",
@@ -653,10 +663,22 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
 
 
-async def _read_facts(session_key: str, *, remote_workspace: bool) -> SessionFacts:
+async def _read_facts(
+    provider: AcpProvider,
+    session_key: str,
+    *,
+    remote_workspace: bool,
+    agent: str,
+    work_dir: str | Path,
+) -> SessionFacts:
     """This placement's facts (``fabric_session_verdict``), read off the event loop."""
     return await asyncio.to_thread(
-        fabric_session_verdict.facts_at_placement, session_key, remote_workspace=remote_workspace
+        fabric_session_verdict.facts_at_placement,
+        session_key,
+        remote_workspace=remote_workspace,
+        backend=provider._client.backend,
+        agent=agent,
+        work_dir=work_dir,
     )
 
 
@@ -775,7 +797,13 @@ async def resolve_chat_share(
     if not refusal and await _refuses_native_subagents(provider, work_dir, agent, backend):
         refusal = "native_subagents"
     if not refusal:
-        facts = await _read_facts(session_key, remote_workspace=remote_workspace)
+        facts = await _read_facts(
+            provider,
+            session_key,
+            remote_workspace=remote_workspace,
+            agent=agent,
+            work_dir=work_dir,
+        )
         _keep_facts(provider, facts)
         refusal = fabric_session_verdict.join_refusal(facts)
     if refusal:
