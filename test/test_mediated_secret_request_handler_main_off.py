@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import mediated_request_capability
+from kiro_crew import mediated_request_capability, platform_compat
 from kiro_crew.dashboard.handlers import mediated_secrets as sessions_mod
 from kiro_crew.testing.clock import ManualClock
 
@@ -186,7 +186,7 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
     )
 
     clock = ManualClock()
-    clock.install(monkeypatch, cap)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     _reset_capability_registries()
     try:
         token = _mint(SESSION, "tc-queued")
