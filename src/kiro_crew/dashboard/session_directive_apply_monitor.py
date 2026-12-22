@@ -109,8 +109,8 @@ def _refuse_stale_wake_arm(
         # Per-watch identity on: the wake's loop must still be the current row of its
         # own watch, so a stale wake of a stopped or replaced watch cannot revive it.
         binding = _binding(session_key)
-        current = watches.current_row(svc, binding, loop_id=wake_loop_id) if binding else None
-        if current is None or getattr(current, "id", "") != wake_loop_id:
+        current = watches.current_row(svc, binding, loop_id=wake_loop_id) if binding else row
+        if current is None or (current is not row and getattr(current, "id", "") != wake_loop_id):
             row = None
     if row is None:
         raise _DirectiveDenied(

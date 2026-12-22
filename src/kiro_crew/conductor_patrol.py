@@ -452,11 +452,27 @@ def _loop_on(state: Any, conductor_key: str) -> tuple[Any, Any, str | None]:
         return svc, None, slot
     try:
         if watches.watches_on():
-            return svc, watches.find_watch(svc, slot, watches.WORK_LEDGER_WATCH), slot
+            return svc, _ledger_watch(svc, watches.find_all(svc, slot)), slot
         return svc, svc.get_by_slot(slot), slot
     except Exception:  # noqa: BLE001 - a store read must not fail the caller
         logger.debug("loop lookup failed for %s", slot, exc_info=True)
         return svc, None, slot
+
+
+def _ledger_watch(svc: Any, rows: list[Any]) -> Any:
+    """The slot's ``work-ledger`` watch among *rows*: by its watch id, or by the
+    service's own work-ledger predicate (a legacy row carries no ``watch_id``)."""
+    from kiro_crew import autonudge_watches as watches
+
+    for row in rows:
+        if watches.watch_identity(row) == watches.WORK_LEDGER_WATCH:
+            return row
+        try:
+            if svc._observes_work_ledger(row):
+                return row
+        except Exception:  # noqa: BLE001 - an unreadable row is not the patrol
+            continue
+    return None
 
 
 def has_active_patrol(state: Any, conductor_key: str) -> bool:

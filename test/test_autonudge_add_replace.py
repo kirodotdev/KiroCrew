@@ -7,6 +7,7 @@ import asyncio
 import pytest
 from autonudge_helpers import _enable  # noqa: F401
 from autonudge_helpers import svc_fixture  # noqa: F401
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
@@ -34,6 +35,7 @@ async def test_one_loop_per_slot_replaces(svc):
     assert all_loops[0].message == "second"
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_monitor_refuses_to_replace_an_inflight_wake(svc):
     await svc.start()
@@ -64,6 +66,7 @@ async def test_add_monitor_refuses_to_replace_an_inflight_wake(svc):
     assert existing.monitor.last_wake_fingerprint == "actionable-1"
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_monitor_can_atomically_refuse_an_occupied_slot(svc):
     existing = await svc.add_monitor(
@@ -168,6 +171,7 @@ async def test_add_monitor_persistence_failure_keeps_existing_monitor_running(sv
     assert svc._path.read_bytes() == persisted_before
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_legacy_loop_refuses_to_replace_an_inflight_monitor(svc):
     await svc.start()
@@ -191,6 +195,7 @@ async def test_add_legacy_loop_refuses_to_replace_an_inflight_monitor(svc):
     assert existing.monitor.last_wake_fingerprint == "actionable-1"
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_add_legacy_loop_create_only_preserves_an_existing_monitor(svc):
     """A browser legacy create racing a monitor arm cannot replace the winner."""
@@ -289,6 +294,7 @@ async def test_dashboard_create_only_add_preserves_a_stopped_row(svc):
     svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_replace_stopped_never_deletes_a_future_version_monitor(svc):
     """A future-version record belongs to the newer gateway that wrote it:
@@ -331,6 +337,7 @@ async def test_replace_stopped_never_deletes_a_future_version_monitor(svc):
     assert existing.monitor.version == MONITOR_STATE_VERSION + 1
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_dashboard_create_only_add_monitor_preserves_a_terminal_record(svc):
     """Structured twin of the preservation pin: a terminal monitor retained
@@ -362,6 +369,7 @@ async def test_dashboard_create_only_add_monitor_preserves_a_terminal_record(svc
     assert svc._path.read_bytes() == persisted_before
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_create_only_add_monitor_replaces_a_merged_subject_monitor(svc):
     """A subject-terminal stop is system-imposed (the watched pull request
@@ -396,6 +404,7 @@ async def test_create_only_add_monitor_replaces_a_merged_subject_monitor(svc):
     assert [lp.id for lp in svc.list_all()] == [fresh.id]
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_replace_stopped_preserves_a_quarantined_monitor_record(svc):
     """``_load()`` quarantines a malformed monitor payload as BLOCKED precisely
@@ -428,6 +437,7 @@ async def test_replace_stopped_preserves_a_quarantined_monitor_record(svc):
     assert svc.get_by_slot("chat-1-123") is existing
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_create_only_add_replaces_a_target_unavailable_monitor(svc):
     """``TARGET_UNAVAILABLE`` is system-imposed (a vanished or undeliverable
@@ -461,6 +471,7 @@ async def test_create_only_add_replaces_a_target_unavailable_monitor(svc):
     assert svc.get_by_slot("chat-1-123") is fresh
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_replace_stopped_preserves_a_user_stopped_monitor(svc):
     """Owner ruling (option A): a USER_STOP record is a consumer-recorded stop
@@ -540,6 +551,7 @@ async def test_replace_stopped_preserves_a_manual_pause(svc):
     svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_create_only_add_still_refuses_a_terminal_row_with_an_inflight_wake(svc):
     """A terminal record whose accepted wake still awaits completion evidence

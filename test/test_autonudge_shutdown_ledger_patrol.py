@@ -18,6 +18,7 @@ import pytest
 from autonudge_helpers import _enable  # noqa: F401
 from autonudge_helpers import svc_fixture  # noqa: F401
 from autonudge_shutdown_drain_helpers import _LOST_RUN_SECS, _wait_until
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import (
@@ -130,6 +131,7 @@ async def test_shutdown_during_a_ledger_extension_lands_it_whole_or_drops_it(
     on_fire.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cut", ["delivery", "delivery_record", "none"])
 async def test_shutdown_during_a_displaced_default_patrol_wake_keeps_the_row_removed(
@@ -249,6 +251,7 @@ async def test_shutdown_during_a_displaced_default_patrol_wake_keeps_the_row_rem
     assert [lp.id for lp in restored.list_all()] == [own.id], "the removed row stays removed"
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tick_state", ["cancelled", "draining"])
 async def test_a_failed_displacement_gives_no_tick_back_after_closure(
@@ -369,6 +372,7 @@ async def test_a_failed_displacement_gives_no_tick_back_after_closure(
     assert stored.cycle_count == (1 if tick_state == "draining" else 0)
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_a_displaced_default_patrol_completion_resolves_through_shutdown_unwritten(
     tmp_path, monkeypatch, caplog

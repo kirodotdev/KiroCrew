@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge_authz, mcp_core, session_directive
 from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict, _stopped_row_is_replaceable
@@ -136,6 +137,7 @@ class TestWhoStoppedIsRecorded:
         assert error is None
         assert loop.monitor.stopped_reason == MONITOR_STOP_USER
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_dashboard_stop_after_an_agent_stop_refuses_rearm(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -154,6 +156,7 @@ class TestWhoStoppedIsRecorded:
         with pytest.raises(MonitorUpdateConflict, match="retained as evidence"):
             await _rearm(svc, PR_B)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_an_agent_stop_after_a_dashboard_stop_keeps_user_stop(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -187,6 +190,7 @@ class TestWhoStoppedIsRecorded:
 
 
 class TestTheServiceRule:
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_agent_stop_then_another_target_is_armed_and_the_stop_is_logged(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -217,6 +221,7 @@ class TestTheServiceRule:
         assert replacement.active and replacement.id != armed.id
         assert replacement.monitor.target == PR_A
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_agent_stop_then_a_monitor_start_loop_is_armed(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -236,6 +241,7 @@ class TestTheServiceRule:
 
         assert loop.active and svc.get_by_slot(SLOT) is loop
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_user_stop_then_a_monitor_start_loop_is_refused(self, tmp_path: Path) -> None:
         svc = AutoNudgeService(base_dir=tmp_path)
@@ -251,6 +257,7 @@ class TestTheServiceRule:
                 replace_stopped=True,
             )
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("target", [PR_A, PR_B])
     async def test_user_stop_then_any_target_is_refused(self, tmp_path: Path, target: str) -> None:
@@ -261,6 +268,7 @@ class TestTheServiceRule:
         with pytest.raises(MonitorUpdateConflict, match="retained as evidence"):
             await _rearm(svc, target)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_dashboard_create_still_refuses_any_record(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -272,6 +280,7 @@ class TestTheServiceRule:
         with pytest.raises(MonitorUpdateConflict, match="already has an automation"):
             await _arm(svc, PR_B, replace_existing=False)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_stop_during_an_in_flight_wake_refuses_with_the_next_step(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -312,6 +321,7 @@ def _block_stop_file(base: Path) -> Path:
 class TestTheStopRecordIsKept:
     """A re-arm replaces an ``agent_stop`` row only once its stop record is saved."""
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_watch_rearm_keeps_the_row_when_the_stop_record_cannot_be_saved(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -335,6 +345,7 @@ class TestTheStopRecordIsKept:
         assert logged and logged[-1]["target"] == PR_A
         assert logged[-1]["reason"] == MONITOR_STOP_AGENT
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_monitor_start_rearm_keeps_the_row_when_the_stop_record_cannot_be_saved(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -391,6 +402,7 @@ class TestTheStopRecordIsKept:
         logged = [line for line in _stop_lines(tmp_path) if line.get("loop_id") == armed.id]
         assert len(logged) == 1
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_backfilled_record_is_dated_from_the_stop(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -408,6 +420,7 @@ class TestTheStopRecordIsKept:
         assert len(logged) == 1
         assert logged[0]["ts"] == int(stopped_at)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_an_earlier_line_for_the_same_loop_does_not_count(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -432,6 +445,7 @@ class TestTheStopRecordIsKept:
         assert len(mine) == 1
         assert mine[0]["stopped_at"] == int(stopped.monitor.stopped_at)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_backfill_after_a_partial_line_is_readable(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -456,6 +470,7 @@ class TestTheStopRecordIsKept:
             r.get("loop_id") == armed.id and r.get("reason") == MONITOR_STOP_AGENT for r in records
         )
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_the_record_is_synced_before_the_row_is_replaced(
         self, tmp_path: Path, sel_sink: MagicMock, monkeypatch: pytest.MonkeyPatch
@@ -494,6 +509,7 @@ class TestTheStopRecordIsKept:
             path == str(stop_file) and flags & (os.O_RDWR | os.O_WRONLY) for path, flags in synced
         )
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_failed_sync_keeps_the_row(
         self, tmp_path: Path, sel_sink: MagicMock, monkeypatch: pytest.MonkeyPatch
@@ -520,6 +536,7 @@ class TestTheStopRecordIsKept:
 
         assert svc.get_by_id(armed.id) is not None
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_the_default_patrol_does_not_replace_an_agent_stopped_watch(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -541,6 +558,7 @@ class TestTheStopRecordIsKept:
 
         assert svc.get_by_id(armed.id) is not None
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_failed_store_write_leaves_the_watch_running(
         self, tmp_path: Path, sel_sink: MagicMock, monkeypatch: pytest.MonkeyPatch
@@ -560,6 +578,7 @@ class TestTheStopRecordIsKept:
         with pytest.raises(MonitorUpdateConflict, match="already has an automation"):
             await _rearm(svc, PR_B)
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("paused", [False, True])
     async def test_a_person_stop_or_pause_is_refused_without_a_write(
@@ -602,6 +621,7 @@ class TestARestartKeepsTheRule:
         finally:
             svc2.stop()
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_dashboard_stop_after_an_agent_stop_survives_a_restart(
         self, tmp_path: Path, sel_sink: MagicMock
@@ -631,6 +651,7 @@ class TestARestartKeepsTheRule:
         finally:
             svc2.stop()
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_an_old_user_stop_record_still_refuses_after_a_restart(
         self, tmp_path: Path

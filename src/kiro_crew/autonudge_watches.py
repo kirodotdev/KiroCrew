@@ -113,11 +113,24 @@ def prompt_watch_id(watch: str, default_patrol: bool) -> str:
 def watch_identity(loop: Any) -> str:
     """*loop*'s stable watch id: its stored ``watch_id``, else derived from the row."""
     stored = getattr(loop, "watch_id", "")
-    if isinstance(stored, str) and stored:
-        return stored
     monitor = getattr(loop, "monitor", None)
     kind = str(getattr(monitor, "kind", "") or "") if monitor is not None else ""
-    if kind == _WORK_LEDGER_KIND or getattr(loop, "default_patrol", False) is True:
+    if (
+        monitor is not None
+        and not getattr(loop, "gate", False)
+        and kind != _WORK_LEDGER_KIND
+        and getattr(loop, "default_patrol", False) is not True
+    ):
+        # A structured watch's id follows its CURRENT subject, so a retarget
+        # (``monitor_update`` target) is found again by an arm of the new target.
+        return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
+    if isinstance(stored, str) and stored:
+        return stored
+    if (
+        kind == _WORK_LEDGER_KIND
+        or getattr(loop, "default_patrol", False) is True
+        or getattr(loop, "watch", "") == WORK_LEDGER_WATCH
+    ):
         return WORK_LEDGER_WATCH
     if monitor is not None and not getattr(loop, "gate", False):
         return monitor_watch_id(kind, str(getattr(monitor, "target", "") or ""))
@@ -256,17 +269,28 @@ def current_row(svc: Any, binding: str, *, loop_id: str = "", watch: str = "") -
 
     Off: the slot's one loop (``get_by_slot``), as today. On: the current row of the
     WAKE'S OWN watch (*watch*, else the identity of the row *loop_id* names), so a wake
-    is judged against its watch and never against a sibling. A wake whose row is gone
-    and whose watch is unknown has no current row.
+    is judged against its watch and never against a sibling. With neither, the slot's
+    legacy watch, as today. A wake whose row is gone has no current row.
     """
     if not watches_on():
         return svc.get_by_slot(binding)
-    wid = watch
-    if not wid and loop_id:
-        row = svc.get_by_id(loop_id)
-        if row is not None and row in find_all(svc, binding):
-            wid = watch_identity(row)
-    return find_watch(svc, binding, wid) if wid else None
+    rows = find_all(svc, binding)
+
+    def of_watch(wid: str) -> Any:
+        return next((lp for lp in rows if watch_identity(lp) == wid), None)
+
+    if watch:
+        return of_watch(watch)
+    if not loop_id:
+        return rows[0] if rows else None
+    for lp in rows:
+        if getattr(lp, "id", None) == loop_id:
+            return of_watch(watch_identity(lp))
+    getter = getattr(svc, "get_by_id", None)
+    row = getter(loop_id) if callable(getter) else None
+    if row is None or not any(lp is row for lp in rows):
+        return None
+    return of_watch(watch_identity(row))
 
 
 def resolve_target(

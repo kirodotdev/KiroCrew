@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import mcp_core, session_directive
 from kiro_crew.autonudge import (
@@ -140,6 +141,7 @@ def _watch() -> str:
 class TestTheRefusalIsCertain:
     """Ground truth: the later refusal is deterministic, so the ack is false."""
 
+    @pytest.mark.usefixtures("watches_part_off")
     @pytest.mark.asyncio
     async def test_a_user_stopped_record_refuses_the_re_arm_and_survives_it(
         self, tmp_path: Any

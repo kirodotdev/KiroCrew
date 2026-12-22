@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge_authz
 from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict
@@ -93,6 +94,7 @@ async def _clear(svc: AutoNudgeService, loop_id: str) -> tuple[bool, str | None,
 # --- the deadlock itself ------------------------------------------------------
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_clearing_a_user_stopped_monitor_frees_the_slot(svc: AutoNudgeService) -> None:
     """The whole bug in one test: stop, refused re-arm, clear, re-arm elsewhere."""

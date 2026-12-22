@@ -770,13 +770,22 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
         "enabled": True,
         "loop": _serialize_for_legacy_reader(loop) if loop is not None else None,
     }
-    if watches.watches_on():
-        # Additive (per-watch identity on): ``loop`` stays the legacy watch for old clients.
-        payload["watches"] = [
-            {**_serialize_for_legacy_reader(lp), "watch_id": watches.watch_identity(lp)}
-            for lp in watches.find_all(svc, slot_key)
-        ]
+    rows = watches.find_all(svc, slot_key) if watches.watches_on() else []
+    if len(rows) > 1:
+        # Additive, and only when the slot holds several watches (per-watch identity
+        # on): ``loop`` stays the legacy watch, and a one-watch reading keeps its exact
+        # shape. Each entry is the same un-gated projection ``loop`` gets; a structured
+        # watch's id names its target, which this route withholds, so it is addressed
+        # by its loop ``id`` instead.
+        payload["watches"] = [_legacy_watch_entry(lp) for lp in rows]
     return web.json_response(payload)
+
+
+def _legacy_watch_entry(loop: Any) -> dict[str, Any]:
+    entry = _serialize_for_legacy_reader(loop)
+    if not is_structured_monitor_loop(loop):
+        entry["watch_id"] = watches.watch_identity(loop)
+    return entry
 
 
 async def api_session_monitor_get(request: web.Request) -> web.Response:
@@ -822,10 +831,12 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
     def _reading(payload: dict[str, Any]) -> web.Response:
         if hosting_refusal:
             payload["hosting_refusal"] = hosting_refusal
-        if watches.watches_on():
-            # Additive (per-watch identity on): the top-level reading stays the legacy
-            # watch; every watch on the session is listed beside it.
-            payload["watches"] = [_watch_reading(lp) for lp in watches.find_all(svc, binding)]
+        rows = watches.find_all(svc, binding) if watches.watches_on() else []
+        if len(rows) > 1:
+            # Additive, and only when the session holds several watches (per-watch
+            # identity on): the top-level reading stays the legacy watch, and a
+            # one-watch reading keeps its exact shape.
+            payload["watches"] = [_watch_reading(lp) for lp in rows]
         return web.json_response(payload)
 
     loop = svc.get_by_slot(binding)
@@ -1761,8 +1772,9 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
     # would find the loop still paused and the press would do nothing. Unarmed,
     # because fire_now arms the tick itself.
     try:
-        if watches.watches_on():
-            # Per-watch identity on: release the watch fired, not the slot's legacy one.
+        if watches.watches_on() and getattr(existing, "watch_id", ""):
+            # Per-watch identity on, a watch beside the legacy one: release the watch
+            # fired, not the slot's legacy one.
             from kiro_crew.autonudge_service.timers import release_watch_hold
 
             await release_watch_hold(

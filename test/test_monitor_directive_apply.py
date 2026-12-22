@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
@@ -741,6 +742,7 @@ async def test_budget_raise_is_judged_on_the_timers_clock(tmp_path, monkeypatch,
         service.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_monitor_watch_does_not_replace_a_legacy_loop(tmp_path):
     service = AutoNudgeService(base_dir=tmp_path)
@@ -771,6 +773,7 @@ async def test_monitor_watch_does_not_replace_a_legacy_loop(tmp_path):
     service.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_monitor_start_does_not_replace_a_structured_monitor(tmp_path):
     service = AutoNudgeService(base_dir=tmp_path)

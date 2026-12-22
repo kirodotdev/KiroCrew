@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol
 from kiro_crew import work_ledger as wl
@@ -263,6 +264,7 @@ async def test_second_bind_does_not_arm_a_second_loop(svc, audits):
     assert len(svc.added) == 1
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_a_stopped_retained_loop_is_left_alone(svc, audits):
     """A person's stop must not be revived by a later bind."""
@@ -320,6 +322,7 @@ async def test_a_system_stopped_default_patrol_is_rearmed_on_bind(svc, audits):
     assert svc.loops[CONDUCTOR].active is True
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_an_active_loop_that_watches_something_else_gets_the_note(svc, audits):
     item_id = await _setup()
@@ -446,6 +449,7 @@ async def _directive_arm(svc: AutoNudgeService) -> Any:
     )
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_own_arm_replaces_an_active_default_patrol(tmp_path):
     svc = AutoNudgeService(base_dir=tmp_path)
@@ -461,6 +465,7 @@ async def test_own_arm_replaces_an_active_default_patrol(tmp_path):
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_own_arm_replaces_a_default_patrol_mid_wake(tmp_path):
     """The wake that tells the conductor to arm is the default's own."""
@@ -511,6 +516,7 @@ async def test_a_default_never_displaces_a_default(tmp_path):
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_a_person_stopped_default_patrol_stays_evidence(tmp_path):
     svc = AutoNudgeService(base_dir=tmp_path)
@@ -576,6 +582,7 @@ async def test_real_store_rearms_a_system_stopped_default(tmp_path):
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_monitor_watch_replaces_an_active_default_patrol_mid_wake(tmp_path):
     """The structured create-only arm (``monitor_watch``) never 409s on the default."""
@@ -602,6 +609,7 @@ async def test_monitor_watch_replaces_an_active_default_patrol_mid_wake(tmp_path
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_monitor_watch_still_409s_over_an_ordinary_loop(tmp_path):
     from kiro_crew.monitoring.models import MonitorBudgets
@@ -624,6 +632,7 @@ async def test_monitor_watch_still_409s_over_an_ordinary_loop(tmp_path):
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True])
 async def test_replacing_a_firing_default_does_not_cancel_its_running_wake(tmp_path, structured):
@@ -669,6 +678,7 @@ async def test_replacing_a_firing_default_does_not_cancel_its_running_wake(tmp_p
         svc.stop()
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_a_displaced_default_emits_no_fired_frame_after_its_wake(tmp_path):
     """The displaced default's wake still delivers; it must not announce the

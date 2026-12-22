@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol, mcp_core, mcp_work
 from kiro_crew.autonudge import AutoNudgeService
@@ -194,6 +195,7 @@ async def test_a_system_stopped_own_loop_is_replaced_on_bind(svc, conductor):
     assert svc.loops[slot].watch == "work-ledger"
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.asyncio
 async def test_a_finished_pr_watch_is_replaced_on_bind(svc, conductor):
     """A slot holds one loop. A PR watch that ended because its PR merged has

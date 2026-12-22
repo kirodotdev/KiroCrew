@@ -2029,10 +2029,15 @@ the admission claim below would have read busy. Module: `kiro_crew/autonudge_wat
 
 **Identity.** A watch is one `NudgeLoop` row; its stable id (`watch_identity`) is
 `work-ledger` for the patrol (a monitor of kind `work-ledger`, or a default patrol),
-`pr:<owner/repo#n>` for a `monitor_watch` on a pull request (`<kind>:<target>` for
-another structured kind) and `prompt` for a `monitor_start` loop. A re-arm of the same
+`pr:<target>` for a `monitor_watch` on a pull request (`<kind>:<target>` for
+another structured kind; always derived from the row's current subject, so a retarget
+is found again by an arm of its new target) and `prompt` for a `monitor_start` loop. A re-arm of the same
 id meets its own row under every rule above (create-only, retained evidence, wake in
 flight, future version, default-patrol displacement); a different id arms beside it.
+A legacy row (empty `watch_id`) answers to the id derived from it, and the patrol
+lookup also accepts the service's own work-ledger predicate. Tests that pin today's
+refusal or displacement of a different watch run with the part off
+(`test/watches_part.py`); their `on` siblings are `test/test_watches_on_siblings.py`.
 A slot holds at most `MAX_WATCHES_PER_SLOT` (4) rows; past that the arm is refused.
 The other per-watch fields already exist on the row: owner (`self_armed`,
 `monitor.creation_surface`), subject, next check (`next_due_ts`,
@@ -2067,7 +2072,10 @@ arms beside a PR watch), `conductor_wake.work_ledger_loop_id`, `ledger_wake`
 (`worker_loop_will_fire` / `_failing`: any watch; `worker_loop_held`: only when
 every active watch is held). `GET /api/autonudge/slot/{slot}` and
 `/api/autonudge/session-monitor` keep `loop` / `monitor` as the legacy watch and add
-`watches: [...]`. `monitor_stop`, `autonudge_stop` and `monitor_update` take an
+`watches: [...]` only when the session holds several watches, so a one-watch reading
+keeps its exact shape. Each entry of the un-gated slot route is the same projection
+`loop` gets; a structured watch's id names its target, which that route withholds, so
+there it carries no `watch_id` and is addressed by its loop `id`. `monitor_stop`, `autonudge_stop` and `monitor_update` take an
 optional `watch_id`: absent with one watch is today; absent with several is refused,
 naming the ids (a wake addresses its own watch); off the argument is ignored.
 
