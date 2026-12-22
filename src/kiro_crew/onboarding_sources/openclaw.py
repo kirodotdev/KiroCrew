@@ -10,9 +10,11 @@ servers are excluded from import but never purged.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -55,6 +57,12 @@ def _openclaw_profile(env: Mapping[str, str]) -> str:
     return profile
 
 
+def _openclaw_home(env: Mapping[str, str], home: Path) -> Path:
+    """The home OpenClaw keeps its folders in: ``$OPENCLAW_HOME`` when set, else *home*."""
+    openclaw_home = env.get("OPENCLAW_HOME", "").strip()
+    return _expand_root(openclaw_home, home) if openclaw_home else home
+
+
 def _openclaw_root(env: Mapping[str, str], home: Path) -> Path:
     """OpenClaw's state root, for ``_source_roots``.
 
@@ -69,7 +77,7 @@ def _openclaw_root(env: Mapping[str, str], home: Path) -> Path:
     if state_override:
         return _expand_root(state_override, home)
     if openclaw_home:
-        return _expand_root(openclaw_home, home) / state_name
+        return _openclaw_home(env, home) / state_name
     candidates = [home / state_name]
     if not profile:
         candidates.extend(home / name for name in _OPENCLAW_LEGACY_ROOTS)
@@ -77,6 +85,42 @@ def _openclaw_root(env: Mapping[str, str], home: Path) -> Path:
         (candidate for candidate in candidates if candidate.exists()),
         candidates[0],
     )
+
+
+def _openclaw_default_workspace_present(path: Path) -> bool:
+    """Whether ``workspace/`` or ``workspace-main/`` is offered to the scan.
+
+    A folder is, as on main. Nothing there, a non-folder and a link loop are
+    skipped. A path whose stat fails for any other reason (a folder the user
+    cannot search, a name past the length limit) is offered too, so the scan's
+    resolve reports it as a failed ``workspace_unavailable`` row; ``stat`` is
+    asked directly because ``Path.is_dir`` answers False for such a path on
+    newer Pythons.
+    """
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError as exc:
+        # Windows answers a stat of a junction loop with ERROR_CANT_RESOLVE_FILENAME.
+        return exc.errno != errno.ELOOP and getattr(exc, "winerror", None) != 1921
+
+
+def _openclaw_profile_workspace_present(path: Path) -> bool:
+    """Whether the profile's default workspace is offered to the scan.
+
+    Only a path where nothing is there is skipped. Anything else, a link whose
+    folder is gone or loops included, reaches the scan's resolve as it did when
+    this candidate was always offered, so a broken one is still a failed
+    ``workspace_unavailable`` row; ``lstat`` is what tells a link from nothing.
+    """
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _openclaw_context(
@@ -105,10 +149,15 @@ def _openclaw_context(
         workspace_paths.append(_expand_root(workspace_override, home))
     profile = _openclaw_profile(env)
     if profile:
-        workspace_paths.append(home / ".openclaw" / f"workspace-{profile}")
-    if (root / "workspace").is_dir():
+        # The profile's default workspace sits in the ``.openclaw`` folder of
+        # ``_openclaw_home``. It is offered only when something is there: an
+        # absent default is not a read failure.
+        profile_workspace = _openclaw_home(env, home) / ".openclaw" / f"workspace-{profile}"
+        if _openclaw_profile_workspace_present(profile_workspace):
+            workspace_paths.append(profile_workspace)
+    if _openclaw_default_workspace_present(root / "workspace"):
         workspace_paths.append(root / "workspace")
-    if (root / "workspace-main").is_dir():
+    if _openclaw_default_workspace_present(root / "workspace-main"):
         workspace_paths.append(root / "workspace-main")
     return tuple(config_paths), tuple(workspace_paths)
 
