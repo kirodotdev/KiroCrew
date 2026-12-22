@@ -12,6 +12,9 @@ See ``docs/system-specs/modules/workflows.md`` and GATES.md (D1–D5).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+
 import pytest
 
 from kiro_crew.workflows.runner import WorkflowRunner
@@ -25,8 +28,8 @@ async def _echo(prompt: str, opts: dict):
     return f"echo:{prompt}"
 
 
-def _runner(ports: dict) -> WorkflowRunner:
-    return WorkflowRunner(agent_fn=_echo, ports=ports, audit=lambda *a, **k: None)
+def _runner(ports: dict, **kwargs) -> WorkflowRunner:
+    return WorkflowRunner(agent_fn=_echo, ports=ports, audit=lambda *a, **k: None, **kwargs)
 
 
 # D1 — ctx.cron
@@ -142,6 +145,215 @@ async def test_d4_approve_resolves_decision() -> None:
     res = await _runner({"approve": approve_fn}).run(script, run_id="wf_a", now=NOW)
     assert res.ok, res.error
     assert res.result == [True, False]
+
+
+async def test_d4_approve_emits_a_correlated_request_event() -> None:
+    seen = []
+
+    async def approve_fn(prompt: str, approval_id: str) -> bool:
+        seen.append((prompt, approval_id))
+        return True
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    return await ctx.approve('ship it?')\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(script, run_id="wf_b", now=NOW)
+    assert res.ok, res.error
+    assert res.result is True
+    requests = [e for e in res.events if e.type == "approval_requested"]
+    assert len(requests) == 1
+    assert requests[0].data == {
+        "prompt": "ship it?",
+        "approval_id": seen[0][1],
+    }
+    assert seen[0][0] == "ship it?"
+    assert seen[0][1].startswith("wf:wf_b:approval:")
+
+
+async def test_d4_approve_caps_the_wait_below_the_run_ceiling() -> None:
+    seen = {}
+
+    async def approve_fn(prompt: str, approval_id: str, timeout_secs: int) -> bool:
+        seen["timeout_secs"] = timeout_secs
+        seen["prompt"] = prompt
+        return True
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    return await ctx.approve('x' * 5000)\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(script, run_id="wf_c", now=NOW)
+    assert res.ok, res.error
+    assert 0 < seen["timeout_secs"] < 3600
+    assert len(seen["prompt"]) == 4001
+    assert seen["prompt"].endswith("…")
+
+
+async def test_d4_refused_approve_yields_and_caps_request_events() -> None:
+    async def approve_fn(prompt: str) -> bool:
+        return False
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    for _ in range(100):\n"
+        "        if await ctx.approve('again?'):\n"
+        "            return True\n"
+        "    return False\n"
+    )
+    turns = 0
+
+    async def ticker() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    tick = asyncio.ensure_future(ticker())
+    try:
+        res = await _runner({"approve": approve_fn}).run(script, run_id="wf_refused", now=NOW)
+    finally:
+        tick.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tick
+
+    assert res.ok, res.error
+    assert res.result is False
+    # The retry loop is bounded by its own counter, so a healthy run finishes.
+    # Each refusal yields one loop turn, so the side task is not starved.
+    assert turns >= 50, turns
+    requests = [e for e in res.events if e.type == "approval_requested"]
+    assert len(requests) == 20
+    assert any(
+        "further refused approval requests" in str(e.data.get("message", ""))
+        for e in res.events
+        if e.type == "log"
+    )
+
+
+async def test_d4_approval_after_the_refusal_cap_is_still_recorded() -> None:
+    calls = 0
+
+    async def approve_fn(prompt: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return calls > 20
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    for _ in range(25):\n"
+        "        if await ctx.approve('again?'):\n"
+        "            return True\n"
+        "    return False\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(
+        script, run_id="wf_admitted_after_cap", now=NOW
+    )
+    assert res.ok, res.error
+    assert res.result is True
+    requests = [e for e in res.events if e.type == "approval_requested"]
+    assert len(requests) == 21
+    assert requests[-1].data["approval_id"].endswith(":21")
+
+
+async def test_d4_parallel_approvals_share_one_cap_notice_without_duplicate_events() -> None:
+    first_gate = asyncio.Event()
+    later_gate = asyncio.Event()
+    first_entered = 0
+    later_entered = 0
+
+    async def approve_fn(prompt: str) -> bool:
+        nonlocal first_entered, later_entered
+        if prompt == "first":
+            first_entered += 1
+            if first_entered == 20:
+                first_gate.set()
+            await first_gate.wait()
+            return False
+        later_entered += 1
+        if later_entered == 3:
+            later_gate.set()
+        await later_gate.wait()
+        return prompt == "admit"
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    first = await ctx.parallel([lambda: ctx.approve('first') for _ in range(20)])\n"
+        "    later = await ctx.parallel([\n"
+        "        lambda: ctx.approve('refused'),\n"
+        "        lambda: ctx.approve('admit'),\n"
+        "        lambda: ctx.approve('refused'),\n"
+        "    ])\n"
+        "    return [first, later]\n"
+    )
+    res = await _runner({"approve": approve_fn}).run(script, run_id="wf_parallel_approval", now=NOW)
+    assert res.ok, res.error
+    assert res.result == [[False] * 20, [False, True, False]]
+
+    requests = [e for e in res.events if e.type == "approval_requested"]
+    approval_ids = [e.data["approval_id"] for e in requests]
+    # Only the first wave and the later approved call are recorded. The approved
+    # call already had its card, so it must not gain a second request event.
+    assert len(requests) == 21
+    assert len(set(approval_ids)) == 21
+    assert requests[-1].data == {
+        "prompt": "admit",
+        "approval_id": "wf:wf_parallel_approval:approval:22",
+    }
+    cap_logs = [
+        e
+        for e in res.events
+        if e.type == "log" and "further refused approval requests" in str(e.data.get("message", ""))
+    ]
+    assert len(cap_logs) == 1
+
+
+async def test_d4_refused_approve_loop_can_be_cancelled() -> None:
+    started = asyncio.Event()
+
+    async def approve_fn(prompt: str) -> bool:
+        started.set()
+        return False
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    while True:\n"
+        "        await ctx.approve('again?')\n"
+    )
+    runner = _runner({"approve": approve_fn}, timeout_secs=3600)
+    task = asyncio.ensure_future(runner.run(script, run_id="wf_cancel_refused", now=NOW))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    res = await task
+    assert res.ok is False
+    assert res.error == "cancelled"
+    assert res.events[-1].type == "run_cancelled"
+
+
+async def test_d4_refused_approve_loop_ends_at_the_ceiling() -> None:
+    async def approve_fn(prompt: str) -> bool:
+        return False
+
+    script = (
+        'META = {"name": "a"}\n'
+        "async def workflow(ctx):\n"
+        "    while True:\n"
+        "        await ctx.approve('again?')\n"
+    )
+    runner = _runner({"approve": approve_fn}, timeout_secs=0.05)
+    res = await asyncio.wait_for(
+        runner.run(script, run_id="wf_refused_ceiling", now=NOW), timeout=2
+    )
+    assert res.ok is False
+    assert res.error == "timeout"
+    assert res.events[-1].type == "run_failed"
+    assert res.events[-1].data["where"] == "ceiling"
 
 
 # D5 — ctx.send_slack / ctx.send_message
