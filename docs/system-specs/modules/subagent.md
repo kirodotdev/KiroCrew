@@ -6456,7 +6456,12 @@ Decision + lifecycle:
   finds on the parent runtime the start was planned on, while the parent is marked or
   no longer on that runtime (its next turn replaced it), is shut down before any turn
   and `_create_shared_session()` runs once more, which opens it on the companion
-  runtime or the parent's new one.
+  runtime or the parent's new one. After stale-session replacement and the bounded MCP
+  wait, every returned process is checked against the parent's current sandbox floor.
+  A shared session below it is shut down and created again. A dedicated start, including
+  a shared-start fallback, inherits the raised floor again and releases and reclaims
+  its session so the allocator replaces the looser process. The replacement repeats
+  the MCP wait and floor check.
   `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered

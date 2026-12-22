@@ -285,6 +285,169 @@ async def test_shared_start_rechecks_the_parent_floor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("waiting_at", ["create", "mcp"])
+async def test_companion_start_rechecks_a_floor_raised_while_waiting(monkeypatch, waiting_at):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager import turn_session
+
+    parent, child = "dashboard:companion-parent", "subagent:a1b2c3d4"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "cc")
+    entered, release = asyncio.Event(), asyncio.Event()
+    providers, runtimes, prompted, ready = [], [], [], []
+    manager, sessions = _sub_agents(monkeypatch), session_manager()
+    monkeypatch.setattr(manager, "_sessions", sessions)
+    monkeypatch.setattr(
+        manager, "_get_parent_runtime", lambda key: SimpleNamespace(sandbox_mode="auto")
+    )
+    monkeypatch.setattr(guards, "check_start", AsyncMock())
+    monkeypatch.setattr(guards, "planned_host_backend", lambda *args: "")
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_default_model.serve_kiro_cli_default_model", AsyncMock()
+    )
+
+    async def pause(tier, at):
+        if tier == "cc" and waiting_at == at:
+            entered.set()
+            await await_until(release)
+
+    class Runtime:
+        def __init__(self, agent=None, **kwargs):
+            self.sandbox_mode = kwargs["sandbox_mode"]
+            self.acp_backend = ""
+            self.kill = AsyncMock()
+            runtimes.append(self)
+
+        async def spawn(self, **kwargs):
+            pass
+
+        def is_alive(self):
+            return True
+
+        async def create_session(self, **kwargs):
+            await pause(self.sandbox_mode, "create")
+
+    async def bind(info, key, runtime, handle):
+        provider = SimpleNamespace(
+            _runtime=runtime,
+            shutdown=AsyncMock(),
+            send=AsyncMock(side_effect=lambda task: prompted.append(runtime.sandbox_mode)),
+        )
+        providers.append(provider)
+        return provider
+
+    async def mcp(client, *args, **kwargs):
+        await pause(client._runtime.sandbox_mode, "mcp")
+        ready.append(client._runtime.sandbox_mode)
+
+    monkeypatch.setattr("kiro_crew.session._load_bg_runtime_types", lambda: (Runtime, OSError))
+    monkeypatch.setattr(manager, "_bind_shared_handle", bind)
+    monkeypatch.setattr(turn_session, "wait_for_declared_mcp", mcp)
+    info = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=parent)
+    task = asyncio.create_task(
+        turn_session._start_session(
+            manager._run_events,
+            info,
+            child,
+            "",
+            parent_policy="",
+            extra_kwargs={},
+            use_session_sharing=True,
+        )
+    )
+    try:
+        await await_until(entered)
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "strict")
+    finally:
+        release.set()
+        client, *_ = await await_until(task)
+        sessions._subagent_runtimes.clear()
+        await sessions.close_all()
+    await client.send(info.task)
+    assert prompted == ["strict"]
+    assert ready[-1] == "strict"
+    assert [runtime.sandbox_mode for runtime in runtimes] == ["cc", "strict"]
+    providers[0].shutdown.assert_awaited_once()
+    runtimes[0].kill.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("waiting_at", ["claim", "mcp"])
+async def test_dedicated_start_reinherits_a_floor_raised_while_waiting(
+    monkeypatch, fallback, waiting_at
+):
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import subagent_backend_guards as guards
+    from kiro_crew.subagent import SubagentInfo
+    from kiro_crew.subagent_manager import turn_session
+
+    parent, child = "dashboard:dedicated-parent", "subagent:a1b2c3d4"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "cc")
+    entered, release = asyncio.Event(), asyncio.Event()
+    manager, sessions = _sub_agents(monkeypatch), session_manager()
+    monkeypatch.setattr(manager, "_sessions", sessions)
+    monkeypatch.setattr(manager, "_ensure_dedicated_start_priced", AsyncMock())
+    monkeypatch.setattr(
+        manager, "_create_shared_session", AsyncMock(side_effect=RuntimeError("gone"))
+    )
+    monkeypatch.setattr(guards, "check_start", AsyncMock())
+    monkeypatch.setattr(guards, "planned_host_backend", lambda *args: "")
+    monkeypatch.setattr(guards, "planned_dedicated_backend", AsyncMock(return_value=""))
+    original = sessions.get_or_create
+    claimed, ready = [], []
+
+    async def pause(tier, at):
+        if tier == "cc" and waiting_at == at:
+            entered.set()
+            await await_until(release)
+
+    async def claim(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        claimed.append(result[0])
+        await pause(result[0].sandbox_mode, "claim")
+        return result
+
+    async def mcp(client, *args, **kwargs):
+        await pause(client.sandbox_mode, "mcp")
+        ready.append(client.sandbox_mode)
+
+    monkeypatch.setattr(sessions, "get_or_create", claim)
+    monkeypatch.setattr(turn_session, "wait_for_declared_mcp", mcp)
+    info = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=parent)
+    task = asyncio.create_task(
+        turn_session._start_session(
+            manager._run_events,
+            info,
+            child,
+            "",
+            parent_policy="",
+            extra_kwargs={},
+            use_session_sharing=fallback,
+        )
+    )
+    try:
+        await await_until(entered)
+        await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "strict")
+    finally:
+        release.set()
+        client, *_ = await await_until(task)
+        sessions.release(child)
+        await sessions.close_all()
+    assert client.sandbox_mode == chat_sandbox_floor.floor_for(child) == "strict"
+    assert ready[-1] == "strict"
+    assert claimed[0] is not client
+    assert all(provider is client for provider in claimed[1:])
+    shutdown = claimed[0].shutdown
+    assert isinstance(shutdown, AsyncMock)
+    shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_sub_agent_of_a_closed_chat_inherits_its_saved_floor(tmp_path, monkeypatch):
     from kiro_crew.subagent import SubagentInfo
 

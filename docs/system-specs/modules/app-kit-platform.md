@@ -15213,9 +15213,13 @@ per-key read still refuses them. `bind_transcript` propagates cached source floo
 newly linked keys without IO, including a link landing during admission. Every start
 still reads the target and its live slots' own/adopted transcript records off-loop;
 restore also persists a stricter source on the target. Companion and sub-agent starts
-inherit the parent floor; `subagent:` cache entries remain memory-only, and a parent
-process below its chat's floor is replaced by the companion at shared-session selection
-or the post-start recheck.
+inherit the parent floor; `subagent:` cache entries remain memory-only. A parent
+process below its chat's floor hosts no new shared session. After session creation,
+stale-session replacement and the bounded MCP wait, each sub-agent start checks the
+returned process against the parent's current floor. A shared session below it is
+closed and created again. A dedicated start inherits the raised floor again, releases
+its claim and reclaims through the allocator, which replaces the looser process.
+Each replacement repeats the MCP wait and floor check.
 
 `open` refuses retryably during a delete window. Its pending reservation covers the
 write; the identity check and mint then run without yielding.
@@ -15234,6 +15238,12 @@ A slot published after the transcript is deleted is a new chat.
 Other deletion paths leave an over-strict floor record.
 Closing and archiving retain floors. The next open/start refreshes any stale cached
 entry from disk, so an unfloored reopen after retirement uses the gateway tier.
+
+The floor does not confine peer sessions, cron jobs or workflows the chat's agent
+creates. They run at the gateway's tier. An app that needs that confinement withholds
+those tools from its agent. The SDK has no call that removes a floor; only deleting
+the chat removes it. An app open that loses its key to a person's new chat during the
+floor write can leave its stricter floor on that chat, even though the open is refused.
 
 `status` reports `sandbox_floor` (the request, or `""`) and `sandbox_level` (the running
 process's own launch record). `sandbox_level` is `""` before launch, after exit, for a

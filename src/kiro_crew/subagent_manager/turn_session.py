@@ -693,9 +693,9 @@ async def _start_session(
                 )
 
             # Same claim-time re-check as the dedicated arm below.
-            fallback_claim = _claim_with_one_retry(self, info, _fallback_claim)
+            claim = _claim_with_one_retry(self, info, _fallback_claim)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
-                self._manager._sessions, session_key, agent, await fallback_claim(), fallback_claim
+                self._manager._sessions, session_key, agent, await claim(), claim
             )
             is_cc = self._manager._is_cc_provider(client)
         else:
@@ -705,15 +705,12 @@ async def _start_session(
         if use_session_sharing:
             # The parent can be marked to restart on the current sign-in while this start
             # waits, and its next turn then replaces it: a session opened on the planned
-            # process is ended and opened again while the parent is marked or moved off it,
-            # or its chat's sandbox floor was raised above that process.
+            # process is ended and opened again while the parent is marked or moved off it.
             retiring = getattr(self._manager._sessions, "is_retiring", None)
             if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
                 if (
-                    (callable(retiring) and retiring(info.parent_session_key) is True)
-                    or below_floor(planned_own, info.parent_session_key)
-                    or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own
-                ):
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
                     await client.shutdown()
                     client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a
@@ -775,14 +772,29 @@ async def _start_session(
             self._manager._sessions, session_key, agent, await claim(), claim
         )
         is_cc = self._manager._is_cc_provider(client)
-    if is_new:
-        # A spawn prompts the moment its session opens, and nobody reconnects a
-        # slow server mid-run: hold the first prompt (bounded) for the agent
-        # spec's servers, as every other unattended run does. Not for one the
-        # parent's session on this host has given up on (failed, or hung): a
-        # dead server would cost every spawn the whole bound.
-        parent = _parent_provider(self._manager, info.parent_session_key)
-        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+    while True:
+        if is_new:
+            # A spawn prompts the moment its session opens, and nobody reconnects a
+            # slow server mid-run: hold the first prompt (bounded) for the agent
+            # spec's servers, as every other unattended run does. Not for one the
+            # parent's session on this host has given up on (failed, or hung): a
+            # dead server would cost every spawn the whole bound.
+            parent = _parent_provider(self._manager, info.parent_session_key)
+            await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+        # The parent's floor can rise during any start or MCP wait, on either arm.
+        runtime = getattr(client, "_runtime", None) if use_session_sharing else client
+        if runtime is None or not below_floor(runtime, info.parent_session_key):
+            break
+        if use_session_sharing:
+            await client.shutdown()
+            client = await self._manager._create_shared_session(info, session_key, agent)
+        else:
+            inherit_floor(session_key, info.parent_session_key)
+            self._manager._sessions.release(session_key)
+            client, is_new, _resumed = await _sa.reproject_claimed_session(
+                self._manager._sessions, session_key, agent, await claim(), claim
+            )
+            is_cc = self._manager._is_cc_provider(client)
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 
