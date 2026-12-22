@@ -21,6 +21,7 @@ from aiohttp.test_utils import TestServer
 from kiro_crew.apps import connection_calls as calls
 from kiro_crew.apps import mcp_reply
 from kiro_crew.testing.synthetic_credentials import synth
+from kiro_crew.testing.wait import await_until
 
 TOOL = "getJiraIssue"
 TOKEN = synth(48, seed=23)
@@ -28,7 +29,6 @@ RESULT = {"content": [{"type": "text", "text": "PROJ-1"}]}
 #: The id of ``tools/call``: ``initialize`` is 1 and ``tools/list`` is 2.
 CALL_ID = 3
 ANSWER = {"jsonrpc": "2.0", "id": CALL_ID, "result": RESULT}
-_WAIT_S = 10.0
 
 
 def _msg(**fields: Any) -> dict[str, Any]:
@@ -110,9 +110,8 @@ async def server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Server,
 
 
 async def _call(url: str) -> dict[str, Any]:
-    result, _status = await asyncio.wait_for(
-        calls._session_call(url, TOKEN, "g", "atlassian", TOOL, {}, None), timeout=_WAIT_S
-    )
+    call = asyncio.ensure_future(calls._session_call(url, TOKEN, "g", "atlassian", TOOL, {}, None))
+    result, _status = await await_until(call, what="the tool call")
     return result
 
 
@@ -220,7 +219,7 @@ async def test_a_ping_is_answered_while_the_call_waits(server: tuple[Server, str
     """The server sends its answer only once it has the reply to its ping."""
     fake, url = server
     fake.chunks = [_event(PING), _event(ANSWER)]
-    fake.between = lambda: asyncio.wait_for(fake.answered.wait(), _WAIT_S)
+    fake.between = lambda: await_until(fake.answered, what="the answer to the server's request")
     assert await _call(url) == RESULT
     assert fake.answers == [_msg(id=CALL_ID, result={})]
     headers = fake.answer_headers[0]
@@ -234,7 +233,7 @@ async def test_another_request_is_told_the_method_is_not_found(
 ) -> None:
     fake, url = server
     fake.chunks = [_event(_msg(id="r-1", method="sampling/createMessage")), _event(ANSWER)]
-    fake.between = lambda: asyncio.wait_for(fake.answered.wait(), _WAIT_S)
+    fake.between = lambda: await_until(fake.answered, what="the answer to the server's request")
     assert await _call(url) == RESULT
     assert fake.answers == [_msg(id="r-1", error={"code": -32601, "message": "Method not found"})]
 
@@ -247,7 +246,7 @@ async def test_a_refused_answer_to_a_ping_does_not_end_the_call(
     fake, url = server
     fake.answer_status = status
     fake.chunks = [_event(PING), _event(ANSWER)]
-    fake.between = lambda: asyncio.wait_for(fake.answered.wait(), _WAIT_S)
+    fake.between = lambda: await_until(fake.answered, what="the answer to the server's request")
     assert await _call(url) == RESULT
 
 

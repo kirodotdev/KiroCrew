@@ -98,7 +98,7 @@ async def read_answer(
             if stream:
                 continue  # an event that is not JSON is not the answer
             raise BadReply("is not JSON-RPC") from None
-        # An array is a batch, which servers of the 2025-03-26 protocol may send.
+        # An array is a batch, which a server on an older protocol version may send.
         for message in value if isinstance(value, list) else [value]:
             if not isinstance(message, dict):
                 continue
