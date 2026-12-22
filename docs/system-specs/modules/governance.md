@@ -86,7 +86,7 @@ and extensible (adding a scope is data, not engine code).
 
 | Archetype | Shape | Composition (policy ∘ profile) |
 |---|---|---|
-| `ScopedRuleset` | `{mode, allow[], deny[]}` | Rule 1 within a level (allow beats deny); Rule 2 across (allow = ∩, deny = ∪) |
+| `ScopedRuleset` | `{mode, allow[], deny[]}` | Rule 1 within a level (allow beats deny: in allow mode the deny list permits nothing more or less, but a refused item one of its patterns matches is refused as an explicit deny); Rule 2 across (allow = ∩, deny = ∪) |
 | `OrdinalControl` | a single enum value | strictest-of, on an **enforcer-owned** scale |
 | `CapabilityGate` | `{enabled, scopes{…ruleset}}` | `enabled` = AND; each scope is a ScopedRuleset |
 | `ScopedMap` | `{members: ruleset, posture{…}}` | members = ScopedRuleset; `posture` is policy-only |
@@ -2458,7 +2458,7 @@ disposition:
   `builtin=True`, and `mcp_core_parts.governance.channels_refuses` then refuses
   only on `governance.refusal_binds` (an explicit deny, or a fail-closed error),
   so an allow-mode `channels.members` list that does not name `bot-messaging` does
-  not hold it. A `channel_servers` entry of any name is asked without it
+  not hold it, while one whose deny list names it (or `*`) does. A `channel_servers` entry of any name is asked without it
   ([channel-host](channel-host.md)). This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
@@ -2514,7 +2514,10 @@ an allow list. Deny-all's `channels.members` is a deny of `*` rather than an emp
 allow-set, so it is an explicit deny and also holds Kiro bot messaging, which an
 allowlist miss does not ([channel-host](channel-host.md)). The enterprise translator
 (`enterprise_policy_translate._control`) writes a `messaging_channel` policy
-that leaves no channel the same way, a deny of `*`, for the same reason. The store's load warnings (a profiles directory it cannot list, an
+that leaves no channel the same way, a deny of `*`, for the same reason, and keeps
+a `messaging_channel` deny beside an allow in the allow-mode `deny` list (a deny
+with no `match` as `*`), so a policy that allows Slack and denies `bot-messaging`
+holds it (`TRANSLATION_REVISION` `t9`). The store's load warnings (a profiles directory it cannot list, an
 unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
 substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
 `fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.

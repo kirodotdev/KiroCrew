@@ -298,7 +298,8 @@ longer its parent.
   `builtin_permitted`, and `bot_messaging_boot` passes it on. Read that way
   (`mcp_core_parts.governance.channels_refuses`), only a binding refusal
   (`governance.refusal_binds`: a deny pattern that matches it, in a policy or a
-  host profile, or a fail-closed evaluation error) refuses it, and it is held as
+  host profile, beside an allow list too, or a fail-closed evaluation error)
+  refuses it, and it is held as
   before, with "bot messaging is blocked by the channels policy". A
   `channel_servers` entry is always asked the plain way, so one whose name or
   `channel_type` is `bot-messaging` is held by an allowlist that leaves it out.

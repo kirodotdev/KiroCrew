@@ -73,8 +73,15 @@ class TestScopedRuleset:
         assert not r.permits("rm -rf /").permitted
 
     def test_rule1_allow_beats_deny(self):
-        # mode=allow ignores deny entirely (Rule 1).
+        # mode=allow never lets deny decide what is permitted (Rule 1).
         r = ScopedRuleset(mode=MODE_ALLOW, allow=("read",), deny=("read",))
+        assert r.permits("read").permitted
+
+    def test_allow_mode_deny_marks_a_refusal_it_names_as_explicit(self):
+        r = ScopedRuleset(mode=MODE_ALLOW, allow=("read",), deny=("bash",))
+        named, unlisted = r.permits("bash"), r.permits("grep")
+        assert not named.permitted and named.explicit_deny
+        assert not unlisted.permitted and not unlisted.explicit_deny
         assert r.permits("read").permitted
 
     def test_invalid_mode_fails_closed(self):

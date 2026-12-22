@@ -251,3 +251,49 @@ def test_a_governance_error_refuses_a_built_in_post(monkeypatch: pytest.MonkeyPa
     assert _posting(bot_messaging.SERVER, builtin=True) is not None
     # A chat app's post keeps its fail-open degrade.
     assert _posting("slack", builtin=False) is None
+
+
+@pytest.mark.parametrize(
+    ("rules", "held"),
+    [
+        (
+            [
+                {"capability": "messaging_channel", "effect": "allow", "match": ["slack"]},
+                {"capability": "messaging_channel", "effect": "deny", "match": ["bot-messaging"]},
+            ],
+            True,
+        ),
+        ([{"capability": "messaging_channel", "effect": "deny", "exclude": ["slack"]}], True),
+        ([{"capability": "messaging_channel", "effect": "allow", "match": ["slack"]}], False),
+    ],
+    ids=["allow-slack-deny-bot-messaging", "deny-all-but-slack", "allow-slack-alone"],
+)
+def test_an_enterprise_deny_beside_an_allow_holds_it(
+    rules: list[dict[str, Any]], held: bool
+) -> None:
+    # A deny beside an allow stays in the allow-mode list: it permits nothing more
+    # or less, but a member it names is an explicit deny, which holds bot messaging.
+    from kiro_crew.platform import enterprise_policy_translate as t
+    from kiro_crew.platform.governance import ScopedRuleset
+
+    members = t._control(rules, "messaging_channel", t.MANAGED["messaging_channel"])
+    ruleset = ScopedRuleset.from_dict(members)
+    assert ruleset.permits("slack").permitted is True
+    assert ruleset.permits("telegram").permitted is False
+    decision = ruleset.permits(bot_messaging.SERVER)
+    assert channels_refuses(decision, builtin=True) is held
+    assert channels_refuses(decision) is True
+
+
+def test_a_local_allowlist_that_names_it_in_deny_holds_it() -> None:
+    _install(
+        {
+            "version": 1,
+            "boot": {"fail_closed": True},
+            "channels": {
+                "members": {"mode": "allow", "allow": ["slack"], "deny": ["bot-messaging"]}
+            },
+        }
+    )
+    assert BUILTIN_GATE(bot_messaging.SERVER) is False
+    assert _channel_transport_permitted("slack") is True

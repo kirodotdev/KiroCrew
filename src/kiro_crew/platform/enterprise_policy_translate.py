@@ -1005,6 +1005,21 @@ def _control(
         # chat app as the empty allow-set does, and it is an explicit deny, which
         # alone holds Kiro bot messaging (``mcp_core_parts.governance.channels_refuses``).
         rs = {"mode": MODE_DENY, "deny": ["*"]}
+    elif rs is not None and row.path == _CHANNEL_MEMBERS and rs["mode"] == MODE_ALLOW:
+        # Beside an allow, the policy's denies are kept in the allow-mode list: they
+        # permit nothing more or less, but a member they name is refused as an
+        # explicit deny, which alone holds Kiro bot messaging. A deny with no
+        # ``match`` (everything, or everything but its ``exclude``) names ``*``.
+        named: List[str] = []
+        for rule in rules:
+            if rule.get("capability") != capability or rule.get("effect") != "deny":
+                continue
+            if _present(rule, "match"):
+                named.extend(_converted(_patterns(rule, "match", capability), DENY_ROLE, row))
+            else:
+                named.append("*")
+        if named:
+            rs = {**rs, "deny": _sorted_unique(named, row)}
     return rs
 
 
