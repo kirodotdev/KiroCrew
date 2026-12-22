@@ -498,8 +498,9 @@ class DashboardConfig:
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
             "bot_messaging and installed_app_crew_api, which read as on until set "
-            "false. Takes "
-            "effect on the next dashboard read; no restart.",
+            "false. The dashboard reads a change on its next read; a preview the "
+            "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
+            "channel_servers) starts or stops only after a gateway restart.",
             properties={
                 name: {
                     "type": "boolean",

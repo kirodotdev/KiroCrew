@@ -2512,7 +2512,9 @@ it makes reads `profile denies: <that reason>` instead of the empty allow-set's
 `'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
 an allow list. Deny-all's `channels.members` is a deny of `*` rather than an empty
 allow-set, so it is an explicit deny and also holds Kiro bot messaging, which an
-allowlist miss does not ([channel-host](channel-host.md)). The store's load warnings (a profiles directory it cannot list, an
+allowlist miss does not ([channel-host](channel-host.md)). The enterprise translator
+(`enterprise_policy_translate._control`) writes a `messaging_channel` policy
+that leaves no channel the same way, a deny of `*`, for the same reason. The store's load warnings (a profiles directory it cannot list, an
 unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
 substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
 `fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.

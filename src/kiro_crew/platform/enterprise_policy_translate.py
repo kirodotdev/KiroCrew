@@ -407,6 +407,10 @@ def _fs_patterns(pattern: str, role: str) -> List[str]:
     return list(dict.fromkeys(out))
 
 
+#: Where ``messaging_channel`` lands: the ``channels`` scope's member list.
+_CHANNEL_MEMBERS: Tuple[str, ...] = ("channels", "members")
+
+
 @dataclass(frozen=True)
 class Managed:
     """Where a policy capability lands in a Crew policy document, and in which form."""
@@ -996,6 +1000,11 @@ def _control(
         return _gate(rs, row.inner)
     if rs is not None and row.floor:
         rs = _with_floor(rs, row)
+    if rs is not None and row.path == _CHANNEL_MEMBERS and rs == {"mode": MODE_ALLOW, "allow": []}:
+        # No channel at all, written as a deny of every member: it refuses every
+        # chat app as the empty allow-set does, and it is an explicit deny, which
+        # alone holds Kiro bot messaging (``mcp_core_parts.governance.channels_refuses``).
+        rs = {"mode": MODE_DENY, "deny": ["*"]}
     return rs
 
 

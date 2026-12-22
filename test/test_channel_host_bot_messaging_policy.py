@@ -164,3 +164,26 @@ def test_a_built_in_post_past_an_allowlist_is_audited_or_refused(
     # The grant is never made unaudited: a record that cannot be written refuses.
     monkeypatch.setattr(sel_mod, "sel", lambda: _Sel(fail=True))
     assert _posting(bot_messaging.SERVER, builtin=True) is not None
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [{"capability": "messaging_channel", "effect": "deny"}],
+        [{"capability": "messaging_channel", "effect": "deny", "match": ["bot-messaging"]}],
+    ],
+    ids=["deny-all", "lone-deny-match"],
+)
+def test_an_enterprise_policy_that_allows_no_channel_holds_it(rules: list[dict[str, Any]]) -> None:
+    # The enterprise translator writes "no channel" as a deny of every member, an
+    # explicit deny, so it holds bot messaging as it holds every other chat app.
+    from kiro_crew.platform import enterprise_policy_translate as t
+    from kiro_crew.platform.governance import ScopedRuleset
+
+    row = t.MANAGED["messaging_channel"]
+    members = t._control(rules, "messaging_channel", row)
+    assert members == {"mode": "deny", "deny": ["*"]}
+    for member in (bot_messaging.SERVER, "slack"):
+        decision = ScopedRuleset.from_dict(members).permits(member)
+        assert channels_refuses(decision, builtin=True) is True
+        assert channels_refuses(decision) is True
