@@ -725,7 +725,8 @@ restart does, from try 1, since `resume_after_start` then schedules every interr
 bound worker. The throttle hold below is not gated: a turn that had not begun is re-sent in
 both positions. Only a session bound to an open work item (a
 `work_dispatch` worker or a nested conductor: `work_ledger.read_binding`, item open,
-not `done` unless its verdict is `fail`, no `reason`) is the recovery's; every other session keeps its Resume
+not `done` unless its verdict is `fail`, no `question` its conductor has not answered,
+no `reason`) is the recovery's; every other session keeps its Resume
 button and dead-turn bell exactly as above (except the transient resume of an unbound
 chat, below), and so does a remotely dispatched worker,
 whose item is on a `hub:` mailbox board: its conductor holds no slot here. A failed start

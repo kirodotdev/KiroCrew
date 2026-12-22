@@ -283,7 +283,7 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     """``(conductor_key, item_id, item)`` when the binding's item may be resumed.
 
     ``None`` when unbound, closed, ``done`` (waiting on its acceptance; one ruled
-    ``fail`` is back with the worker) or holding a reason (a person must act), and for a remotely dispatched worker: its conductor
+    ``fail`` is back with the worker), a ``question`` not answered yet or holding a reason (a person must act), and for a remotely dispatched worker: its conductor
     is on a hub (a ``hub:`` mailbox board), no slot here, so it keeps the bell.
     With ``strict`` a present file that cannot be read raises instead of reading as
     closed. Blocking IO: call off the loop.
@@ -295,9 +295,17 @@ def open_item(session_key: str, *, strict: bool = False) -> tuple[str, str, Any]
     if is_mailbox(conductor_key):
         return None
     item = work_ledger.read_work_item(conductor_key, item_id, strict=strict)
-    if item is None or item.is_terminal or _accepting(item) or item.reason is not None:
+    if item is None or item.is_terminal or item.reason is not None:
+        return None
+    if _accepting(item) or _asks(item):
         return None
     return conductor_key, item_id, item
+
+
+def _asks(item: Any) -> bool:
+    """Whether *item* holds a ``question`` its conductor has not answered: a resume would
+    run without the answer, and its trace would replace the question."""
+    return bool(item.status == "question" and not work_ledger._worker_owns_next_move(item))
 
 
 def _accepting(item: Any) -> bool:
@@ -1441,6 +1449,7 @@ def _orphan(worker: str, live: set[str]) -> tuple[str, str] | None:
         or item.is_terminal
         or item.status == "blocked"
         or _accepting(item)
+        or _asks(item)
         or item.reason is not None
         or item.worker_instance_id
         or _worker_key(item.worker_session_key or "") != _worker_key(worker)
