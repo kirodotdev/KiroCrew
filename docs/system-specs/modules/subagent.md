@@ -6461,8 +6461,10 @@ Decision + lifecycle:
   Inheritance is live and memory-only through the parent chain, including later root
   raises for nested runs. A shared session below the floor is shut down and created
   again. A dedicated start, including a shared-start fallback, releases and reclaims
-  its session so the allocator replaces the looser process. The replacement repeats
-  the MCP wait and floor check. Immediately before its first prompt, the run checks
+  its session so the allocator replaces the looser process. Before releasing a new
+  session it re-arms the fresh or resumed first-turn state, so the recycle drops
+  an unprompted start's id without dropping a resumed conversation. The replacement
+  repeats the MCP wait and floor check. Immediately before its first prompt, the run checks
   again without an intervening await and fails with a restart message if the floor rose
   during context or hook preparation; later prompts on that session continue unchanged.
   `SubagentInfo._session_sharing` / `_shared_provider`

@@ -582,10 +582,11 @@ async def test_companion_start_rechecks_a_floor_raised_while_waiting(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize("waiting_at", ["claim", "mcp"])
+@pytest.mark.parametrize("resumed", [False, True])
 async def test_dedicated_start_reinherits_a_floor_raised_while_waiting(
-    monkeypatch, fallback, waiting_at
+    monkeypatch, fallback, waiting_at, resumed
 ):
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
 
     from kiro_crew import subagent_backend_guards as guards
     from kiro_crew.subagent import SubagentInfo
@@ -594,7 +595,13 @@ async def test_dedicated_start_reinherits_a_floor_raised_while_waiting(
     parent, child = "dashboard:dedicated-parent", "subagent:a1b2c3d4"
     await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "cc")
     entered, release = asyncio.Event(), asyncio.Event()
-    manager, sessions = _sub_agents(monkeypatch), session_manager()
+    manager = _sub_agents(monkeypatch)
+    sessions, providers, rows, attempts = _mapped_start_manager(monkeypatch)
+    sessions.mark_continuable(child)
+    if resumed:
+        sessions._session_map.set(child, "saved-conversation", provider="kas", kas_memory="off")
+    clear_sid = Mock(wraps=sessions._session_map.clear_sid)
+    monkeypatch.setattr(sessions._session_map, "clear_sid", clear_sid)
     monkeypatch.setattr(manager, "_sessions", sessions)
     monkeypatch.setattr(manager, "_ensure_dedicated_start_priced", AsyncMock())
     monkeypatch.setattr(
@@ -640,9 +647,15 @@ async def test_dedicated_start_reinherits_a_floor_raised_while_waiting(
         await asyncio.to_thread(chat_sandbox_floor.save_floor, parent, "strict")
     finally:
         release.set()
-        client, *_ = await await_until(task)
+        client, is_new, did_resume, *_ = await await_until(task)
         sessions.release(child)
         await sessions.close_all()
+    if resumed:
+        clear_sid.assert_not_called()
+    else:
+        clear_sid.assert_called_once_with(child)
+    assert attempts == (["saved-conversation", "saved-conversation"] if resumed else [])
+    assert is_new is True and did_resume is resumed
     assert client.sandbox_mode == chat_sandbox_floor.floor_for(child) == "strict"
     assert ready[-1] == "strict"
     assert claimed[0] is not client
@@ -971,6 +984,80 @@ def _handoff_manager(monkeypatch, *, shared=False):
     return manager, providers, rows, killed
 
 
+def _mapped_start_manager(monkeypatch):
+    """Allocate native ids and accept loads, including an unused session's id."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+    manager, providers, rows, _ = _handoff_manager(monkeypatch)
+    allocation = manager._allocation_boundary()
+    allocation._deps = replace(
+        allocation._deps, is_acp_provider=lambda p: True, provider_label=lambda p: "kas"
+    )
+    original = manager._provider_factory
+    attempts = []
+
+    def factory(*args, **kwargs):
+        provider = original(*args, **kwargs)
+        provider.is_kas_backend = False
+        provider._history_replay_needed = False
+        provider.client = SimpleNamespace(
+            _session_id=f"fresh-{len(providers)}", resumed=False, backend=ACP_BACKEND_KAS
+        )
+
+        def resume(sid):
+            attempts.append(sid)
+            provider.client.resumed = True
+            provider.client._session_id = sid
+
+        provider.client.set_resume_session_id = Mock(side_effect=resume)
+        return provider
+
+    monkeypatch.setattr(manager, "_provider_factory", factory)
+    return manager, providers, rows, attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("used", [False, True])
+async def test_a_floor_recycle_keeps_only_a_used_sessions_resume_id(monkeypatch, used):
+    from unittest.mock import AsyncMock, Mock
+
+    from kiro_crew.session import FirstTurnState
+
+    manager, providers, rows, attempts = _mapped_start_manager(monkeypatch)
+    key = "dashboard:prewarmed-floor"
+    clear_sid = Mock(wraps=manager._session_map.clear_sid)
+    monkeypatch.setattr(manager._session_map, "clear_sid", clear_sid)
+    try:
+        first, _, _ = await manager.get_or_create(key, speculative=True)
+        assert rows[0].first_turn is FirstTurnState.FRESH
+        manager.release(key)
+        if used:
+            claimed, is_new, resumed = await manager.get_or_create(key)
+            assert claimed is first and is_new and not resumed
+            first.send = AsyncMock()
+            await first.send("first turn")
+            manager.release(key)
+            assert rows[0].first_turn is FirstTurnState.NOTHING_ARMED
+        chat_sandbox_floor.note_floor(key, "strict")
+        second, is_new, resumed = await manager.get_or_create(key)
+        if used:
+            clear_sid.assert_not_called()
+        else:
+            clear_sid.assert_called_once_with(key)
+        assert attempts == (["fresh-1"] if used else [])
+        assert second is providers[1] and second.sandbox_mode == "strict"
+        assert is_new is True and resumed is used
+        assert manager._session_map.get(key) == ("fresh-1" if used else "fresh-2")
+        first.shutdown.assert_awaited_once()
+        manager.release(key)
+    finally:
+        await manager.close_all()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("at", ["pool", "start", "record"])
@@ -1178,7 +1265,7 @@ async def test_new_provider_handoff_drops_only_its_unused_resume_id(
         assert attempts == ([previous, previous] if deferred else [])
         assert is_new and resumed is deferred
         assert len(providers) == 2 and provider.sandbox_mode == "strict"
-        assert rows[0].first_turn is FirstTurnState.NOTHING_ARMED
+        assert rows[0].first_turn is FirstTurnState.FRESH
         providers[0].shutdown.assert_awaited_once()
         assert manager._session_map.get(key) == (previous if deferred else "fresh-2")
         assert manager.allocation_predecessor(key) == (previous if deferred else "fresh-1")

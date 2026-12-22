@@ -798,6 +798,8 @@ async def _start_session(
             client = await self._manager._create_shared_session(info, session_key, agent)
             client = await _recheck_shared_start(client, planned_own)
         else:
+            if is_new:
+                self._manager._sessions.rearm_first_turn(session_key, client, resumed=_resumed)
             self._manager._sessions.release(session_key)
             client, is_new, _resumed = await _sa.reproject_claimed_session(
                 self._manager._sessions, session_key, agent, await claim(), claim

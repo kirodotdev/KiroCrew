@@ -3516,11 +3516,13 @@ and never the harness.
   kill: its own shutdown evicts it and kills the process, through
   `AcpRuntime.kill` and its cleanup, only when it held the last lease, as a failed
   start's `_end_started_provider` does. After the
-  shutdown it releases the parent's companion runtime. The session map
-  keeps its entry, so the claim's cold
-  start under the new factory resumes the conversation as any process recycle
-  does (a stateless key starts a fresh one, as it always does). That cold start
-  fills each argument the claim leaves unset from the ended session's
+  shutdown it releases the parent's companion runtime. Under the pop's lock,
+  a tier recycle clears a `FRESH` session's mapped id only if it is still that
+  session's own id, preserving a deferred predecessor and every used or resumed
+  conversation. The claim's cold start under the new factory therefore starts
+  an unprompted session fresh and otherwise resumes the conversation as any
+  process recycle does (a stateless key starts a fresh one, as it always does).
+  That cold start fills each argument the claim leaves unset from the ended session's
   `allocation_identity`, so an agentless claim (a subagent completion) does not
   restart the conversation as the default agent, and a claim that names its own
   model or agent keeps it. A turn that took
@@ -3541,9 +3543,11 @@ and never the harness.
   boundary is seen, and a raise after it belongs to the next claim.
   A looser provider takes the same `_evict_stale_session` recycle as a live
   session, with `held_by_caller=True`: the queue is parked, the permit and lease
-  are returned, the crumb is consumed, and shutdown finishes before retry. The
-  session map keeps the resumable SID. The startup PID shield has already been
-  removed. Shared chat runtimes use their own shutdown, leaving co-tenants alive.
+  are returned, the crumb is consumed, and shutdown finishes before retry. A start
+  that did not resume re-arms `FRESH` before eviction, applying the same unused-id
+  rule as an eager prewarm recycled on its first claim. The startup PID shield has
+  already been removed. Shared chat runtimes use their own shutdown, leaving
+  co-tenants alive.
   Retry uses the existing `won_race_max_retries` budget; exhaustion raises a
   sandbox-floor error after retirement and never hands out the looser provider.
   `open_task_session` makes the same check after its final model-setup await and

@@ -97,6 +97,17 @@ async def _evict_stale_session(
             self.advance_ownership_generation(key)
             dead = session.provider
             if tightened:
+                if session.first_turn is self._deps.first_turn_fresh:
+                    provider = session.provider
+                    sid = (
+                        provider.client._session_id
+                        if self._deps.is_acp_provider(provider)
+                        else provider.session_id
+                    )
+                    session_map = self._owner._session_map
+                    # Drop only this unused start's id, not a deferred predecessor.
+                    if sid and session_map.mapped_sid(key) == sid:
+                        session_map.clear_sid(key)
                 # Same lock hold as the pop, as ``reset`` parks and selects them.
                 lifecycle = self._owner._lifecycle_boundary()
                 lifecycle._park_reset_queue(key, session)
