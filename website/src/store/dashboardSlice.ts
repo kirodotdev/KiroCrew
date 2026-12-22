@@ -1637,11 +1637,7 @@ const dashboardSlice = createSlice({
         // `addedWhileInFlight` is included because a membership add stamps only
         // `slotMemberAt`, so a pure add (no content stamp) leaves `outranked`
         // empty yet still needs the live-row map to re-add its omitted key.
-        // A complete frame that arrived while this request was in flight is the
-        // newer list, so a row it lists is re-added too when the reply omits it.
-        const completeKeys = requestMark?.completeKeys ?? null
-        const readd = new Set([...addedWhileInFlight, ...(completeKeys ?? [])])
-        const current = staleKeys.size || outranked.size || readd.size
+        const current = staleKeys.size || outranked.size || addedWhileInFlight.size
           ? new Map((state.slots ?? []).map(s => [s.key, s]))
           : undefined
         const rows: ChatSlot[] = current
@@ -1671,9 +1667,9 @@ const dashboardSlice = createSlice({
         // while the WS is disconnected (GPT F1). The #14831 case re-adds on every
         // pre-add reply — two `fetchSlots` can overlap — and heals on the next
         // authoritative list either way.
-        if (current && readd.size) {
+        if (current && addedWhileInFlight.size) {
           const present = new Set(rows.map(s => s.key))
-          for (const key of readd) {
+          for (const key of addedWhileInFlight) {
             if (present.has(key)) continue
             const live = current.get(key)
             if (live) rows.push(live)
@@ -1684,12 +1680,18 @@ const dashboardSlice = createSlice({
         // unread drain still runs — that is this path's documented job, and a
         // badge self-heals — but eviction is withheld once the stream is live.
         const fresh = !state.slotsLoaded
-        const applied = retainUnrestored(state, rows)
+        // A complete frame that arrived while this request was in flight outranks
+        // the reply, so its rows still on screen stay when the reply omits them.
+        // Kept out of `replyKeys`: the reply did not list them.
+        const completeKeys = requestMark?.completeKeys ?? null
+        const replyKeys = new Set(rows.map(s => s.key))
+        const complete = new Set(completeKeys)
+        const kept = (state.slots ?? []).filter(s => complete.has(s.key) && !replyKeys.has(s.key))
+        const applied = retainUnrestored(state, [...rows, ...kept])
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so
         // an unfiltered reply was requested afterwards and serialized after the
         // pop. Membership there is a live restored or recreated key, not a
         // straggler, and releases the awaiting hold without spending its budget.
-        const replyKeys = new Set(rows.map((s: ChatSlot) => s.key))
         for (const key of Object.keys(state.closingSlots ?? {})) {
           const hold = state.closingSlots[key]
           if (hold.awaitingOutcome && replyKeys.has(key)) delete state.closingSlots[key]
