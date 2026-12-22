@@ -1030,7 +1030,7 @@ async def test_a_removed_schedules_refusal_is_not_kept(client) -> None:
     # The refusal memory holds only live schedules: one deleted while it waited never
     # fires again to clear its own entry, so the next write drops it.
     schedule_runs = runs.runs_of(client.state)
-    schedule_runs.refused["gone0000"] = ("failed: busy", True)
+    schedule_runs.refused["gone0000"] = ("failed: busy", True, None, None)
     _, conversation = await _call(client, "POST", "/v1/conversations", {})
     at = {"at": int(time.time()) + 3600}
     _, created = await _create(client, {**ASK, "schedule": at, "conversation": conversation["id"]})

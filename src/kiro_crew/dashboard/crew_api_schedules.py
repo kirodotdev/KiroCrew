@@ -684,6 +684,9 @@ async def _delete(request: web.Request) -> web.Response:
         return await _not_found(request, op)
     # The store's removal leaves a run in flight alone; end it as Cancel run does.
     await end_removed_runs(crons, [job.id])
+    runs = runs_of(request.app["state"])
+    if runs is not None:
+        runs.refused.pop(job.id, None)
     request.app["state"].push_refresh("crons")
     await _audit(request, op, f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job.id}")
     return web.json_response({"id": ID_PREFIX + job.id, "object": "schedule", "deleted": True})
@@ -767,6 +770,10 @@ async def remove_grant_schedules(state: Any, grant_id: str) -> int:
     removed = await crons.remove_jobs_by_owner(owner_tag(grant_id))
     # The store's removal leaves the runs in flight alone; end them as Cancel run does.
     await end_removed_runs(crons, removed)
+    runs = runs_of(state)
+    if runs is not None:
+        for job_id in removed:
+            runs.refused.pop(job_id, None)
     if removed:
         state.push_refresh("crons")
     return len(removed)
