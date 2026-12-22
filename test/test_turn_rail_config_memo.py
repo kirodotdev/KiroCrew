@@ -134,13 +134,13 @@ def test_an_edited_config_reaches_the_next_build(data_home, tmp_path, monkeypatc
     _follow_up(builder)
     _follow_up(builder)
     assert seen[-1] == (6.0, 3.0)
-    assert pinned_memory.configured_mode() == pinned_memory.MODE_OFF
+    assert pinned_memory.configured_mode() == pinned_memory.MODE_ENFORCE
     _write_config(
         data_home,
         agent__resource_pressure_gb=9.0,
         agent__resource_critical_gb=4.0,
-        memory__pinned_memory="enforce",
+        memory__pinned_memory="off",
     )
     _follow_up(builder)
     assert seen[-1] == (9.0, 4.0)
-    assert pinned_memory.configured_mode() == "enforce"
+    assert pinned_memory.configured_mode() == pinned_memory.MODE_OFF

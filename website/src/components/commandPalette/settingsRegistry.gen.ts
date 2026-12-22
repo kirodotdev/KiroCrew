@@ -1297,6 +1297,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.click-active-session-to-open-and-close-side-panel",
+    "label": "Click Active Session to Open and Close Side Panel",
+    "labelKey": "pages.settings.chatPanel.side_panel_reclick",
+    "hint": "On a desktop, a click on the session that is already open in the session list opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidepanel"
+    }
+  },
+  {
     "id": "chat.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",
@@ -1770,6 +1782,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "agent.kas_auto_background"
   },
   {
     "id": "chat.new-session-folders",
@@ -2774,6 +2800,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on."
   },
   {
+    "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_tool_args",
+    "tab": "developer",
+    "params": {
+      "sub": "feature-previews"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "label": "Also send sub-agent tasks so the decision model can pick their model",
+    "description": "A sub-agent started without a model has its task sent to the decision model, which picks one. A task that matches a known key or token pattern is not sent."
+  },
+  {
     "id": "developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_compaction",
     "tab": "developer",
@@ -2784,18 +2822,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Also send the conversation and tool-call inputs so the decision model can score compaction",
     "description": "Every time context fills up and Kiro Crew compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to."
-  },
-  {
-    "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
-    "labelKey": "pages.developer.featurePreviewsTab.decisions_tool_args",
-    "tab": "developer",
-    "params": {
-      "sub": "feature-previews"
-    },
-    "type": "toggle",
-    "occurrence": 1,
-    "label": "Also send tool-call arguments so the decision model can flag risky calls",
-    "description": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on."
   },
   {
     "id": "developer.app-browser-access",
@@ -2858,6 +2884,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "dashboard.dynamic_dashboard_cards"
+  },
+  {
+    "id": "developer.bot-messaging",
+    "label": "Bot messaging",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",
+    "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.chat-on-a-crew",
@@ -2958,19 +2996,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kiro-agent-background-jobs",
-    "label": "Kiro Agent background jobs",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
-    "description": "Each job that ends starts a turn, which uses credits.",
-    "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
@@ -3034,18 +3059,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.mark-out-of-date-dashboard-fields",
-    "label": "Mark out-of-date Dashboard fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
@@ -3062,7 +3075,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
-    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
+    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3100,18 +3113,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
     "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.quick-worker-check-before-a-hard-choice",
-    "label": "Quick worker check before a hard choice",
-    "labelKey": "pages.developer.featurePreviewsTab.worker_grill",
-    "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3232,19 +3233,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.wake-bots-to-update-out-of-date-fields",
-    "label": "Wake bots to update out-of-date fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_wake",
-    "description": "Uses model credits.",
-    "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.webhooks",
     "label": "Webhooks",
     "labelKey": "pages.developer.featurePreviewsTab.webhooks",
@@ -3267,17 +3255,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
-  },
-  {
-    "id": "developer.worker-guidance-for-conductor-chats",
-    "label": "Worker guidance for conductor chats",
-    "labelKey": "pages.developer.featurePreviewsTab.conductor_worker_guidance",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3474,18 +3451,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    }
-  },
-  {
-    "id": "display.keep-the-roster-open-on-the-bots-page",
-    "label": "Keep the roster open on the Bots page",
-    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
-    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "dock"
     }
   },
   {

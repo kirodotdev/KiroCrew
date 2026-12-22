@@ -6,7 +6,7 @@ import ErrorNotice from './ErrorNotice'
 import { Btn } from './ui'
 import { i18nT } from '../i18n/t'
 import { earlierConversationRenderer, foldEarlierConversation } from './EarlierConversation'
-import { crewmateBrowserLiveRenderer } from './chat/crewmateBrowserLive'
+import { crewmateLiveCardRenderers } from './chat/crewmateLiveCards'
 import CrewmateStarters from './chat/CrewmateStarters'
 import type { ChatPaneProps } from './ChatPaneProps'
 import { useAppDispatch } from '../store'
@@ -131,14 +131,17 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
     [slotKey, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
-    // A crewmate's chat keeps each turn's browser call as a card row (crewmateBrowserLive).
-    const rows = crewmate ? [crewmateBrowserLiveRenderer(slotKey), ...baseRenderers] : baseRenderers
+    // A crewmate's chat keeps each turn's browser and Computer Use call as a card row (crewmateLiveCards).
+    const rows = crewmate ? [...crewmateLiveCardRenderers(slotKey), ...baseRenderers] : baseRenderers
     return foldBefore
       ? [earlierConversationRenderer(foldOpen, () => setOpenFold(foldOpen ? undefined : foldBefore)), ...rows]
       : rows
   }, [baseRenderers, foldBefore, foldOpen, crewmate, slotKey])
 
-  return { listMessages, renderers, unfold }
+  // Every other chat the pane shows draws the Computer Use card through its turns, as
+  // the chat page does, so each session that drives the desktop shows it in its chat.
+  const liveSessionKey = crewmate ? undefined : slotKey
+  return { listMessages, renderers, unfold, liveSessionKey }
 }
 
 export function ChatPaneAboveRows({ slotKey, activeSlot, messages, paneMessages, crewmate, crewmateLive, running, slotDetailFailed, refetchSlotDetail, hideEmptyHint, crewmateQuietUnproven, onOpenCrewWorkLog, warmHasMore, pagesPane, onOpenFull, starters, onStarter }: {

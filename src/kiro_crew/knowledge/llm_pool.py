@@ -50,6 +50,7 @@ from kiro_crew.sandbox import (
     wrap_argv,
     wrap_argv_async,
 )
+from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 try:
     from kiro_crew.acp.client import AcpClient
@@ -237,7 +238,7 @@ class KnowledgeKiroCliSignedOut(KnowledgeHarnessUnavailable):
     no extraction. A subclass of the harness refusal so it takes the same path:
     the batch stops, the ingest job ends ``failed`` with this text and nothing is
     stored. An agent document is ingested in full when it is added again after
-    sign-in; a watched-folder file reads ``failed`` with this text until Retry.
+    sign-in; a watched-folder file reads ``failed`` with this text until a sweep reads it again.
     """
 
     code = "knowledge_kiro_cli_signed_out"
@@ -252,10 +253,10 @@ class KnowledgeKiroCliSignedOut(KnowledgeHarnessUnavailable):
             "Knowledge Library extraction needs Kiro CLI signed in when it runs on "
             "Kiro CLI. Kiro CLI is not signed in here, so nothing "
             f"was added. Run `{spawn_login_command()}` in a terminal on the gateway "
-            "host, then add the document again (a watched-folder file: press Retry "
-            "on the Knowledge page). Documents already in the library stay "
+            "host, then add the document again (a watched-folder file is read again "
+            "on its own). Documents already in the library stay "
             # Last, so a store that keeps 500 characters (a folder row's error)
-            # loses only this hint, never the command or the Retry step.
+            # loses only this hint, never the command.
             f"searchable. {HOST_TERMINAL_NOTE}",
         )
 
@@ -490,24 +491,42 @@ def _get_acp_backend(
         selection = backend_from_stored(_section(data, "agent").get("acp_backend"))
     else:
         selection = _extraction_pick.selection(pick, data, sessions)
-    resolved = resolve_selected_backend(selection)
-    declared = selection is not None
-    if not capabilities_for(resolved).honors_zero_tool_ban:
+    resolved, refused = pool_landing(selection, pick, sessions)
+    if refused is None:
+        return resolved
+    if refused == "zero_tool":
         _log_capability_fallback(
             resolved,
-            declared,
+            selection is not None,
             "does not honor a zero-tool spec (honors_zero_tool_ban is False)",
         )
         return _kiro_fallback(f"{_label(resolved)} does not honor a zero-tool spec")
+    _log_capability_fallback(resolved, selection is not None, "is not acp_client_spawnable")
+    return _kiro_fallback(f"{_label(resolved)} cannot run the knowledge pool's client")
+
+
+def pool_landing(
+    selection: object, pick: object, sessions: Any, *, gateway: bool = False
+) -> tuple[str, str | None]:
+    """The backend the pool runs *selection* on, and which check refuses it, if any.
+
+    :func:`_get_acp_backend`'s decision without its warnings and refusal, so a reader
+    of which roles run what (``extraction_backend.runs_on``) gets the same answer:
+    the selection gate, then ``"zero_tool"`` when the backend does not honor a
+    zero-tool spec, or ``"client"`` when the pool can spawn no client for it and no
+    runtime serves it. KAS needs ``AcpRuntime``: the background runtime's when it is
+    on KAS (``SessionWorker``), else the pool's own in the gateway (``llm_pool_runtime``;
+    *gateway* stands for the gateway when no session manager is at hand).
+    """
+    resolved = resolve_selected_backend(selection)
+    if not capabilities_for(resolved).honors_zero_tool_ban:
+        return resolved, "zero_tool"
     if not capabilities_for(resolved).acp_client_spawnable:
-        # KAS needs ``AcpRuntime``: the background runtime's when it is on KAS
-        # (``SessionWorker``), else on a "kas" pick the pool's own (``llm_pool_runtime``).
-        own = _extraction_pick.own_runtime_runs(pick, resolved, sessions)
+        own = _extraction_pick.own_runtime_runs(pick, resolved, sessions, gateway=gateway)
         if own or _session_path_serves(resolved, sessions):
-            return resolved
-        _log_capability_fallback(resolved, declared, "is not acp_client_spawnable")
-        return _kiro_fallback(f"{_label(resolved)} cannot run the knowledge pool's client")
-    return resolved
+            return resolved, None
+        return resolved, "client"
+    return resolved, None
 
 
 def _session_path_serves(backend: str, sessions: Any) -> bool:
@@ -817,10 +836,13 @@ class AcpWorker(Worker):
         self._protected_pid: Optional[int] = None
         # Set when a reset in place fails, so this worker goes back to restarts.
         self._in_place_failed = False
+        # Bumped by shutdown(); a start that began before a bump spawns nothing.
+        self._shutdowns = 0
 
     async def start(self) -> None:
         if AcpClient is None:
             raise RuntimeError("AcpClient not available (kiro_crew.acp.client not installed)")
+        epoch = self._shutdowns
         # Drop any prior client before respawning. send_message re-runs start()
         # when the client is not ready (e.g. a stalled handshake left _session_id
         # None); without this the previous subprocess would be orphaned.
@@ -859,7 +881,9 @@ class AcpWorker(Worker):
             AGENT_NAME,
             _label(acp_backend),
         )
-        self._client, authored_before_spawn = await self._spawn_client(acp_backend, sandbox_mode)
+        self._client, authored_before_spawn = await self._spawn_client(
+            acp_backend, sandbox_mode, epoch
+        )
         # A zero-tool spec must be CONFIRMED, not assumed. A backend that is not
         # routed through Routing.AGENT_SPEC relies on the session's consumed
         # projection (spec_zero_tools: the mirror's, or pi's mirror-less parse). If the spec was missing, malformed, or
@@ -914,7 +938,7 @@ class AcpWorker(Worker):
                 logger.debug("AcpWorker: viewless client shutdown failed", exc_info=True)
             self._client = None
             self._client, authored_before_spawn = await self._spawn_client(
-                acp_backend, sandbox_mode
+                acp_backend, sandbox_mode, epoch
             )
             confirmed = await asyncio.to_thread(
                 self._client.effective_spec_declares_zero_tools,
@@ -939,7 +963,8 @@ class AcpWorker(Worker):
                 f"({detail}); refusing to run the knowledge pool without a confirmed tool "
                 f"ban. {WRITE_BACK_CAUSE}, or remove or rename the file named here if you "
                 "added it yourself; the pool tries again after "
-                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds"
+                f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds, and a watched-folder file is "
+                "read again on its own"
             )
         if self._backend_key and routing_for(acp_backend) is Routing.AGENT_SPEC:
             await _extraction_pick.align_spec_model(self._client, self._backend_key)
@@ -969,7 +994,9 @@ class AcpWorker(Worker):
         assert self._client is not None
         return bool(self._client.authored_spec_declares_zero_tools())
 
-    async def _spawn_client(self, acp_backend: str, sandbox_mode: str) -> tuple[AcpClient, bool]:
+    async def _spawn_client(
+        self, acp_backend: str, sandbox_mode: str, epoch: Optional[int] = None
+    ) -> tuple[AcpClient, bool]:
         """Build the client for *acp_backend*, bring it up, and return it with the pre-spawn read.
 
         The installed spec is repaired from its template first
@@ -1013,6 +1040,8 @@ class AcpWorker(Worker):
                 audit_source="subagent",
                 model=await asyncio.to_thread(_extraction_pick.worker_model, self._backend_key),
             )
+        if epoch is not None and self._shutdowns != epoch:
+            raise RuntimeError("AcpWorker: shut down while starting; nothing spawned")
         self._client = client
         self._effective_effort = None
         authored_before_spawn = False
@@ -1026,6 +1055,16 @@ class AcpWorker(Worker):
             if acp_backend == ACP_BACKEND_KIRO and await _kiro_cli_signed_out(exc):
                 raise KnowledgeKiroCliSignedOut() from exc
             raise
+        if epoch is not None and self._shutdowns != epoch:
+            # shutdown() ran while ensure_ready() spawned the child: it had no process
+            # to stop, so this start closes the client it just brought up.
+            if self._client is client:
+                self._client = None
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.debug("AcpWorker: shut-down-while-starting client failed", exc_info=True)
+            raise RuntimeError("AcpWorker: shut down while starting; nothing left running")
         return client, authored_before_spawn
 
     async def _apply_effort(self) -> None:
@@ -1084,6 +1123,7 @@ class AcpWorker(Worker):
             raise
 
     async def shutdown(self) -> None:
+        self._shutdowns += 1
         if self._protected_pid is not None:
             try:
                 unregister_protected_pid(self._protected_pid)
@@ -1211,16 +1251,10 @@ class CCWorker(Worker):
         # ``strip_python_env`` for the same reason every other agent spawn
         # passes it: this is a FOREIGN runtime, and any Python it reaches for
         # must not inherit Kiro Crew's interpreter paths.
-        wrapped = cgroup_scope_argv(
-            (
-                await wrap_argv_async(
-                    cmd,
-                    mode=sandbox_mode,
-                    strip_python_env=True,
-                    _prepare=wrap_argv,
-                )
-            )[0]
-        )  # cgroup DoS ceiling
+        sandboxed = (
+            await wrap_argv_async(cmd, mode=sandbox_mode, strip_python_env=True, _prepare=wrap_argv)
+        )[0]
+        wrapped = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
         self._proc = await create_subprocess_limited(
             *wrapped,
             stdin=asyncio.subprocess.PIPE,
@@ -1257,6 +1291,8 @@ class CCWorker(Worker):
             # pipe, so it is the only reader this limit sizes.
             limit=STDOUT_LINE_LIMIT,
         )
+        if wrapped == sandboxed:  # no scope: this agent runs under the gateway's own limits
+            remember_unscoped_agent(getattr(self._proc, "pid", None))  # type: ignore[arg-type]
         self._event_queue = asyncio.Queue()
         self._reader_task = asyncio.create_task(self._stdout_reader())
 

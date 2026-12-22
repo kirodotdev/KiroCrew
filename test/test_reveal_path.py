@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
@@ -246,3 +247,25 @@ async def test_open_action_on_directory_returns_400(mock_sel, tmp_path):
             assert resp.status == 400
             body = await resp.json()
             assert body == {"error": "not a regular file"}
+
+
+@pytest.mark.asyncio
+async def test_open_action_on_a_refused_share_copies_without_a_stat(mock_sel):
+    """A share the gateway must not contact (``unc_root_refused``, Windows only) is
+    not stat-ed for action=open: the stat would connect to it. Windows never opens
+    by association, so the answer is the clipboard, as for an existing file there."""
+    share = "//127.0.0.2/share/a.txt"
+    real_isfile = os.path.isfile
+    with patch(
+        "kiro_crew.dashboard.handlers.files.is_direct_local_request", return_value=True
+    ), patch(
+        "kiro_crew.dashboard.handlers.files.unc_root_refused",
+        side_effect=lambda raw: raw == share,
+        create=True,  # a tree without the share check fails the asserts, not the patch
+    ), patch("os.path.isfile", side_effect=real_isfile) as isfile, _desktop_spawns() as spawns:
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.post("/api/reveal", json={"path": share, "action": "open"})
+            assert resp.status == 200
+            assert await resp.json() == {"ok": True, "copy": share}
+    assert share not in [c.args[0] for c in isfile.call_args_list if c.args]
+    spawns["open_with_default_app"].assert_not_called()

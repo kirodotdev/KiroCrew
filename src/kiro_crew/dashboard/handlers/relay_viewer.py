@@ -571,12 +571,15 @@ async def _mint_checked(
         )
         if crew is None:
             raise cps.CpsRefused(cps.CREW_ACCESS_NOT_GRANTED, "this Crew isn't in your list")
-        # CPS opens a personal Crew only for its profile. A team Crew's mint is unchanged.
-        profile = profile_arn if crew.crew_type == "PERSONAL" else ""
-        if crew.crew_type == "PERSONAL" and not profile:
-            logger.info("relay viewer: personal Crew, but the sign-in has no profile")
+        # CPS needs the sign-in's profile to tell which account is asking, for a team
+        # Crew as much as a personal one: a mint that names no profile is refused with
+        # ValidationException "profileArn is required for this operation when signed in
+        # as a person". ListCrewEndpoints sends it for the same reason. A sign-in with
+        # no profile of its own (Builder ID) has none to send.
+        if not profile_arn:
+            logger.info("relay viewer: the sign-in has no profile; CPS may refuse this mint")
         grant = await cps.create_crew_access_token(
-            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile
+            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile_arn
         )
         return crew, grant
 

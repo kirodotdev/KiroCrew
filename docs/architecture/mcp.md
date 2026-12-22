@@ -358,6 +358,18 @@ per-version dirs: it is an unsealed data-home dir, so it never outranks
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
 
+**No Windows `npx` from the Node resolver on WSL.** WSL appends the Windows PATH
+as `/mnt/<drive>/...` folders, and drvfs marks every extensionless file
+executable, so a Windows `npx` or `npm` wrapper resolves wherever no Linux copy
+comes first. On a WSL host (`sandbox_probe.is_wsl`) `env.find_node_tool` drops
+those folders (`env_wsl.without_windows_drives`) from the inherited PATH it
+searches by default, so it returns a Linux `npx`, `npm` or `node`, or nothing.
+An explicit `base_path` is searched as given, and every other PATH keeps them:
+`node_augmented_path`, the agent child's PATH, the service unit's PATH and the
+MCP server PATHs, so a bare-name MCP `npx` can still reach the Windows wrapper.
+Only WSL's default `/mnt` automount root is matched. Pinned by
+`test/test_env_wsl_windows_drives.py`.
+
 ### `includeMcpJson` is pinned false
 
 ```json
@@ -583,7 +595,8 @@ KAS projection and the pooled broker stubs still withhold marked entries. In
 discovery, `_server_from_spec` flags the same shape as `registry_pointer`;
 `list_servers` and `probe_server` report it as status `registry` — never
 spawned, never cached, no quarantine verdict — and the dashboard renders it as
-the muted "Not verified" badge with a hint naming `kiro-cli mcp list`.
+the muted "Not verified" badge with a hint to use one of the server's tools in a
+Kiro Agent chat (Claude chats do not load registry servers).
 
 `kirocrew-computer` carries **no `autoApprove` key and none may ever be added.**
 A kept verb runs without a prompt (the skill view grants it in `allowedTools`), so
@@ -1072,6 +1085,16 @@ one (`test/test_mcp_probe_stale_error.py`).
   KAS spec server off the wire: KAS's projection withholds its env or hands it to
   Crew's launcher, whose expansion logs an unset name itself. Both composition
   sites call it, beside the remote-header `secret://` guard it mirrors.
+- KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
+  `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
+  whose stdio `env` or remote `headers` holds `${env:` is therefore shadowed in
+  the agent's block by Kiro Crew's launcher or header bridge, whose snapshot
+  expands both forms against `_placeholder_source_env()` with the miss rule above
+  (`acp.kas_settings_mcp_env`; the stamp names it under `envShadows`). A reference
+  in such a server's `command`, `args` or `url`, and one in a server with a `cwd`,
+  an `oauth` block or a url the bridge cannot dial, stays literal, as it does in
+  `powers.mcpServers` and agent-plugin servers. A shadow follows an edit of its
+  file at the next session or MCP re-inject, not through the engine's live watch.
 - A remote server that answers the handshake with `401` — or with `403` carrying a
   `WWW-Authenticate` challenge — and whose sent headers carry no static
   `Authorization` credential gets status `needs_auth` and an empty `error`, not
@@ -1107,7 +1130,32 @@ one (`test/test_mcp_probe_stale_error.py`).
   exception: `authGrantPresent` is
   Crew's vault (`crew_oauth.holds_grant`) and the row carries `authCrewHeld`,
   so the table drops Sign in again and the KAS caveat, both false there because
-  Crew serves KAS chats through its proxy. The listing reads Crew's custody and
+  Crew serves KAS chats through its proxy. The one exception is a held grant
+  the provider refused (#56245): the proxy's `needs_auth` refusal records the
+  vault revision of the grant that request sent or could not renew
+  (`crew_oauth.access_grant`, `connect_card_raise.note_dead_grant`), and only
+  while that revision is still the one stored, so a late refusal of a grant the
+  owner already replaced marks nothing. The retry after a 401 names the refused
+  revision (`access_grant(refused=...)`), which renews it only while it is still
+  the stored one, compared under the refresh lock; a grant stored since is sent
+  as it is. If that retry still cannot get a usable grant, the refusal marks the
+  newer revision only when the provider's token endpoint rejected its refresh
+  token (`CrewOAuthError.rejected`, the dead-grant codes in
+  `crew_oauth._refresh`); a newer grant with no refresh token to send stays
+  unmarked. While it is stored the row also carries
+  `authGrantRefused` (`mcp_discovery_server_info.crew_grant_refused`), reads
+  **Sign-in required** and offers **Sign in again**. Custody and the refusal are
+  read whatever the handshake answered (`_record_crew_custody`), so a server
+  that admits an anonymous handshake and asks for OAuth only on tool calls
+  carries both on its Online row, which the table then shows as **Sign-in
+  required** too; its hint says the row reads Online after the next probe. The
+  same server whose anonymous `tools/list` answers HTTP 401 keeps its Error row
+  (`tools/list: HTTP 401`) and carries both fields, so the table offers **Sign in
+  again** beside the error. A custody read that raises leaves the fields unset and
+  never changes the probe's result. A fresh sign-in writes a new revision, which clears it. The
+  record is in gateway memory, so after a restart the row reads Signed in until
+  the next refused call. The refusal itself tells the chat to sign in again on
+  the MCP Servers page, or to sign in there when no grant was marked refused. The listing reads Crew's custody and
   grant live, not from the probe cache: custody through the bridge's own
   routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
   under the key that routing names (the owner key for an MCP Servers page
@@ -1181,7 +1229,14 @@ one (`test/test_mcp_probe_stale_error.py`).
   Kiro Agent session reads the secret whatever ordinary chats run on. The
   row's masked field posts `{name, target, secret}` to the owner-only
   `POST /api/mcp/client-secret` (and `{name, target}` to
-  `/api/mcp/client-secret/clear`); the gateway looks the server up by name and
+  `/api/mcp/client-secret/clear`); the gateway looks the server up by the row's
+  name or, as the probe route does, a raw key some scope file holds (refusing a
+  raw key whose row folds several keys and holds none under its own name, or
+  whose entry as the rebuild merges it (the highest-priority global, the Kiro
+  Crew store's fields on top) names another OAuth client than its row, with 409
+  `mcp_server_name_ambiguous`; an alias key under which no scope file installs a
+  server, such as one holding only the `disabledTools` a tool toggle writes, does
+  not count), and
   takes its url, client id and `oauth.issuer` from config, so a request cannot
   name another client, and `target` (the row's `clientSecretTarget`, a digest of
   the three) must still match them, so a row drawn before the config changed is
@@ -1271,10 +1326,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   **Either store reads as Signed in, so the row also says when a KAS chat cannot
   use the grant.** While ordinary chats run on KAS, every MCP list stamps
   `kasChatSignIn` on a row that asked for OAuth and whose sign-in Crew does not
-  hold: `chat` when the row's Sign in runs on kiro-cli (persistence off, an
-  `oauth` block, headers, a non-ASCII url, a pre-registered provider), `again`
-  when it runs on the KAS engine but the grant the row holds is one the vault
-  lacks. The table shows one line under the row's sign-in control for each: sign
+  hold: `chat` when the row's Sign in is not saved for KAS chats (it runs on
+  kiro-cli for an `oauth` block, headers, a non-ASCII url or a pre-registered
+  provider; with persistence off it runs on a KAS engine process that keeps it
+  in memory only), `again` when it is saved for KAS chats but the grant the row
+  holds is one the vault lacks. The table shows one line under the row's sign-in control for each: sign
   in from the chat, or sign in again here. Any other row carries no key. The
   vault read behind `again` is the audited `kas_grant_observed`, made only for a
   row that reads Signed in.
@@ -2921,7 +2977,8 @@ the backend's whole list. An unreadable flag lists every tool and logs a warning
 that runs the server itself, a per-chat session's or one the gateway cannot serve, keeps
 the server as its child behind the same check (`stub_fallback._fallback_filtered_child`)
 instead of exec'ing it, since the exec would list every tool; a stub with no flag still
-execs. A `tools` edit reaches a shared server's stub with no restart: the declaration
+execs, unless its env tells it to remove tool annotations (a codex session's stub,
+`mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`), which keeps the server as its child too. A `tools` edit reaches a shared server's stub with no restart: the declaration
 watch's launch digests carry each spec's per-tool grant (`folder_use._launch_digest`), so
 the watch rewrites the overlays in place, as for a server that only moved between specs.
 
@@ -3102,9 +3159,15 @@ which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
 target still makes the refresh wait for a restart, and the card or pane then
 says so). It differs
-in four places. The stub's `--agent` identity is `crewmate:<id>`, the Bot id the
-file name maps back to (`mate_config.mate_id_of_file`), never the
-file's own `name`, so the sidecar
+in five places. An enabled app's server the file names takes the launch line the
+gateway registers for it now, as the Bot's worker session does
+(`mate_worker._use_registered_app_launch_lines`), so the stub wraps the line that
+worker starts and an app update leaves no stub on the removed install; the file
+itself is not rewritten, and a pass whose registration read fails is not cached, so
+the next one retries it; its later Bots keep their files' lines too, so a held
+agent-config lock is waited on once per pass, never once per Bot. The stub's
+`--agent` identity is `crewmate:<id>`, the Bot id the file name maps back to
+(`mate_config.mate_id_of_file`), never the file's own `name`, so the sidecar
 (`env_sidecar_name(agent, server)`) and caller identity are the Bot's own. A
 file gets no settings injection: the worker's servers are its Bot file's. A
 file is taken only when it is a plain file (no symlink) in a plain folder, is
@@ -4107,9 +4170,12 @@ again continues it; every Undo step after the first re-checks what it still remo
 (the Bot's revision; a capability Undo's second step is held by its own
 preview token and revision) before it runs. While the gateway runs one of the
 card's steps, the public card also carries `step_running: true` (a flag, never
-the admission record), and a write step's admission sends one `card_update`
-frame once it is saved, before its route runs. So every view of the card (a
-reload, a chat opened again, another tab) shows that step running and offers
+the admission record), and a step's admission sends one `card_update` frame
+before its route runs: a write step's once it is saved, a one-off read step's
+(the MCP launch check) unsaved, since it changes nothing. A step withdrawn
+because it raised before it could change anything, and a read step whose result
+could not be saved, send the card again without the flag. So every view of the
+card (a reload, a chat opened again, another tab) shows that step running and offers
 neither Continue nor Undo until the step reports back; the conversation row and
 the slot list still change only with the step's result. A sign-in poll (a
 `repeat` GET) sends no start frame and saves nothing before its request runs: a
@@ -6497,11 +6563,18 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
-| `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
+| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,500 |
+| `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
 | `kirocrew-mate-conductor` (a Bot's own chat) | `nothing_to_do`, the call a heartbeat wake ends on | 300 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,200 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,350 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
+
+A row reaches the engine through the `initialize` request of the process the agent's
+chat starts. With the `chat_runtime_sharing` preview on, a loader-granting agent whose
+chat joins a process another agent founded runs on that founder's `neverDefer`, so its
+own row's tools (a worker's `spawn_run` among them) can sit behind the loader there
+(`acp/chat_runtime_sharing.agent_pins_tool_surface`).
 
 The tools of the Kiro Crew servers Crew itself added to a custom agent
 (`acp/default_crew_servers.crew_added_servers`: the managed entry, byte for byte)
@@ -7157,11 +7230,14 @@ register frame is peer-supplied in full, so an actor who has read another
 session's token out of `/proc/<pid>/environ` (readable at the operator's own uid)
 can equally name that session's runtime in its own chain, and one actor would then
 satisfy both halves. The peer pid comes from the kernel and the walk is gatewayd's
-own, so the registrant cannot author it. The self-reported pids stay in the claim
-INDEX, where they are harmless: a claim only ever narrows to connections carrying
-its own token or none. A connection whose ancestry the kernel did not attest loses
-the register-time shortcut, not its identity — claim-push still reaches it through
-the index.
+own, so the registrant cannot author it. That bounds the register-time answer. The
+self-reported pids still go into the claim INDEX, so that a connection whose
+ancestry the kernel did not attest loses the register-time shortcut, not its
+identity — claim-push still reaches it through the index. A claim therefore matches
+a connection under a pid that connection only listed: it re-targets every
+connection that listed its runtime's pid and that the re-target rules above admit,
+whichever process opened the connection. This is a residual of the same kind
+as the unsigned mapping file below, by a separate route.
 
 **A tokenless register names itself only through the daemon.** Its
 `session_key`, `principal_id` and `channel_id` are written by whichever process
@@ -7181,7 +7257,10 @@ would not close this alone, because the key that signs mappings,
 `sel_hmac.key`, is `VISIBLE` inside the sandbox too. The remedy is the one
 `AGENTS.md` names: move the in-sandbox readers of that key behind the gateway
 ([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)) so the leaf can
-become `HIDDEN`, then have the daemon's walk use the signed read.
+become `HIDDEN`, then have the daemon's walk use the signed read. The signed read
+alone leaves the claim-index route above open: the claim index must also match a
+connection only under its kernel-attested chain, which costs a connection the
+kernel did not attest its claim-push.
 
 Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The register
 path asks for the token's binding exactly once, after its last await and immediately
@@ -7607,7 +7686,10 @@ The step runs first, before the image budget (whose omission notice is a text
 block that would otherwise read as the tool's own text) and before the spill
 step, so the added text is spilled and truncated
 like any other; only a line carrying the `"structuredContent"` key is parsed,
-off the pump. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
+off the pump. The step writes the line in UTF-8, as the text block is, so the
+spill step measures the payload's own bytes rather than its ASCII escapes; a
+payload holding a lone surrogate, which no UTF-8 encode accepts, is written with
+escapes, as the gateway's other line writers do. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
 the header bridge and the Crew-owned Connection bridge both run) adds the same
 block to what it relays, and a script cron's `ctx.call_tool()` client
 (`cron_script_mcp.McpToolClient`) returns that JSON as the result text. A remote

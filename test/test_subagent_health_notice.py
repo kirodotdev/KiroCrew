@@ -1,10 +1,11 @@
-"""A running sub-agent tells its parent when it stalls or has run long.
+"""A running sub-agent tells its parent when it stalls outside its own tool calls.
 
-With no tool-call or wall-clock limit by default the parent model decides what a quiet or
-long-running child needs, so the reaper sends it the facts (``subagent_manager/health_notice``):
-when it flags a run stalled, and when a run passes a run-time milestone. A notice is bounded
-per run and never stops anything. The manager's ``on_health_notice`` callback is the
-gateway's delivery; here it is a recorder.
+With no tool-call or wall-clock limit by default the parent model decides what a quiet
+child needs, so the reaper sends it the facts (``subagent_manager/health_notice``) when it
+flags a run stalled, unless it has a stored tool call or the liveness check read it as
+working. A long run that is not stalled sends nothing. A notice is bounded per run and
+never stops anything. The manager's ``on_health_notice`` callback is the gateway's delivery;
+here it is a recorder.
 """
 
 from __future__ import annotations
@@ -12,15 +13,37 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from subagent_helpers import _mock_ctx_builder, _mock_sessions
 
 from kiro_crew import subagent as subagent_module
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.liveness import ToolCallState
+from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_SUBAGENT_LIST,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    STOP_REASON_END_TURN,
+    STOP_REASON_TOOL_STALL,
+    AcpEvent,
+)
+from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
+from kiro_crew.execution_context import execution_for_store
+from kiro_crew.hooks import ToolHookResult
 from kiro_crew.platform.context import PlatformCompositionError, current_context, scoped_context
-from kiro_crew.subagent import VERDICT_DEAD, SubagentInfo, SubagentManager
+from kiro_crew.providers.base import LLMProvider
+from kiro_crew.subagent import (
+    VERDICT_DEAD,
+    VERDICT_STUCK_INPUT,
+    VERDICT_UNKNOWN,
+    VERDICT_WORKING,
+    SubagentInfo,
+    SubagentManager,
+)
 from kiro_crew.subagent_manager import health_notice as hn
 from kiro_crew.subagent_manager import usage_limit_park
 from kiro_crew.taskq.dependency import KIND_DEPENDENCY_UNAVAILABLE, DependencySignal
@@ -41,15 +64,35 @@ def clock(monkeypatch) -> ManualClock:
 
 
 _STALL = hn.REASON_STALLED
+#: A reason other than a stall: only the run's own state is read for it.
+_OTHER = ""
 #: The wait record of a park the dependency adapter reported, and of an in-place stop recovery.
 _ADAPTER_PARK = {"state": WAITING_DEPENDENCY, "evidence_source": EVIDENCE_DEPENDENCY_ADAPTER}
 _RECOVERY_PARK = {"state": WAITING_DEPENDENCY, "evidence_source": EVIDENCE_LIVENESS_ORACLE}
 
 
-def _info(**overrides: object) -> SubagentInfo:
+def _tool(is_shell: bool) -> ToolCallState:
+    return ToolCallState(title="t", command="sleep 840" if is_shell else "{}", is_shell=is_shell)
+
+
+_CALL_ID = "call-1"
+_SHELL_TOOL = _tool(is_shell=True)
+_MCP_TOOL = _tool(is_shell=False)
+_READ_WORKING = (VERDICT_WORKING, 40.0)
+_READ_DEAD = (VERDICT_DEAD, 40.0)
+_READ_UNKNOWN = (VERDICT_UNKNOWN, 40.0)
+
+
+def _store_tool(info: SubagentInfo, state: ToolCallState) -> None:
+    info._tool_tracker.dispatch(_CALL_ID, state)
+
+
+def _info(*, active_tool: ToolCallState | None = None, **overrides: object) -> SubagentInfo:
     info = SubagentInfo(id="a1b2c3d4", task="build the thing", agent="worker")
     for key, value in overrides.items():
         setattr(info, key, value)
+    if active_tool is not None:
+        _store_tool(info, active_tool)
     return info
 
 
@@ -69,21 +112,11 @@ def test_a_duration_reads_as_hours_minutes_or_seconds(secs, text) -> None:
 
 
 @pytest.mark.parametrize(
-    ("reason", "summary", "verdict", "liveness_lines"),
-    [
-        (
-            hn.REASON_STALLED,
-            "has had no output for 2m 05s and may be stuck",
-            VERDICT_DEAD,
-            ["Liveness check at 00:00:40 UTC: dead"],
-        ),
-        (hn.REASON_LONG_RUNNING, "has been running for 1h 02m", "", []),
-    ],
-    ids=["stall", "milestone"],
+    ("verdict", "liveness_lines"),
+    [(VERDICT_DEAD, ["Liveness check at 00:00:40 UTC: dead"]), ("", [])],
+    ids=["with-reading", "no-reading"],
 )
-def test_notice_contains_only_measured_facts_and_fixed_text(
-    reason, summary, verdict, liveness_lines
-) -> None:
+def test_notice_contains_only_measured_facts_and_fixed_text(verdict, liveness_lines) -> None:
     markers = ("AGENT_MARKER", "TASK_MARKER", "TOOL_MARKER")
     info = _info(
         agent=markers[0], task=markers[1], last_tool=markers[2], tool_count=12, credits=3.25
@@ -91,7 +124,6 @@ def test_notice_contains_only_measured_facts_and_fixed_text(
 
     text = hn.build_notice(
         info,
-        reason,
         idle_secs=125,
         elapsed_secs=3725,
         verdict=verdict,
@@ -102,7 +134,7 @@ def test_notice_contains_only_measured_facts_and_fixed_text(
     assert not any(marker in text for marker in markers)
     assert text.splitlines() == [
         "[Subagent health notice]",
-        f"Sub-agent `a1b2c3d4` {summary}.",
+        "Sub-agent `a1b2c3d4` has had no output for 2m 05s and may be stuck.",
         "Running 1h 02m, idle 2m 05s, 12 tool calls, 3.2 credits.",
         *liveness_lines,
         "This is an automatic notice from Kiro Crew, not a message from the user. It "
@@ -118,7 +150,7 @@ def test_notice_contains_only_measured_facts_and_fixed_text(
 def test_a_notice_is_a_dated_observation_that_sends_the_parent_to_the_live_state() -> None:
     """The turn engine may retry or replay the notice's turn after the child moved on, so
     the text claims nothing about now: it is dated and asks for a live read first."""
-    text = hn.build_notice(_info(), hn.REASON_STALLED, idle_secs=125, elapsed_secs=900, now=45.0)
+    text = hn.build_notice(_info(), idle_secs=125, elapsed_secs=900, now=45.0)
 
     assert "It states what was seen at 00:00:45 UTC" in text
     assert "may have resumed or finished since" in text
@@ -144,12 +176,12 @@ async def test_with_no_gateway_callback_nothing_is_sent_and_nothing_is_counted()
 @pytest.mark.parametrize(
     ("fields", "reason", "expected"),
     [
-        ({"done": True}, hn.REASON_LONG_RUNNING, False),
-        ({"_ending_claimed": True}, hn.REASON_LONG_RUNNING, False),
+        ({"done": True}, _OTHER, False),
+        ({"_ending_claimed": True}, _OTHER, False),
         ({"_ending_claimed": True, "stalled": True}, hn.REASON_STALLED, False),
-        ({"user_stopped": True}, hn.REASON_LONG_RUNNING, False),
-        ({"_reap_started": True}, hn.REASON_LONG_RUNNING, False),
-        ({"reaped": True}, hn.REASON_LONG_RUNNING, False),
+        ({"user_stopped": True}, _OTHER, False),
+        ({"_reap_started": True}, _OTHER, False),
+        ({"reaped": True}, _OTHER, False),
         ({"stalled": True}, hn.REASON_STALLED, True),
         ({"stalled": True, "_usage_limit_wait": True}, hn.REASON_STALLED, False),
         ({"stalled": True, "_awaiting_approval": True}, hn.REASON_STALLED, False),
@@ -161,7 +193,7 @@ async def test_with_no_gateway_callback_nothing_is_sent_and_nothing_is_counted()
         ({"stalled": True, "_recovering": True}, hn.REASON_STALLED, True),
         ({"stalled": True, "_gate_wait_started_mono": 0.0}, hn.REASON_STALLED, True),
         ({"stalled": True, "_slot_released": True, "_wait_record": _ADAPTER_PARK}, _STALL, False),
-        ({"_slot_released": True, "_wait_record": _ADAPTER_PARK}, hn.REASON_LONG_RUNNING, True),
+        ({"_slot_released": True, "_wait_record": _ADAPTER_PARK}, _OTHER, True),
         # A dependency record another source wrote (an in-place stop recovery) is not one.
         ({"stalled": True, "_slot_released": True, "_wait_record": _RECOVERY_PARK}, _STALL, True),
         # The record alone, with the slot still held, is not a park.
@@ -171,10 +203,23 @@ async def test_with_no_gateway_callback_nothing_is_sent_and_nothing_is_counted()
             hn.REASON_STALLED,
             True,
         ),
-        ({"_usage_limit_wait": True}, hn.REASON_LONG_RUNNING, True),
+        ({"_usage_limit_wait": True}, _OTHER, True),
         ({"stalled": False}, hn.REASON_STALLED, False),
-        ({}, hn.REASON_LONG_RUNNING, True),
-        ({}, "", True),
+        # Waiting on its own tool call is not idle, whatever the tool or its reading.
+        ({"stalled": True, "active_tool": _SHELL_TOOL}, _STALL, False),
+        ({"stalled": True, "active_tool": _MCP_TOOL}, _STALL, False),
+        (
+            {"stalled": True, "active_tool": _SHELL_TOOL, "_stall_notice_owed": _READ_DEAD},
+            _STALL,
+            False,
+        ),
+        # The reading the flag was set on: `working` says the child is progressing.
+        ({"stalled": True, "_stall_notice_owed": _READ_WORKING}, _STALL, False),
+        ({"stalled": True, "_stall_notice_owed": _READ_DEAD}, _STALL, True),
+        ({"stalled": True, "_stall_notice_owed": _READ_UNKNOWN}, _STALL, True),
+        # A tool in flight or a working reading is about a stall; nothing else reads it.
+        ({"active_tool": _SHELL_TOOL}, _OTHER, True),
+        ({}, _OTHER, True),
         ({}, None, True),
     ],
 )
@@ -185,10 +230,10 @@ def test_notice_fact_holds(fields, reason, expected) -> None:
 @pytest.mark.asyncio
 async def test_a_stopping_run_sends_nothing(clock) -> None:
     callback = AsyncMock(return_value=True)
-    info = _info(user_stopped=True, done=False)
+    info = _info(user_stopped=True, done=False, stalled=True)
 
     sent = await hn.notify_parent(
-        _manager_double(callback), info, hn.REASON_LONG_RUNNING, idle_secs=1, elapsed_secs=3600
+        _manager_double(callback), info, hn.REASON_STALLED, idle_secs=1, elapsed_secs=3600
     )
 
     assert sent is False
@@ -237,14 +282,8 @@ async def test_the_gateway_is_told_which_fact_the_notice_states() -> None:
     await hn.notify_parent(
         manager, _info(stalled=True), hn.REASON_STALLED, idle_secs=1, elapsed_secs=1
     )
-    await hn.notify_parent(
-        manager, _info(id="b2c3d4e5"), hn.REASON_LONG_RUNNING, idle_secs=1, elapsed_secs=1
-    )
 
-    assert [call.kwargs for call in callback.await_args_list] == [
-        {"reason": "stalled"},
-        {"reason": "long_running"},
-    ]
+    assert [call.kwargs for call in callback.await_args_list] == [{"reason": "stalled"}]
 
 
 def _queued_notice(run_id: str, reason: str, queue_id: str) -> dict:
@@ -266,9 +305,24 @@ def test_the_drain_drops_a_queued_notice_whose_fact_has_passed() -> None:
         "resumed": _info(id="resumed", parent_session_key="dashboard:main", stalled=False),
         "ended": _info(id="ended", parent_session_key="dashboard:main", stalled=True, done=True),
         "stopping": _info(
-            id="stopping", parent_session_key="dashboard:main", user_stopped=True, done=False
+            id="stopping",
+            parent_session_key="dashboard:main",
+            user_stopped=True,
+            done=False,
+            stalled=True,
         ),
-        "long": _info(id="long", parent_session_key="dashboard:main", stalled=False),
+        "in_tool": _info(
+            id="in_tool",
+            parent_session_key="dashboard:main",
+            stalled=True,
+            active_tool=_SHELL_TOOL,
+        ),
+        "working": _info(
+            id="working",
+            parent_session_key="dashboard:main",
+            stalled=True,
+            _stall_notice_owed=_READ_WORKING,
+        ),
         "other": _info(id="other", parent_session_key="dashboard:elsewhere", stalled=True),
     }
     state = MagicMock()
@@ -278,10 +332,11 @@ def test_the_drain_drops_a_queued_notice_whose_fact_has_passed() -> None:
         _queued_notice("still", "stalled", "q1"),
         _queued_notice("resumed", "stalled", "q2"),
         _queued_notice("ended", "stalled", "q3"),
-        _queued_notice("long", "long_running", "q4"),
+        _queued_notice("in_tool", "stalled", "q4"),
+        _queued_notice("working", "stalled", "q9"),
         _queued_notice("other", "stalled", "q5"),
-        _queued_notice("gone", "long_running", "q6"),
-        _queued_notice("stopping", "long_running", "q8"),
+        _queued_notice("gone", "stalled", "q6"),
+        _queued_notice("stopping", "stalled", "q8"),
         {"id": "q7", "content": "a person's message", "kind": ""},
     ]
     slot.queue_remove_by_id = MagicMock(
@@ -291,8 +346,9 @@ def test_the_drain_drops_a_queued_notice_whose_fact_has_passed() -> None:
 
     _drop_stale_health_notices(state, slot)
 
-    # Kept: a run still stalled, a long run still running, and what is not a notice.
-    assert [item["id"] for item in slot._queue] == ["q1", "q4", "q7"]
+    # Kept: a run still stalled outside any tool call, and what is not a notice. Dropped
+    # with the rest: a run that started a tool call, and one whose reading said working.
+    assert [item["id"] for item in slot._queue] == ["q1", "q7"]
 
     # A person's Stop landed while the notices waited: none of them starts a turn.
     slot._reports_held = True
@@ -356,73 +412,7 @@ async def test_a_callback_that_declines_is_reported_as_not_delivered() -> None:
     assert info._health_notices == 0
 
 
-@pytest.mark.asyncio
-async def test_a_declined_milestone_is_owed_and_sent_after_the_gap() -> None:
-    callback = AsyncMock(side_effect=[False, True])
-    manager = _manager_double(callback)
-    info = _info()
-
-    first = await hn.notify_run_milestone(manager, info, 3700)
-    assert first is False
-    assert info._health_milestones_passed == 0, "the milestone is still owed"
-    info._health_last_at = 0.0  # the gap has passed
-    second = await hn.notify_run_milestone(manager, info, 3800)
-
-    assert second is True
-    assert info._health_milestones_passed == 1
-
-
-# ── run-time milestones ──────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_milestones_fall_at_one_hour_then_each_doubling() -> None:
-    callback = AsyncMock(return_value=True)
-    manager = _manager_double(callback)
-    info = _info()
-    sent_at = []
-
-    for elapsed in (3599, 3600, 3601, 7199, 7200, 14399, 14400):
-        info._health_last_at = 0.0  # the gap is its own test
-        if await hn.notify_run_milestone(manager, info, elapsed):
-            sent_at.append(elapsed)
-
-    assert sent_at == [3600, 7200, 14400]
-    assert "has been running for 1h 00m" in callback.await_args_list[0].args[1]
-
-
-@pytest.mark.asyncio
-async def test_milestone_idle_excludes_a_forward_wall_clock_step(monkeypatch) -> None:
-    clock = ManualClock(start=10_000, monotonic_start=4_000)
-    clock.install(monkeypatch, hn)
-    info = _info(
-        last_activity=clock.time() - 3605,
-        _last_activity_mono=clock.monotonic() - 5,
-        _exec_started_mono=clock.monotonic() - 3600,
-    )
-    callback = AsyncMock(return_value=True)
-
-    await hn.notify_run_milestone(_manager_double(callback), info, 3600)
-
-    callback.assert_awaited_once()
-    assert "Running 1h 00m, idle 5s," in callback.await_args.args[1]
-
-
-@pytest.mark.asyncio
-async def test_a_sweep_that_finds_several_milestones_passed_sends_one_notice() -> None:
-    callback = AsyncMock(return_value=True)
-    info = _info()
-
-    sent = await hn.notify_run_milestone(_manager_double(callback), info, 8 * 3600 + 5)
-
-    assert sent is True
-    assert callback.await_count == 1
-    assert info._health_milestones_passed == 4, "1h, 2h, 4h and 8h are all behind it"
-    info._health_last_at = 0.0
-    assert await hn.notify_run_milestone(_manager_double(callback), info, 9 * 3600) is False
-
-
-# ── the reaper's two senders ─────────────────────────────────────────────────
+# ── the reaper's sender ──────────────────────────────────────────────────────
 
 
 def _manager(callback: object, **kwargs: object) -> SubagentManager:
@@ -726,46 +716,247 @@ def _running(clock: ManualClock, elapsed_secs: float) -> SubagentInfo:
     )
 
 
+def _silent(
+    clock: ManualClock, idle_secs: float, *, active_tool: ToolCallState | None = None
+) -> SubagentInfo:
+    """A run with no output for *idle_secs*, executing for an hour."""
+    return _info(
+        turns=1,
+        last_activity=clock.time() - idle_secs,
+        _last_activity_mono=clock.monotonic() - idle_secs,
+        _exec_started_mono=clock.monotonic() - 3600,
+        active_tool=active_tool,
+    )
+
+
+async def _two_sweeps(manager: SubagentManager, info: SubagentInfo, clock: ManualClock) -> None:
+    """The reaper's stall check twice, a sweep apart: a non-wedged reading flags on the second."""
+    with patch("kiro_crew.subagent.record_slow_command"):
+        await manager._maybe_flag_stall(info.id, info, clock.time())
+        clock.advance(60)
+        await manager._maybe_flag_stall(info.id, info, clock.time())
+
+
 @pytest.mark.asyncio
-async def test_a_reaper_sweep_tells_the_parent_when_a_run_passes_its_first_hour(clock) -> None:
+async def test_a_stall_the_liveness_check_read_as_working_wakes_no_parent(clock) -> None:
+    """Past the suppression ceiling a `working` reading still flags the run, for the card's
+    badge; the parent is not woken, then or on a later sweep."""
+    callback = AsyncMock(return_value=True)
+    manager = _manager(callback, stall_idle_secs=120)
+    info = _silent(clock, 9 * 60)
+    manager._stall_verdict = AsyncMock(  # type: ignore[method-assign]
+        return_value=(VERDICT_WORKING, "matched child alive")
+    )
+
+    await _two_sweeps(manager, info, clock)
+
+    assert info.stalled is True
+    manager._fire_event.assert_awaited_with(
+        "subagent_stalled", info, {"stalled": True, "idle_secs": ANY}
+    )
+    callback.assert_not_awaited()
+    clock.advance(hn.NOTICE_MIN_GAP_SECS + 1)
+    await manager._maybe_flag_stall(info.id, info, clock.time())
+    callback.assert_not_awaited()
+    assert info._health_notices == 0
+
+
+@pytest.mark.parametrize("verdict", [VERDICT_UNKNOWN, VERDICT_DEAD, VERDICT_STUCK_INPUT])
+@pytest.mark.asyncio
+async def test_a_run_inside_a_tool_call_is_not_idle_and_wakes_no_parent(clock, verdict) -> None:
+    """A child in a long foreground command is waiting on it. Whatever the reading, the
+    stall badge is the reaper's and a hung call is the tool-stall watchdog's: no notice."""
+    callback = AsyncMock(return_value=True)
+    manager = _manager(callback, stall_idle_secs=120)
+    info = _silent(clock, 9 * 60, active_tool=_tool(is_shell=True))
+    manager._stall_verdict = AsyncMock(return_value=(verdict, "evidence"))  # type: ignore[method-assign]
+
+    await _two_sweeps(manager, info, clock)
+
+    assert info.stalled is True
+    callback.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stored_call", [False, True], ids=["child-only", "with-own-call"])
+@pytest.mark.asyncio
+async def test_native_child_call_does_not_mask_the_stored_call_gate(clock, stored_call) -> None:
+    callback = AsyncMock(return_value=True)
+    manager = _manager(callback, stall_idle_secs=120)
+    own_tool = _tool(is_shell=False) if stored_call else None
+    info = _silent(clock, 9 * 60, active_tool=own_tool)
+    manager._stall_verdict = AsyncMock(  # type: ignore[method-assign]
+        return_value=(VERDICT_UNKNOWN, "evidence")
+    )
+    manager._note_tool_dispatch(
+        info,
+        AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="Child tool",
+            tool_call_id="child-call",
+            sub_session_id="native-child",
+        ),
+    )
+    assert info._inflight_tool is not None
+    assert info._tool_tracker.current_id == ""
+    assert dict(info._active_tool_calls) == ({_CALL_ID: own_tool} if stored_call else {})
+
+    await _two_sweeps(manager, info, clock)
+
+    assert info.stalled is True
+    if stored_call:
+        callback.assert_not_awaited()
+    else:
+        callback.assert_awaited_once_with(info, ANY, reason=_STALL)
+
+
+@pytest.mark.asyncio
+async def test_a_silence_after_the_tool_call_returns_is_told(clock) -> None:
+    """The same run, once its call has returned and it goes quiet with no tool in flight,
+    is idle: that stall is told, on its own reading."""
+    callback = AsyncMock(return_value=True)
+    manager = _manager(callback, stall_idle_secs=120)
+    info = _silent(clock, 9 * 60, active_tool=_tool(is_shell=True))
+    manager._stall_verdict = AsyncMock(  # type: ignore[method-assign]
+        return_value=(VERDICT_UNKNOWN, "evidence")
+    )
+    await _two_sweeps(manager, info, clock)
+    callback.assert_not_awaited()
+
+    manager._note_tool_result(
+        info, AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id=_CALL_ID, tool_status="completed")
+    )
+    assert not info._tool_tracker.any_active
+    await manager._touch_activity(info)
+    clock.advance(hn.NOTICE_MIN_GAP_SECS + 200)
+    await _two_sweeps(manager, info, clock)
+
+    callback.assert_awaited_once()
+    assert "Liveness check at " in callback.await_args.args[1]
+    assert callback.await_args.kwargs == {"reason": "stalled"}
+
+
+@pytest.mark.parametrize("case", ["completed", "progress", "co-tenant", "unmatched", "handoff"])
+@pytest.mark.asyncio
+async def test_native_dispatch_roster_retires_only_matching_terminal_calls(clock, case) -> None:
+    callback = AsyncMock(return_value=True)
+    manager = _manager(callback, stall_idle_secs=120)
+    manager._stall_verdict = AsyncMock(return_value=(VERDICT_UNKNOWN, ""))
+    manager._ctx_builder.hooks.on_tool_call.return_value = ToolHookResult.auto_approve()
+    provider = MagicMock(spec=LLMProvider)
+    provider.approve_tool.return_value = True
+    provider.client = SimpleNamespace(backend=ACP_BACKEND_KAS)
+    provider.context_usage_pct.return_value = 0.0
+    provider.context_window_tokens.return_value = 0
+    provider.context_used_tokens.return_value = 0
+    provider.last_prompt_stats = None
+    provider.mcp_session_report.return_value = None
+    provider.settings_withheld_reason.return_value = ""
+    manager._sessions.get_or_create.return_value = (provider, True, False)
+    info = _info(execution_context=execution_for_store(""))
+    call_id = "invoke_subagent_" + "x" * 4096
+    dispatch_key = liveness_key(call_id)
+    assert dispatch_key != call_id
+
+    async def stream(*_args, **_kwargs):
+        if case == "handoff":
+            yield AcpEvent(kind=EVENT_TOOL_CALL, title="Read", tool_call_id="other-call")
+        yield AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="Sub-agent: worker",
+            tool_call_id=call_id,
+            request_id=1,
+        )
+        provider.approve_tool.assert_awaited_once_with(1)
+        assert info._active_tool_calls[call_id] is info._inflight_tool
+        yield AcpEvent(
+            kind=EVENT_SUBAGENT_LIST,
+            subagents=[
+                {
+                    "dispatch_call": "another-dispatch" if case == "unmatched" else dispatch_key,
+                    "status": {"type": "in_progress" if case == "progress" else "completed"},
+                }
+            ],
+            runtime_global=case == "co-tenant",
+        )
+        if case == "completed":
+            assert info._inflight_tool is None
+        elif case == "handoff":
+            assert call_id not in info._active_tool_calls
+            assert info._inflight_tool is info._active_tool_calls["other-call"]
+        else:
+            assert info._active_tool_calls[call_id] is info._inflight_tool
+
+        clock.advance(200)
+        await _two_sweeps(manager, info, clock)
+        assert info.stalled is True
+        if case == "completed":
+            callback.assert_awaited_once_with(info, ANY, reason=_STALL)
+        else:
+            callback.assert_not_awaited()
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+    provider.stream.side_effect = stream
+    manager._log_spawned(info)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        await manager._run_inner(info, f"subagent:{info.id}")
+
+
+@pytest.mark.parametrize("elapsed_hours", [1.02, 2.5, 8.1])
+@pytest.mark.asyncio
+async def test_a_long_run_that_is_not_stalled_wakes_no_parent(clock, elapsed_hours) -> None:
+    """No run-time milestone notice: a run past one hour, or any doubling, that keeps
+    streaming tells its parent nothing."""
     callback = AsyncMock(return_value=True)
     manager = _manager(callback, default_timeout=0)
-    info = _running(clock, 3700)
+    info = _running(clock, elapsed_hours * 3600)
     manager._agents[info.id] = info
     manager._force_reap = AsyncMock()  # type: ignore[method-assign]
 
     await _one_reaper_sweep(manager)
 
-    callback.assert_awaited_once()
-    assert "has been running for 1h 01m" in callback.await_args.args[1]
+    callback.assert_not_awaited()
     manager._force_reap.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_milestone_counts_only_execution_before_and_after_a_quota_wait(monkeypatch) -> None:
-    clock = ManualClock(start=10_000, monotonic_start=4_000)
-    for module in (hn, subagent_module, usage_limit_park):
-        clock.install(monkeypatch, module)
+async def test_a_long_run_inside_a_tool_call_the_check_reads_as_working_wakes_no_parent(
+    clock,
+) -> None:
+    """The owner's case: an hour-plus child inside one foreground command, read as working."""
     callback = AsyncMock(return_value=True)
-    manager = _manager(callback, default_timeout=0)
-    info = _info(turns=1, _exec_started_mono=clock.monotonic())
+    manager = _manager(callback, default_timeout=0, stall_idle_secs=120)
+    info = _running(clock, 3700)
+    _store_tool(info, _tool(is_shell=True))
+    info.last_activity = clock.time() - 900
+    info._last_activity_mono = clock.monotonic() - 900
     manager._agents[info.id] = info
+    manager._force_reap = AsyncMock()  # type: ignore[method-assign]
+    manager._stall_verdict = AsyncMock(  # type: ignore[method-assign]
+        return_value=(VERDICT_WORKING, "matched child alive")
+    )
+
+    with patch("kiro_crew.subagent.record_slow_command"):
+        await _one_reaper_sweep(manager)
+        clock.advance(60)
+        await _one_reaper_sweep(manager)
+
+    assert info.stalled is True
+    callback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_running_time_excludes_a_usage_limit_wait(monkeypatch) -> None:
+    clock = ManualClock(start=10_000, monotonic_start=4_000)
+    for module in (hn, usage_limit_park):
+        clock.install(monkeypatch, module)
+    info = _info(turns=1, _exec_started_mono=clock.monotonic())
     clock.advance(600)
-    info._usage_limit_wait = True
     with usage_limit_park._execution_budget_paused(info):
         clock.advance(3300)
-        await _one_reaper_sweep(manager)
-        callback.assert_not_awaited()
-    info._usage_limit_wait = False
-    clock.advance(2999)
-    info._last_activity_mono = clock.monotonic()
-    await _one_reaper_sweep(manager)
-    callback.assert_not_awaited()
-    clock.advance(61)
-    await _one_reaper_sweep(manager)
-    callback.assert_awaited_once()
-    assert "has been running for 1h 01m" in callback.await_args.args[1]
-    assert "Running 1h 01m, idle" in callback.await_args.args[1]
+        assert hn.active_run_secs(info, clock.monotonic()) == 600
+    clock.advance(3060)
+
+    assert hn.active_run_secs(info, clock.monotonic()) == 3660
 
 
 def test_the_health_prompt_is_a_gateway_prompt_that_draws_as_its_own_inject_row() -> None:

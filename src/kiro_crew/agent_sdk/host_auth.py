@@ -210,7 +210,7 @@ class AgentAuthDeclaration:
     #: need.
     adapter_own_leaves: Tuple[str, ...]
 
-    #: What an operator DOES to sign this harness in. Rendered VERBATIM, through
+    #: What an operator DOES to sign this harness in. Rendered as sent, through
     #: :func:`sign_in_remedy`, which names the kiro-cli command runnable here.
     #:
     #: States the ACTION and never the STATE, because most of the places it
@@ -228,11 +228,13 @@ class AgentAuthDeclaration:
     #: dash. :attr:`signed_out_message` is under no such rule -- it goes to a
     #: terminal row and to the chat error card, which render both.
     #:
-    #: Server-owned and untranslated on purpose. A translated per-harness string
+    #: Server-owned and untranslated by default. A translated per-harness string
     #: is a per-harness edit to thirteen locale files by construction, and an
     #: untranslated remedy that is correct beats a translated one nobody adds.
-    #: Carries no product name for the same reason: the string must survive being
-    #: handed to a renderer that does no interpolation.
+    #: Carries no ``{{productName}}`` placeholder for the same reason: the string
+    #: must survive being handed to a renderer that does no interpolation. The
+    #: dashboard translates one only where its catalog holds that exact English
+    #: (``website/src/components/agentHarness/serverCopy.ts``).
     sign_in_remedy: str
 
     #: The message for a harness the host has EVIDENCE is signed out. Read through
@@ -685,7 +687,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.62.0, driven live with no provider configured, answers
+        # goose 1.63.0, driven live with no provider configured, answers
         # ``session/new`` with -32603 and ``Failed to resolve provider and model:
         # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
         # ``Failed to resolve provider:``). No session opens, so no retry can help

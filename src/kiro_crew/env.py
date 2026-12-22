@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, platform_compat
+from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
@@ -735,10 +735,18 @@ def find_node_tool(name: str, base_path: str | None = None) -> str | None:
     must surface an actionable message rather than spawning a bare name and
     letting the OS raise ``FileNotFoundError``.
 
+    On WSL the inherited ``PATH`` loses its Windows drive folders
+    (:mod:`kiro_crew.env_wsl`), so the default never returns a Windows ``npx``
+    or ``npm`` wrapper; an explicit *base_path* is searched as given.
+
     Absolute by design: on Windows npm is ``npm.CMD``, which PATHEXT-aware
     ``shutil.which`` finds but ``CreateProcess`` cannot spawn by bare name.
     """
-    base = os.environ.get("PATH", "") if base_path is None else base_path
+    if base_path is None:
+        inherited = os.environ.get("PATH", "").split(os.pathsep)
+        base = os.pathsep.join(env_wsl.without_windows_drives(inherited))
+    else:
+        base = base_path
     return shutil.which(name, path=node_augmented_path(base))
 
 
@@ -814,7 +822,10 @@ def ensure_node(timeout: float = 180.0) -> str | None:
     if script is None or platform_compat.IS_WINDOWS:
         return None
     try:
-        subprocess.run(["bash", str(script)], timeout=timeout, capture_output=True)
+        # A timeout also ends what the script started, as in ``cli._ensure_node``.
+        platform_compat.run_stopping_own_tree_on_timeout(
+            ["bash", str(script)], timeout=timeout, capture_output=True
+        )
     except (subprocess.SubprocessError, OSError) as exc:
         logger.warning("ensure-node.sh failed: %s", type(exc).__name__)
         return None
@@ -1431,7 +1442,8 @@ def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
 #   ELF/Mach-O binary in the spawn chain, the sandbox wrapper included.
 # * The ``PYTHON`` namespace matters because Kiro Crew's Linux sandbox launcher
 #   IS a Python process: ``sandbox.namespace_argv`` returns
-#   ``[<interpreter>, "-I", "-S", <generated script>, *argv]`` (sandbox_argv.py), and
+#   ``[<interpreter>, "-I", "-S", <generated script>, *argv]`` (sandbox_argv.py; under
+#   a dynamic loader ``<interpreter>`` is the loader, its options and Python), and
 #   that interpreter starts with the env we hand ``Popen``. A declared
 #   ``PYTHONPATH`` carrying ``sitecustomize.py`` — or a shadowing ``os.py`` —
 #   would be imported at interpreter startup, i.e. before ``unshare`` and before

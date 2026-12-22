@@ -22,6 +22,7 @@ from kiro_crew.deny_guidance import (
     resolve_credential_tool_hint,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
+from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
@@ -99,16 +100,20 @@ def _redacted_hook_name(pre_hook_results: Any) -> str:
 _STEER_NOTICE_BOUND_SECS = STEER_NOTICE_BOUND_SECS
 
 
-async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
+async def _steer_repeat_loop_notice(client: Any, notice: str, slot: Any = None) -> bool:
     """Steer a host notice (a repeat-loop notice, pinned memory) into the running turn.
 
     Best-effort and bounded. Same capability gate and bound as
     :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
     it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
     a recovery continuation. Crew writes the text, so it goes as automation.
+    A notice that names the call (the repeat-loop warning) passes *slot*: that turn
+    stops being a Bot's own check-in before it goes. Lessons and pinned memory are
+    content the turn's own prompt carried, so they pass none.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
         return False
+    end_goal_checkin(slot)
     try:
         sent = await asyncio.wait_for(
             client.steer(notice, origin=STEER_ORIGIN_AUTOMATION), timeout=_STEER_NOTICE_BOUND_SECS
@@ -152,6 +157,7 @@ async def _steer_policy_notice(
     cause: str = DENY_CAUSE_POLICY,
     hook_name: str = "",
     reason_sent: bool = False,
+    checkin_slot: Any = None,
 ) -> bool:
     """Hand a deny reason to the model IN-BAND, before the rejection is answered.
 
@@ -185,6 +191,9 @@ async def _steer_policy_notice(
     *reason_sent* is True when the reject that follows carries
     :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (KAS), so the
     notice does not call that tool result generic.
+    The notice names the call (its title, the tool's own arguments), so the turn on
+    *slot*, or on *checkin_slot* for a caller that withholds *slot* from the display
+    row, stops being a Bot's own check-in before it goes.
     """
     if not getattr(client, "supports_refusal_steer", False):
         return False
@@ -200,6 +209,7 @@ async def _steer_policy_notice(
     )
     if not notice:
         return False
+    end_goal_checkin(slot if slot is not None else checkin_slot)
     try:
         # BOUNDED: every deny path runs reject_tool + a SEL audit write after
         # this helper, and an unbounded await on a backpressured ACP stdin

@@ -981,6 +981,80 @@ def test_each_turn_starts_a_fresh_session_on_the_same_key(granted, turning) -> N
     assert [m["message"] for m in turning["streams"]] == ["one", "two"]
 
 
+def test_a_turns_reply_is_text_that_names_the_turn_in_its_audit_row(granted, rows, turning) -> None:
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    # Still the reply text for a caller that treats it as one.
+    assert isinstance(got, str) and got == "done" and got.upper() == "DONE"
+    assert isinstance(got, members_sdk.MemberTurnReply)
+    prefix, _, digits = got.response_id.partition("_")
+    assert prefix == "resp" and len(digits) == 32 and int(digits, 16) >= 0
+    # The engine reported nothing for this turn, so there is no usage.
+    assert got.usage is None
+    (allowed,) = [r for r in rows if r["operation"] == "app_member_turn"]
+    assert f"response={got.response_id}" in allowed["resources"]
+    again = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert again.response_id != got.response_id
+
+
+def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
+    import copy
+
+    reply = members_sdk.MemberTurnReply(
+        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}
+    )
+    for again in (copy.copy(reply), copy.deepcopy(reply)):
+        assert isinstance(again, members_sdk.MemberTurnReply) and again == "done"
+        assert (again.response_id, again.usage) == (reply.response_id, reply.usage)
+
+
+@pytest.mark.parametrize(
+    ("billed", "usage"),
+    [
+        ({"credits": 1.5}, {"credits": 1.5}),
+        (
+            {"input_tokens": 10, "output_tokens": 5},
+            {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+        (
+            {
+                "input_tokens": 3,
+                "cache_read_tokens": 40,
+                "cache_creation_tokens": 7,
+                "output_tokens": 5,
+            },
+            {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
+        ),
+        ({"cost_usd": 0.25}, {"cost_usd": 0.25}),
+        # A bad dollar cost is left out on its own.
+        ({"cost_usd": float("nan"), "credits": 1.5}, {"credits": 1.5}),
+        (
+            {"cost_usd": True, "output_tokens": 5},
+            {"input_tokens": 0, "output_tokens": 5, "total_tokens": 5},
+        ),
+        ({"cost_usd": -0.25}, None),
+        ({}, None),
+    ],
+)
+def test_a_turns_reply_carries_what_the_engine_billed_for_it(
+    granted, turning, monkeypatch, billed: dict[str, Any], usage: Any
+) -> None:
+    from kiro_crew import llm_helpers
+    from kiro_crew.acp.types import TurnUsage
+
+    read: list[Any] = []
+
+    def _billed(provider: Any, **_kw: Any) -> TurnUsage:
+        read.append(provider)
+        return TurnUsage(**billed)
+
+    monkeypatch.setattr(llm_helpers, "provider_last_turn_usage", _billed)
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert got == "done" and got.usage == usage
+    assert len(read) == 1, "the turn's billing is read once, from its own session"
+
+
 def test_a_turn_a_crash_cut_off_is_never_resumed(granted, turning) -> None:
     # A turn the gateway lost left its session mapped on the key: the next turn ends it
     # before it opens, so it never loads that conversation.

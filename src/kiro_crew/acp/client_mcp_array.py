@@ -24,6 +24,7 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_env_names``,
 ``_extra_env``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
+``_mcp_launch_left_out``,
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
 ``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
@@ -1691,6 +1692,7 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     pruned = (
         *pruned,
         *getattr(self, "_mcp_spec_dropped", ()),
+        *getattr(self, "_mcp_launch_left_out", ()),
         *getattr(self, "_mcp_lag_dropped", ()),
         *getattr(self, "_mcp_stub_lost", ()),
     )

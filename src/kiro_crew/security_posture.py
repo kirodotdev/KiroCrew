@@ -1133,6 +1133,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/hooks_scripts.py",
         "dashboard/handlers/hooks_webhooks.py",
         "dashboard/handlers/knowledge_agent_context.py",
+        # A cron run's and a sub-agent's background-job list: each job's description
+        # and notice get the Schedule board's two passes (cron_board.py, above), on the
+        # same owner-only dashboard HTTP surface; it opens no other output path.
+        "dashboard/handlers/run_background_jobs.py",
         "dashboard/handlers/knowledge_bundles.py",
         "dashboard/handlers/knowledge_ingest.py",
         "dashboard/handlers/knowledge_sources.py",

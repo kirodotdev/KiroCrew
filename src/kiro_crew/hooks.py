@@ -1298,6 +1298,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
+    # A CONTENT read at the computed names above, which no fixed allowlist path can
+    # name: ``mcp_grant_import`` reads kiro-cli's token and registration pair once per
+    # install that used Kiro CLI, to copy it into the grant vault. Audited per file on
+    # every outcome, fail-closed on success (the file is dropped); logs no value or url.
+    "mcp_grant_import.kiro_cli_sign_in": ".aws/sso/cache/<sha256(mcp_url)>.{token,registration}.json",
 }
 
 

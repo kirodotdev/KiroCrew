@@ -8,11 +8,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from taskrunner_switch_helpers import turn_task_runner_on
 
 from kiro_crew.testing.wait import async_wait_until, await_until
 from kiro_crew.workflows.registry import RunHandle, RunRegistry
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
+
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
 
 
 async def _create(**kwargs):
@@ -488,6 +492,7 @@ async def test_channel_task_admission_waits_for_workflow_attachment(
     # replace only execution after the placeholder has been committed.
     monkeypatch.setattr(driver, "run", no_model_run)
     async with _dashboard(tmp_path, monkeypatch, task_runner=driver) as (_, state, _):
+        turn_task_runner_on()  # the dashboard's own data home starts with it off
         initializer = next(
             t for t in state._background_tasks if t.get_name() == "workflow-initialization"
         )
@@ -670,6 +675,7 @@ async def test_dashboard_task_reads_and_cancel_remain_available_during_init(tmp_
     spec.write_text("Synthetic task", encoding="utf-8")
     try:
         async with _dashboard(tmp_path, monkeypatch, task_runner=driver) as (_, state, _):
+            turn_task_runner_on()  # the dashboard's own data home starts with it off
             initializer = next(
                 t for t in state._background_tasks if t.get_name() == "workflow-initialization"
             )

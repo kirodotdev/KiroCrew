@@ -12,12 +12,18 @@ and patches as ``kiro_crew.mcp_dashboard.<name>``.
 
 from __future__ import annotations
 
+import math as _math
 import re as _re
 from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES
+from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES, SESSION_SORT_MODES
+
+#: The session sort the sidebar draws with no stored choice, and the one sort under
+#: which it draws pinned sessions in their stored order (``pin_rank``).
+SESSION_SORT_DEFAULT = "date-desc"
+SESSION_SORT_MANUAL = "manual"
 
 
 def _read_folder_sort_setting() -> object:
@@ -62,6 +68,43 @@ def _chat_folder_sort_mode(
     if isinstance(raw, str) and raw in FOLDER_SORT_MODES:
         return raw, None
     return FOLDER_SORT_DEFAULT, None
+
+
+def _read_session_sort_setting() -> object:
+    """The raw ``dashboard.session_sort`` value, read the way :func:`_read_folder_sort_setting` is."""
+    return KiroCrewConfig.load().dashboard.session_sort
+
+
+def _chat_session_sort_mode(
+    read: Callable[[], object] = _read_session_sort_setting,
+) -> tuple[str, str | None]:
+    """The person's sidebar session sort, as ``read`` reports it.
+
+    Returns ``(mode, None)``, or ``("date-desc", error)`` when the read failed.
+    An unknown value reads as ``date-desc`` without an error, the loader's own
+    fallback. Only under ``manual`` does the sidebar draw pinned sessions in
+    their stored order; every other sort orders them itself (a comparator that
+    lives in the browser, with running and unread state this server does not
+    see), so the pinned tools say so rather than claim a visible order.
+    """
+    try:
+        raw = read()
+    except Exception as exc:  # noqa: BLE001 -- said in the tool output, not raised
+        return SESSION_SORT_DEFAULT, f"{type(exc).__name__}: {exc}"
+    if isinstance(raw, str) and raw in SESSION_SORT_MODES:
+        return raw, None
+    return SESSION_SORT_DEFAULT, None
+
+
+def _stored_pin_order_note(mode: str, error: str | None) -> str:
+    """The sentence saying the stored pinned order is not what the sidebar shows under *mode*."""
+    assumed = "" if not error else f" (assumed; could not read the dashboard settings: {error})"
+    return (
+        f"Sessions are sorted by {mode}{assumed}, so the sidebar draws pinned sessions in that "
+        "sort, not in the stored pinned order listed here; a move with chat_session_pin_move "
+        "sets the stored order without changing what the person sees, and it becomes visible "
+        "when the person switches the sidebar to the Manual session sort."
+    )
 
 
 def _chat_folder_paths(folders: list[dict]) -> dict[str, str]:
@@ -132,7 +175,7 @@ def _chat_folder_order(folder: dict) -> int:
     value = folder.get("order")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
-    if value != value or value in (_POS_INF, _NEG_INF):  # NaN, ±Infinity
+    if isinstance(value, float) and not _math.isfinite(value):
         return 0
     return max(-_CHAT_FOLDER_ORDER_LIMIT, min(_CHAT_FOLDER_ORDER_LIMIT, int(value)))
 
@@ -178,7 +221,7 @@ def _chat_folder_created(folder: dict) -> float | None:
     if isinstance(value, int):
         value = max(-_CHAT_FOLDER_ORDER_LIMIT, min(_CHAT_FOLDER_ORDER_LIMIT, value))
     stamp = float(value)
-    if stamp != stamp or stamp in (_POS_INF, _NEG_INF):  # NaN, ±Infinity
+    if not _math.isfinite(stamp):
         return None
     return max(-float(_CHAT_FOLDER_ORDER_LIMIT), min(float(_CHAT_FOLDER_ORDER_LIMIT), stamp))
 
@@ -334,11 +377,14 @@ def _slot_group(row: dict, known_folder_ids: set[str]) -> str:
 
 
 def _pinned_sidebar_order(rows: list[dict]) -> list[dict]:
-    """The pinned rows of one group in the order the sidebar draws them.
+    """The pinned rows of one group in their stored order.
 
+    This is the order the sidebar draws them in under the ``manual`` session
+    sort, and the one chat_session_pin_move's anchors refer to; every other
+    sort draws pinned rows in that sort instead (:func:`_stored_pin_order_note`).
     Rows with a stored ``pin_rank`` come first, by rank. Pinned rows without
     one (no order was ever saved, or pinned before the order was in use)
-    follow newest activity first, which is the sidebar's default sort.
+    follow newest activity first.
     """
     pinned = [r for r in rows if r.get("pinned")]
     ranked = sorted(
@@ -353,6 +399,6 @@ def _pinned_sidebar_order(rows: list[dict]) -> list[dict]:
 
 
 def _sidebar_group_order(rows: list[dict]) -> list[dict]:
-    """*rows* of one group with the pinned ones first, in sidebar order."""
+    """*rows* of one group with the pinned ones first, in their stored order."""
     pinned = _pinned_sidebar_order(rows)
     return [*pinned, *(r for r in rows if not r.get("pinned"))]

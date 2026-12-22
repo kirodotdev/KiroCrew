@@ -1,6 +1,6 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
-With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
+A person's own dashboard chat, a
 dispatched worker, a conductor or a native Slack thread on Kiro Agent (KAS)
 (:data:`JOB_CHAT_KINDS`), and a Bot's own thread (:func:`is_bot_thread`), starts
 with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
@@ -9,8 +9,7 @@ the turn stops waiting for it, and when the job ends KAS starts a turn of its ow
 session (its ``job-end-wake``). A model cron run and a ``spawn_run`` sub-agent state it
 on the same way and read those turns themselves before they end, so their result
 still carries what each job did (:func:`run_reads_jobs`, ``agent_sdk.background_settle``). Every other session on the
-process states the setting off, as does every session while the preview is off, so
-off is main's behaviour.
+process states the setting off.
 
 What this module reads, before any session reader sees the frame
 (:func:`observe_frame`, called by the runtime's reader loop for each frame it routes to
@@ -39,7 +38,6 @@ from kiro_crew.agent_sdk import background_tasks as bt
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_NAME = bt.PREVIEW_NAME
 METHOD_JOB_UPDATE = "_kiro/job/update"
 METHOD_JOB_CANCEL = bt.METHOD_JOB_CANCEL
 METHOD_JOB_OUTPUT = bt.METHOD_JOB_OUTPUT
@@ -69,14 +67,41 @@ _KAS_STATUS = {
 _KAS_STOP_REASONS = frozenset({"user", "model", "session_close", "shutdown"})
 
 
-preview_on = bt.preview_on
+def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
+    """The ``_meta.kiro.settings`` entry a session's start states, on or off.
 
-
-def jobs_settings(enabled: bool) -> dict[str, Any]:
-    """The ``_meta.kiro.settings`` entry a session's start states, on or off."""
+    *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
+    the person moves it; KAS still moves a call the model starts in the background.
+    """
     if enabled:
-        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": True}}
+        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
     return {SETTING_KEY: {"enabled": False}}
+
+
+def auto_background_on(session_key: str, cfg: Any = None) -> bool:
+    """Whether a session's start states ``autoMoveToBackground`` on.
+
+    The person's Auto background switch (``agent.kas_auto_background``, on unless
+    stored ``false``; unreadable is on, the default). A cron run or a sub-agent that
+    reads its own jobs (:func:`run_reads_jobs`) keeps it on whatever the switch says:
+    no person is there to move its calls. *cfg* ``None`` reads the live snapshot,
+    else the config file, as :func:`started_turns_on`.
+    """
+    if run_reads_jobs(session_key):
+        return True
+    try:
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+            if cfg is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                cfg = KiroCrewConfig.load()
+        return cfg.agent.kas_auto_background is not False
+    except Exception:  # noqa: BLE001 -- unread keeps the default
+        logger.debug("kas_auto_background unreadable; on", exc_info=True)
+        return True
 
 
 def run_reads_jobs(session_key: str) -> bool:
@@ -130,13 +155,12 @@ def session_gets_jobs(
 ) -> bool:
     """Whether a KAS session's start states the setting on.
 
-    The preview, ``agent.agent_started_turns`` (off, nothing reads the turn a job's end
-    starts, so no job may start one), the engine floor, and a kind of chat jobs are for
+    ``agent.agent_started_turns`` (off, nothing reads the turn a job's end starts, so
+    no job may start one), the engine floor, and a kind of chat jobs are for
     (:func:`chat_gets_jobs`) or a run that reads its own jobs (:func:`run_reads_jobs`).
     """
     return (
-        preview_on(cfg)
-        and started_turns_on(cfg)
+        started_turns_on(cfg)
         and engine_has_jobs(agent_capabilities)
         and (chat_gets_jobs(session_key, agent) or run_reads_jobs(session_key))
     )
@@ -145,7 +169,7 @@ def session_gets_jobs(
 def started_turns_on(cfg: Any = None) -> bool:
     """Whether ``agent.agent_started_turns`` is an exact ``True``; unreadable is off.
 
-    *cfg* ``None`` reads the live snapshot, else the config file, as ``preview_on``.
+    *cfg* ``None`` reads the live snapshot, else the config file.
     """
     try:
         if cfg is None:
@@ -376,15 +400,14 @@ __all__ = [
     "METHOD_JOB_UPDATE",
     "ORIGIN_CHECK_IN",
     "ORIGIN_JOB_END",
-    "PREVIEW_NAME",
     "chat_gets_jobs",
     "engine_has_jobs",
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
+    "auto_background_on",
     "jobs_settings",
     "observe_frame",
-    "preview_on",
     "run_reads_jobs",
     "session_gets_jobs",
     "started_turns_on",

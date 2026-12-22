@@ -154,9 +154,15 @@ def acp_backend_stored_runs_kas() -> bool:
 
 #: The ``agent`` keys ``save()`` must leave off disk while the operator has not
 #: declared them (see :func:`strip_undeclared_resolved_defaults`):
-#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, and the ignored
-#: ``agent.kas_bundle`` is never written by Kiro Crew.
-_RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
+#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, the ignored
+#: ``agent.kas_bundle`` is never written by Kiro Crew, and an unset
+#: ``kas_api_key_sign_in`` is on by default (``auth.bridge.api_key_sign_in_setting``),
+#: which a written ``false`` would end.
+_RESOLVED_DEFAULT_AGENT_KEYS = (
+    "sandbox_allow_unsandboxed_exec",
+    "kas_bundle",
+    "kas_api_key_sign_in",
+)
 
 
 def strip_undeclared_resolved_defaults(document: dict) -> None:
@@ -1381,6 +1387,7 @@ def _config_fingerprint() -> tuple:
     on a coarse-timestamp filesystem an Incognito→Temporary replacement can
     otherwise keep the same mtime and size, making another process's cache look
     current. A missing file contributes a sentinel so create/delete also busts.
+    A dangling symlink contributes its own identity so it differs from a missing file.
     """
     sig: list = []
     for p in (config_path(), config_local_path()):
@@ -1398,7 +1405,14 @@ def _config_fingerprint() -> tuple:
                 )
             )
         except OSError:
-            sig.append((str(p), None))
+            try:
+                lst = p.lstat()
+            except OSError:
+                sig.append((str(p), None))
+            else:
+                sig.append(
+                    (str(p), "link", lst.st_dev, lst.st_ino, lst.st_ctime_ns, lst.st_mtime_ns)
+                )
     return tuple(sig)
 
 

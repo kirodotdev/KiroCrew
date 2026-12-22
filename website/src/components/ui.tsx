@@ -524,7 +524,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
     // defect was always in the chrome, not in the content column.
     //
     // Measured budget and the full rationale: website/docs/narrow-viewport.md.
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 px-4 md:px-6 pt-2 pb-3" data-testid="page-header">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pt-2 pb-3" data-testid="page-header">
       <div className="min-w-0">
         <div className="text-2xl font-bold tracking-tight text-text-strong" data-testid="page-title">{title}</div>
         {subtitle && <div className="text-muted text-sm mt-1" data-testid="page-subtitle">{subtitle}</div>}

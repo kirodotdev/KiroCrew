@@ -32,6 +32,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -303,9 +304,9 @@ def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
     }
     notice = spec_keys_notice("a", lost)
     assert _TOP_LEVEL in notice and "is not refused" in notice
-    assert "It does not judge any other command" in notice
-    assert "a newline, a trailing &, a tab, a ( ) group" in notice
-    assert "so such a command runs without a refusal." in notice
+    assert "and any command line they match whole." in notice
+    assert "Any other command runs without a refusal, such as one inside $(...)" in notice
+    assert "a ( ) group under an entry that does not start with .*" in notice
     assert "docker" not in notice.split("have no effect")[0]
 
 
@@ -426,13 +427,16 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
     assert "refuses a plain command they name, and each command of a plain chain" in notice
-    # A plain command with a quote is judged; only a chain holding one is not.
-    assert (
-        "or a chain holding a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [["
-        in (notice)
-    )
     assert "with a plain redirect (> out.log, 2>&1) taken off when the command holds no" in notice
-    assert "any other redirect" in notice
+    assert "and any command line they match whole." in notice
+    # What still runs: a wrapped command a start-anchored entry does not match
+    # whole, a non-ASCII command under an ASCII-read entry, an overlong or a costly one.
+    for said in (
+        "one inside $(...), a backtick or a ( ) group under an entry that does not start with .*",
+        "one with a non-ASCII character under an entry using \\b, \\w, \\s, \\d or (?i)",
+        "one over 4,096 characters, or one too costly to check.",
+    ):
+        assert said in notice, said
 
 
 @pytest.mark.parametrize("entry", ["^(touch blocked|touch [a-z]+;.*)$", "x[;a]y"])
@@ -469,19 +473,21 @@ def test_an_entry_writing_a_separator_beside_a_plain_branch_is_named_as_not_refu
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
         ("docker push x > out", True),
-        ("docker push x > 'out'", False),
+        ("docker push x > 'out'", True),
         ("cd app\ndocker push x", False),
-        ("docker push x &", False),
-        ("docker\tpush x", False),
+        ("docker push x &", True),
+        ("docker\tpush x", True),
         ("(docker push x)", False),
     ],
 )
-def test_an_uncarried_deny_refuses_each_command_of_a_chain_not_a_substitution(
+def test_an_uncarried_deny_refuses_each_command_of_a_chain_and_a_whole_line_it_matches(
     command: str, refused: bool
 ) -> None:
     """What the notice says, measured at the gate: with the uncarried record and no
-    grant, a chain is refused piece by piece, its plain redirects taken off; a
-    substitution, or a redirect the splitter does not read, is not."""
+    grant, a chain is refused piece by piece, its plain redirects taken off, and a
+    command the splitter does not read is refused when an entry matches its whole
+    line (``docker\\s+push.*`` matches ``docker\\tpush x``). One wrapped in a
+    substitution or a group under these start-anchored entries is not."""
     out, grant = _project(toolsSettings=_UNCARRIED)
     tier = _judge(_shell(command), out, grant).tier
     assert (tier == "spec-denies") is refused
@@ -536,7 +542,7 @@ def test_a_write_a_deny_covers_is_refused(tmp_path: Path) -> None:
 
 def test_a_write_through_a_link_into_a_denied_dir_is_refused(tmp_path: Path) -> None:
     (tmp_path / "autopilot" / "secret").mkdir(parents=True)
-    (tmp_path / "autopilot" / "door").symlink_to(tmp_path / "autopilot" / "secret")
+    make_dir_link(tmp_path / "autopilot" / "door", tmp_path / "autopilot" / "secret")
     out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
     verdict = _judge(_write(tmp_path / "autopilot" / "door" / "key.txt"), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
@@ -607,6 +613,38 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     spec["toolsSettings"]["write"]["deniedPaths"] = ["secret/**"]
     out, grant = _project("", **spec)
     assert grant is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["autopilot/secret/key.txt", "slow/x", "gone/x"],
+    ids=["another-deny-stalls", "target-stalls", "target-gives-no-form"],
+)
+def test_a_write_a_deny_covers_is_refused_while_a_lookup_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A stalled link lookup, or one that gives no form, leaves unknown only a write no
+    spelling already in hand is denied by."""
+    from kiro_crew import security
+    from kiro_crew.platform import spec_denied_gate
+
+    slow, gone = tmp_path / "slow", tmp_path / "gone"
+
+    def stalls_under_slow(path: str, **_kwargs: bool) -> set[str]:
+        if Path(path) == slow or slow in Path(path).parents:
+            raise security.PathResolutionStalled(path, str(slow))
+        return set() if gone in Path(path).parents else {path}
+
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"] += [f"{tmp_path}/slow/**", f"{tmp_path}/gone/**"]
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    denies, cwd = grant.denied_write_paths, str(tmp_path)
+    monkeypatch.setattr(security, "_resolved_forms_bounded", stalls_under_slow)
+    assert spec_denied_gate._path_denied(str(tmp_path / target), denies, cwd) is True
+    open_target = str(tmp_path / "autopilot" / "run-report.md")
+    assert spec_denied_gate._path_denied(open_target, denies, cwd) is None
 
 
 _windows_only = pytest.mark.skipif(

@@ -39,6 +39,47 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True}
     }
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
+    # The person's Auto background switch off: jobs on, nothing moves on its own.
+    assert jobs.jobs_settings(True, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": False}
+    }
+    assert jobs.jobs_settings(False, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": False}
+    }
+
+
+@pytest.mark.parametrize(
+    "stored,run,expected",
+    [
+        (True, False, True),
+        (False, False, False),
+        # A cron run or a sub-agent has no person to move its calls.
+        (False, True, True),
+    ],
+)
+def test_auto_background_follows_the_switch_except_for_a_run(monkeypatch, stored, run, expected):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: run)
+    cfg = SimpleNamespace(agent=SimpleNamespace(kas_auto_background=stored))
+    assert jobs.auto_background_on("dashboard:chat-1", cfg) is expected
+
+
+def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: False)
+    assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
+
+
+def test_the_settings_switch_can_save_the_auto_background_key():
+    """The Settings row PATCHes this key; with no rule the route answers 400."""
+    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+
+    assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
+
+
+def test_the_auto_background_config_key_defaults_on_and_reads_false():
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    assert _agent_section_fields({}).kas_auto_background is True
+    assert _agent_section_fields({"kas_auto_background": False}).kas_auto_background is False
 
 
 @pytest.mark.parametrize(
@@ -89,8 +130,6 @@ def test_the_kiro_cli_floor_says_nothing_for_an_unknown_version():
 
 
 def test_a_relay_below_the_floor_states_jobs_off(monkeypatch):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     runtime = SimpleNamespace(
         _agent_capabilities=_CAPS, _harness=SimpleNamespace(jobs_floor_met=False)
@@ -100,14 +139,8 @@ def test_a_relay_below_the_floor_states_jobs_off(monkeypatch):
     assert asyncio.run(jobs.kas_jobs_on(runtime, "dashboard:chat-1", "default")) is True
 
 
-def test_with_the_preview_off_no_session_gets_jobs(monkeypatch):
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
-    assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is False
-
-
 def test_with_agent_started_turns_off_no_session_gets_jobs(monkeypatch):
     # Off, nothing reads the turn a job's end starts, so no session may start jobs.
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: False)
     assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is False
 
@@ -153,16 +186,14 @@ def test_wake_reason_reads_only_agent_initiated_chunks():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preview", [False, True])
-async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch, preview):
-    # A pooled KAS session stated jobs off for no session key; with the preview on a
-    # plain chat cold-starts so its own start states them on. Off, the pool is used.
+async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
+    # A pooled KAS session stated jobs off for no session key; a plain chat
+    # cold-starts so its own start states them on.
     from test_aws_project_profiles import _cfg, _recording_factory
 
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session import SessionManager
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     cfg = _cfg({}, pool_size=2)
     cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -176,13 +207,13 @@ async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch, previe
         await manager.get_or_create("dashboard:chat-1")
     finally:
         await manager.close_all()
-    assert decisions == (["bypass_kas_jobs"] if preview else ["miss_empty"])
-    assert claim.await_count == (0 if preview else 1)
+    assert decisions == ["bypass_kas_jobs"]
+    assert claim.await_count == 0
 
 
 @pytest.mark.asyncio
 async def test_a_start_and_a_load_build_their_queue_from_the_value_they_stated(monkeypatch):
-    # The preview switched off between the request and the queue: the queue still
+    # The setting changed between the request and the queue: the queue still
     # follows the request, so a session KAS runs jobs on keeps a reader for them.
     from test_kas_workflows_off_switch_wire import _frames, _settings
 
@@ -863,7 +894,9 @@ async def test_a_wake_turn_a_queued_send_takes_over_from_says_it_ended(
     # A reader holds the queue, as the dashboard does; with none a turn's end empties it.
     with _patch_stats(), slot.pending_consumer():
         await _run_agent_turn(state, slot)
-    # Once, and before the parked send's turn runs.
+    # Once, and before the parked send's turn runs. A chat's first session also asks
+    # the dashboard to read its list again (``watch``); that frame is not this test's.
+    sent = [s for s in sent if s[0] != dash_bt.WS_TASKS_RESET]
     assert [kind for kind, _d in sent] == [
         dash_bt.WS_WAKE_TURN,
         dash_bt.WS_WAKE_TURN_END,
@@ -907,20 +940,29 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
-    def chat(others_wrote: bool) -> SimpleNamespace:
-        return SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=others_wrote)
+    def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            key="chat-1",
+            linked_session_key="",
+            _others_wrote=others_wrote,
+            _wake_foreign_wrote=foreign,
+        )
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is True
-    assert dash_bt.wake_follows_chat_mode(chat(True)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
+    # A third chat wrote here: the wake asks.
+    assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
+    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
+    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     stopped: list[tuple[str, str]] = []
     monkeypatch.setattr(
         dash_bt,
@@ -1081,7 +1123,6 @@ def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_har
 ):
     slot = _slot()
     state = _State(slot)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(dash_bt, "crew_stop", lambda *_a: True)
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
     _fresh_store.bind("sid-1", "dashboard:chat-1", None)
@@ -1111,10 +1152,9 @@ def test_the_cap_stops_the_job_that_crossed_it(monkeypatch, _fresh_store):
     assert stopped == [f"j{bt.MAX_RUNNING_JOBS}"]
 
 
-def test_a_running_job_keeps_its_hold_after_the_preview_goes_off(monkeypatch, _fresh_store):
+def test_a_running_job_holds_its_chat(monkeypatch, _fresh_store):
     from kiro_crew.session_parts import sweeps
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
     manager = SimpleNamespace(_fold_key=lambda key: key)
     state = SimpleNamespace(
         sessions=SimpleNamespace(
@@ -1406,7 +1446,6 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
     slot = _slot()
     state = _State(slot)
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
     dash_bt.watch(state, slot, "sid-1")
     _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_COMPLETED)
     assert state.frames[-1][0] == dash_bt.WS_TASK_UPDATE
@@ -1569,12 +1608,8 @@ def test_jobs_a_gateway_stop_interrupted_are_listed_again_after_the_restart(
     other = _slot("chat-2")
     state._slots[other.key] = other
     state.frames.clear()
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
     dash_bt.interrupted_loaded(state)
     assert state.frames == [(dash_bt.WS_TASKS_RESET, {"slot": slot.key})]
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: False)
-    dash_bt.interrupted_loaded(state)
-    assert len(state.frames) == 1
 
 
 def test_a_chats_first_session_after_a_restart_has_its_list_read_again(monkeypatch, _fresh_store):
@@ -1584,7 +1619,6 @@ def test_a_chats_first_session_after_a_restart_has_its_list_read_again(monkeypat
     slot = _slot()
     state = _State(slot)
     monkeypatch.setattr(bt, "provider_session", lambda p: (p, bt.BACKEND_KAS))
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: True)
     dash_bt.watch(state, slot, "sid-0")  # a new chat, no interrupted rows
     other = _slot("chat-2")
     state._slots[other.key] = other
@@ -1596,11 +1630,6 @@ def test_a_chats_first_session_after_a_restart_has_its_list_read_again(monkeypat
         (dash_bt.WS_TASKS_RESET, {"slot": slot.key}),
         (dash_bt.WS_TASKS_RESET, {"slot": other.key}),
     ]
-    monkeypatch.setattr(dash_bt, "preview_on", lambda: False)
-    third = _slot("chat-3")
-    state._slots[third.key] = third
-    dash_bt.watch(state, third, "sid-3")  # preview off: no frame
-    assert len(state.frames) == 2
 
 
 @pytest.mark.asyncio

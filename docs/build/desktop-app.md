@@ -123,7 +123,7 @@ install smokes check the INSTALLED tree: both `scripts/smoke-macos-install.sh` a
 `scripts/smoke-windows-install.ps1` refuse a tree that carries
 `backend-dist/kiro-cli/`, and the Electron shell exports no kiro-cli directory to
 the gateway (`website/electron/gateway-env.js`). A kiro-cli the user installed
-themselves is still found by the backend while the Kiro CLI harness exists.
+themselves is not used for chats.
 
 ### Bundled KAS engine — the `agent.kas_bundle` route with no download
 
@@ -652,8 +652,11 @@ same way). Key details:
 - **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
   launchers embed the build machine's absolute `python.exe` in their `#!` line,
   and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
-  `packaging/relocate_windows_scripts.py`, which replaces each one with
-  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  `packaging/relocate_windows_scripts.py`, which writes each one's script out as
+  `<name>-script.py` and rewrites `<name>.exe` with the same stub, a `#!` naming
+  `<launcher_dir>\..\python.exe`, and a bootstrap that runs that script with
+  the caller's arguments as a list. It writes no `.cmd`, which cmd.exe would
+  parse, splitting an argument at `&` and expanding `%NAME%` in it
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
@@ -1316,45 +1319,16 @@ failure worse than the transient one the gate prevents. Like `resolver_gate` it
 needs `node`, and logs a visible SKIP rather than failing when none is on PATH,
 so a `node`-less build environment still produces a bundle (unvalidated).
 
-The gateway-hosted dashboard then checks both prerequisites needed by the ACP
-provider:
-
-1. It discovers `kiro-cli` on the inherited
-   `PATH`, `~/.local/bin`, `~/.cargo/bin`, Homebrew locations, or the macOS
-   `Kiro CLI.app` bundle.
-2. It verifies the first candidate selected by the shared ACP resolver with
-   `kiro-cli --version`. A broken or untrusted higher-priority candidate blocks
-   readiness instead of approving a later binary that ACP would not launch.
-3. It verifies authentication with `kiro-cli whoami`.
-
-If either check fails, the shared React setup gate appears in both the desktop
-shell and browser dashboard. Kiro Crew performs neither setup step: the gate
-links out to <https://kiro.dev/cli/> to obtain the CLI, and names the commands
-the user runs to sign in — `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both
-tiers are shown because the browser portal the bare command opens offers a free
-Builder ID alongside organization SSO, so an SSO user who picks the wrong one
-authenticates successfully and only discovers the mismatch later as models
-missing from their account. The gate's only control is **Check again**, which
-re-probes the host; it opens the dashboard once `kiro-cli whoami` succeeds.
-An installed candidate that cannot start is shown as needing repair rather than
-as merely signed out; one that runs is directly usable for sign-in regardless of
-install source (toolbox, Homebrew, winget, the official installer, or a
-self-updated bundle) — trust is "the CLI runs, and it has a valid login", not
-where it was installed. A broken existing macOS app bundle or Linux user-local
-binary is repaired through the official interactive guide when the upstream
-installer requires terminal confirmation before replacing it. Installation and
-sign-in never start silently in the background. Setup subprocesses receive a
-minimal allowlisted environment rather than the desktop shell's credentials;
-version probes use the strict OS sandbox and hide every known Kiro identity
-store. `whoami` and device-login run for any runnable candidate; they use a
-standard sandbox with a temporary home containing only Kiro identity token
-files, so unrelated AWS, SSH, GitHub, Kubernetes, and Kiro Crew state remain
-unavailable, and POSIX auth still executes a private snapshot of the exact
-resolved bytes. Timed-out commands signal a POSIX process group only
-while its leader still anchors that identity; on Windows, exact retained process
-handles terminate observed descendants without trusting recycled PIDs. Cleanup
-finishes before the gateway permits a retry.
+The gateway-hosted dashboard then checks what the default KAS harness needs:
+Kiro Crew's own engine (the desktop app carries it) and Kiro Crew's own Kiro
+sign-in. On a first run, before setup is finished, a missing one opens the
+shared React first-run setup screens in both the desktop shell and the browser
+dashboard: they show the sign-in, or the reason the engine cannot start (the
+engine download or its error, the sandbox, the agent specs), and let another
+configured harness finish setup instead. Outside a locked LTS gateway, an install that finished setup opens the
+dashboard even when signed out; sign in again from the Kiro account settings. A
+locked LTS build shows only its organization sign-in at startup, with no other
+harness to pick; sign in there. kiro-cli is not needed and is not used.
 Hosting setup in the gateway provides one implementation and one UI for the
 desktop app, local browser, remote browser, Linux, and Windows.
 
@@ -1798,7 +1772,7 @@ this snapshot.
   boundary. This applies before CPython constructs redirected stdout/stderr and
   is inherited by the Gateway's `os.execv` successor plus its MCP/session
   children. Consequently the initial launch, Tailnet/explicit restart, update
-  and stale-asset re-exec, and Electron liveness respawn all use the same UTF-8
+  re-exec, and Electron liveness respawn all use the same UTF-8
   contract instead of falling back to the Windows ANSI code page or an
   incompatible inherited POSIX encoding override.
 - Leaves the inherited child `PATH` unchanged on Linux and Windows. A
@@ -2249,16 +2223,23 @@ container defers to its image.
 Settings → About shows one automatic-update switch, **Update overnight**
 (`overnight_update`), in the desktop app's window and in a browser. Where the
 app's own updater owns the install, the app reads the same key (and downloads
-nothing by itself until it has read it from the gateway it runs, or for two
-minutes after start when that gateway does not answer:
+nothing by itself until it has read it from the gateway on this computer that its
+main window shows, started by the app or not, or for two minutes after start when
+that gateway does not answer:
 `overnight.createPreferenceGate`; with nothing read and nothing cached it is
 off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
-local gateway the app did not start is never read back, so the value set in the
-window is the app's own (`overnight.savePreference`); a remote crew's switch
-never reaches the app. Where
+local gateway the app did not start is read with the session the main window
+signed in with (the local secret goes only to the app's own gateway), over that
+session's network stack, since the gateway pins a session to the loopback address
+it signed in from (`gateway-arm.js` `cookieFetchImpl`), and a save
+reads the switch back (`overnight.savePreference`); only while the gateway does
+not answer, or answers without the switch (an older gateway), is the value set
+in a window kept, and only from a window showing the main window's gateway. The
+switch of a remote crew (one recorded for its port) never reaches the app, and
+the overnight restart runs only for the gateway the app runs. Where
 `config.local.json` sets `overnight_update`, the switch says so (the note appears
 once a save, a refusal or a check reports the pin) and stays usable, since a
 click is how a removed override is noticed. The app's install-on-quit is owned by

@@ -34,8 +34,9 @@ owner turn. Skip a remote item in the patrol drift check for the same reason.
 
 **Dispatch a remote item** (`work_dispatch` is local only). Call `crew_list`
 first (read-only): it shows each registered crew's id, state, version match,
-headroom, `open_workers`, tags, agent and model names, and the names of its
-user's own skills and MCP servers. `logins: true` also shows each crew's login
+headroom, `open_workers`, tags, agent and model names, its default model (the
+model a worker you start with no `agent` and no `model` runs on, and its
+fallback), and the names of its user's own skills and MCP servers. `logins: true` also shows each crew's login
 states (`gh`, `glab`, `az`: valid, expired or unknown), as `requires.logins`
 reads them, and `mcp: true` whether each MCP server connects (connected, failed
 or unknown); both are slower, because each crew checks first. Before you
@@ -111,7 +112,11 @@ most 32 items in about 6 seconds), and a row whose pull failed keeps its last
 state until the next pull files what it missed. A worker on a crew that went away reads not running once its last pull is old, so its row goes stale like a quiet local worker. Quiet and stale time count from when this hub filed the report, not the crew's clock. `remote_reports_skipped` counts
 places in the worker's reports the hub could not file (a report it can never
 file, or a worker log that rolled past the last pull); above 0, read the
-worker's session for what you missed. When you leave Trust, a remote worker's grant ends only at the next pull; with no patrol running it lasts until it expires (default 6 h) or the session closes.
+worker's session for what you missed. A remote worker's `deliverables` reach the
+item on the pull that files its report and wake you as a local worker's do. A path row that carries
+`worker_instance_id` is a file on that crew's machine, not this one: tell the
+person which crew holds it and the path. A path row without it is on this
+machine. Hand a link over as it is. When you leave Trust, a remote worker's grant ends only at the next pull; with no patrol running it lasts until it expires (default 6 h) or the session closes.
 
 **Follow-ups use `reply`.** To ask a finished worker something, keep its item
 open, `session_send` the question with `steer: true` in an owner turn, and tell it to answer with

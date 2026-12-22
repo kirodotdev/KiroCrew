@@ -1049,6 +1049,7 @@ class RunEventCoordinator(ManagerComponent):
             SPAWN_FOLLOWS_CHAT_MODE,
             spawned_child_deny_pass,
         )
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
@@ -1060,6 +1061,8 @@ class RunEventCoordinator(ManagerComponent):
             # Read once, in the run's own task, which copied the spawn's value. A
             # member started from the queue was set False when it was admitted.
             info._deny_follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
+        # A non-owner's steer ends an "auto" that rests on the owner's grants.
+        parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
 
@@ -1069,11 +1072,15 @@ class RunEventCoordinator(ManagerComponent):
                 "Callable[[SubagentInfo], Callable[[LLMEvent], Awaitable[bool]]]",
                 manager._on_tool_approval_factory,
             )
-            return factory(info)
+            approve = factory(info)
+            return lambda event: owner_grants.asked_about(
+                owner_grants.withheld_of(info), approve(event)
+            )
 
         def _ask_parent(event: LLMEvent) -> Awaitable[object]:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            return approve(event, ask_key)
+            # The approver reads this run's mark (``owner_grants.asking_run_withheld``).
+            return owner_grants.asked_about(owner_grants.withheld_of(info), approve(event, ask_key))
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:
             if manager._on_tool_approval_factory:

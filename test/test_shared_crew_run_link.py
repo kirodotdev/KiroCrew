@@ -27,6 +27,9 @@ from kiro_crew.shared_crew.admission import OperationKind, OperationState, Reaso
 from kiro_crew.shared_crew.contracts import Principal
 from kiro_crew.testing.clock import ManualClock
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 S = OperationState
 A = Principal.system("alice-run-link").id
 TASK = OperationKind.TASK

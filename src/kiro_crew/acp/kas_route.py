@@ -92,7 +92,7 @@ def kiro_cli_api_key_set(environ: Mapping[str, str]) -> bool:
     """Whether a ``KIRO_API_KEY`` reaches kiro-cli: inherited, or in the data home's ``.env``.
 
     The key is a whole kiro-cli login on its own, with nothing in kiro-cli's
-    identity store. Blocking file IO; raises when the ``.env`` cannot be read.
+    identity store. Blocking file IO; an unreadable ``.env`` reads as no key.
     """
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
 

@@ -426,11 +426,17 @@ _LAUNCHER_INTERPRETER_FLAGS: tuple[str, ...] = ("-I", "-S")
 def _launcher_script_of(launcher_argv: list[str]) -> str:
     """The generated launcher script inside a ``namespace_argv`` result.
 
-    Derived from the flag count rather than hardcoded, so adding a flag cannot
-    silently return a flag token where a path is expected — which would both leak
-    the tempfile and hand the caller ``"-I"`` to ``unlink``.
+    The token after the first run of the interpreter flags, found in the argv the builder
+    returned, not at a fixed index: the head is one interpreter or a dynamic loader with
+    its options and program (``supervised_tree.running_interpreter_prefix``), and a fixed
+    index would hand the caller that program or a flag to ``unlink``. ``ValueError`` for
+    an argv with no script there.
     """
-    return launcher_argv[1 + len(_LAUNCHER_INTERPRETER_FLAGS)]
+    flags = list(_LAUNCHER_INTERPRETER_FLAGS)
+    for index in range(1, len(launcher_argv) - len(flags)):
+        if launcher_argv[index : index + len(flags)] == flags:
+            return launcher_argv[index + len(flags)]
+    raise ValueError("not a namespace launcher argv")
 
 
 def _log_refusals(refusals: tuple[sandbox_plan.Refusal, ...] | list[sandbox_plan.Refusal]) -> None:
@@ -625,7 +631,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
-    from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.project_mcp_files import policy_file_targets, project_mcp_targets
     from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
@@ -777,6 +783,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *run_later_way,
         *(e for e in blocker_way if not os.path.islink(e)),
     ]
+    # The policy files the governance variables name ride this field too (``policy_file_targets``).
+    policy_files = policy_file_targets()
     project_targets = tuple(
         dict.fromkeys(
             t
@@ -787,6 +795,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
                 # launcher seals by following a name and refuses one it cannot open (a
                 # loop), so there the links are pinned below instead, link and all.
                 *(() if namespace else hook_links),
+                *policy_files,
             )
             if t not in kiro_cli_targets
         )
@@ -807,6 +816,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     project_parents = tuple(
         entry
         for target in project_targets
+        if target not in policy_files
         for entry in (os.path.dirname(target), *_resolution_entries(target, links))
         if os.path.lexists(entry)
     ) + tuple(
@@ -818,6 +828,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
     # guarded against rename on both backends, like a project file's parents.
     project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    # A policy file's only guards: its path walked as written, so a ``..`` after a link
+    # guards the folder the kernel reaches, not the one the text folds to.
+    policy_way = (e for t in policy_files for e in _resolution_entries(t, links, as_written=True))
+    project_parents += tuple(entry for entry in policy_way if os.path.lexists(entry))
     if namespace:
         # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
         project_parents += tuple(
@@ -1627,9 +1641,11 @@ def namespace_argv(
 
     # The program the gateway runs, by its path: ``env``, ``systemd-run`` or a supervisor
     # execs this argv in turn, and in a virtual environment ``sys.executable`` is its
-    # ``bin/python``, which the sandbox leaves writable.
-    interpreter = supervised_tree.running_interpreter_path()
-    return [interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
+    # ``bin/python``, which the sandbox leaves writable. Under a dynamic loader the head
+    # is the loader this process runs, by ``/proc/<this pid>/exe``, with its library
+    # options and that program (``supervised_tree.running_interpreter_prefix``).
+    interpreter = supervised_tree.running_interpreter_prefix()
+    return [*interpreter, *_LAUNCHER_INTERPRETER_FLAGS, path, *resolved_argv]
 
 
 def _pinned_env_bin() -> str:

@@ -91,6 +91,9 @@ _PROBE = textwrap.dedent("""
     host_memory.out_of_view_memory_pressure_file = lambda: None
     host_memory._agents_slice_available_gb = lambda: -1.0
     host_memory.check_memory_available = lambda **_kw: (True, figure["gb"])
+    # The memory lines are a share of the agent-memory total. The suite's per-test guard
+    # does not reach a child, so the child reads that total as unreadable: the GB floors apply.
+    host_memory.agent_memory_total_gb = lambda: -1.0
     unloaded = run()
     facade_after_calls = "kiro_crew.subagent" in sys.modules
     print(json.dumps({"unloaded": unloaded, "facade_after_calls": facade_after_calls}))
@@ -135,10 +138,17 @@ def test_resource_status_ran_at_each_posture(probe: dict) -> None:
     assert "Posture: CRITICAL" in critical
 
 
+def test_the_memory_lines_are_the_gb_floors(probe: dict) -> None:
+    """The child's agent-memory total is unreadable, so each posture reply names the floors."""
+    for reply in probe["unloaded"][:3]:
+        assert "(tight \u2264 4 GB, critical \u2264 2 GB)" in reply
+
+
 @pytest.mark.parametrize(
     ("name", "args"),
     [
         ("_available_memory_gb", {}),
+        ("agent_memory_total_gb", {}),
         ("_agents_slice_available_gb", {}),
         ("_container_cgroup_available_gb", {}),
         ("out_of_view_memory_pressure_file", {}),

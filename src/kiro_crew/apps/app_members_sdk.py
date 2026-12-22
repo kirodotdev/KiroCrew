@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -132,6 +133,47 @@ class AppMember:
     name: str
     display_name: str
     description: str
+
+
+class MemberTurnReply(str):
+    """A Bot turn's reply text, which also carries the turn's id and what it cost.
+
+    It is a ``str``, so a caller that treats the reply as text keeps working, and it
+    copies with both attributes. ``response_id`` (``resp_`` and 32 hex
+    digits) is carried in the ``allowed`` Security Event Log row written as the turn
+    opens. ``usage`` is the Crew API ``Usage`` object, holding only the fields the
+    engine reported, plus ``cost_usd`` when it reported a dollar cost, or ``None`` when
+    it reported none of them.
+    """
+
+    response_id: str
+    usage: dict[str, int | float] | None
+
+    def __new__(
+        cls, text: str = "", *, response_id: str = "", usage: dict[str, int | float] | None = None
+    ) -> "MemberTurnReply":
+        reply = super().__new__(cls, text)
+        reply.response_id = response_id
+        reply.usage = usage
+        return reply
+
+    def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, Any]]:
+        return (str(self),), {"response_id": self.response_id, "usage": self.usage}
+
+
+def _usage_of(usage: Any) -> dict[str, int | float] | None:
+    """The Crew API ``Usage`` object for a ``TurnUsage`` (``llm_helpers.crew_api_usage``),
+    plus ``cost_usd`` (not in that object) when the engine reported a good dollar cost
+    (``llm_helpers.good_amount``); ``None`` when it holds none of it. A bad cost is left
+    out on its own.
+    """
+    from kiro_crew.llm_helpers import crew_api_usage, good_amount
+
+    shaped = crew_api_usage(usage) or {}
+    cost_usd = getattr(usage, "cost_usd", None)
+    if good_amount(cost_usd):
+        shaped["cost_usd"] = cost_usd
+    return shaped or None
 
 
 def _audit(app_name: str, operation: str, outcome: str, *, resources: str, error: str) -> None:
@@ -724,8 +766,9 @@ class AppMembersSDK:
         *,
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
-    ) -> str:
-        """Run one turn of the app's own Bot *member_id* on *text*; the Bot's reply.
+    ) -> MemberTurnReply:
+        """Run one turn of the app's own Bot *member_id* on *text*; the Bot's reply, a
+        :class:`MemberTurnReply` that also carries the turn's ``response_id`` and ``usage``.
 
         The turn is the Bot's work, so it runs on the Bot's worker, as its scheduled turn
         does: its own servers, tools, limits and memory store. It runs on a session of the
@@ -752,7 +795,8 @@ class AppMembersSDK:
             name, key, execution, cwd = await asyncio.to_thread(_turn_plan, self._app, member_id)
         except AppMemberRefused as exc:
             raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
-        resources = f"member={member_id} session={key}"
+        response_id = "resp_" + uuid.uuid4().hex
+        resources = f"member={member_id} session={key} response={response_id}"
 
         from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
@@ -779,7 +823,7 @@ class AppMembersSDK:
 
         async with _turn_lock(key):
             try:
-                return await self._turns.run_member_turn(
+                reply, usage = await self._turns.run_member_turn(
                     key,
                     text,
                     bot=name,
@@ -794,6 +838,7 @@ class AppMembersSDK:
                 from kiro_crew.members import forget_crewmate_worker_session
 
                 forget_crewmate_worker_session(key)
+        return MemberTurnReply(reply, response_id=response_id, usage=_usage_of(usage))
 
     async def retire(self, member_id: str) -> bool:
         """Delete the app's own Bot *member_id*; ``True`` once deleted.
@@ -875,5 +920,6 @@ __all__ = [
     "AppMember",
     "AppMemberRefused",
     "AppMembersSDK",
+    "MemberTurnReply",
     "grant_refusal",
 ]

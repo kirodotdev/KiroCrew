@@ -124,6 +124,16 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * Bot messaging: channels in the Bot list where the owner and Bots talk
+ * (`channel_host/bot_messaging.py`). The gateway reads
+ * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
+ * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
+ * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
+ * key to show the Channels section. Default OFF.
+ */
+export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
+
+/**
  * Previews that work only while each preview they name is on. The person turns
  * the prerequisite on; nothing turns it on for them, and a dependent whose
  * prerequisite is off keeps its saved value but is off (its switch is disabled
@@ -226,17 +236,6 @@ export const PREVIEW_EXPLORE = `${PREVIEW_FLAG_PREFIX}explore`
 export const PREVIEW_CREW_OAUTH = `${PREVIEW_FLAG_PREFIX}crew-oauth`
 
 /**
- * Out-of-date Bot-written Dashboard fields: the page marks each bound field a
- * Bot wrote and has not rewritten within its limit (24 hours unless the field
- * says otherwise) "may be out of date", and the Bot's turn names those fields
- * so it rewrites them (`dashboard_agentic.stale_line`). Server-only: the
- * gateway reads `dashboard.feature_previews.dashboard_stale_fields` per read,
- * so nothing in the dashboard reads this key. Default OFF, and OFF is every
- * page and every turn as before.
- */
-export const PREVIEW_DASHBOARD_STALE_FIELDS = `${PREVIEW_FLAG_PREFIX}dashboard-stale-fields`
-
-/**
  * Agent Harness for worker chats: lets a conductor start a session on a harness it names
  * (`session_create(backend=...)`, `work_dispatch(backend=...)`). Server-only:
  * the gateway reads `dashboard.feature_previews.session_harness` per call
@@ -245,15 +244,6 @@ export const PREVIEW_DASHBOARD_STALE_FIELDS = `${PREVIEW_FLAG_PREFIX}dashboard-s
  * harness setting and `spawn_run(backend=...)` work either way.
  */
 export const PREVIEW_SESSION_HARNESS = `${PREVIEW_FLAG_PREFIX}session-harness`
-
-/**
- * Wake a Bot for its out-of-date fields: when a field the Bot writes passes its
- * limit, the gateway starts one short turn in the Bot's own chat asking it to
- * write those fields again (`dashboard/stale_wake.py`), even with no check-in
- * on. Needs {@link PREVIEW_DASHBOARD_STALE_FIELDS}; its switch is shown only
- * while that one is on. Server-only, default OFF.
- */
-export const PREVIEW_DASHBOARD_STALE_WAKE = `${PREVIEW_FLAG_PREFIX}dashboard-stale-wake`
 
 /**
  * Chat runtime sharing: dashboard chats on kiro-cli or KAS share one agent
@@ -277,17 +267,6 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 
 /**
- * KAS background jobs: in a person's own Kiro Agent chat, a long tool call moves to a
- * background job, and when the job ends Kiro Agent starts a turn in the chat to say
- * what happened. Server-only: the gateway reads
- * `dashboard.feature_previews.kas_background_jobs` at each KAS session start
- * (`agent_sdk/background_tasks.preview_on`), so nothing in the dashboard reads this
- * key. Default OFF, and OFF is every chat as before; a change
- * applies to chats started after it.
- */
-export const PREVIEW_KAS_BACKGROUND_JOBS = `${PREVIEW_FLAG_PREFIX}kas-background-jobs`
-
-/**
  * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
  * access tokens from this host's own Kiro Crew sign-in, so the pod needs no
  * sign-in of its own. Server-only: the host gateway reads
@@ -302,22 +281,12 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
  * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
  * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
  * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
- * dashboard reads this key. Default OFF, and OFF is every App as before: no grant is
- * made, and an existing one's token is refused.
+ * dashboard reads this key except to show the switch. Default ON on the gateway
+ * (`FEATURE_PREVIEW_DEFAULT_ON` in `config/sections_dashboard.py`): the config body the
+ * dashboard reads carries `true` until the owner saves `false`. OFF is every App as
+ * before: no grant is made, and an existing one's token is refused.
  */
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
-
-/**
- * Worker grill: a conductor may offer to let two or three workers grill a costly
- * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
- * and dispatch one moderator worker that runs the fast talk
- * (`worker_grill_preview.py`, the goal-conductor skill's
- * `references/worker-grill.md`). Server-only: the gateway reads
- * `dashboard.feature_previews.worker_grill` per turn, so nothing in the
- * dashboard reads this key. Default OFF, and OFF is a conductor that offers no
- * discussion unasked.
- */
-export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
 
 /**
  * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
@@ -348,18 +317,6 @@ export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-paus
  * compaction as before.
  */
 export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
-
-/**
- * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
- * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
- * that a conductor hands one kind of worker, and `conductor.md` rules after the
- * conductor's prompt. Has SERVER behavior: off, the gateway reads no guidance or
- * rules file and refuses `work_dispatch(guidance=)` with `guidance_preview_off`
- * (`kiro_crew/worker_guidance.py`). The dashboard reads it for the conductor
- * composer's guidance chip and the Board's guidance chip. Default OFF, and OFF is
- * `main`.
- */
-export const PREVIEW_CONDUCTOR_WORKER_GUIDANCE = `${PREVIEW_FLAG_PREFIX}conductor-worker-guidance`
 
 /**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
@@ -435,19 +392,15 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_ENVIRONMENTS,
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
+  PREVIEW_BOT_MESSAGING,
   PREVIEW_SESSION_HARNESS,
-  PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
-  PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
-  PREVIEW_WORKER_GRILL,
-  PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_WIDGETS,

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
@@ -444,6 +445,7 @@ async def steer_into_running_turn(
     held_key: str = "",
     held_entry: object = None,
     text_injected: bool = False,
+    sender_key: str = "",
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
 
@@ -769,7 +771,8 @@ async def steer_into_running_turn(
         getattr(slot, "_run_automation_started", True) and automation_origin
     )
     # Any text steered in, from anyone, ends "one shared user asked for this
-    # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
+    # turn": its tool prompts go back to the owner alone. It also ends "this is
+    # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
@@ -795,7 +798,8 @@ async def steer_into_running_turn(
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state)
+        vouched = creator_vouches(state, slot, sender_key)
+        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (

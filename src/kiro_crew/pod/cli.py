@@ -27,6 +27,7 @@ from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import teardown_notice
 from kiro_crew.pod.cli_down import _down
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
@@ -563,6 +564,20 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"  Or let pod do the full chain: kirocrew pod up {name} --provision"
             )
 
+    # With the checkout's venv in place: an engine root its own resolver would skip or
+    # shadow is refused here, before anything changes, not ignored at boot.
+    engine_root = env_overrides.get(pod_env_overrides.KAS_ENGINE_DIR_KEY)
+    if engine_root:
+        why = pod_env_overrides.engine_root_refusal(
+            engine_root,
+            checkout,
+            cfg.home_dir(name),
+            pod_env_overrides.pod_engine_env(cfg, name, os.environ),
+        )
+        if why:
+            _audit("pod.up", "denied", f"name={name}", error="invalid env override")
+            _die(why)
+
     port = rt.derive_port(cfg, name)
     if port == cfg.live_port:
         _audit("pod.up", "denied", f"name={name}", error="derived port is the live plane")
@@ -911,9 +926,18 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
             # failed is not running, so claiming it is would replace one false
             # impression with another.
             if destroyed:
-                # Silent on success: a pod this command created and then removed
-                # leaves the operator nothing to act on, so there is nothing to say.
-                left_running = "" if not stop_failed else f"{stop_failed} {_retire_hint(name)}"
+                # Said when clean too, or "process alive" reads as a pod still starting.
+                # rc 0 with the marker: a new pod claimed the name mid-teardown.
+                left_running = (
+                    f"{stop_failed} {_retire_hint(name)}"
+                    if stop_failed
+                    else (
+                        " This command then stopped the pod it created, and the name was "
+                        "immediately reclaimed by a new pod, whose state was left untouched."
+                        if rt.RECLAIMED_MARKER in (stop.stdout or "")
+                        else teardown_notice.removed_pod_notice(cfg.home_dir(name))
+                    )
+                )
             elif halted:
                 left_running = (
                     " The gateway this command started has been stopped, but its "

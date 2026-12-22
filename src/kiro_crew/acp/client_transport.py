@@ -15,7 +15,7 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_agent_version``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
-``_native_skill_projection``, ``_process``, ``_session_id``, ``_stderr_lines``,
+``_native_skill_projection``, ``_process``, ``_session_id``, ``_session_key``, ``_stderr_lines``,
 ``_stderr_task``, ``_turn_done``, ``memory_mode``.
 """
 
@@ -384,6 +384,11 @@ async def _write_request_bounded(
     ``ensure_ready`` kills the child before spawning its replacement.
     """
     assert self._process is not None and self._process.stdin is not None
+    from kiro_crew.acp.launch import refuse_moved_workspace_on_open
+
+    # Every request frame passes here, so a session-open frame checks its bound
+    # working directory last, with nothing written yet.
+    await refuse_moved_workspace_on_open(method, getattr(self, "_session_key", None))
     result = await write_request_frame_bounded(
         self._process.stdin,
         self._stdin_write_lock(),

@@ -50,6 +50,22 @@ export interface DecisionsPointPanelProps {
   /** `browser.step`'s second scope: screenshots of the agent's tab, on with the consent until turned off. */
   browserImages: boolean
   onBrowserImagesChange: (value: boolean) => void
+  /**
+   * `model.route`'s request scope, `tool_args`: a sub-agent start's task is a
+   * tool-call argument, so routing one needs its own yes. A chat turn needs none,
+   * which is why it is not the point's `needs_scope`. Labelled from the card's scope
+   * maps, so the settings registry keeps indexing it through `settingsManual`.
+   */
+  toolArgsLabel: string
+  toolArgsDescription: string
+  toolArgs: boolean
+  onToolArgsChange: (value: boolean) => void
+  /**
+   * Whether `decisions.model_route_derive` is on (a literal `true` in config). With
+   * it off no sub-agent start is routed, so the `tool_args` switch would gate nothing
+   * and is not drawn.
+   */
+  modelRouteDerive: boolean
   /** `model.route`'s tier map, the advertised models, and the labels for both. */
   modelRoute: Record<string, string>
   modelNames: string[]
@@ -87,6 +103,11 @@ export function DecisionsPointPanel({
   onScopeChange,
   browserImages,
   onBrowserImagesChange,
+  toolArgsLabel,
+  toolArgsDescription,
+  toolArgs,
+  onToolArgsChange,
+  modelRouteDerive,
   modelRoute,
   modelNames,
   tierLabel,
@@ -151,6 +172,20 @@ export function DecisionsPointPanel({
           description={i18nT('pages.developer.featurePreviewsTab.decisions_browser_images_desc_summary')} hint={i18nT('pages.developer.featurePreviewsTab.decisions_browser_images_desc')}
           checked={browserImages}
           onChange={onBrowserImagesChange}
+          disabled={scopeDisabled}
+        />
+      )}
+      {/* Drawn on the terms the point's own scope switch is (consent stands for the
+          address in force, or the write would be refused), and only while
+          `decisions.model_route_derive` is on: that is what routes a sub-agent start
+          at all, so with it off this yes would gate nothing. */}
+      {row.id === 'model.route' && scopeOffered && modelRouteDerive && (
+        <SettingsToggle
+          /* no-config-key: a keystone scope, written through PUT /api/decisions/consent */
+          label={toolArgsLabel}
+          description={toolArgsDescription}
+          checked={toolArgs}
+          onChange={onToolArgsChange}
           disabled={scopeDisabled}
         />
       )}

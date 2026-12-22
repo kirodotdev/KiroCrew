@@ -119,6 +119,7 @@ __all__ = [
     "installed_engine_label",
     "kas_bundle_route",
     "kas_route",
+    "key_preload_path",
     "kas_spawn_takes_bundle",
     "last_kas_route",
     "last_relay_takes_crew_sign_in",
@@ -248,6 +249,13 @@ def bundle_spawn_argv(installed: InstalledKasBundle) -> list[str]:
     return build_kas_bundle_argv(
         str(installed.node_bin), str(installed.acp_server), environ=os.environ
     )
+
+
+def key_preload_path() -> str:
+    """Where a key-signed engine's ``--require`` preload lives, for diagnostics."""
+    from kiro_crew.acp.kas_key_preload import preload_path
+
+    return str(preload_path())
 
 
 def _kas_role_choices() -> list[object] | None:
@@ -384,8 +392,8 @@ def relay_runs_on_kiro_cli_sign_in() -> bool:
 
 def kiro_cli_api_key_set(environ: Mapping[str, str] | None = None) -> bool:
     """``acp.kas_route.kiro_cli_api_key_set`` on *environ*, this process's environment
-    when omitted (the dashboard). Blocking file IO; raises when the data home's
-    ``.env`` cannot be read.
+    when omitted (the dashboard). Blocking file IO; an unreadable ``.env`` in the
+    data home reads as no key.
     """
     from kiro_crew.acp import kas_route
 

@@ -406,7 +406,8 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         # LIVE-holder lock refusal (kiro_crew.gateway_lock) does not clear on a
         # relaunch, so its exit code is terminal: the unit fails once with the
         # refusal in the journal. Every other exit (1 for a lock failure a retry
-        # may clear, the watchdog's and listener guard's relaunches) restarts.
+        # may clear; the listener guard's 69, the persistence watchdog's 72 and
+        # the bind refresh's 77, each asking for a relaunch) restarts.
         f"RestartPreventExitStatus={LIVE_HOLDER_EXIT_CODE}\n"
         f"TimeoutStopSec={TOTAL_SHUTDOWN_BUDGET_SECS}\n"
         # Operator-editable overrides. systemd applies EnvironmentFile= AFTER —

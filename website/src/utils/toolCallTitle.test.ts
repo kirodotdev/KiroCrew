@@ -479,6 +479,10 @@ describe('salientMcpArg', () => {
     expect(salientMcpArg({ api_key: 'sk-live', authToken: 'abc', text: 'hello', reason: 'why' })).toBeUndefined()
     expect(salientMcpArg({ token: 'abc', name: 'prod' })).toBe('prod')
     expect(salientMcpArg({ target: 'member-a', message: 'long text' })).toBe('member-a')
+    // A minted session key is an internal id: the title names no argument, not the next one.
+    expect(salientMcpArg({ target: 'chat-4-1796516625', message: 'long text' })).toBeUndefined()
+    expect(salientMcpArg({ target: 'dashboard_chat-4-1796516625' })).toBeUndefined()
+    expect(salientMcpArg({ target: 'chat-4' })).toBe('chat-4')
   })
   it('flags credential-marked key names in snake and camel case', () => {
     for (const k of ['password', 'api_key', 'authToken', 'SECRET', 'access-token', 'credentials', 'session_key']) expect(isSensitiveArgKey(k)).toBe(true)

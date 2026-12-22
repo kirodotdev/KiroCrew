@@ -16,11 +16,13 @@ on a long untrusted paste (CWE-1333), or (c) miss the ``HOOK_MODIFY`` turn path.
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
 from regex_structure_helpers import run_cost_unproven
 
+from kiro_crew.config.loader import config_path
 from kiro_crew.context import (
     ContextBuilder,
     _neutralize_reply_format_markers,
@@ -38,6 +40,11 @@ def _close_skills_loaders(close_skills_loaders):
 
 
 def _make_builder(tmp_path):
+    # ``default`` style: a plain follow-up then adds no reply-style reminder, so the
+    # turn carries no genuine framing marker and any marker left is a forged one.
+    p = config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"dashboard": {"verbosity": "default"}}), encoding="utf-8")
     return ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),
         skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),

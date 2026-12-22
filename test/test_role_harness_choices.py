@@ -1,16 +1,17 @@
 """Which roles run what: one read, and no new reader keyed on the main harness alone.
 
 ``crewmate_harness.configured_harness_choices`` is the one read of every role's
-harness (main, crewmate, a Bot's pin, an enabled failover member). The readers that
-ask whether kiro-cli or KAS is part of this installation go through it, so a Claude
-main beside KAS crewmates (or a KAS main beside a Claude Bot) is judged by every
-role. The scan below pins the config reads that still key on the MAIN harness being
+harness (main, crewmate, where each Bot runs, the knowledge extraction pool's pick,
+an enabled failover member). The readers that ask whether kiro-cli or KAS is part of
+this installation go through it, so a Claude main beside KAS crewmates (or a KAS main
+beside a Claude Bot) is judged by every role. The scan below pins the config reads that still key on the MAIN harness being
 KAS, each with the reason the main harness is the right question there; a new one
 fails until it is either routed through the shared read or listed with its reason.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,24 +93,32 @@ def test_no_role_runs_kiro_cli_whichever_role_picks_kas(role: str) -> None:
     assert kiro_cli_outside_installation(cfg) is True
 
 
-def test_the_usage_reader_still_keys_on_the_main_harness_issue_55110(_floor_monkeypatch) -> None:
-    """Pinned known limit, tracked as a follow-up: a Claude main beside KAS crewmates
-    does not route the Kiro usage reader to the vault. The fix flips this test."""
+@pytest.mark.parametrize(
+    ("role", "runs_on_kas"),
+    [("main", True), ("bot_pin", True), ("member", False), ("failover", False)],
+)
+def test_the_usage_reader_and_its_key_follow_a_session_on_kas(
+    _floor_monkeypatch, role: str, runs_on_kas: bool
+) -> None:
+    """A Bot on KAS beside a Claude main spends Kiro Crew's sign-in, or the key its
+    spawn is handed, so the Kiro usage reader reads that account. A Bot harness no
+    Bot inherits and a failover member run nothing on KAS (``kas_runs_here``)."""
+    from kiro_crew.agent_sdk import engine_sign_in, kas_bundle
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers.sessions_parts.vault_usage import _vault_owns_usage_sync
 
-    cfg = _cfg("member", "kas")
+    cfg = _cfg(role, "kas")
     _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
-    assert _vault_owns_usage_sync() is False
-    main = _cfg("main", "kas")
-    _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: main))
-    assert _vault_owns_usage_sync() is True
+    _floor_monkeypatch.setattr(kas_bundle, "kas_route", lambda: SimpleNamespace(bundle=True))
+    _floor_monkeypatch.setenv("KIRO_API_KEY", "FAKE-kiro-api-key-under-test")
+    assert _vault_owns_usage_sync() is runs_on_kas
+    expected_key = "FAKE-kiro-api-key-under-test" if runs_on_kas else ""
+    assert engine_sign_in.engine_route_api_key() == expected_key
 
 
 #: Config reads that decide on the MAIN harness being KAS, per file, with why the
 #: main harness is the question there. A new read fails the scan below.
 _MAIN_HARNESS_READS: dict[str, tuple[int, str]] = {
-    "agent_sdk/engine_sign_in.py": (1, "the API key the MAIN spawn signs in with"),
     "agent_sdk/kas_bundle.py": (1, "kas_bundle_route: the next MAIN spawn's route"),
     "connections/status.py": (1, "the connection card for the default harness"),
     "crewmate_harness.py": (1, "the installation's own harness for a query with no backend"),
@@ -118,11 +127,6 @@ _MAIN_HARNESS_READS: dict[str, tuple[int, str]] = {
     "dashboard/handlers/kiro_prerequisite.py": (
         1,
         "the LTS sign-in screen's route for a NEW chat (the main harness)",
-    ),
-    "dashboard/handlers/sessions_parts/vault_usage.py": (
-        1,
-        "the usage pill of the chat the user is in, on the default harness; "
-        "mixed roles are a known limit, pinned below",
     ),
     "kiro_on_kas_notice.py": (1, "the stored MAIN pick of Kiro CLI moved onto KAS"),
     "kiro_prerequisite_probe.py": (1, "the too-old latch raised for a KAS main"),
@@ -246,28 +250,31 @@ def test_a_selectable_kas_still_takes_the_bot(_floor_monkeypatch) -> None:
     assert CrewBackendPin("nova", "goose").checked().backend == "kas"
 
 
-def test_a_bot_pin_is_read_as_stored_issue_55131(_floor_monkeypatch) -> None:
-    """Pinned known limit, tracked as a follow-up: a Bot pinned to a harness Bots
-    cannot run on starts on KAS, but the role read counts the stored pin. The fix
-    flips the first assertion."""
+def test_a_bot_pin_counts_the_harness_it_lands_on_issue_55131(_floor_monkeypatch) -> None:
+    """A Bot pinned to a harness Bots cannot run on starts on KAS, so every reader
+    sees KAS, and KAS for both fields leaves no role on PATH's Node; a pin that
+    cannot start here counts nothing."""
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.crewmate_harness import CrewBackendPin
+    from kiro_crew.crewmate_harness import CrewBackendPin, configured_harness_choices
 
     _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude", "goose"})
     _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude", "goose"})
     cfg = _cfg("bot_pin", "goose")
     _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
-    assert kas_bundle.kas_selected_for_a_role() is False
+    assert kas_bundle.kas_selected_for_a_role() is True
     assert CrewBackendPin("nova", "goose").checked().backend == "kas"
+    cfg = _cfg("bot_pin", "goose", other="kas")
+    assert kas_bundle.kas_selected_for_every_role() is True
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    assert configured_harness_choices(_cfg("bot_pin", "goose")) == ["claude", "claude"]
 
 
-def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_not_counted_issue_55131(
+def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_counted_issue_55131(
     _floor_monkeypatch,
 ) -> None:
-    """Pinned known limit, tracked as a follow-up: an unpinned Bot whose worker spec
-    only KAS carries runs on KAS, but the role read does not count it. The fix
-    flips the last assertion."""
+    """An unpinned Bot whose worker spec only KAS carries runs on KAS, so the role
+    read counts KAS for it."""
     from kiro_crew import crewmate_harness
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
@@ -280,4 +287,69 @@ def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_not_counted_issue_551
     )
     _floor_monkeypatch.setattr(crewmate_harness, "_fallback_logged", set())
     assert crewmate_harness.inherited_falls_back(cfg, "nova") is True
-    assert kas_bundle.kas_selected_for_a_role() is False
+    assert kas_bundle.kas_selected_for_a_role() is True
+
+
+def test_the_extraction_pool_counts_the_harness_it_runs_on_issue_55131(
+    _floor_monkeypatch,
+) -> None:
+    """Claude roles and ``knowledge.extraction_backend: "kiro"``: the pool reads the
+    pick as KAS and runs it on its own KAS process, so the role read counts KAS. A
+    pick the pool refuses (Codex does not honor the zero-tool spec) counts nothing."""
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.crewmate_harness import configured_harness_choices
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude", "codex"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude", "codex"})
+    cfg = _cfg("main", "claude")
+    cfg.knowledge = SimpleNamespace(extraction_backend="kiro")
+    _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    assert kas_bundle.kas_selected_for_a_role() is True
+    cfg.knowledge = SimpleNamespace(extraction_backend="codex")
+    assert configured_harness_choices(cfg) == ["claude", "claude"]
+
+
+def test_an_unpinned_bot_on_a_denied_kas_runs_where_a_bot_pin_lands_issue_55131(
+    _floor_monkeypatch,
+) -> None:
+    """KAS denied, Goose and Pi left, Goose for the main chat and no Bot harness
+    stored: an unpinned Bot and its worker run on Pi, where a Goose pin lands, not
+    on the gate's own landing (Goose), which cannot carry the worker. The main chat
+    keeps Goose."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.config.loader_builders import _build_agent_config
+    from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
+
+    _deny_kas_leaving(_floor_monkeypatch, "goose", "pi")
+    cfg: Any = SimpleNamespace(
+        agent=_build_agent_config({"acp_backend": "goose"}),
+        agents={"nova": KiroCrewAgentConfig(member_id="nova-0123456789ab", kiro_agent="nova")},
+    )
+    assert (cfg.agent.acp_backend, cfg.agent.member_acp_backend) == ("goose", "pi")
+    backend = crewmate_worker_backend(cfg, "nova")
+    assert backend == "pi"
+    assert worker_kit_backend_refusal(backend, cfg, "nova") is None
+
+
+def test_the_bot_fallback_warning_names_the_landing_once_a_policy_narrows_issue_55131(
+    _floor_monkeypatch, caplog
+) -> None:
+    """A config load before the policy narrows the registry lands the Bots on KAS
+    and warns so; a later load lands them on Pi and warns again, naming Pi."""
+    from kiro_crew.config import loader_builders
+
+    _floor_monkeypatch.setattr(loader_builders, "_member_fallback_logged", set())
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "goose", "pi"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "goose", "pi"})
+    with caplog.at_level(logging.WARNING, logger=loader_builders.logger.name):
+        loader_builders._build_agent_config({"acp_backend": "goose"})
+        _floor_monkeypatch.setattr(registry, "_selectable", {"goose", "pi"})
+        loader_builders._build_agent_config({"acp_backend": "goose"})
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == loader_builders.logger.name and "Crew bots cannot run on" in r.getMessage()
+    ]
+    assert len(lines) == 2
+    assert "run on 'kas' instead" in lines[0] and "run on 'pi' instead" in lines[1]

@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from kiro_crew.security import argv_floor, is_denied
+from kiro_crew.security import argv_floor, is_denied, paths
 
 
 @pytest.fixture
@@ -44,7 +44,10 @@ def test_the_own_host_set_is_the_pinned_seed(no_own_host_network):
     assert "kirocrew-own-host-resolve" not in no_own_host_network
 
 
-def test_the_gateway_warm_starts_no_resolver(no_own_host_network):
+def test_the_gateway_warm_starts_no_resolver(no_own_host_network, monkeypatch):
+    # The warm also fills the path checks' share-host set, which reads the real seed on
+    # Windows; this test is about the ssh floor's resolver.
+    monkeypatch.setattr(paths, "_own_share_hosts", frozenset, raising=False)
     argv_floor.warm_own_host_names()
     assert "kirocrew-own-host-resolve" not in no_own_host_network
 

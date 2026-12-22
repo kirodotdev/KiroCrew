@@ -93,6 +93,28 @@ KAS_WORKFLOWS_HELP = (
 )
 
 
+#: ``agent.agent_started_turns`` help text, kept here for the same line budget.
+AGENT_STARTED_TURNS_HELP = (
+    "Show a reply the agent starts on its own between your messages, such "
+    "as Claude Code answering when a background command finishes, as its "
+    "own message in the dashboard chat, with its tool calls and "
+    "permission prompts. Only the claude backend starts such turns. Set "
+    "false to turn it off: that reply then shows under your next message. "
+    "Applies from the next turn."
+)
+
+#: ``agent.kas_auto_background``'s label and help, kept here for the same line budget.
+KAS_AUTO_BACKGROUND_META = _meta(
+    "Move long commands to the background automatically",
+    "A long command in a "
+    "Kiro Agent chat moves to the background on its own after a while, and "
+    "the chat goes on. Set false to keep each command in its turn until you "
+    "move it (the tool row's Move to background, or the shortcut). A cron "
+    "run or a sub-agent keeps moving them. Applies to chats started or "
+    "resumed after the change.",
+)
+
+
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (
     "When true, a codex chat whose codex-acp offers the external-sandbox mode "
@@ -155,7 +177,7 @@ KAS_MACHINE_TOKEN_PATH_DEFAULT = ""
 #: DTO stays under its line budget.
 KAS_API_KEY_HELP = {
     "kas_api_key_sign_in": (
-        "When true, Kiro Crew's own engine signs in "
+        "When true (the default), Kiro Crew's own engine signs in "
         "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
         "key set in the gateway's environment or in the data home's .env is "
         "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
@@ -163,8 +185,13 @@ KAS_API_KEY_HELP = {
         "stored Kiro Crew sign-in, even an expired one, still wins over the key "
         "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
         "is on, and with false a key in the "
-        "environment has no effect on this route. The agent's own commands can "
-        "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+        "environment has no effect on this route. A false that a 0.17.0-rc.3 or older "
+        "release wrote into config.json on its own is removed once on load, as "
+        "a superseded default; a false set after that keeps the key off. The "
+        "commands, tools and MCP servers the engine starts do not inherit the key, "
+        "but they run as the same user, so a "
+        "command that reads the engine's own process environment can still read "
+        "it. kirocrew doctor "
         "and the dashboard's sign-in card name the key as the sign-in in use, the "
         "model picker lists the models the key is served once a chat has started, "
         "and credit usage shows the balance of the key's account when Kiro "
@@ -489,6 +516,31 @@ MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE = "trust"
 def coerce_member_approval_mode(raw: object) -> str:
     """Normalize ``agents.<name>.approval_mode``: a known mode, else ``""`` (unset)."""
     return raw if isinstance(raw, str) and raw in MEMBER_APPROVAL_MODES else ""
+
+
+#: The ``kirocrew-mate`` requests (``handlers.member_self.SELF_PROPOSALS`` keys) the
+#: owner may let a Bot apply without a card: ``agents.<name>.self_apply``. A code
+#: constant, so no config value can add another: a model, an approval mode, tools
+#: or memory always wait for the owner's card.
+SELF_APPLY_REQUESTS = ("goal", "key_results")
+
+
+def clean_self_apply(raw: object) -> tuple[list[str], list[str]]:
+    """``agents.<name>.self_apply`` as ``(kept, dropped)``.
+
+    *kept* holds each value of :data:`SELF_APPLY_REQUESTS` the list names, once, in
+    that order. *dropped* names every other entry (an unknown or forbidden request,
+    a non-string), for the load's warning. A value that is not a list keeps nothing.
+    """
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [repr(raw)[:64]]
+    named = {v for v in raw if isinstance(v, str)}
+    dropped = [
+        (v if isinstance(v, str) else repr(v))[:64] for v in raw if v not in SELF_APPLY_REQUESTS
+    ]
+    return [r for r in SELF_APPLY_REQUESTS if r in named], dropped
 
 
 def coerce_refusal_fallback_model(raw: object) -> str:
