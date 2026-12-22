@@ -42,8 +42,8 @@ async def ledger_backoff(
     paid while the notice is still owed, and the next deferral sends it.
     """
     paid = svc._ledger_backoff_paid.get(loop.id)
-    if past < 0 or paid in (past, ~past):
-        return None if past < 0 else False
+    if past < 0:
+        return None
     failed = loop.consecutive_failed_cycles
     watched = loop.active and svc._observes_work_ledger(loop)
     if not (watched and await asyncio.to_thread(has_open_items, loop.slot_key)):
@@ -52,6 +52,8 @@ async def ledger_backoff(
     past += loop.consecutive_failed_cycles - failed
     if past < 0:
         return None
+    if paid in (past, ~past):
+        return False
     owed = past == 0 or (paid is not None and paid < 0)
     if manual:
         svc._ledger_backoff_paid[loop.id] = ~past if owed else past

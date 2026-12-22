@@ -163,6 +163,24 @@ async def test_a_ledger_patrol_with_no_open_item_still_stands_down(svc, _nosleep
 
 
 @pytest.mark.asyncio
+async def test_a_board_that_closes_during_the_back_off_stands_the_patrol_down(
+    svc, _nosleep, ledger_patrol
+):
+    loop = await _armed(svc)
+    svc._cancel_timer(loop.id)
+    _delays, _events, fired = _recorded(svc)
+    svc._loops[loop.id].consecutive_failed_cycles = 5
+    await _tick(svc, loop)  # backing off with an open item
+
+    ledger_patrol["open"] = False  # its last item closes meanwhile
+    await _tick(svc, loop)
+
+    assert fired == [] and svc._loops[loop.id].active is False
+    assert svc._loops[loop.id].stopped_reason == CONSECUTIVE_FAILURE_REASON
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
 async def test_a_backing_off_patrol_gives_way_to_a_person_stop(svc, _nosleep, ledger_patrol):
     loop = await _armed(svc)
     svc._cancel_timer(loop.id)

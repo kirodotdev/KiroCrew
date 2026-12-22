@@ -295,12 +295,28 @@ def freeze_runtime_fabric(cfg: Any) -> bool:
     return on
 
 
+#: What every element a gateway composes for a Crew server puts in its environment: the
+#: port it serves on, its session key, its session token (``mcp_gateway.claim``).
+_GATEWAY_LAUNCH_MARKS = (
+    "KIROCREW_BOUND_PORT",
+    "KIROCREW_SESSION_KEY",
+    "KIROCREW_STUB_SESSION_TOKEN",
+)
+
+
 def adopt_stored_runtime_fabric() -> None:
     """Read the stored switch once in an MCP server no gateway started, from the raw
     files and silently, so the process and its children give one answer. A value already
     in the environment stands; an unreadable file leaves it unset (off). ``cli.main``
-    takes the same step for every other command."""
+    takes the same step for every other command.
+
+    A server a gateway launched through a launcher that clears the environment carries
+    one of :data:`_GATEWAY_LAUNCH_MARKS`, and the switch only when that gateway runs with
+    it on. Without the switch it reads its gateway's off, whatever is stored since."""
     if os.environ.get(RUNTIME_FABRIC_ENV) is not None:
+        return
+    if any(os.environ.get(mark) for mark in _GATEWAY_LAUNCH_MARKS):
+        os.environ[RUNTIME_FABRIC_ENV] = "0"
         return
     from kiro_crew.config import loader_locations as loc
 

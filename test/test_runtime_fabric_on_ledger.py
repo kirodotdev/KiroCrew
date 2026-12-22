@@ -172,6 +172,7 @@ def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
         ({HELD: "failed", OTHER: "error"}, (HELD,), "unexplained"),
         ({HELD: "failed", GUARDED: "failed"}, (HELD,), "never_ledger"),
         ({HELD: "passed"}, (HELD,), "stale"),
+        ({HELD: "error", OTHER: "passed"}, (HELD,), "unexplained"),
         ({OTHER: "passed"}, (HELD,), "absent"),
         ({HELD: "skipped", OTHER: "passed"}, (HELD,), "absent"),
     ],
@@ -179,17 +180,28 @@ def test_compare_passes_when_the_reds_are_the_ledger(tmp_path):
         "unexplained-red",
         "never-ledger-red",
         "ledgered-but-passed",
+        "ledgered-but-error",
         "ledgered-but-absent",
         "ledgered-but-skipped",
     ],
 )
 def test_compare_fails_each_kind_of_mismatch(tmp_path, outcomes, ledger, field):
     verdict = LANE.compare(
-        _report(tmp_path, outcomes, ON), _ledger(*ledger), int("failed" in outcomes.values())
+        _report(tmp_path, outcomes, ON),
+        _ledger(*ledger),
+        int(bool({"failed", "error"} & set(outcomes.values()))),
     )
     assert verdict.failed
     assert getattr(verdict, field)
     assert "FAIL" in LANE.render(verdict)
+
+
+def test_a_setup_error_is_explained_only_in_a_file_whose_fixture_differs(tmp_path):
+    (path,) = LANE.SETUP_REDS
+    assert any(line.path == path for line in LANE.load_ledger())
+    held = f"{path}::test_x"
+    verdict = LANE.compare(_report(tmp_path, {held: "error"}, ON), _ledger(held), pytest_exit=1)
+    assert not verdict.failed, LANE.render(verdict)
 
 
 def test_a_ledgered_red_in_a_never_ledger_file_still_fails(tmp_path):

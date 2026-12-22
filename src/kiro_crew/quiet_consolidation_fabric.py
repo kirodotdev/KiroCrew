@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import logging
 import time as _time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 logger = logging.getLogger("kiro_crew.history")
 
 _CHECK = "_fabric_worker_check"
 _OPENED = "_fabric_person_opened"
-#: The most opened sessions kept; past it the one opened longest ago is quiet again.
+#: Past this many opened sessions, those of closed chats are forgotten.
 _MAX_OPENED = 4096
 
 
@@ -31,23 +31,27 @@ def install_worker_check(consolidator: Any, check: Callable[[str], bool]) -> Non
     setattr(consolidator, _CHECK, check)
 
 
-def _opened(consolidator: Any) -> dict[str, None]:
-    opened: dict[str, None] = consolidator.__dict__.setdefault(_OPENED, {})
+def _opened(consolidator: Any) -> set[str]:
+    opened: set[str] = consolidator.__dict__.setdefault(_OPENED, set())
     return opened
 
 
-def note_person_opened(consolidator: Any, key: str) -> None:
+def note_person_opened(
+    consolidator: Any, key: str, open_keys: Callable[[], Collection[str]]
+) -> None:
     """A person opened session *key*: consolidate it like any other from now on.
+
+    *open_keys* answers the session keys of the chats open now, read only past
+    :data:`_MAX_OPENED`: an open chat keeps its mark however many others are opened.
 
     A clean stamp recorded while it was quiet counted it as having nothing to do, so
     it goes; and the idle sweep tracks the key, which the restart seed skipped while
     it was quiet. A live activity time wins.
     """
     opened = _opened(consolidator)
-    opened.pop(key, None)  # moved to the newest end
-    opened[key] = None
+    opened.add(key)
     if len(opened) > _MAX_OPENED:
-        del opened[next(iter(opened))]
+        opened.intersection_update({key, *open_keys()})
     consolidator._idle_clean.pop(key, None)
     consolidator._last_activity.setdefault(key, _time.time())
 

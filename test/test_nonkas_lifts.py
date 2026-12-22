@@ -10,6 +10,7 @@ gateway's answer (``limits_off.gateway_lifted``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sys
 import threading
@@ -358,6 +359,25 @@ def test_a_claude_cold_start_holds_a_permit_at_mains_width(kas_gateway, backend)
         return held, inside
 
     assert asyncio.run(_run()) == (main_width, main_width + 3)
+
+
+def test_a_start_keeps_mains_width_after_sharing_is_turned_off_live(kas_gateway, monkeypatch):
+    """The start gate built while chats shared stays lifted, so a KAS start that opens its
+    own process takes the main-width permit once the setting is off."""
+    from kiro_crew import cold_start_sizing
+    from kiro_crew.session_allocation import new_cold_start_semaphore
+    from kiro_crew.start_priority import StartPriority
+
+    def permit(sem):
+        return cold_start_sizing.unshared_permit(sem, ACP_BACKEND_KAS, StartPriority.BACKGROUND)
+
+    lifted = new_cold_start_semaphore(limits_off.UNLIMITED)
+    assert isinstance(permit(lifted), contextlib.nullcontext)
+    monkeypatch.setattr(limits_off, "_backend_shares", lambda backend: False)
+    assert not isinstance(permit(lifted), contextlib.nullcontext)
+    assert cold_start_sizing._UNSHARED[lifted].limit < limits_off.UNLIMITED
+    # A gate built at main's width bounds every start by itself.
+    assert isinstance(permit(new_cold_start_semaphore(4)), contextlib.nullcontext)
 
 
 def test_a_start_queued_at_mains_width_does_not_hold_the_identity_sweep(kas_gateway):

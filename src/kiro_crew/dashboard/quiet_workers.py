@@ -170,6 +170,7 @@ def note_person_opened(state: Any, slot_key: object) -> None:
         _opened_by_person(
             consolidator,
             effective_session_key(slot) if slot is not None else session_key_for(slot_key),
+            lambda: {effective_session_key(s) for s in list(state._slots.values())},
         )
     if slot is None:
         return  # marked opened by the first focus that finds the slot

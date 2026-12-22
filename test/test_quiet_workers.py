@@ -65,7 +65,7 @@ class TestConsolidation:
         log, cons = _consolidator(tmp_path)
         _bind(WORKER)
         _rows(log, f"dashboard:{WORKER}")
-        quiet_consolidation_fabric.note_person_opened(cons, f"dashboard:{WORKER}")
+        quiet_consolidation_fabric.note_person_opened(cons, f"dashboard:{WORKER}", set)
         assert cons._count_rows(f"dashboard:{WORKER}", None)[:2] == (40, 40)
 
     def test_restart_seed_skips_an_unopened_worker(self, tmp_path):
@@ -87,7 +87,7 @@ class TestConsolidation:
         _, cons = _consolidator(tmp_path)
         key = f"dashboard:{WORKER}"
         cons._idle_clean[key] = ("stamp", 0)  # recorded from the quiet answer
-        quiet_consolidation_fabric.note_person_opened(cons, key)
+        quiet_consolidation_fabric.note_person_opened(cons, key, set)
         assert key not in cons._idle_clean
         assert key in cons._last_activity
 
@@ -396,6 +396,20 @@ def test_the_opened_chats_kept_are_bounded(tmp_path, monkeypatch):
         state._slots = {slot.key: slot}  # the earlier ones closed
         quiet_workers.note_person_opened(state, slot.key)
     assert len(state._person_opened_slots) <= 3 and "chat-5" in state._person_opened_slots
-    assert list(quiet_consolidation_fabric._opened(cons)) == [
-        f"dashboard:chat-{i}" for i in (3, 4, 5)
-    ]
+    opened = quiet_consolidation_fabric._opened(cons)
+    assert len(opened) <= 3 and "dashboard:chat-5" in opened
+
+
+def test_an_open_worker_stays_opened_however_many_chats_are_opened_after_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(quiet_workers, "_MAX_OPENED", 3)
+    monkeypatch.setattr(quiet_consolidation_fabric, "_MAX_OPENED", 3)
+    log, cons = _consolidator(tmp_path)
+    state = _State(log)
+    state.consolidator = cons
+    for key in (WORKER, *(f"chat-{i}" for i in range(6))):
+        slot = _ChatSlot(key)
+        slot._turn_admission_reserved = True  # no summary now
+        state._slots = {k: s for k, s in state._slots.items() if k == WORKER} | {key: slot}
+        quiet_workers.note_person_opened(state, key)
+    assert f"dashboard:{WORKER}" in quiet_consolidation_fabric._opened(cons)
+    assert len(quiet_consolidation_fabric._opened(cons)) <= 3

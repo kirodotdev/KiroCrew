@@ -76,6 +76,12 @@ NEVER_LEDGER = (
 ALL_SKIP: dict[str, str] = {}
 
 
+#: The ledgered files whose difference is met in a fixture, so the row's red is an error at
+#: setup. Anywhere else a ledger line explains a failed assertion only: an error at setup
+#: or teardown is another red under the same id.
+SETUP_REDS = frozenset({"test/test_mcp_broker_replace_targets.py"})
+
+
 def never_ledger(path: str) -> bool:
     """Whether no ledger line may name *path*: a ``NEVER_LEDGER`` file, or a file split out
     of one, named for it and beside it (``test_denied_commands_security_cost.py``)."""
@@ -321,9 +327,10 @@ def compare(
             "the report holds no files.txt: the files the run was given are unknown"
         )
     not_run, skip_runs = census(outcomes, files or [], ALL_SKIP if all_skip is None else all_skip)
+    explained = {n for n in held if outcomes.get(n) != "error" or n.split("::", 1)[0] in SETUP_REDS}
     guarded = [n for n in reds if never_ledger(n.split("::", 1)[0])]
     return Verdict(
-        unexplained=[n for n in reds if n not in held and n not in guarded],
+        unexplained=[n for n in reds if n not in explained and n not in guarded],
         never_ledger=guarded,
         stale=sorted(n for n in held if outcomes.get(n) == "passed"),
         absent=sorted(n for n in held if outcomes.get(n, "skipped") == "skipped"),
@@ -346,7 +353,7 @@ def render(verdict: Verdict) -> str:
     ]
     sections = (
         ("A pin no ledger line may hold failed on (fix it)", verdict.never_ledger),
-        ("Failed on, and no ledger line holds it", verdict.unexplained),
+        ("Failed on, and no ledger line explains it", verdict.unexplained),
         ("Ledgered, but passed on (delete the line)", verdict.stale),
         ("Ledgered, but did not run (renamed, deleted, deselected or skipped)", verdict.absent),
         ("A lane file that ran no test (fix it, or an ALL_SKIP row says why)", verdict.not_run),
