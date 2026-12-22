@@ -8660,7 +8660,10 @@ row (`store.row_digest`, canonical JSON of the row as it reads back) in
 write. The record is written before the rename as the union of the old and new
 rows, so a crash leaves a record that verifies either store, and a record that
 cannot be written refuses the save; after the commit the newest commit compacts
-it to its own rows. `_load()` arms only a row whose digest is recorded. Any other
+it to its own rows. On Windows each rename of a save (the quarantine sidecar,
+this record, the store) waits up to 2 s for another process's handle to close
+(`store._REPLACE_BUDGET_SECONDS`) before the save is refused.
+`_load()` arms only a row whose digest is recorded. Any other
 row (a `message`, `slot_key`, `self_armed` or `monitor` changed outside the
 gateway, or a row added by hand) loads STOPPED with `stopped_reason`
 `unverified_row`, whatever reason it stored (a stored pause or finish is part of
