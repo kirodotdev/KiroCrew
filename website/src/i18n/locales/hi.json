@@ -8561,6 +8561,7 @@
       "open_settings": "सेटिंग्स खोलो"
     },
     "externalOpenFailed": {
+      "editor_title": "तुम्हारा एडिटर नहीं खुल सका",
       "title": "ब्राउज़र नहीं खुल सका",
       "copy": "लिंक कॉपी करो",
       "copied": "कॉपी हो गया"
@@ -20673,6 +20674,7 @@
       "bot_channels_restart_note": "खुली चैट कुछ देर के लिए डिस्कनेक्ट होती हैं। अगर कोई काम चल रहा है, तो {{productName}} उसे रोकने से पहले पूछता है।",
       "bot_channels_status_connected": "जुड़ा हुआ",
       "bot_channels_status_restart": "जोड़ने के लिए {{productName}} फिर से शुरू करो",
+      "bot_channels_status_needs_tokens": "Socket Mode के लिए बॉट टोकन और ऐप टोकन चाहिए",
       "bot_channels_status_denied": "तुम्हारे संगठन की चैनल नीति से बंद",
       "bot_channels_status_hand": "config.json में सेट किया गया",
       "bot_channels_load_error": "इस Bot के चैनल लोड नहीं हो सके।",
@@ -20686,6 +20688,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} पर, यहाँ सूची में रखा Slack बॉट तुमसे पूछे बिना टूल चला सकता है, जैसे सूची में रखा कोई इंसान। * के साथ नीचे लिखे चैनलों और ग्रुप DM में हर कोई ऐसा कर सकता है, पर कभी कोई बॉट या आमने-सामने का DM नहीं।",
       "bot_channels_conversations": "यह किन चैनलों में सुनता है",
       "bot_channels_conversations_hint": "खाली का मतलब है हर वह चैनल जिसमें ऐप है; एक-से-एक डायरेक्ट मैसेज हमेशा पहुँचते हैं। पहले ऐप को बुलाओ: चैनल में /invite @ और ऐप का नाम लिखो। चैनल ID के लिए चैनल के नाम पर क्लिक करो और About में नीचे जाओ।",
+      "bot_channels_relay_conversations_hint": "कम से कम एक चैनल ID लिखो: Bot सिर्फ़ उन्हीं चैनलों में सुनता है, डायरेक्ट मैसेज कभी नहीं।",
       "bot_channels_preview_off": "चैट ऐप जोड़ने के लिए {{place}} में चालू करो",
       "bot_channels_sender_owner": "मालिक",
       "bot_channels_sender_not_shared": "मेहमान: Slack एक्सेस साझा करने की सूची में नहीं",
@@ -20710,6 +20713,7 @@
       "bot_channels_err_everyone": "* इस्तेमाल करने के लिए, यह किन चैनलों में सुनता है में कम से कम एक चैनल जोड़ो।",
       "bot_channels_err_conversations": "Slack चैनल ID कुछ ऐसा दिखता है: C0123ABC।",
       "bot_channels_err_owner": "Slack मेंबर ID कुछ ऐसा दिखता है: U0123ABC।",
+      "bot_channels_err_relay_channel": "Kiro relay से चलाने पर कम से कम एक चैनल ID जोड़ो, जैसे C0123ABC। डायरेक्ट मैसेज नहीं गिने जाते।",
       "bot_channels_err_generic": "कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
       "drawer_delegated_working": "सौंपे गए कार्य चल रहे हैं",
       "details": "विवरण",
@@ -22252,6 +22256,7 @@
     "preview_expiry": "पूर्वावलोकन {{time}} तक मान्य है। फिर नया पूर्वावलोकन करो।",
     "previous": "पिछला पेज",
     "removed": "यह याद भुला दी जाएगी।",
+    "removed_record": "हटाया गया",
     "replace": "खोजें और बदलें",
     "replace_hint": "टेक्स्ट और JSON के स्ट्रिंग मान अपडेट करता है। कुंजियाँ, स्रोत और दायरा बने रहते हैं।",
     "replace_title": "चुनी गई यादें संपादित करें",
@@ -22283,6 +22288,12 @@
     "restore_version": "“{{value}}” वापस लाओ",
     "restore_title": "पुराना संस्करण वापस लाओ",
     "restore_hint": "पुनर्स्थापित करने से यह मान एक नए संस्करण के रूप में सहेजा जाता है। पुराने संस्करण इतिहास में बने रहते हैं।",
+    "restore_removed_title": "यह स्मृति वापस लाओ",
+    "bring_back": "वापस लाओ",
+    "keep_removed": "हटाया हुआ रहने दो",
+    "keep_removed_title": "यह स्मृति हटाई हुई रहने दो",
+    "closes_proposals": "बंद होने वाले लंबित प्रस्ताव: {{count}}",
+    "show_all_proposals": "सभी प्रस्ताव दिखाओ ({{count}})",
     "restored": "पुनर्स्थापित संस्करण",
     "restore_now": "अभी",
     "restore_after": "वापस लाने के बाद"

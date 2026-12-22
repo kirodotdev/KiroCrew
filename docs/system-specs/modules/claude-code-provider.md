@@ -2243,6 +2243,54 @@ that frame is the call's result as well as its start (`settles_on_arrival`), on
 a steer held behind it goes out, its PostToolUse hooks run, and the tool-call count
 takes it with no duration sample.
 
+### When a mid-turn message counts as read
+
+claude-agent-acp sends no echo when the model reads a steer, so Crew reads it off the
+frame order (`acp.steering_wire.ClaudeSteerRuns`, the one rule for `AcpClient` and the
+shared session handle): the steer's `injected` answer, then a model cycle's result (a
+`usage_update` with `cost`), then output of the session's own next cycle (text, a
+thought or a tool call). A sub-agent's frame proves nothing, nor does the text an older
+adapter writes as it compacts (`parse_claude_compaction_notice`). In a turn in which a
+Workflow ran at any time, a tool call proves nothing either, and text or a thought still
+does: its agents' calls come on the session with no mark. The turn does not ask whether
+one runs now, because the shared runtime's reader applies a Workflow's end when it reads
+it, before the turn handles an agent's call queued ahead of it. The reader sets the
+turn's `raw_sdk_tasks.TurnWorkflows` where it reads the Workflow, and nothing clears it
+before the next turn (`track_turn`), so a run that ended, was resumed, dropped or
+forgotten still counts. A Workflow that ended before the turn does not.
+
+- **The turn yields `EVENT_STEER_CONSUMED` there, ahead of that output**, so the row
+  goes `consumed` while the turn runs on, and its reply lands below the message. Until
+  then the row stays `written` and says what the turn waits for.
+- **A failed model request's text reports nothing.** claude-agent-acp sends a failed
+  request (refused credentials, a usage limit, an overload, any API error) as one
+  `agent_message_chunk` under a messageId of its own, then fails the prompt. So a
+  receipt whose proof is such a chunk is held with it until Claude's next output or the
+  turn's end (`acp.failure_text_hold.hold_read_receipts`, on both clients), which
+  releases the receipt and then the text. If the turn raises instead, the receipt is
+  dropped and the caller queues the steer; the text still goes out as
+  [error-handling](../common/error-handling.md) says. Claude's output is a text, a
+  thought, or a tool call `ClaudeSteerRuns` counts as Claude's own: not one stamped with
+  an Agent call, and none in a turn in which a Workflow ran. Any other tool call, a
+  call's update, an approval and a compaction notice let the text out and leave the receipt held. A child's
+  or another session's event and a notice release nothing. A thought or a tool call is
+  never a failure's text, so its receipt is not held.
+- **Each accepted steer is reported once.** One reported mid-turn leaves the turn's
+  lists, so the terminal does not report it again and it frees its place under
+  `MAX_STEERING_ANSWERS`. Identical texts are matched one for one.
+- **A steer is reported only once `steer()` has accepted it**, because its caller writes
+  the row on that return. When the answer and the proving output arrive in one burst,
+  the output waits a few event-loop passes for that acceptance; a steer accepted later
+  still is kept and reported on a later frame or at the terminal.
+- **No ending queues a steer that was read**: not a Stop, `max_tokens`, an error, a
+  process death or a refusal. A refusal ends the turn, not the conversation: the steer
+  is in Claude Code's history, and the refusal retry continues that same history
+  (`_REFUSAL_FALLBACK_RESUME_MSG`), so queueing the text would run it twice.
+- A steer no cycle had started on is reported at a clean `end_turn`, and queued by
+  the caller on any other ending.
+
+Contract tests: `test/test_claude_steer_read_mark.py`.
+
 ### Claude Code's background tasks, Workflow agents and retries
 
 The claude session envelope (`session/new`, `session/load`) carries
@@ -2310,6 +2358,55 @@ Frames: `test/fixtures/acp_frames/claude/raw-sdk-workflow.jsonl`,
 `raw-sdk-background-shell.jsonl` and the live `raw-sdk-tasks-live.jsonl`. Contract
 tests: `test/test_claude_raw_sdk_tasks.py` and
 `test/test_claude_raw_sdk_tasks_lifecycle.py`.
+
+### A Workflow agent's tool calls
+
+Claude Code asks permission for a Workflow agent's tool call through the adapter's
+`canUseTool`, and claude-agent-acp (0.115.0) then sends the call on the root session with
+no `parentToolUseId` and never sends its result. Left there, the row would run until the
+turn ends, a held steer would wait as long, and the stale-turn gate would stay off.
+
+`acp/workflow_agent_calls.py` reads the result where Claude Code writes it, the agent's
+transcript `projects/<project>/<sid>/subagents/workflows/<run>/agent-<id>.jsonl`. Both
+turn loops (`client_turn._prompt_loop`, `session_handle_dispatch._dispatch_events`) read
+their frames through its `next_frame`. While the session has a Workflow run and a call
+with no result, it looks at the transcripts every `POLL_SECS`, off the event loop, and
+returns each result found as the `tool_call_update` the adapter does not send, so the
+row, the open call, its timers, the hooks and the audit row settle as for any result.
+Calls are matched by exact id and only calls a turn showed are looked for, so the
+parent's own call, whose result is in the parent's transcript, is never settled there.
+The frame is stamped as a child's (`workflow-agent:<id>`), so a session directive in the
+result is refused (`_late_child_mark`).
+
+A result can be written before the loop reads its call's frame. Where its row is (path,
+start, length, never its text) goes into an index of the `MAX_UNMATCHED` rows whose
+transcripts were written last, and the look after the call opens reads it from there. A
+response that arrives while a call is open ends the turn, so it goes back to the front of
+the client's buffer or the handle's queue, the transcripts are looked at once more, and
+what that look found is returned before it. A look that fails or is cancelled leaves the
+response there to be read.
+
+The transcripts are listed and opened by `acp/claude_background_calls.py`
+(`newest_transcripts`, `open_transcript`), so both readers follow no symlink and have the
+same listing and walk bounds. This reader asks for Workflow agents' transcripts only
+(`workflow_agents=True`): the walk starts at `subagents/workflows` and the listing counts
+only `<run>/agent-*.jsonl`, so no number of ordinary subagents' transcripts hides one. The
+working directory is resolved in the same worker thread.
+
+Bounds: `MAX_OPEN_CALLS` calls a session, the `MAX_FILES` newest Workflow transcripts a
+look (of a walk that stops after the directory that takes it past 16,384 entries), and
+`MAX_LOOK_BYTES` read in one look over all of them. A look reads the newest transcript
+first, each on from its saved position, and the next look goes on where it stopped:
+unread rows are never refused for their age, and old transcripts keep no new result
+waiting, the look before the answer included. A result in a transcript past `MAX_FILES`,
+or in one row longer than `MAX_LOOK_BYTES`, is not found, and its call keeps its row as
+sent. Read positions are kept for those `MAX_FILES` transcripts only. An id is watched
+and matched up to `MAX_CALL_ID_BYTES` of UTF-8. A call dropped at `MAX_OPEN_CALLS`, or
+refused for a longer id, is counted and logged, and its row gets an `in_progress` update
+saying its result is no longer tracked: its outcome is unknown, and the update has no
+child stamp because the call can be the parent's own. A call still open at the turn's end
+is looked for again in the next turn. Tests:
+`test/test_claude_workflow_agent_calls.py`.
 
 ### Images Claude reads
 
@@ -2436,7 +2533,7 @@ The composer also names its chat (`?slot=`), and the menu then adds what that ch
 live claude session advertised: the transport keeps the session's last
 `available_commands_update` (`LLMProvider.advertised_commands`, recorded for
 `ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS`, and for KAS's slash gate alone under
-`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`, whose rows the menu leaves out), so the project and user
+`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`, which keeps only its prompt rows and whose rows the menu leaves out), so the project and user
 `.claude/commands` files and skills appear with the adapter's own description, both
 strings scrubbed like every other one the harness reports back (`_scrub_observed`:
 credentials, inside URLs too). Each update replaces the list, and it is tied to

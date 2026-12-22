@@ -400,10 +400,18 @@ class TestErrors:
         await peer.close()
 
     @pytest.mark.asyncio
-    async def test_calling_before_start_is_a_transport_error(self) -> None:
+    async def test_calling_before_start_is_not_sent(self) -> None:
+        from kiro_crew.imessage.rpc import RpcNotSentError
+
         peer = JsonRpcPeer(["imsg", "rpc"])
-        with pytest.raises(RpcTransportError):
+        with pytest.raises(RpcNotSentError):
             await peer.call("status")
+        assert peer._pending == {}
+
+    def test_not_sent_error_is_a_transport_error(self) -> None:
+        from kiro_crew.imessage.rpc import RpcNotSentError
+
+        assert isinstance(RpcNotSentError("bridge is not running"), RpcTransportError)
 
     @pytest.mark.asyncio
     async def test_a_write_failure_does_not_leak_the_pending_call(self, proc: FakeProc) -> None:

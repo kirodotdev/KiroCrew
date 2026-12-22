@@ -58,9 +58,8 @@ def _forget() -> None:
     if clear is not None:
         clear()
     launcher = sys.modules.get("kiro_crew.sandbox_windows_launcher")
-    build = getattr(launcher, "_admin_share_re", None)
-    if build is not None:
-        launcher._LOOPBACK_ADMIN_SHARE = build()
+    if hasattr(launcher, "_OWN_HOSTS"):
+        launcher._OWN_HOSTS = ()
 
 
 @per_test_guard
@@ -71,8 +70,8 @@ def _forget_own_share_hosts():
     test that reaches the admin-share fold while ``sys.platform``,
     ``socket.gethostname`` or the address readers are patched would otherwise cache
     the set those patches give for every later test on the worker. A test that runs
-    the launcher's ``fold_own_hosts`` would leave its plan's hosts in
-    ``_LOOPBACK_ADMIN_SHARE``, so that is rebuilt from the loopback hosts alone.
+    the launcher's ``fold_own_hosts`` would leave its plan's hosts in ``_OWN_HOSTS``,
+    so that is emptied.
     Read from ``sys.modules`` so a test that never imports these modules pays nothing.
     """
     _forget()

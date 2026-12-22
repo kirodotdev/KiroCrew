@@ -1197,10 +1197,10 @@ def crewmate_worker_backend(config: KiroCrewConfig, crewmate: str | None = None)
     :class:`~kiro_crew.crewmate_harness.CrewmateHarnessUnavailable` as
     ``crewmate_harness.crewmate_backend_pin`` does for the worker's own session
     before ``members.select_provider_backend`` runs.
-    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a
-    stored ``kiro`` already reads as KAS; with none stored it follows
-    ``agent.acp_backend``, or KAS when Crew bots cannot run there) crossed through
-    ``resolve_selected_backend``, the same gate the member route applies.
+    Without a pin it is ``agent.member_acp_backend`` as the loader reads it (a stored
+    ``kiro`` already reads as KAS; with none stored, the harness
+    ``config.loader_builders._read_backend_choice`` lands an inherited Bot on) crossed
+    through ``resolve_selected_backend``, the same gate the member route applies.
 
     *config* is the whole loaded config, never its ``agent`` section: the pin
     lives in ``config.agents``, so a section passed here raises instead of

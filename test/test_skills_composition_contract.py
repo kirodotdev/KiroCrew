@@ -44,6 +44,7 @@ import kiro_crew.skills as sk
 from kiro_crew import pinned_fs
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
 from kiro_crew.skills import AutoSkillProvenance, ClaimRefusal, SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 RUNTIME_PACKAGE = "kiro_crew.skill_runtime"
 RUNTIME_DIR = Path(sk.__file__).resolve().with_name("skill_runtime")
@@ -1524,7 +1525,7 @@ class TestTheLedgerAliasFold:
     def test_an_alias_key_folds_under_the_served_key(self, tmp_path, make_loader) -> None:
         root = tmp_path / "skills"
         _skill(root, "real")
-        (root / "renamed").symlink_to(root / "real", target_is_directory=True)
+        make_dir_link(root / "renamed", root / "real")
         loader = make_loader()
         loader._usage = self._Ledger("real", "renamed")
         assert loader.resolve_ledger_aliases() == {"real": ["renamed"]}

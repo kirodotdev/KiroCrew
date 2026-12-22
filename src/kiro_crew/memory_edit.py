@@ -319,6 +319,7 @@ def _rows(
     now: datetime | None = None,
     window: tuple[str, int, int] | None = None,
     deleted: bool = False,
+    reviewable: bool = False,
 ):
     """Yield every record *query* matches, in ``kind, id`` order.
 
@@ -333,7 +334,9 @@ def _rows(
     lineage, ``semantic`` or ``episodic`` on v1), in rowid order, and each summary
     carries its ``rowid``: a copy job steps through its source this way, so one
     step never reads past its window. With *deleted*, forgotten rows are read
-    instead of live ones.
+    instead of live ones. With *reviewable*, a forgotten fact or lesson that
+    holds a pending proposal is read too, marked ``removed`` (its summary too),
+    so the owner can review that proposal.
 
     With *summaries*, each match is yielded as a light summary instead (kind, id,
     facets, dates, confidence, importance and the search match score) and no
@@ -341,10 +344,11 @@ def _rows(
     caller counts facets over every search match and filters itself.
 
     With *page*, only the matches whose position is in it are assembled; each
-    other match is yielded as ``None``, so a caller that pages still counts
-    them. A match outside the page skips its fingerprint and its metadata read,
-    and with no search term it skips its decoded value too, since nothing but the
-    kind decides it. That keeps a page's cost near the page, not the store.
+    other match is yielded as ``None`` (``False`` for a ``removed`` one), so a
+    caller that pages still counts them. A match outside the page skips its
+    fingerprint and its metadata read, and with no search term it skips its decoded
+    value too, since nothing but the kind decides it. That keeps a page's cost near
+    the page, not the store.
     """
     if query.get("meaning"):
         raise MemoryEditError("Invalid memory filter.")
@@ -393,7 +397,17 @@ def _rows(
         epi_params: list = []
     else:
         # A v1 window restricts the one branch of its table in SQL.
-        rowid_column = sem_window = epi_window = ""
+        rowid_column = sem_window = epi_window = sem_removed = epi_removed = ""
+        sem_live = live
+        if reviewable:
+            sem_removed, epi_removed = ", is_deleted AS _removed", ", 0 AS _removed"
+            sem_live = (
+                f"({live} OR EXISTS (SELECT 1 FROM memory_revisions r JOIN memory_record_meta m "
+                "ON m.record_id = r.record_id AND m.revision = r.base_revision "
+                "WHERE r.status = 'conflict' AND r.record_id = CASE "
+                "WHEN substr(semantic_memory.key, 1, 4) = 'key:' THEN semantic_memory.key "
+                "ELSE 'key:' || semantic_memory.key END))"
+            )
         if window is not None:
             rowid_column = ", rowid AS _rowid"
             sem_window = " AND rowid > ? AND rowid <= ?" if window[0] == "semantic" else " AND 0"
@@ -401,10 +415,11 @@ def _rows(
         sql = (
             "SELECT CASE WHEN key LIKE 'lesson.%' THEN 'directive' ELSE 'fact' END AS kind, "
             "key AS id, key, value_json, value_json AS text, source, created_at, updated_at, '' AS tags, "
-            f"confidence AS importance{rowid_column} FROM semantic_memory "
-            f"WHERE {live}{clause('key', sem_ids)}{sem_window} UNION ALL "
+            f"confidence AS importance{rowid_column}{sem_removed} FROM semantic_memory "
+            f"WHERE {sem_live}{clause('key', sem_ids)}{sem_window} UNION ALL "
             "SELECT 'episode', id, NULL, NULL, text, '', created_at, created_at, tags, importance"
-            f"{rowid_column} FROM episodic_memories WHERE {live}{clause('id', epi_ids)}{epi_window}"
+            f"{rowid_column}{epi_removed} FROM episodic_memories "
+            f"WHERE {live}{clause('id', epi_ids)}{epi_window}"
         )
         span: list = [window[1], window[2]] if window is not None else []
         sem_params = sem_ids + (span if window is not None and window[0] == "semantic" else [])
@@ -463,6 +478,8 @@ def _rows(
                     continue
             if summaries or filters:
                 summary = _summary(store, row, tokens, folded, now if decays else None)
+                if reviewable and row["_removed"]:
+                    summary["removed"] = True
                 if window is not None:
                     summary["rowid"] = row["_rowid"]
                 if window is not None or deleted:
@@ -475,11 +492,13 @@ def _rows(
                     continue
             matched += 1
             if page is not None and matched not in page:
-                yield None
+                yield False if reviewable and row["_removed"] else None
                 continue
             record_id = record_identity_or_none(row["kind"], row["id"])
             meta = get_record_metadata(store.db, record_id) if record_id is not None else {}
             record = dict(row)
+            if record.pop("_removed", 0):
+                record["removed"] = True
             for column in (
                 "_m_category",
                 "_m_subject",
@@ -757,16 +776,18 @@ def _changes(store: Any) -> tuple[int, int]:
     return store.db.total_changes, store.db.execute("PRAGMA data_version").fetchone()[0]
 
 
-def _cached_summaries(store: Any, reader: Any, base: dict) -> list[dict]:
+def _cached_summaries(
+    store: Any, reader: Any, base: dict, *, reviewable: bool = False
+) -> list[dict]:
     """Every search match as a summary, numbered by its position in the match order.
 
     Read on *reader*, a snapshot of *store* from :func:`_reading` that has not read
-    yet. The fingerprint is the store connection's :func:`_changes`, so any write
-    to the store is a miss. It is read before and after the snapshot starts; a
-    commit between the two leaves this pass uncached.
+    yet, with :func:`_rows`' *reviewable*. The fingerprint is the store connection's
+    :func:`_changes`, so any write to the store is a miss. It is read before and
+    after the snapshot starts; a commit between the two leaves this pass uncached.
     """
     path = str(getattr(store, "_db_path", ""))
-    key = (id(store.db), path, base["q"])
+    key = (id(store.db), path, base["q"], reviewable)
     # The files' stat too: a store reopened on a restored file starts its counters again.
     files: list[tuple[int, int, int] | None] = []
     for name in (path, f"{path}-wal"):
@@ -791,7 +812,7 @@ def _cached_summaries(store: Any, reader: Any, base: dict) -> list[dict]:
         hit = _SUMMARY_CACHE.get(key)
     if settled and hit is not None and hit[0] == fingerprint:
         return hit[1]
-    everything = list(_rows(reader, base, summaries=True))
+    everything = list(_rows(reader, base, summaries=True, reviewable=reviewable))
     # A summary's position in the match order addresses it for assembly, so a
     # legacy row with a NULL id, which no id lookup can find, still comes back.
     for position, summary in enumerate(everything):
@@ -813,10 +834,11 @@ def _cached_summaries(store: Any, reader: Any, base: dict) -> list[dict]:
 def matching_scores(
     store: Any, query: dict, *, meaning: bool = False
 ) -> tuple[dict[str, float], bool]:
-    """Every row :func:`list_records` lists for *query*, by id, with its score.
+    """Every live row :func:`list_records` lists for *query*, by id, with its score.
 
     The same query, matcher, cut-off and filters as the list, across all pages,
-    so the memory graph lights exactly what the list shows in the same mode.
+    so the memory graph lights what the list shows in the same mode. A removed
+    record the list shows for its pending proposal is not read here.
     A word match scores 1; with *meaning*, a row scores its meaning ``match``.
     The bool reports whether meaning ran.
     Both modes read the cached light summaries, so no full record is built under the lock.
@@ -902,6 +924,7 @@ def list_records(
     facets: bool = False,
     meaning: bool = False,
     weak: bool = False,
+    reviewable: bool = False,
 ) -> dict:
     """One page of records, in ``kind, id`` order unless *sort* names another.
 
@@ -914,6 +937,9 @@ def list_records(
     ranked by how close its stored vector is to theirs (``memory_record_meaning``),
     each entry carries that score as ``match``, and rows under
     ``MEANING_CUTOFF`` are left out and counted in ``hidden`` unless *weak*.
+
+    With *reviewable*, the list also holds the forgotten records :func:`_rows` reads then,
+    and ``removed`` counts how many of ``total`` they are.
     """
     query = _query(query)
     if isinstance(limit, bool) or isinstance(offset, bool) or not 1 <= limit <= 100 or offset < 0:
@@ -929,22 +955,27 @@ def list_records(
         sort, descending = "match", True
         vector = _meaning_vector(store, query["q"])
     if sort is None and not facets:
-        entries, total = [], 0
+        entries, total, removed = [], 0, 0
         # One snapshot, so a scan that switches to packed reads sees the rows it started on.
         with _page_pass(store) as reader:
-            for row in _rows(reader, query, page=range(offset, offset + limit)):
-                if row is not None:
+            for row in _rows(
+                reader, query, page=range(offset, offset + limit), reviewable=reviewable
+            ):
+                if row:
                     _conflict_count(reader, row)
                     entries.append(row)
+                if row is False or row and row.get("removed"):
+                    removed += 1
                 total += 1
-        return {"entries": entries, "total": total, "has_more": total > offset + limit}
+        page = {"entries": entries, "total": total, "has_more": total > offset + limit}
+        return {**page, "removed": removed} if reviewable else page
     filters = _with_box(store, query.get("filters", {}), query.get("q") or "", meaning=meaning)
     with _page_pass(store) as reader:
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.
         base = {"q": "" if meaning else query["q"], "kind": "all"}
         # Numbered before the meaning cut-off drops rows, so a position still names the row.
-        everything = _cached_summaries(store, reader, base)
+        everything = _cached_summaries(store, reader, base, reviewable=reviewable)
         # A cached row ages without a write: its strength and band are read for now.
         now = datetime.now(timezone.utc)
         bands = memory_decay.refresh(everything, now)
@@ -957,13 +988,13 @@ def list_records(
         if window and all(isinstance(s["id"], str) and s["id"] for s in window):
             # Every row has an id, so the page is read by id, not by a pass over the store.
             at = {(s["kind"], s["id"]): s["position"] for s in window}
-            for row in _rows(reader, base, list(at), now=now):
+            for row in _rows(reader, base, list(at), now=now, reviewable=reviewable):
                 _conflict_count(reader, row)
                 assembled[at[(row["kind"], row["id"])]] = row
         elif positions:
-            rows = _rows(reader, base, page=positions, now=now)
+            rows = _rows(reader, base, page=positions, now=now, reviewable=reviewable)
             for position, row in enumerate(rows):
-                if row is not None:
+                if row:
                     _conflict_count(reader, row)
                     assembled[position] = row
         entries = []
@@ -978,6 +1009,8 @@ def list_records(
         "total": len(listed),
         "has_more": len(listed) > offset + limit,
     }
+    if reviewable:
+        body["removed"] = sum(1 for summary in listed if summary.get("removed"))
     if meaning:
         body["hidden"] = hidden
     if facets and memory_decay.applies(store):
@@ -1010,7 +1043,9 @@ def _check_selection_size(matched: int, size: int) -> None:
         )
 
 
-def refresh_records(store: Any, items: Any = None, *, selection: Any = None) -> dict:
+def refresh_records(
+    store: Any, items: Any = None, *, selection: Any = None, reviewable: bool = False
+) -> dict:
     if selection is not None:
         selected = _selection(selection)
         if items is not None or "query" not in selected:
@@ -1029,7 +1064,7 @@ def refresh_records(store: Any, items: Any = None, *, selection: Any = None) -> 
         raise MemoryEditError("Select 1–500 record identities to refresh.")
     identities = list(dict.fromkeys(_identity(item) for item in items))
     with store._db_lock:
-        entries = list(_rows(store, _query({}), identities))
+        entries = list(_rows(store, _query({}), identities, reviewable=reviewable))
         for row in entries:
             _conflict_count(store, row)
     found = {(row["kind"], row["id"]) for row in entries}
@@ -1136,6 +1171,46 @@ def _require_editable_record(store: Any, before: dict, *, episode: bool) -> None
             )
 
 
+def _require_identity_free(store: Any, record_id: str) -> None:
+    """Refuse to bring back a removed fact or lesson whose identity another active one holds.
+
+    The store keeps one active fact or lesson per scope, subject and predicate when both
+    are set (``idx_memory_fact_identity``), so the write would fail on that index;
+    ``identity_key`` finds that holder, and this names the conflict at preview instead.
+    """
+    from kiro_crew.memory_record_metadata import identity_key
+
+    meta = store.db.execute(
+        "SELECT scope, subject, predicate FROM memory_record_meta WHERE record_id = ?",
+        (record_id,),
+    ).fetchone()
+    key = record_id.removeprefix("key:")
+    if meta and identity_key(store.db, key, dict(meta)) != key:
+        raise MemoryEditError(
+            "Another memory now holds the same subject and predicate, so this one cannot "
+            "come back. "
+            "Edit or forget that memory instead.",
+            "memory_identity_taken",
+            409,
+        )
+
+
+def _same_value(a: object, b: object) -> bool:
+    """JSON equality as a browser reads numbers (14 is 14.0), booleans kept apart."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        try:
+            return float(a) == float(b)
+        except OverflowError:
+            return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same_value, a, b))
+    return type(a) is type(b) and a == b
+
+
 def _is_shown_form(before: dict, new_value: object, *, episode: bool) -> bool:
     """Whether the submitted value is the stored value's display form, unchanged.
 
@@ -1146,9 +1221,8 @@ def _is_shown_form(before: dict, new_value: object, *, episode: bool) -> bool:
 
     Answering yes here means the write carries no content, so the caller leaves the stored
     value alone -- which both preserves it and lets the resolution bookkeeping close the
-    conflict. On a record shown exactly the display form IS the stored form, so a yes there
-    says only that the submission is unchanged, which the caller's own equality check below
-    would conclude anyway.
+    conflict. Numbers compare as the browser read them, so ``14.0`` sent back as ``14`` is a
+    yes on every record: the page cannot send the stored spelling back.
     """
     from kiro_crew.dashboard.handlers._shared import _redact_memory_field
 
@@ -1157,22 +1231,31 @@ def _is_shown_form(before: dict, new_value: object, *, episode: bool) -> bool:
     if episode:
         return new_value == shown
     try:
-        return _json(new_value) == _json(json.loads(shown))
+        return _same_value(new_value, json.loads(shown))
     except ValueError:
         return False
 
 
 def _restored_value(store: Any, before: dict, revision_id: int) -> object:
-    """Read an accepted version's content from the journal, never from the browser.
+    """Read a version's content from the journal, never from the browser.
 
     The history the browser shows is scrubbed, so a value copied from it could be a
-    display form. Reading the stored snapshot here keeps a restore faithful.
+    display form. Reading the stored snapshot here keeps a restore faithful. A live
+    record reads an accepted version. A removed record reads only a proposal still
+    pending against its revision, and that restore brings the record back (a lesson as
+    stored); a live record takes its proposal through a ``set``, and no earlier version
+    brings a removed record back.
     """
-    record_id = (before.get("metadata") or {}).get("record_id")
+    metadata = before.get("metadata") or {}
+    params: tuple = (revision_id, metadata.get("record_id") or "")
+    status = "status = 'accepted'"
+    if before.get("removed"):
+        status = "status = 'conflict' AND base_revision = ?"
+        params += (metadata.get("revision", 0),)
     row = store.db.execute(
         "SELECT after_json FROM memory_revisions WHERE id = ? AND record_id = ? "
-        "AND status = 'accepted' AND after_json IS NOT NULL",
-        (revision_id, record_id or ""),
+        f"AND after_json IS NOT NULL AND {status}",
+        params,
     ).fetchone()
     if row is None:
         raise MemoryEditError(
@@ -1221,13 +1304,20 @@ def _after(store: Any, before: dict, operation: dict) -> dict | None:
                 409,
             ) from None
     if mode in {"set", "restore"}:
+        removed = bool(before.get("removed"))
         if mode == "restore":
             new_value = _restored_value(store, before, operation["revision_id"])
+            if removed and before["kind"] == "directive":
+                # The stored lesson comes back whole: its NOT clause, tier, writer and every key.
+                new_value = value
         else:
             field = "text" if episode else "value"
             if field not in operation:
                 raise MemoryEditError(f"This record requires {field}.")
             new_value = operation[field]
+            # Before the protected fields: the shown form can carry a redacted one.
+            if _is_shown_form(before, new_value, episode=episode):
+                return after
         old_protected = (
             {key: value[key] for key in _PROTECTED_FIELDS if key in value}
             if isinstance(value, dict)
@@ -1243,16 +1333,25 @@ def _after(store: Any, before: dict, operation: dict) -> dict | None:
                 "Identity, scope and provenance cannot be changed in the content editor."
             )
         if mode == "set":
-            if _is_shown_form(before, new_value, episode=episode):
-                return after
+            if removed:
+                # Only its proposal brings a removed record back: a set of anything but
+                # its shown value would write it live.
+                raise MemoryEditError(
+                    "This memory was removed, and that is not its value. "
+                    "Use its proposal to bring it back.",
+                    "memory_record_removed",
+                    409,
+                )
             _require_editable_record(store, before, episode=episode)
     else:
         pattern = re.compile(re.escape(operation["find"]), 0 if operation["match_case"] else re.I)
         new_value = _replace(value, pattern, operation["replacement"])
     # JSON booleans and numbers are distinct, even though Python considers
-    # True == 1 (also inside nested dictionaries/lists).
-    if _json(new_value) == _json(value):
+    # True == 1 (also inside nested dictionaries/lists). On a removed record the
+    # write brings it back, so it is a change even with the same value.
+    if _json(new_value) == _json(value) and not before.get("removed"):
         return after
+    after.pop("removed", None)
     if episode:
         if (
             not isinstance(new_value, str)
@@ -1285,7 +1384,9 @@ def _collect(store: Any, selection: dict, operation: dict) -> tuple[str, int, li
     query = selection.get("query", _query({}))
     digest = hashlib.sha256()
     matched, size, changes = 0, 0, []
-    for before in _rows(store, query, list(explicit) if explicit else None):
+    # A removed record is reached by naming it (its review), never by a whole-search edit.
+    explicit_ids = list(explicit) if explicit else None
+    for before in _rows(store, query, explicit_ids, reviewable=bool(explicit)):
         identity = before["kind"], before["id"]
         if record_identity_or_none(before["kind"], before["id"]) is None:
             # A legacy row whose identity is NULL or empty stays visible in the
@@ -1303,8 +1404,12 @@ def _collect(store: Any, selection: dict, operation: dict) -> tuple[str, int, li
         size += len(_json(before).encode())
         _check_selection_size(matched, size)
         digest.update(_json((identity, before["revision"])).encode())
+        if before.get("removed") and operation["type"] in {"forget", "replace_text"}:
+            # Listed for its pending proposal: only a single-record review changes it.
+            continue
         after = _after(store, before, operation)
-        if operation["type"] == "set":
+        # A restore of a removed record closes every proposal pending on it, as a set does.
+        if operation["type"] == "set" or before.get("removed"):
             pending = store.db.execute(
                 "SELECT id FROM memory_revisions WHERE record_id = ? AND status = 'conflict' "
                 "AND base_revision = ? ORDER BY id",
@@ -1312,8 +1417,13 @@ def _collect(store: Any, selection: dict, operation: dict) -> tuple[str, int, li
             ).fetchall()
             # A proposal arriving after review must not be silently dismissed.
             digest.update(_json([row["id"] for row in pending]).encode())
-            if pending and after == before:
+            # How many proposals a removed record's review closes, for the page to check.
+            if before.get("removed"):
+                before["metadata"]["pending_conflicts"] = len(pending)
+            if operation["type"] == "set" and pending and after == before:
                 after = dict(after, _resolution=True)
+        if before.get("removed") and after is not None and not after.get("_resolution"):
+            _require_identity_free(store, before["metadata"]["record_id"])
         if after != before:
             changes.append((before, after))
     if explicit and matched != len(explicit):
@@ -1468,6 +1578,7 @@ def _decode(token: Any, secret: bytes, store_name: str) -> dict:
 
 def _write(store: Any, before: dict, after: dict | None, now: str) -> None:
     from kiro_crew.memory_record_metadata import sync_record
+    from kiro_crew.vector_memory import _lesson_scope
 
     episode = before["kind"] == "episode"
     lineage = store._lineage
@@ -1497,7 +1608,7 @@ def _write(store: Any, before: dict, after: dict | None, now: str) -> None:
         )
     elif episode:
         extra = ", source = 'user_explicit', updated_at = ?" if crew else ""
-        params = (after["text"], now, record_id) if crew else (after["text"], record_id)
+        params: tuple = (after["text"], now, record_id) if crew else (after["text"], record_id)
         store.db.execute(
             f"UPDATE {relation} SET text = ?, embedding = NULL{extra} WHERE id = ?{guard}", params
         )
@@ -1506,9 +1617,18 @@ def _write(store: Any, before: dict, after: dict | None, now: str) -> None:
         params = (after["value_json"], now)
         if crew:
             params += (after["value_json"],)
+        if crew and physical_before["is_deleted"]:
+            # As _SEMANTIC_UPSERT_CREW does: a row brought back keeps none of the
+            # forgotten row's attribution, and this owner write stamps none but the
+            # scope axis a lesson's repo_scope projects, as write_lesson stamps it.
+            extra += ", scope = ?, surface = '', crew = '', session_key = '', derived_from = ''"
+            lesson = record_id.startswith("lesson.")
+            scope = _lesson_scope(json.loads(after["value_json"])) if lesson else None
+            params += (scope or "",)
+        # An owner write: it also brings back a removed record (one reached for review).
         store.db.execute(
             f"UPDATE {relation} SET value_json = ?, confidence = 1.0, source = 'user_explicit', "
-            f"updated_at = ?, embedding = NULL{extra} WHERE key = ?{guard}",
+            f"updated_at = ?, embedding = NULL, is_deleted = 0{extra} WHERE key = ?{guard}",
             params + (record_id,),
         )
     operation = _operation_label(after)

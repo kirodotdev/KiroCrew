@@ -853,7 +853,8 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told when Crew bots cannot follow the Settings harness and run on KAS.
+        # Told when Crew bots cannot follow the Settings harness; the notice says
+        # where they run instead.
         from kiro_crew import crewmate_harness_notice
 
         crewmate_harness_notice.schedule(self.dashboard_state)

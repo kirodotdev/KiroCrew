@@ -8398,6 +8398,7 @@
       "open_settings": "設定を開く"
     },
     "externalOpenFailed": {
+      "editor_title": "エディタを開けませんでした",
       "title": "ブラウザーを開けませんでした",
       "copy": "リンクをコピー",
       "copied": "コピーしました"
@@ -20194,6 +20195,7 @@
       "bot_channels_restart_note": "開いているチャットは一時的に切断されます。実行中の作業がある場合、{{productName}} は停止する前に確認します。",
       "bot_channels_status_connected": "接続済み",
       "bot_channels_status_restart": "接続するには {{productName}} を再起動してください",
+      "bot_channels_status_needs_tokens": "Socket Mode にはボットトークンとアプリトークンが必要です",
       "bot_channels_status_denied": "組織のチャンネルポリシーで無効になっています",
       "bot_channels_status_hand": "config.json で設定",
       "bot_channels_load_error": "この Bot のチャンネルを読み込めませんでした。",
@@ -20207,6 +20209,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} では、ここに登録した Slack ボットは、登録した人と同じように確認なしでツールを実行できます。* を使うと、下に登録したチャンネルとグループ DM にいる全員も同じことができます。ボットや 1 対 1 の DM は含まれません。",
       "bot_channels_conversations": "どのチャンネルで聞くか",
       "bot_channels_conversations_hint": "空にすると、アプリが参加しているすべてのチャンネルで聞きます。1 対 1 のダイレクトメッセージは常に届きます。先にアプリを招待します。チャンネルで /invite @ とアプリ名を入力してください。チャンネル ID はチャンネル名をクリックし、About の下にあります。",
+      "bot_channels_relay_conversations_hint": "チャンネル ID を 1 つ以上入力してください。Bot はそのチャンネルでだけ聞き、ダイレクトメッセージは受け取りません。",
       "bot_channels_preview_off": "チャットアプリをつなぐには、{{place}} でオンにします",
       "bot_channels_sender_owner": "オーナー",
       "bot_channels_sender_not_shared": "ゲスト: Slack アクセスを共有 に入っていません",
@@ -20231,6 +20234,7 @@
       "bot_channels_err_everyone": "* を使うには、「どのチャンネルで聞くか」にチャンネルを 1 つ以上追加してください。",
       "bot_channels_err_conversations": "Slack チャンネル ID は C0123ABC のような形式です。",
       "bot_channels_err_owner": "Slack メンバー ID は U0123ABC のような形式です。",
+      "bot_channels_err_relay_channel": "Kiro relay 経由では、C0123ABC のようなチャンネル ID を 1 つ以上追加してください。ダイレクトメッセージは数えません。",
       "bot_channels_err_generic": "問題が発生しました。もう一度お試しください。",
       "drawer_delegated_working": "委任したタスクを実行中",
       "details": "詳細",
@@ -21735,6 +21739,7 @@
     "preview_expiry": "プレビューは {{time}} に期限切れになります。その後は再度プレビューしてください。",
     "previous": "前のページ",
     "removed": "この記憶を忘れます。",
+    "removed_record": "削除済み",
     "replace": "検索と置換",
     "replace_hint": "テキストとJSONの文字列値を更新します。キー、出典、適用範囲は保持されます。",
     "replace_title": "選択した記憶を編集",
@@ -21766,6 +21771,12 @@
     "restore_version": "「{{value}}」に戻す",
     "restore_title": "以前のバージョンを復元",
     "restore_hint": "復元すると、この値が新しいバージョンとして保存されます。以前のバージョンは履歴に残ります。",
+    "restore_removed_title": "この記憶を元に戻す",
+    "bring_back": "元に戻す",
+    "keep_removed": "削除済みのままにする",
+    "keep_removed_title": "この記憶を削除済みのままにする",
+    "closes_proposals": "終了する保留中の提案: {{count}}",
+    "show_all_proposals": "すべての提案を表示（{{count}}）",
     "restored": "復元されたバージョン",
     "restore_now": "現在",
     "restore_after": "復元後"
