@@ -413,9 +413,10 @@ Notable terminal (non-retryable) classes:
   consolidation pass do not wait for that poll: before deciding between waiting
   and failing they await
   `usage_limit_pause.resolve_reset`, one bounded read through the dashboard's own
-  refresh (`dashboard/usage_limit_refresh.py`, bound by the first usage poll and
-  gated like it: a signed-out kiro-cli is never read), so a spent window's reset
-  is known when they decide. Only a published reading, one that passed the account
+  refresh (`dashboard/usage_limit_refresh.py`, bound when the dashboard starts and
+  gated like the usage poll: a signed-out kiro-cli is never read), so a spent
+  window's reset is known when they decide. The chat's error card awaits the same
+  read, for at most `CHAT_RESOLVE_SECS` and after the partial reply is saved. Only a published reading, one that passed the account
   checks, tells the pause rule its windows, and an account change drops them and
   the hold (`usage_limit_pause.forget_account`). A window whose reset has passed reads 0% and
   not started on every surface until the next reading.
@@ -731,7 +732,9 @@ each surface does what it did before.
    `retry_at` at the reset. A `spawn_run` run parks on that scope from the turn
    loop (`subagent_manager/usage_limit_park.py`), a row-less run included, its
    lane slot released; a TaskRunner step and a workflow agent call park through
-   their own dependency waits. The coordinator wakes one probe at the reset, then
+   their own dependency waits. A workflow call waits only when the reset comes
+   before its run's wall-clock ceiling ends; else it fails at once with the limit's
+   own error, as the wait could only end in the run's timeout. The coordinator wakes one probe at the reset, then
    the rest by capacity, so the reset brings no burst. Its wall-clock budget
    (`agent.dependency_wait_deadline_secs`) counts from the reset for this kind,
    not from the first report (`ScopeSchedule.deadline_start`, read by the

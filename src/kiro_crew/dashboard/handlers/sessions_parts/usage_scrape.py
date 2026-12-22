@@ -518,6 +518,8 @@ def _text_scrape_regresses_api_value(
       * it is the SAME billing cycle — BOTH ``resets`` dates present, non-empty
         and equal; a missing or changed date lets the lower scrape win, AND
       * it reports strictly more usage than the overage-blind scrape can see.
+    A cached plan-limit reading (``windows``) of the current identity is kept whatever
+    the scrape says: it has no monthly numbers to compare.
     Text-only environments (no API prior) update normally, and a genuine
     billing-cycle reset is reported by the primary API path, which runs first
     every cycle, so this never pins a stale-high value once the API recovers.
@@ -526,6 +528,10 @@ def _text_scrape_regresses_api_value(
         return False
     if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
         return False
+    # A plan-limit reading: the scrape knows only the monthly numbers, which the
+    # window view never shows. Kiro ending the windows arrives through the API.
+    if prev.get("windows"):
+        return True
     # Preserve ONLY within the same, provable billing cycle: both reset dates
     # must be present, non-empty, and equal. A missing date on either side
     # (e.g. GetUsageLimits omitting nextDateReset) is unprovable, so let the

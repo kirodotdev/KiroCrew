@@ -30,10 +30,11 @@ The hold, the notice and the windows are this process's memory. shortcut: a
 gateway restart forgets them, so the first request after a restart meets the
 limit once more and records it again; persist them if that one request ever
 matters. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
-consolidation pass read usage once before they decide (:func:`resolve_reset`, through the dashboard's
-own refresh); shortcut: a refresh already running when the 402 lands is not
+consolidation pass read usage once before they decide (:func:`resolve_reset`,
+through the dashboard's own refresh); shortcut: a refresh already running when the 402 lands is not
 waited for, and a process with no dashboard reads none, so that request keeps the
-plain stop; the chat turn ends either way and its bars update on the next poll. The hold is not per backend either: a limit on one harness
+plain stop. The chat's error card waits for the same read, at most
+:data:`CHAT_RESOLVE_SECS`. The hold is not per backend either: a limit on one harness
 pauses background passes on another until its reset; split it by backend once
 the error names its harness.
 """
@@ -70,6 +71,7 @@ _noticed_reset: float | None = None
 _windows: tuple[UsageWindowReading, ...] = ()
 _refresh_requested = False
 _limit_met_at: float | None = None
+_account: tuple[str | None, ...] | None = None
 _refresher: Callable[[], Awaitable[object]] | None = None
 _refreshing: set[asyncio.Future[object]] = set()
 
@@ -141,11 +143,29 @@ def note_published_windows(published: object) -> None:
 
 def forget_account() -> None:
     """The signed-in account changed: drop its windows, its hold and any 402 not yet read."""
-    global _windows, _hold_until, _limit_met_at
+    global _windows, _hold_until, _limit_met_at, _account
     with _lock:
+        _account = None
         _windows = ()
         _hold_until = None
         _limit_met_at = None
+
+
+def note_account(account: tuple[str | None, ...]) -> None:
+    """Usage was read for *account*: when the state here is another account's, drop it.
+
+    Kept here, not taken from the last reading served: a failure marker that names
+    no account can come between the two accounts, and must not hide the change.
+    An *account* of only empty parts is an unknown one.
+    """
+    global _account
+    known = account if any(account) else None
+    with _lock:
+        changed = _account is not None and _account != known
+    if changed:
+        forget_account()
+    with _lock:
+        _account = known
 
 
 def _known_reset(exc: BaseException) -> object:
@@ -256,9 +276,11 @@ def first_notice(reset_at: float) -> bool:
 def reset_state() -> None:
     """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
     global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
+    global _account
     _refresher = None
     _refreshing.clear()
     with _lock:
+        _account = None
         _hold_until = None
         _noticed_reset = None
         _windows = ()
@@ -274,6 +296,7 @@ __all__ = [
     "hold_in_force",
     "hold_until",
     "limit_reset_at",
+    "note_account",
     "note_hold",
     "note_published_windows",
     "note_usage_windows",

@@ -20,11 +20,13 @@ Pinned here:
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from overload_fakes import settle_store_writes
 from usage_limit_fakes import kas_402_error
 
 from kiro_crew import usage_limit_pause
@@ -39,6 +41,7 @@ from kiro_crew.taskq.dependency import (
     DependencySignal,
 )
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import async_wait_until, await_until
 from kiro_crew.usage_limit_contract import UsageWindowReading
 from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
 
@@ -208,8 +211,6 @@ class TestUsageRefresh:
         assert _limit_reset_meta(exc, 1_797_400_000.0) == {"reset_at": "2026-12-16T05:46:40+00:00"}
 
     def test_resolve_reset_reads_usage_before_the_caller_decides(self):
-        import asyncio
-
         exc = _limit(MONTHLY_NO_RESET)
         exc.kiro_usage_limit = True
         now = time.time()
@@ -233,8 +234,6 @@ class TestUsageRefresh:
             usage_limit_pause.set_usage_refresher(None)
 
     def test_resolve_reset_reads_nothing_for_another_error_or_without_a_refresher(self):
-        import asyncio
-
         calls: list[int] = []
 
         async def refresher() -> None:
@@ -254,8 +253,6 @@ class TestUsageRefresh:
         assert calls == []
 
     def test_a_slow_read_is_bounded(self):
-        import asyncio
-
         exc = _limit(MONTHLY_NO_RESET)
         exc.kiro_usage_limit = True
 
@@ -335,6 +332,40 @@ class TestDependencyAdapter:
     def test_a_throttle_429_is_unchanged(self):
         signal = acp_provider.classify(_throttle())
         assert signal is not None and signal.kind == KIND_RATE_LIMITED
+
+
+class TestWorkflowCall:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("run_secs, waits", [(3600, False), (3 * 3600, True), (None, True)])
+    async def test_a_call_waits_only_for_a_reset_inside_its_run(self, tmp_path, run_secs, waits):
+        """A reset past the run's ceiling fails the call at once with the limit's own error:
+        the wait could only end in the run's timeout, and the script's result with it."""
+        from kiro_crew.taskq import model as m
+        from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane, workflow_task_id
+        from kiro_crew.taskq.store import TaskStore
+        from kiro_crew.workflows.agent_pool import admitted_agent_fn
+
+        exc = _limit()  # resets in 2 hours
+
+        async def agent_fn(prompt: str, opts: dict) -> str:
+            raise exc
+
+        store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+        row = workflow_task_id("wf", 1)
+        try:
+            admission = RunnerAdmission(store, lane=RunnerLane(1))
+            fn = admitted_agent_fn(agent_fn, admission, run_id="wf", run_secs=run_secs)
+            call = asyncio.ensure_future(fn("p", {}))
+            if waits:
+                await async_wait_until(lambda: store.state_of(row) == m.WAITING_DEPENDENCY)
+                assert not call.done()
+                call.cancel()
+            with pytest.raises(asyncio.CancelledError if waits else AcpError):
+                await await_until(call)
+            await settle_store_writes(store)
+            assert store.state_of(row) == (m.CANCELLED if waits else m.FAILED)
+        finally:
+            store.close()
 
 
 class TestCoordinatorBudget:
@@ -438,6 +469,29 @@ class TestMainTurn:
         meta = _terminal_error_meta(exc)
         assert meta == {"kind": "usage_limit"}
         assert usage_limit_pause.hold_until() is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("handler", ["_on_acp_error_card", "_on_error"])
+    async def test_a_cancel_during_the_usage_read_keeps_the_partial_reply(
+        self, monkeypatch, handler
+    ):
+        from kiro_crew.dashboard import chat_runner
+
+        order: list[str] = []
+
+        async def keep(_turn: Any, _reason: str) -> None:
+            order.append("reply kept")
+
+        async def read(_exc: BaseException, timeout: float) -> None:
+            order.append("usage read")
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(chat_runner, "_persist_partial_reply", keep)
+        monkeypatch.setattr(usage_limit_pause, "resolve_reset", read)
+        turn = MagicMock(_wake_cycle=None)
+        with pytest.raises(asyncio.CancelledError):
+            await getattr(chat_runner, handler)(turn, _limit(MONTHLY_NO_RESET))
+        assert order == ["reply kept", "usage read"]
 
     @pytest.mark.parametrize("backend", ["kiro", "kas"])
     def test_background_one_liners_wait_while_held_on_a_kiro_harness(self, backend):

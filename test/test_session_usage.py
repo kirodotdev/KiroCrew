@@ -758,6 +758,15 @@ class TestTextScrapeRegressesApiValue:
             is False
         )
 
+    def test_a_plan_limit_reading_is_kept_for_the_same_account_only(self):
+        # The scrape knows only the monthly numbers, which the window view never shows.
+        windows = [{"name": "5-hour limit", "percent": 80.0}]
+        prev = {"windows": windows, "source": "api", **self.ID}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0, **self.CYCLE}
+        assert _text_scrape_regresses_api_value(prev, new, self.ID) is True
+        other = {**self.ID, "email": "dave@example.com"}
+        assert _text_scrape_regresses_api_value(prev, new, other) is False
+
     def test_missing_reset_date_never_preserved(self):
         # GetUsageLimits omitting nextDateReset -> cached value has no `resets`;
         # a rollover must not be pinned, so preserve only with both dates present.

@@ -245,9 +245,6 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
 
-    # A Kiro 402 names no reset: read usage first, so the saved row carries it.
-    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)
-
     _directive_loop_gen = turn._directive_loop_gen
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
@@ -262,6 +259,9 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     slot = turn.slot
     state = turn.state
     await _persist_partial_reply(turn, "error: terminal")
+    # A Kiro 402 names no reset: read usage before the card's row is built, so it
+    # carries one. After the partial reply is kept: a cancel here must not lose it.
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)
     # ── Poisoned-conversation escalation ────────────────────────────
     # A transient-classified error that reaches this terminal branch
     # with ZERO output means a full retry ladder was exhausted
@@ -885,7 +885,6 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     """Any other error the turn raised."""
     from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
 
-    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)  # as in _on_acp_error_card
     # As in _on_acp_error_card: a recovery the loop's cycle queued, or a turn that
     # carries its steered wake, is that cycle.
     _wake_id, _wake_gen = turn._wake_cycle or ("", 0)
@@ -909,6 +908,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         await _persist_partial_reply(turn, "error: terminal")
     except Exception:
         logger.debug("Keeping the partial reply failed for slot %s", slot.key, exc_info=True)
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)  # as in _on_acp_error_card
     _err_text = redact(str(exc))
     from kiro_crew.memory_startup import MemoryStartupUnavailable
     from kiro_crew.memory_stores import UnknownMemoryStore  # noqa: F811
