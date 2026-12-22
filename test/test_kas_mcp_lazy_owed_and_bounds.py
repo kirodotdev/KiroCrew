@@ -34,6 +34,7 @@ class _Backend:
         self.ready = SimpleNamespace(is_set=lambda: True)
         self.ready_ok = True
         self.replayed_listen = False
+        self.stopping = False
         self.marked: list[bool] = []
 
     def write(self, line: bytes, on_fail: Any = None) -> bool:
@@ -375,3 +376,94 @@ async def test_a_dead_launchers_socket_is_removed_and_told_apart(tmp_path):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.bind(str(path))
     assert await ask._ask_one(path) is None and not path.exists()
+
+
+# -- a server that ends on its own --
+
+
+@pytest.mark.parametrize(
+    "platform, code, status",
+    [("nt", 0xC0000005, 0xC0000005 - (1 << 32)), ("nt", 3, 3), ("posix", -9, 137), ("posix", 3, 3)],
+)
+def test_a_servers_own_exit_is_a_status_the_launcher_can_end_with(
+    monkeypatch, platform, code, status
+):
+    with monkeypatch.context() as m:
+        m.setattr(lazy.os, "name", platform)
+        assert lazy._exit_status(code) == status
+    assert -(1 << 31) <= status < 1 << 31  # a C int, or ``os._exit`` raises
+
+
+def test_a_server_that_crashed_has_its_group_ended_before_the_launcher_goes(monkeypatch):
+    order: list[Any] = []
+    backend: Any = SimpleNamespace(
+        proc=SimpleNamespace(stdout=io.BytesIO(b""), wait=lambda: 7),
+        stopping=False,
+        ready=SimpleNamespace(set=lambda: None),
+        release_slot=lambda: None,
+        stop=lambda: order.append("group ended"),
+    )
+    server, _out = _server(backend)
+    server.running = [backend]
+    monkeypatch.setattr(lazy.os, "_exit", order.append)
+    server._pump(backend)
+    assert order == ["group ended", 7] and server.running == []
+
+
+# -- the client's open listen --
+
+
+def _listen(server: lazy.LazyServer) -> None:
+    server.from_client(b'{"jsonrpc":"2.0","id":"l:0","method":"subscriptions/listen"}')
+
+
+def _errors(out: io.BytesIO) -> list[Any]:
+    return [m["id"] for m in map(json.loads, out.getvalue().splitlines()) if "error" in m]
+
+
+def test_a_listen_no_server_can_take_is_answered_with_an_error(monkeypatch):
+    server, out = _server(None)
+    monkeypatch.setattr(server, "_ensure", lambda: None)
+    _listen(server)
+    assert _errors(out) == ["l:0"] and server.listen is None
+
+
+def test_a_listen_the_server_queue_refuses_is_answered_with_an_error():
+    backend = _Backend(takes=False)
+    server, out = _server(backend)
+    server._ensure = lambda: backend  # type: ignore[method-assign,assignment,return-value]
+    _listen(server)
+    assert _errors(out) == ["l:0"] and server.listen is None
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_a_listen_whose_write_fails_later_ends_unless_the_server_is_being_stopped(stopping):
+    backend = _Backend(takes=True)
+    server, out = _server(backend)
+    server._ensure = lambda: backend  # type: ignore[method-assign,assignment,return-value]
+    _listen(server)
+    assert server.listen is not None and _errors(out) == []
+    backend.stopping = stopping
+    backend.failed[0]()
+    assert _errors(out) == ([] if stopping else ["l:0"])
+    assert (server.listen is None) is not stopping  # kept for the next server
+
+
+# -- a list that changed only in a JSON type --
+
+
+@pytest.mark.parametrize("new", [1, 1.0])
+def test_a_schema_that_changes_only_in_type_is_kept_and_announced(new):
+    server, out = _server(_Backend(takes=True))
+    _answer(server, {}, {"tools": [{"inputSchema": {"const": True}}]})
+    server._refreshed(_TOOLS, {"result": {"tools": [{"inputSchema": {"const": new}}]}})
+    assert repr(server.lists[_TOOLS]["tools"][0]["inputSchema"]["const"]) == repr(new)
+    assert b"tools/list_changed" in out.getvalue()
+
+
+def test_a_line_nested_past_the_parser_does_not_end_the_relay():
+    server, out = _server(_Backend(takes=True))
+    line = b"[" * 200_000 + b"]" * 200_000
+    server._from_server(server.backend, line)
+    server.from_client(line)
+    assert out.getvalue().strip() == line

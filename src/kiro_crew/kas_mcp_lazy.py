@@ -41,7 +41,8 @@ still name, are accepted and change nothing (:data:`_VALUED_OPTIONS`).
 
 Starts are taken in turns: at most :data:`START_CAP` servers of one engine process
 (this launcher's parent) are between their start and their handshake answer at
-once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
+once, each for :data:`_TURN_SECS` at most, counted with lock files under
+``DIR/starts`` (POSIX only). An engine
 process that starts every server of 99 sessions at once otherwise ran out of
 process ids (``spawn ... EAGAIN``).
 
@@ -135,6 +136,7 @@ def _names_unknown_tool(msg: dict[str, Any]) -> bool:
     return False
 
 
+_CANCELLED = "notifications/cancelled"
 _LISTEN = "subscriptions/listen"
 _LISTEN_ACK = "notifications/subscriptions/acknowledged"
 #: The idle time and the requests that pin nothing of a ``session`` server, also the
@@ -148,6 +150,9 @@ _STOP_GRACE_SECS = 2.0
 #: Bytes queued for one server's stdin (the line being written counts) past which a
 #: line is refused, as with stdin gone; one longer line is still taken alone.
 _WRITE_QUEUE_CAP = 8 << 20
+#: Client lines held while an earlier one waits for a restarted server's handshake. Past
+#: it stdin is read no further, so the engine's pipe holds the rest.
+_LINES_HELD = 1024
 #: What a launcher keeps of its server's list answers, in memory and in its file: how
 #: many (KAS asks four lists; paging adds one per page), a key's length, and the JSON
 #: bytes of one answer and of all of them. The values of
@@ -167,6 +172,11 @@ _CHANGED_NOTE = {m: note for note, methods in _LIST_CHANGED.items() for m in met
 #: The longest a start waits for a turn before it goes ahead without one.
 _SLOT_WAIT_SECS = 60.0
 _SLOT_POLL_SECS = 0.1
+#: How long one start holds its turn with no handshake answer. A server that never gives
+#: one (a bridge waiting for a sign-in) must not hold back the others: the engine waits
+#: about as long for a server to connect as a start may wait for its turn.
+_TURN_SECS = 5.0
+_TURN_LOCK = threading.Lock()
 #: How many servers of one engine process may be starting at once.
 START_CAP = 4
 
@@ -174,6 +184,21 @@ try:
     import fcntl
 except ImportError:  # Windows: starts are not taken in turns there.
     fcntl = None  # type: ignore[assignment]
+
+
+def _cancelled_id(msg: dict[str, Any]) -> str:
+    """The key of the request a ``notifications/cancelled`` names."""
+    params = msg.get("params")
+    return _key(params.get("requestId") if isinstance(params, dict) else None)
+
+
+def _is_reply(line: bytes) -> bool:
+    """Whether a client's line answers a request of the server's."""
+    try:
+        msg = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(msg, dict) and "id" in msg and "method" not in msg
 
 
 class _DiskCache:
@@ -503,6 +528,19 @@ def _windows_close_job(job: int) -> None:
         pass
 
 
+def _exit_status(code: int) -> int:
+    """The status this process ends with for a server that ended with *code*.
+
+    ``os._exit`` takes a C ``int`` and raises past it. Windows reports a crash as an
+    unsigned DWORD (``0xC0000005``), so that is reinterpreted as signed, which the OS
+    reads back as the same DWORD (``kas_env_shim._child_exit_status``). POSIX reports a
+    signal as a negative code.
+    """
+    if os.name == "nt":
+        return code - 0x100000000 if code > 0x7FFFFFFF else code
+    return code if code >= 0 else 128 - code
+
+
 class _Backend:
     """One run of the server process and what is still owed on it."""
 
@@ -554,8 +592,14 @@ class _Backend:
         self.ready_ok = False
 
     def release_slot(self) -> None:
-        slot, self.slot = self.slot, None
+        with _TURN_LOCK:  # the answer and :meth:`end_turn` may both give it back
+            slot, self.slot = self.slot, None
         _release(slot)
+
+    def end_turn(self) -> None:
+        """Give the start turn back after :data:`_TURN_SECS`, answered or not."""
+        self.ready.wait(_TURN_SECS)
+        self.release_slot()
 
     def mark_ready(self, ok: bool) -> None:
         if ok:
@@ -765,6 +809,8 @@ class LazyServer:
             self.argv, slot if taken else self.slots.acquire(), taskkill=self.taskkill
         )
         self.running.append(backend)
+        if backend.slot is not None:
+            threading.Thread(target=backend.end_turn, daemon=True).start()
         threading.Thread(target=self._pump, args=(backend,), daemon=True).start()
         return backend
 
@@ -798,6 +844,7 @@ class LazyServer:
             backend.mark_ready(True)
             self.asker.open(self.answer_ask)
             self._replay_listen(backend)
+            self.recheck_due = True
             return backend
         self._ask_server(backend, self.init_request, "\0replay")
         return backend if self._await_ready(backend) else None
@@ -879,10 +926,13 @@ class LazyServer:
         if not backend.write(line, unsent):
             unsent()
 
+    def _holds(self, list_key: str, result: Any) -> bool:
+        return list_key in self.lists and _same_json(self.lists[list_key], result)
+
     def _keep_list(self, list_key: str, result: Any) -> None:
         """Keep a list answer, here and in the file, or drop the old one when the new one
         is past the bounds: the next request for it goes to the server. Holds the lock."""
-        if self.lists.get(list_key) != result:
+        if not self._holds(list_key, result):
             if within_bounds(self.lists, list_key, result):
                 self.lists[list_key] = result
             else:
@@ -910,7 +960,22 @@ class LazyServer:
     def _replay_listen(self, backend: _Backend) -> None:
         if self.listen is not None:
             backend.replayed_listen = True
-            backend.write(self.listen[0])
+            self._write_listen(backend, *self.listen)
+
+    def _write_listen(self, backend: _Backend, line: bytes, key: str) -> None:
+        """Send the client's open listen, or end it with an error when it is not sent:
+        no acknowledgement and no notification would come. Holds the lock."""
+
+        def unsent() -> None:
+            with self.lock:
+                # A server being stopped takes nothing, and the next one is sent it again.
+                if backend.stopping or self.listen is None or self.listen[1] != key:
+                    return
+                self.listen = None
+            self._error(json.loads(key), "the MCP server is not accepting requests")
+
+        if not backend.write(line, unsent):
+            unsent()
 
     def _shim_id(self) -> str:
         self._shim_seq += 1
@@ -937,13 +1002,15 @@ class LazyServer:
         if not chosen:
             # The server ended on its own: KAS must see that, as it would have
             # without this launcher, so this process ends with the server's status.
-            self.finish(code if code >= 0 else 128 - code)
+            # What it left in its group or job goes first: nothing else knows of it.
+            self._stop_backend(backend)
+            self.finish(_exit_status(code))
             os._exit(self.exit_code or 0)
 
     def _from_server(self, backend: _Backend, line: bytes) -> None:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             self.send_raw(line)
             return
         if not isinstance(msg, dict):
@@ -984,6 +1051,8 @@ class LazyServer:
                 self.last_activity = time.monotonic()
             elif method is not None and has_id:
                 self.asked.add(_key(msg.get("id")))
+            elif method == _CANCELLED:
+                self.asked.discard(_cancelled_id(msg))  # the client owes no answer now
             elif method in _LIST_CHANGED:
                 stale = _LIST_CHANGED[method]
                 for list_key in [k for k in self.lists if k.split("\0", 1)[0] in stale]:
@@ -996,7 +1065,7 @@ class LazyServer:
             return
         result = msg["result"]
         self.lists_checked_at = time.monotonic()
-        same = self.lists.get(list_key) == result
+        same = self._holds(list_key, result)
         self._keep_list(list_key, result)
         if same:
             return
@@ -1045,9 +1114,11 @@ class LazyServer:
     def from_client(self, line: bytes) -> None:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             msg = None
         with self.lock:
+            if self.exit_code is not None:
+                return  # ending: a late line starts no server
             self.last_activity = time.monotonic()
             if not isinstance(msg, dict):
                 if self.backend is not None:
@@ -1057,6 +1128,12 @@ class LazyServer:
             if method is None:
                 self._client_answer(msg, line)
             elif "id" not in msg:
+                if method == _CANCELLED:
+                    # The server owes no answer now, and most send none. A handshake
+                    # (its purpose starts with NUL) is not the client's to cancel.
+                    request = _cancelled_id(msg)
+                    if not self.owed.get(request, "\0").startswith("\0"):
+                        del self.owed[request]
                 self._client_notification(method, line)
             else:
                 self._client_request(msg, method, line)
@@ -1120,9 +1197,11 @@ class LazyServer:
         if method == _LISTEN:
             # Open until the stream ends; held here, not owed, so it pins nothing.
             running = self._ensure()
+            if running is None:
+                self._error(req_id, "the MCP server did not start again")
+                return
             self.listen = (line, _key(req_id))
-            if running is not None:
-                running.write(line)
+            self._write_listen(running, *self.listen)
             return
         list_key = _list_key(method, params) if method in LIST_METHODS else ""
         if list_key and (self.backend is None or starting) and list_key in self.lists:
@@ -1242,13 +1321,43 @@ class LazyServer:
                 pass
             backend._signal_group(kill=True)
 
+    def _relay_lines(self, lines: queue.Queue[bytes | None]) -> None:
+        """Take the client's requests and notifications in order, off the stdin reader.
+
+        One that needs a restarted server waits here for its handshake. The server may
+        ask the client something first (a ``ping``), and the reader is then free to pass
+        the reply on.
+        """
+        try:
+            while (line := lines.get()) is not None:
+                if not self.done.is_set():
+                    self.from_client(line)
+        except Exception:
+            # As an error on the reader ends the launcher: the engine sees it go.
+            sys.excepthook(*sys.exc_info())  # type: ignore[arg-type]
+            self.finish(1)
+            self.end_running()
+            os._exit(1)
+
     def run(self, stdin: Any) -> int:
         threading.Thread(target=self.watch_idle, daemon=True).start()
+        lines: queue.Queue[bytes | None] = queue.Queue(_LINES_HELD)
+        relay = threading.Thread(target=self._relay_lines, args=(lines,), daemon=True)
+        relay.start()
         for line in iter(stdin.readline, b""):
             if self.done.is_set():
                 break
-            if line.strip():
+            if not line.strip():
+                continue
+            if _is_reply(line):
                 self.from_client(line)
+            else:
+                lines.put(line)
+        try:
+            lines.put(None, timeout=_STOP_GRACE_SECS)
+            relay.join(_STOP_GRACE_SECS)
+        except queue.Full:
+            pass  # it waits for a server, and stdin is closed: nobody waits for the rest
         self.finish(0)
         self.end_running()
         return self.exit_code or 0

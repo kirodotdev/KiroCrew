@@ -17,8 +17,11 @@ close, so its size follows what needs the conductor, not the board.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import json
 import random
+import subprocess
 import time
 from typing import Any, Callable
 
@@ -35,6 +38,11 @@ STEP_SLICE_SECS = 5.0
 #: settle of 1000 done items that ran past it answered "fetch failed" four times
 #: while the server went on settling.
 CALL_BUDGET_SECS = 120.0
+
+#: When, from the call's start, the checks of its last item are ended. With the writes that
+#: follow (:data:`ROUTE_TIMEOUT_SECS`) the call still answers inside that ~300 s wait, so
+#: no verdict is written for a caller that has stopped listening.
+CHECKS_END_SECS = 240.0
 
 #: How many of the items a call did not reach it names; ``left`` counts them all.
 NOT_EVALUATED_NAMED = 50
@@ -123,7 +131,12 @@ class LedgerEval(DeferredTool):
             item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
             if not (self._settle and refused is None and self._held(item)):
-                result = refused if refused is not None else self._evaluate_one(item)
+                result = refused if refused is not None else self._measure(item)
+                if result is None:
+                    # Cut short by the time earlier items took: no verdict on it, and it is
+                    # the first of its kind the next call takes.
+                    self._queue.insert(0, (item, refused, stored))
+                    return self._answer()
                 self._results.append(result)
                 if self._settle:
                     self._settle_one(result, stored)
@@ -134,6 +147,24 @@ class LedgerEval(DeferredTool):
         if self._queue and self._clock() - self._started < CALL_BUDGET_SECS:
             return None
         return self._answer()
+
+    def _measure(self, item: Any) -> dict[str, Any] | None:
+        """*item*'s answer, or ``None`` when :data:`CHECKS_END_SECS` ended its check and it
+        did not have the call to itself. One that had is an ``error``: another call would
+        end the same way, and the recorded verdict puts it behind the items not judged."""
+        alone = not self._results
+        limit = _CheckLimit(self._started + CHECKS_END_SECS - self._clock())
+        token = _CHECK_LIMIT.set(limit)
+        try:
+            result = self._evaluate_one(item)
+        finally:
+            _CHECK_LIMIT.reset(token)
+        if not limit.cut:
+            return result
+        if not alone:
+            return None
+        why = f"its check did not end in the {CHECKS_END_SECS:.0f}s one call has"
+        return {"id": str(item.get("id", "")), "verdict": "error", "evidence": why}
 
     # -- settle ---------------------------------------------------------------
 
@@ -291,12 +322,23 @@ def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: i
     if len(text) <= budget:
         return text
     document["truncated"] = True
-    for key in ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown"):
+    lists = ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown")
+    return _trim_until_fits(document, lists, render, budget)
+
+
+def _trim_until_fits(
+    document: dict[str, Any], keys: tuple[str, ...], render: Callable[[Any], str], budget: int
+) -> str:
+    """*document* with rows cut from each list of *keys* in turn until it fits, and from
+    ``omitted``, the ids of the answers cut, last: what is left out is then counted."""
+    text = ""
+    for key in (*keys, "omitted"):
         if document.get(key):
-            text = trim_list(document, key, render, budget, name_ids=key == "not_settled")
+            answers = key in ("results", "not_settled")
+            text = trim_list(document, key, render, budget, name_ids=answers)
             if len(text) <= budget:
                 break
-    return text
+    return text or render(document)
 
 
 def trim_list(
@@ -332,6 +374,48 @@ def trim_list(
         else:
             upper = middle - 1
     return _keep(kept)
+
+
+class _CheckLimit:
+    """The time one item's checks have together, and whether it ended one of them."""
+
+    def __init__(self, secs: float) -> None:
+        self.ends = time.monotonic() + secs
+        self.cut = False
+
+
+_CHECK_LIMIT: contextvars.ContextVar[_CheckLimit | None] = contextvars.ContextVar(
+    "accept_eval_check_limit", default=None
+)
+
+
+def _bounded_runner(run: Callable[..., Any]) -> Callable[..., Any]:
+    """The evaluator's subprocess runner, held to the :data:`_CHECK_LIMIT` in force."""
+
+    @functools.wraps(run)
+    def _run(args: Any, **kwargs: Any) -> Any:
+        limit = _CHECK_LIMIT.get()
+        left = limit.ends - time.monotonic() if limit is not None else kwargs["timeout"]
+        if limit is None or left >= kwargs["timeout"]:
+            return run(args, **kwargs)
+        if left > 0:
+            try:
+                return run(args, **{**kwargs, "timeout": left})
+            except subprocess.TimeoutExpired:
+                pass
+        limit.cut = True
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    _run._bounded = True  # type: ignore[attr-defined]
+    return _run
+
+
+def bounded(script: Any) -> Any:
+    """*script* with its one subprocess seam wrapped, once for the process. Outside a
+    :class:`LedgerEval` no limit is in force and it runs as shipped."""
+    if not getattr(script._run_bounded, "_bounded", False):
+        script._run_bounded = _bounded_runner(script._run_bounded)
+    return script
 
 
 def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -411,14 +495,13 @@ def refuse_pr_without_repo(item: Any, accept: dict[str, Any]) -> dict[str, str] 
     }
 
 
-def trim_skipped(
-    document: dict[str, Any], text: str, render: Callable[[Any], str], budget: int
-) -> str:
-    """``_fit_answers``' fourth step: past a lifted item cap, skip reasons outgrow the
-    budget too, so the last go, counted under ``skipped_omitted``."""
-    if len(text) <= budget or not document.get("skipped"):
-        return text
-    return trim_list(document, "skipped", render, budget)
+def fit_lists(document: dict[str, Any], render: Callable[[Any], str], budget: int) -> str:
+    """``_fit_answers``' last step: past a lifted item cap every list grows with the board,
+    the ones that name what was left out included. The ids whose stored bar was left out go
+    first, then skip reasons, then results (their ids under ``omitted``)."""
+    return _trim_until_fits(
+        document, ("elided_acceptance_for", "skipped", "results"), render, budget
+    )
 
 
 def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> dict[str, Any]:
@@ -531,7 +614,7 @@ def ledger_eval(
         board,
         args.get("item_id"),
         screen=mcp_work._screen_file_item,
-        evaluate_one=evaluate_with(mcp_work._skill_script("accept_eval")),
+        evaluate_one=evaluate_with(bounded(mcp_work._skill_script("accept_eval"))),
         finish=_finish,
         settle=bool(args.get("settle")),
         close_workers=bool(args.get("close_workers")),

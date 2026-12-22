@@ -3729,6 +3729,13 @@ chose is hidden.
 A launcher that ends in the middle of a stop (the engine's SIGTERM after it closed stdin,
 stdin closing during an idle stop) first ends that server's group, with SIGTERM and after
 `_END_GRACE_SECS` SIGKILL (`LazyServer.end_running`).
+A server that ends on its own has what it left in its group or job ended first, and its
+status is passed on as one the OS takes (a Windows crash's unsigned DWORD as signed).
+The client's requests and notifications are taken in order on a thread of their own, and
+its replies on the stdin reader, so a server that asks something while its handshake is
+replayed gets its answer (`LazyServer._relay_lines`).
+A request either side cancels is owed no answer, so it does not keep the server running.
+A `subscriptions/listen` no server takes is answered with an error and not kept.
 Its own request that the server is never sent, or a list it asked again that stays
 unanswered for one recheck window, does not keep the server running. It keeps at most
 `MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
@@ -3833,8 +3840,9 @@ parent declared `--gen 0`, and it stays with that copy when the lists change lat
 until the owner itself is declared again. A key its owner never declared, or a child
 whose owner has not declared since a restart, gets the current generation. Starts are taken in turns: at most `START_CAP` (4) servers of
 one engine process are between start and handshake answer, counted with `flock`
-files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only; a turn not
-granted in 60 s is skipped), since an engine starting every server of 99 sessions
+files under `cache/mcp-lazy/starts/<engine pid>.<n>` (POSIX only). A start holds its
+turn for `_TURN_SECS` (5 s) at most, so servers that never answer their handshake do not
+hold the others back, and a turn not granted in 60 s is skipped. They are taken since an engine starting every server of 99 sessions
 at once ran out of process ids. An `npx` or `uvx` server starts through its
 launcher, as KAS starts it: each picks the package against settings and registry
 state only it reads (npm's project tree, prefix, config and registry checks; uv's

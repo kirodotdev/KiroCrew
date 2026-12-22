@@ -2200,12 +2200,17 @@ gateway start). With it off each is main's:
   Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.
+  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
+  follow end inside the caller's wait. An item cut short by earlier ones stays in
+  `not_evaluated` with nothing written; one that had the whole call is an `error`.
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
   On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
   take the repository from the shared backend's own folder.
   On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
   with nothing evaluated or recorded.
+  A ledger-fed reply over its budget also cuts the lists that name what was left out,
+  each counted under `<list>_omitted` (`mcp_work_eval.fit_lists`).
   Queued calls run in arrival order, as on main; on, a person's first,
   then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
   Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
