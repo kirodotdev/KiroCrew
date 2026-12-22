@@ -19,6 +19,7 @@ and writes the state's own fields and calls its siblings through ``self``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import threading
@@ -1008,11 +1009,17 @@ def _build_slot_links(
     return links, False, "", "", ("", "")
 
 
+#: The Bot-slot check of the slots pass running now (``_build_rows``), taken once for it.
+_PASS_BOT_CHECK: contextvars.ContextVar[Callable[[Any], bool] | None] = contextvars.ContextVar(
+    "slots_pass_bot_check", default=None
+)
+
+
 def _is_teammate_session(slot: _ChatSlot) -> bool:
     # Imported here: deny_override imports dashboard state helpers.
     from kiro_crew.dashboard.deny_override import is_teammate_session
 
-    return is_teammate_session(slot)
+    return is_teammate_session(slot, is_bot=_PASS_BOT_CHECK.get())
 
 
 def serialize_slot(
@@ -1226,6 +1233,9 @@ def _build_rows(
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
     memo_token = ROW_MEMO.set(memo_ctx)
+    from kiro_crew.dashboard.background_tasks import bot_slot_check
+
+    bot_token = _PASS_BOT_CHECK.set(bot_slot_check())
     try:
         for s in slots:
             if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
@@ -1250,6 +1260,7 @@ def _build_rows(
             yield
     finally:
         ROW_MEMO.reset(memo_token)
+        _PASS_BOT_CHECK.reset(bot_token)
     if memo_ctx is not None and logger.isEnabledFor(logging.DEBUG):
         logger.debug("slot row memo pass: %s", dict(sorted(memo_ctx.counts.items())))
 

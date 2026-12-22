@@ -401,12 +401,13 @@ def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
     return not loop_wake or not _crew_is_owners_alone()
 
 
-def is_teammate_session(slot: Any) -> bool:
+def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = None) -> bool:
     """Whether a Shared Crew teammate's turn in *slot* holds the owner's turn rights.
 
     A session: a slot a person drives from the dashboard (:func:`slot_is_owners`)
     that is not a Bot's (``background_tasks.is_bot_slot``). A channel-, Slack-, cron-,
     app- or workflow-bound slot is neither. Never raises; unreadable is not a session.
+    *is_bot* is a check taken once for a loop (``background_tasks.bot_slot_check``).
     """
     try:
         # ``import ... as`` and an attribute read: a from-import of a facade fires a
@@ -417,7 +418,7 @@ def is_teammate_session(slot: Any) -> bool:
         return (
             slot is not None
             and slot_is_owners(slot)
-            and not is_bot_slot(slot)
+            and not (is_bot or is_bot_slot)(slot)
             # A restored slot that may be a Bot's worker is not a session until its
             # saved record is read (``count_restored_workers``).
             and not _state.worker_identity_unresolved(slot)

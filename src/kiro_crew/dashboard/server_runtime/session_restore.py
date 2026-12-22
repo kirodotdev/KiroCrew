@@ -118,9 +118,11 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Read the restored tabs' saved worker records in the background, so a Bot's
         # worker is known as one (``worker_identity_unresolved``) without waiting for
         # the next session verb. A failed read leaves that slot unresolved: refused.
-        from kiro_crew.dashboard.state import count_restored_workers
-
         async def _read_restored_workers() -> None:
+            # From the session verbs' module, which every server owner imports lazily,
+            # so this read opens no new module-level import (composition contract).
+            from kiro_crew.dashboard.session_control import count_restored_workers
+
             try:
                 await count_restored_workers(state)
             except Exception:  # noqa: BLE001 -- unresolved slots stay refused

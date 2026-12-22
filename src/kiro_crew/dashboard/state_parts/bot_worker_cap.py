@@ -69,7 +69,7 @@ def worker_identity_unresolved(slot: Any) -> bool:
         if not _may_be_worker(slot):
             return False
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
-        from kiro_crew.members_parts.member_sessions import _slot_part
+        from kiro_crew.members import _slot_part
 
         part = _slot_part(slot_history_key(slot))
         return part not in _RECORDS_READ and part not in _BOT_SESSIONS
@@ -275,6 +275,6 @@ def note_new_worker(slot_key: str, execution: Any) -> None:
     # Its record is known now, minted beside it (``worker_identity_unresolved``). A
     # record that could not be read (``None``) leaves the slot unresolved: refused.
     if execution is not None:
-        from kiro_crew.members_parts.member_sessions import _slot_part
+        from kiro_crew.members import _slot_part
 
         _RECORDS_READ.add(_slot_part(slot_key))
