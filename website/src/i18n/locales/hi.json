@@ -11029,7 +11029,9 @@
         "kas_route_relay": "तुम्हारा एजेंट kiro-cli से चलता है।",
         "kas_route_bundle": "तुम्हारा एजेंट {{productName}} के अपने इंजन पर चलता है।",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "{{server}} पर संसाधन सदस्यता {{subscription}} ने {{day}} (UTC) के लिए अपनी {{limit}} वेक-अप की सीमा पूरी कर ली है और अगले UTC दिन तक रुकी रहेगी। इस बीच के अपडेट रुकावट के बाद एक ही वेक-अप में जोड़ दिए जाएँगे।"
+        "resource_wake_budget_paused": "{{server}} पर संसाधन सदस्यता {{subscription}} ने {{day}} (UTC) के लिए अपनी {{limit}} वेक-अप की सीमा पूरी कर ली है और अगले UTC दिन तक रुकी रहेगी। इस बीच के अपडेट रुकावट के बाद एक ही वेक-अप में जोड़ दिए जाएँगे।",
+        "terminal_output_not_queued_full": "अगर एजेंट को चाहिए तो कमांड का आउटपुट अपने संदेश में चिपकाएँ।",
+        "terminal_output_not_queued_secret": "अगर एजेंट को चाहिए तो आउटपुट खुद चिपकाएँ। यह पासवर्ड या कुंजी जैसा दिख रहा था।"
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} पिछला चरण",

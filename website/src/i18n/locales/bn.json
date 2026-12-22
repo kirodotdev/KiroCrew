@@ -11029,7 +11029,9 @@
         "kas_route_relay": "তোমার এজেন্ট kiro-cli দিয়ে চলে।",
         "kas_route_bundle": "তোমার এজেন্ট {{productName}}-এর নিজস্ব ইঞ্জিনে চলে।",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "{{server}}-এ রিসোর্স সাবস্ক্রিপশন {{subscription}} {{day}} (UTC)-এর জন্য তার {{limit}}টি জাগানোর সীমায় পৌঁছেছে এবং পরের UTC দিন পর্যন্ত বিরতিতে আছে। এর মধ্যে আসা আপডেটগুলো বিরতির পরে একটি জাগানোয় একত্র করা হবে।"
+        "resource_wake_budget_paused": "{{server}}-এ রিসোর্স সাবস্ক্রিপশন {{subscription}} {{day}} (UTC)-এর জন্য তার {{limit}}টি জাগানোর সীমায় পৌঁছেছে এবং পরের UTC দিন পর্যন্ত বিরতিতে আছে। এর মধ্যে আসা আপডেটগুলো বিরতির পরে একটি জাগানোয় একত্র করা হবে।",
+        "terminal_output_not_queued_full": "এজেন্টের দরকার হলে কমান্ডের আউটপুট তোমার বার্তায় পেস্ট করো।",
+        "terminal_output_not_queued_secret": "এজেন্টের দরকার হলে আউটপুট নিজে পেস্ট করো। এটি পাসওয়ার্ড বা কী-এর মতো দেখাচ্ছিল।"
       },
       "turnBlock": {
         "earlier_step_one": "আগের {{count}}টি ধাপ",
