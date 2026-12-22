@@ -5984,7 +5984,8 @@
       },
       "mcpOAuthBanner": {
         "mcp_server": "MCP server",
-        "failed_next_step": "To sign in again, open MCP Servers."
+        "failed_next_step": "To sign in again, open MCP Servers.",
+        "failed_new_chat": "Start a new chat to sign in again. This sign-in did not finish."
       },
       "notificationItem": {
         "acknowledged": "Acknowledged"

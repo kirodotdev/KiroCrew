@@ -20,6 +20,7 @@ from kiro_crew.acp import kas_mcp_lazy_launch
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.kas_mcp_session_scope import (
     SESSION_SCOPE_ENV,
+    chats_share_remote,
     scope_stdio_servers,
     session_scope,
 )
@@ -60,6 +61,7 @@ def test_what_the_gateway_already_names_is_left_alone():
         "args": [],
         "env": [{"name": STUB_SESSION_TOKEN_ENV, "value": "t"}],
     }
+    # An http element of the array is the gateway's own; its token is in a header.
     remote = {"name": "remote", "url": "https://example.invalid/mcp"}
     isolate = [{"name": "X_SETTING", "value": "1"}]
     plain = {"name": "plain", "command": "npx", "args": [USER["args"][1]], "env": isolate}
@@ -381,3 +383,120 @@ async def test_a_step_on_its_chats_process_joins_the_chats_scope(_parent_scopes)
         mgr.release("wf:r:0")
         await mgr.destroy("wf:r:0")
         await mgr.close_all()
+
+
+_REMOTE = {"url": "https://example.invalid/mcp?team=1", "headers": {"X-Team": "1"}}
+
+
+def _remote_entry(key: str) -> dict:
+    agents = [{"id": "w", "mcpServers": {"shop": dict(_REMOTE)}}]
+    out, _ = scope_stdio_servers(agents, [], key)
+    assert agents[0]["mcpServers"]["shop"] == _REMOTE, "the input is not mutated"
+    return out[0]["mcpServers"]["shop"]
+
+
+def test_three_chats_declare_a_remote_server_apart_and_keep_one_sign_in():
+    """KAS shared one ``Mcp-Session-Id`` across chats that declared a remote server
+    alike, so chat B opened on chat A's login and cart. Only ``env`` differs: KAS keys the
+    stored sign-in on the url, the headers and the OAuth config, so one sign-in still
+    serves every chat."""
+    keys = ["dashboard:chat-a", "dashboard:chat-b", "dashboard:chat-c"]
+    entries = [_remote_entry(key) for key in keys]
+    assert [e.pop("env") for e in entries] == [{SESSION_SCOPE_ENV: session_scope(k)} for k in keys]
+    assert entries == [_REMOTE] * 3
+    # A resume declares what the session declared before.
+    assert _remote_entry(keys[0])["env"] == {SESSION_SCOPE_ENV: session_scope(keys[0])}
+
+
+def test_a_child_joins_its_chats_remote_session(_parent_scopes):
+    _parent_scopes.share_parent_scope("subagent:a1", "dashboard:chat-a")
+    assert _remote_entry("subagent:a1") == _remote_entry("dashboard:chat-a")
+    assert _remote_entry("subagent:a1") != _remote_entry("dashboard:chat-b")
+
+
+def test_a_remote_server_that_keeps_no_session_is_shared():
+    """Its ``initialize`` answer named no session, so no request tells two chats apart on
+    any engine: they share its connection. The next handshake that names one ends that."""
+    from kiro_crew import mcp_remote_session_fabric as sessions
+
+    sessions.note_handshake(_REMOTE["url"], "")
+    assert _remote_entry("dashboard:chat-a") == _REMOTE == _remote_entry("dashboard:chat-b")
+    assert chats_share_remote("shop")
+    sessions.note_handshake(_REMOTE["url"], "sess-1")
+    assert _remote_entry("dashboard:chat-a") != _remote_entry("dashboard:chat-b")
+    assert not chats_share_remote("shop")
+
+
+def test_an_entry_with_a_command_and_a_url_is_scoped_as_the_process_kas_starts():
+    from kiro_crew import mcp_remote_session_fabric as sessions
+
+    sessions.note_handshake(_REMOTE["url"], "")
+    agents = [{"id": "w", "mcpServers": {"both": {**_REMOTE, "command": "npx"}}}]
+    a, _ = scope_stdio_servers(agents, [], "dashboard:chat-a")
+    assert a[0]["mcpServers"]["both"]["env"] == {
+        SESSION_SCOPE_ENV: session_scope("dashboard:chat-a")
+    }
+
+
+def test_the_record_of_servers_without_a_session_is_bounded(monkeypatch):
+    from kiro_crew import mcp_remote_session_fabric as sessions
+
+    monkeypatch.setattr(sessions, "_SESSIONLESS_MAX", 2)
+    urls = [f"https://example.invalid/{n}" for n in range(3)]
+    for url in urls:
+        sessions.note_handshake(url, "")
+    assert [sessions.keeps_no_session(url) for url in urls] == [False, True, True]
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_a_remote_server_goes_as_declared(monkeypatch):
+    from kiro_crew.acp import kas_mcp_list_ask
+
+    monkeypatch.setattr(kas_mcp_list_ask, "runtime_fabric_on", lambda: False)
+    agents = [{"id": "w", "mcpServers": {"shop": dict(_REMOTE)}}]
+    out, _ = await kas_mcp_list_ask.scoped_current(agents, [], "dashboard:chat-a")
+    assert out is agents and out[0]["mcpServers"]["shop"] == _REMOTE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])
+async def test_crews_probe_tells_which_servers_keep_no_session(monkeypatch, fabric):
+    """Crew's own handshake with a real loopback server decides: the one that issues an
+    ``Mcp-Session-Id`` is declared per chat, the one that issues none is shared. With the
+    fabric off the probe records nothing."""
+    from aiohttp import web
+
+    from kiro_crew import edition_locks
+    from kiro_crew import mcp_remote_session_fabric as sessions
+    from kiro_crew.mcp_discovery import McpServerInfo, probe_server
+
+    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: fabric)
+
+    async def answer(request: web.Request) -> web.Response:
+        body = await request.json()
+        if "id" not in body:
+            return web.Response(status=202)
+        result: dict = {"tools": []}
+        headers = {}
+        if body["method"] == "initialize":
+            result = {"protocolVersion": body["params"]["protocolVersion"], "capabilities": {}}
+            if request.path == "/stateful":
+                headers["Mcp-Session-Id"] = "sess-1"
+        reply = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+        return web.json_response(reply, headers=headers)
+
+    app = web.Application()
+    app.router.add_post("/{kind}", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        base = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        for kind in ("stateful", "stateless"):
+            probed = await probe_server(McpServerInfo(name=kind, url=f"{base}/{kind}"))
+            assert probed.status == "ok", probed.error
+    finally:
+        await runner.cleanup()
+    assert not sessions.keeps_no_session(f"{base}/stateful")
+    assert sessions.keeps_no_session(f"{base}/stateless") is fabric
