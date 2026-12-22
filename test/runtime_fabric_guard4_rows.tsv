@@ -576,8 +576,6 @@ kiro_crew.mcp_work_tool_list	_base_tool_definitions	704bd4849a779e49	shaped	L2	e
 kiro_crew.mcp_worker_capabilities	render	c3b8e6e3d03b482b	ungated	L5b-2	r6 f-session: one added sentence under `resp.get("gateway_unread")`, a key only the on branch of mate_capability_catalog.lookup writes	kiro_crew.mcp_worker_capabilities:render	a76deab546450ef1	529a19581363bfb7
 kiro_crew.members_parts.member_activity	record_activity	76c09df4e7dd0aa6	main	L7a		kiro_crew.members_parts.member_activity:record_activity	76c09df4e7dd0aa6	e3b0c44298fc1c14
 kiro_crew.members_parts.member_sessions	_member_session_element	5cbc5662c375de6f	main	L5b-2		kiro_crew.members_parts.member_sessions:_member_session_element	5cbc5662c375de6f	e3b0c44298fc1c14
-kiro_crew.members_parts.member_space	_stable_member_slug	9971e7fad137f91e	ungated	L1	SAME (unread-rows-2.md row 56)	kiro_crew.members_parts.member_space:_stable_member_slug	a6b9026752ca0b00	76b1b4fd0232adfb
-kiro_crew.members_parts.member_space	member_slug	eefee9da941268d5	ungated	L1	SAME (unread-rows-2.md row 57)	kiro_crew.members_parts.member_space:member_slug	d92731efd049a3ee	4ce8bf57cff578b4
 kiro_crew.memory_dream	configured_mode	0a24e128ec3c6758	ungated	?	SAME (unread-rows-2.md row 58)	kiro_crew.memory_dream:configured_mode	d4a64e76fc69bcd8	f4faa7231682d687
 kiro_crew.memory_lesson_dedup	configured_mode	54d60b66b71e7be3	ungated	?	SAME (unread-rows-2.md row 59)	kiro_crew.memory_lesson_dedup:configured_mode	1a7c484aa8b14780	ed716e2c7f9795a1
 kiro_crew.memory_tier_policy	configured_mode	3f1d1ccfd0a21de1	ungated	?	SAME (unread-rows-2.md row 60)	kiro_crew.memory_tier_policy:configured_mode	ffd595ab20aa4eb7	f2157391de8b963f
