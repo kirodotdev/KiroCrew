@@ -32,6 +32,7 @@ from kiro_crew.skill_search_index import (
     prefix_upper_bound,
 )
 from kiro_crew.skills import SkillsLoader, _namespace_groups
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.xdist_group("skill_search_index")
 
@@ -48,16 +49,6 @@ def _skill(root: Path, key: str, *, description: str = "nothing relevant here", 
 
 def _loader(tmp_path: Path, *, opened) -> SkillsLoader:
     return opened(SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False))
-
-
-def _wait_until(done, what: str) -> None:
-    """Poll *done* until it is true, failing with *what* after 30 seconds."""
-    import time
-
-    deadline = time.monotonic() + 30.0
-    while not done():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
 
 
 @pytest.fixture
@@ -452,7 +443,10 @@ class TestIndexUnit:
         assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
         index = second._search_index
         # The prune runs after the waiter is released: wait for the row it deletes.
-        _wait_until(lambda: str(gone) not in index.metadata_snapshot(), "the prune's delete")
+        wait_until(
+            lambda: str(gone) not in index.metadata_snapshot(),
+            describe=lambda: sorted(index.metadata_snapshot()),
+        )
         # Read through the index's own connection: it may use another SQLite library.
         with index._lock:
             db = index._db()
@@ -555,7 +549,7 @@ class TestIndexUnit:
             assert index._conn is not None
         finally:
             release.set()
-        _wait_until(lambda: index._conn is None, "the prune batch to close the index")
+        wait_until(lambda: index._conn is None, describe=lambda: index._conn)
 
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"
