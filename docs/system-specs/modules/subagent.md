@@ -5516,7 +5516,7 @@ when the parent's own call already returned every member it carries:
   lost relay left open (`_emit_error_frames`; the model may then go on and the
   turn land), and a reply reported in another session confirm nothing, and their completions are delivered. A parked cron
   completion is counted for the cron cleanup unless every child it carries was
-  confirmed there. `spawn_status` sends no relayed mark.
+  confirmed there. With the runtime fabric off, `spawn_status` sends no relayed mark.
   With the runtime fabric on, `kirocrew-core` is a shared stub for every chat, so
   every such reply is a relayed one, and the chat would be woken once per child its
   own call returned. The gateway then also holds a relayed mark for a parent on a
@@ -5528,7 +5528,12 @@ when the parent's own call already returned every member it carries:
   so only a session that received the whole reply can report it. A `spawn_status`
   read that would settle its run on a direct server sends the relayed mark too
   (`subagent_read_collected_fabric`); its reply ends with `[sub-agent run <id>]`,
-  so its digest names one run. An unreported reply still delivers every completion.
+  so its digest names one run. The harnesses above confirm that read the same way,
+  and so would kiro-cli (no stored choice selects it: `"kiro"` reads as KAS): the
+  shared parser notes only its `spawn_sub_agents` calls, so `note_result` notes its
+  `completed` results that end with that tag. Antigravity
+  confirms neither reply, so its chat is woken once more for each child it already
+  read. An unreported reply still delivers every completion.
 - **Only the caller's own children are marked.** `mark-collected` sets
   `SubagentInfo._collected_inline` on each named record whose
   `parent_session_key` is the authorised claim; an unknown id, another parent's

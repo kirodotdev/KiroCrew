@@ -40,6 +40,7 @@ from test_spawn_sub_agents_relayed_mark import (  # noqa: F401 -- the imports re
 from kiro_crew import mcp_core, subagent_read_collected
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.acp_backends import ACP_BACKEND_KIRO
 
 KAS = "kas"
 _FRAMES = Path(__file__).parent / "fixtures/acp_frames"
@@ -302,16 +303,49 @@ def _status_read(
     return tool, tool.marks[0] if tool.marks else {}
 
 
+def _status_frames(backend: str, text: str, **frame: str) -> list[dict[str, Any]]:
+    """The frames *backend* sends for a ``spawn_status`` call that returned *text*. Only
+    kiro-cli's call frame matters to the shared parser: it names the tool there."""
+    if backend == ACP_BACKEND_KIRO:
+        return relayed._kiro_cli_frames(text, tool="spawn_status", **frame)
+    return [_result_frame(backend, text, **frame)]
+
+
+#: Every harness whose relayed mark the gateway holds.
+_HELD = [pytest.param(b, id=b or "kiro-cli") for b in sorted([*CAPTURES, ACP_BACKEND_KIRO])]
+
+
+def test_rf_row_b51_every_harness_whose_mark_is_held_is_in_the_status_read_cases(
+    runtime_fabric_on: None,
+) -> None:
+    """A harness whose mark is held but whose read nothing notes is always woken again."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp_backends import ACP_BACKENDS_KNOWN
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.spawn_receipts_fabric import reports_replies
+
+    held = {
+        b
+        for b in ACP_BACKENDS_KNOWN
+        if reports_replies(SimpleNamespace(capabilities=capabilities_for(b)), SCOPE)
+    }
+    assert held == {*CAPTURES, ACP_BACKEND_KIRO}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reported", [True, False], ids=["reported", "not-reported"])
+@pytest.mark.parametrize("backend", _HELD)
+@pytest.mark.parametrize("ending", ["reported", "relay-lost", "failed"])
 async def test_rf_row_b51_a_result_the_parent_read_itself_wakes_it_only_without_the_report(
-    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None, reported: bool
+    monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None, backend: str, ending: str
 ) -> None:
     tool, mark = _status_read(monkeypatch)
-    _run_on(monkeypatch, KAS)
-    text = tool.reply_text() if reported else "MCP error -32603: the relay was lost"
+    _run_on(monkeypatch, backend)
+    reported = ending == "reported"
+    text = "MCP error -32603: the relay was lost" if ending == "relay-lost" else tool.reply_text()
+    status = "failed" if ending == "failed" else "completed"
 
-    seen = await _channel_parent([tool], reports=[[_result_frame(KAS, text)]])
+    seen = await _channel_parent([tool], reports=[_status_frames(backend, text, status=status)])
 
     assert mark["relayed_ids"] == ["child0"]
     assert seen == {
@@ -319,6 +353,22 @@ async def test_rf_row_b51_a_result_the_parent_read_itself_wakes_it_only_without_
         "injected": [] if reported else ["child0"],
         "delivered": 1,
     }
+
+
+@pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])
+def test_rf_row_b51_kiro_cli_reports_a_tagged_read_only_with_the_fabric_on(
+    monkeypatch: pytest.MonkeyPatch, fabric: bool
+) -> None:
+    """Off, main's parser notes ``spawn_sub_agents`` alone. On, an untagged result of
+    another tool still stays out of the capped set, whatever run it names."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    tagged = "final answer\n\n[sub-agent run child0]"
+    report = _report_from(ACP_BACKEND_KIRO)
+
+    report(*relayed._kiro_cli_frames(relayed._REPLY, tool="spawn_list"))
+    assert relayed._noted() == set()
+    report(*relayed._kiro_cli_frames(tagged, tool="spawn_status", call="c2"))
+    assert relayed._noted() == ({relayed._key(tagged)} if fabric else set())
 
 
 @pytest.mark.parametrize("fabric", [True, False], ids=["on", "off"])

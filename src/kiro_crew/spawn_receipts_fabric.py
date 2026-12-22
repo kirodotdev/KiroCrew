@@ -12,6 +12,9 @@ the frame: the reply names each child by its random run id, so a result holds th
 only once the harness received the whole reply. A reply the broker spilled or a stub's
 error frame has another text, confirms nothing, and the completions are delivered.
 
+On kiro-cli main's parser notes ``spawn_sub_agents`` calls alone. A ``spawn_status`` read
+marks here too, so its reply is noted here; without that no report could confirm it.
+
 Imported only with the fabric on.
 """
 
@@ -20,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew import spawn_call_receipts
+from kiro_crew.acp._dispatch_parts.tool_result_events import _mcp_result_text
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -31,10 +35,13 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
 )
 
 #: The harnesses whose captured ``completed`` frames carry an MCP result's text whole
-#: (``test/fixtures/acp_frames/<harness>/``). kiro-cli reports through the shared parser.
+#: (``test/fixtures/acp_frames/<harness>/``), beside kiro-cli
+#: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), whose ``spawn_sub_agents`` calls the shared
+#: parser notes and whose ``spawn_status`` reads :func:`note_result` does.
 #: Antigravity is not one: its terminal frame carries the call's title, not its result.
 REPORTING_BACKENDS: frozenset[str] = frozenset(
     {
@@ -87,9 +94,13 @@ def _joined(blocks: Any) -> str | None:
 def result_text(update: dict[str, Any]) -> str | None:
     """The whole text of the MCP result a terminal frame carries, or None.
 
+    kiro-cli's ``rawOutput.items[].Json`` is read as main's parser reads it. Elsewhere
     ``rawOutput`` first, since ``content`` is the harness's display copy; a harness that
     sends no ``rawOutput`` (goose, deepseek, strands) carries it in ``content`` alone.
     """
+    text = _mcp_result_text(update)
+    if text is not None:
+        return text
     raw = update.get("rawOutput")
     if isinstance(raw, dict) and isinstance(raw.get("result"), dict):
         raw = raw["result"]
@@ -108,25 +119,33 @@ def run_tag(agent_id: str) -> str:
     return f"\n\n[sub-agent run {agent_id}]"
 
 
+def _is_tagged_read(text: str) -> bool:
+    """Whether *text* is a ``spawn_status`` read under its :func:`run_tag`."""
+    return text.endswith("]") and "\n\n[sub-agent run " in text[-200:]
+
+
 def _names_a_run(text: str) -> bool:
     """Whether *text* has the shape of a reply a relayed mark can wait for: a
-    ``spawn_sub_agents`` record, or a ``spawn_status`` read under its :func:`run_tag`."""
-    if '"id": "' in text and '"status": "' in text:
-        return True
-    return text.endswith("]") and "\n\n[sub-agent run " in text[-200:]
+    ``spawn_sub_agents`` record, or a tagged ``spawn_status`` read."""
+    return ('"id": "' in text and '"status": "' in text) or _is_tagged_read(text)
 
 
 def note_result(session: str, backend: str, update: dict[str, Any]) -> None:
     """Note a ``completed`` result of *session* that names the run it returns.
 
     The shape test only keeps every other tool's results out of the capped set of
-    reports; the digest is what confirms a mark.
+    reports; the digest is what confirms a mark. kiro-cli's ``spawn_sub_agents`` results
+    are main's parser's to note, so only a tagged read is taken from it.
     """
-    call = update.get("toolCallId")
-    if backend not in REPORTING_BACKENDS or update.get("status") != "completed":
+    if backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS:
+        can_wait = _is_tagged_read
+    elif backend in REPORTING_BACKENDS:
+        can_wait = _names_a_run
+    else:
         return
-    if not isinstance(call, str):
+    call = update.get("toolCallId")
+    if update.get("status") != "completed" or not isinstance(call, str):
         return
     text = result_text(update)
-    if text is not None and _names_a_run(text):
+    if text is not None and can_wait(text):
         spawn_call_receipts.note_terminal(session, call, text)
