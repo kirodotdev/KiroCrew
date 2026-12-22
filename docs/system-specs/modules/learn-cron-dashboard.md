@@ -884,7 +884,12 @@ land is a miss (below): it is tried again, and the bell rings from the
   below; a deterministic refusal (no bell) is still reported `blocked` at once. A
   turn that died before it
   had a client and that `retries_start` did not take (the process died during its
-  start, past the requeues) keeps its bell; it is not resumed.
+  start, past the requeues) keeps its bell; it is not resumed. Both decisions run on
+  the gateway's event loop and read no disk: `read_bound` reads the binding off the loop
+  first, once per turn, onto `turn.worker_bound` (in `note_turn_failure`, and in the
+  turn's `finally` before the bell). A cancellation that comes during that read is held on
+  `turn.bound_read_cancel` and raised again at the turn's end, so the turn still releases
+  its session (`test_worker_recovery_bound_read.py`).
 - A model throttle inside the pre-token retry ladder (`_on_acp_transient_retry`):
   `hold_instead_of_sleep` ends the turn at once, so it hands back its session
   lease and agent-budget place, and its queued retry is held off

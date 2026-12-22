@@ -61,6 +61,7 @@ def _turn(session_key: str, **kw: Any) -> SimpleNamespace:
         "session_key": session_key,
         "slot": slot,
         "client": object(),
+        "worker_bound": wr.is_bound(session_key),  # as ``read_bound`` leaves it
     }
     return SimpleNamespace(**(base | kw))
 
@@ -230,11 +231,11 @@ def test_a_bound_start_failure_goes_to_the_recovery_not_blocked(monkeypatch) -> 
 
     async def main() -> None:
         # A start a retry can cure (the turn rang the bell) goes to the recovery.
-        sfr.note_turn_failure(
+        await sfr.note_turn_failure(
             _turn(WORKER, client=None, died_notice="chat_stopped_error"), "MCP timeout"
         )
         # A deterministic refusal (no bell) is reported blocked at once, as before.
-        sfr.note_turn_failure(_turn(WORKER, client=None, died_notice=None), "refused")
+        await sfr.note_turn_failure(_turn(WORKER, client=None, died_notice=None), "refused")
         await finished(
             asyncio.gather(*tracked, *list(sfr._IN_FLIGHT)),
             "asyncio.gather(*tracked, *list(sfr._IN_FLIGHT))",
