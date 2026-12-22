@@ -1026,6 +1026,17 @@ async def test_a_client_that_is_read_but_not_served_is_audited(tmp_path, audited
 
 
 @pytest.mark.asyncio
+async def test_a_client_opened_twice_for_one_read_is_audited_once(tmp_path, audited):
+    """It is opened to compare it and again to serve it: one read, one record."""
+    await _signed_in(tmp_path, "C1", "r1", _PATH_TOKENS_KEY)
+    _plant(tmp_path, client=_registration("C1"))
+    engine = _server(tmp_path)
+    audited.clear()
+    assert await _get(engine, _CLIENT_KEY) == _registration("C1")
+    assert sorted(audited) == [_CLIENT_KEY, _PATH_CLIENT_KEY]
+
+
+@pytest.mark.asyncio
 async def test_a_client_read_for_a_write_that_fails_is_audited(tmp_path, audited, monkeypatch):
     await _signed_in(tmp_path, "C1", "r1")
     store = kss.McpGrantStore(tmp_path)

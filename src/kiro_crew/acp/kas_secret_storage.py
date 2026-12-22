@@ -325,7 +325,7 @@ class _SavedEntries:
     def __init__(self, vault: Any, entries: Mapping[str, Any]) -> None:
         self._vault = vault
         self._entries = entries
-        #: The entries :meth:`client` opened, for the read audit.
+        #: The entries :meth:`client` opened, each once, for the read audit.
         self.opened: list[str] = []
 
     def __contains__(self, name: str) -> bool:
@@ -350,7 +350,8 @@ class _SavedEntries:
             opened = self._vault._default_field(name, self._entries[name], key)  # noqa: SLF001
         except (ValueError, InvalidTag):
             return None
-        self.opened.append(name)
+        if name not in self.opened:
+            self.opened.append(name)
         return str(opened.reveal())
 
     def same_client(self, name: str, value: str) -> bool | None:
