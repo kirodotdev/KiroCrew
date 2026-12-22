@@ -32,6 +32,7 @@ from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
 from kiro_crew.cron_service.service.run_kill import without_fenced_start
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.process_identity import MAX_ERROR_DETAIL_LEN, failure_name, with_kill_failure
 
@@ -161,6 +162,10 @@ async def _reaper_loop(self: CronService) -> None:
                 + seams._vet_allowance(job)
             )
             jitter_allowance = claim.jitter or 0.0
+            if runtime_fabric_on():
+                from kiro_crew.cron_wake_fabric import queued_secs
+
+                jitter_allowance += queued_secs(claim)
             if elapsed_mono <= deadline + jitter_allowance:
                 continue
             logger.warning(

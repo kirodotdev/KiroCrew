@@ -8234,7 +8234,12 @@ free memory buys (`subagent._available_memory_gb`, cgroup-clamped, less
 `RESERVE_MB`, over `SESSION_COST_MB`, the measured cost of one more active session
 on KAS), fixed when read and re-read every 30 s. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
-twice. It never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
+twice. At or below main's danger line (`resource_status.resolve_memory_lines`'s critical
+figure, asked through `fabric_engine_capacity.EngineCapacity.below_line`) agent work has
+no floor: a claim that is neither a person's nor a conductor's own is not granted past
+the slots held at the reading, until it has waited `LOW_HOLD_SECS` (1,200 s, the lease
+table's own bound), after which it meets the ordinary limit. Above the line, and for a
+person or a conductor always, it never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
 (physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
@@ -8482,7 +8487,16 @@ agent work like any child: the learned cap and a throttle hold it, it never
 overdraws, and the first borrows its parent's slot. A person never waits on
 a full budget: up to `PERSON_OVERDRAFT` (8) person turns run past the limit at
 once on slots no running turn gives up, so nothing is interrupted, and an
-overdraft slot that ends frees no room for the line. Background work that has
+overdraft slot that ends frees no room for the line. A message cron run's session is
+not held by a full budget either, as on main: cron runs get their first `CRON_SEATS`
+(8) slots, all runs together and in weight, whatever the line holds
+(`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
+their room and no holder is ended; with a person's overdraft they are at most
+`RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
+a run waits `LOW_HOLD_SECS` like other background work, and a throttle holds it; none
+of that wait counts against its wake deadline
+([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
+Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of
 children cannot starve it; it stays behind a person's own sub-agents. Who is a person is the start's own source
 (`StartPriority`): a message the user sent in the dashboard or a channel, or an

@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew import cron_wake_fabric
 from kiro_crew import runtime_ownership_leases as _main
 from kiro_crew import runtime_spread
 from kiro_crew.runtime_ownership_leases import (
@@ -570,7 +571,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         self._place_waiters.append(waiter)
         started = self._pause_start_clock(clock)
         try:
-            await asyncio.wait_for(asyncio.shield(waiter), bound)
+            with cron_wake_fabric.waiting():
+                await asyncio.wait_for(asyncio.shield(waiter), bound)
         except asyncio.TimeoutError:
             return False
         finally:
@@ -792,7 +794,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         start is never held and is still charged. While the room is short, a key and class
         with no live or launching engine founds one (so held starts have an engine to join),
         but at most one such floor founding host-wide per budget reading; the rest look
-        again at the next. No reading, or the budget off, holds nothing and records nothing;
+        again at the next. A message cron run's start may be that floor founding even when its
+        key has engines: it comes here when none has room. Below main's danger line there is no
+        such founding (``AgentBudget.floor_lost``) until the start is *overdue*. No reading, or
+        the budget off, holds nothing and records nothing;
         a registration lease, keyed by its running runtime, founds nothing.
         """
         if isinstance(key, OwnedRuntime):
@@ -801,7 +806,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         short = room is not None and room < ENGINE_FOUND_MB
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
-            if self._engines(key, person) or (self._floor_at == budget.reading_at and not overdue):
+            spent = self._floor_at == budget.reading_at or budget.floor_lost
+            joinable = self._engines(key, person) and not cron_wake_fabric.running()
+            if joinable or (spent and not overdue):
                 return False, None, room
             self._floor_at = budget.reading_at
         kind = ("person" if person else "bound" if overdue else "floor") if short else "priced"

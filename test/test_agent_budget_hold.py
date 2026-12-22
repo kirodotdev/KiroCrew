@@ -47,7 +47,12 @@ def test_enabled_order_is_parent_lean_acquire_release(runtime_fabric_on, calls) 
         (
             "acquire",
             "subagent:a",
-            {"priority": agent_budget.PRIORITY_CHILD, "lean": True, "own_engine": False},
+            {
+                "priority": agent_budget.PRIORITY_CHILD,
+                "lean": True,
+                "own_engine": False,
+                "throttle": agent_budget.ANYONE,
+            },
         ),
         ("body",),
         ("release", "subagent:a"),

@@ -71,6 +71,7 @@ def run_held(
     import asyncio
 
     from kiro_crew.agent_budget import PRIORITY_CHILD, PRIORITY_PERSON_CHILD, hold, main_price
+    from kiro_crew.fabric_engine_capacity import ThrottleKey
     from kiro_crew.worker_mcp_selection import subagent_can_be_lean
 
     host = manager._get_parent_runtime(parent_key)
@@ -85,4 +86,5 @@ def run_held(
         lean=lean,
         own_engine=main_price(info.start_backend(spawn_backend)),
         bound=manager._subagent_queue_max_wait_secs,
+        throttle=ThrottleKey(backend=info.start_backend(spawn_backend) or ""),
     )

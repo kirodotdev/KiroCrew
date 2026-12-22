@@ -36,8 +36,9 @@ to this one count rather than a second controller of its own:
   it gave up on, so a quiet stretch does not mean the account had room.
 * **Lift**: no throttle and no agent work waiting on the cap for the policy's
   ``DEFAULT_IDLE_RECOVERY_SECS``, and the cap is gone; the next burst learns again.
-* **Keyed to the account.** A throttle naming another account than the one the cap
-  was learned under starts over.
+* **One per account.** The budget keeps one cap per sign-in and harness
+  (``fabric_engine_capacity.ThrottleKey``); a throttle naming another account than the
+  one a cap was learned under starts that cap over.
 
 A person's turns and a conductor's own are never counted against it and never
 wait for it; the budget decides that (:meth:`AgentBudget._held_back`). A person's
@@ -85,6 +86,7 @@ from kiro_crew.adaptive.policy import (
     DEFAULT_INCREASE_SUCCESSES,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_LEARNED_THROTTLE_CAP
+from kiro_crew.fabric_engine_capacity import ThrottleKey
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +180,16 @@ def account_of(provider: Any) -> str:
     """The sign-in a provider's process loaded (its spawn stamp), or ``""`` unknown."""
     stamp = getattr(provider, "spawn_identity", None)
     return stamp if isinstance(stamp, str) else ""
+
+
+def throttle_key_of(provider: Any) -> ThrottleKey:
+    """Whose rate limit *provider*'s turns run under: its harness, and its sign-in when
+    that harness answers through Kiro's service (the stamp names no other harness's)."""
+    from kiro_crew.llm_helpers import provider_backend
+
+    backend = provider_backend(provider) or provider_backend(getattr(provider, "client", None))
+    kiro = backend in ACP_BACKENDS_LEARNED_THROTTLE_CAP
+    return ThrottleKey(account_of(provider) if kiro else "", backend)
 
 
 class LearnedCap:

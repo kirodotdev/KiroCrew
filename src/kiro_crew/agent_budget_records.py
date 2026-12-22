@@ -10,6 +10,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from kiro_crew.fabric_engine_capacity import ANYONE, ThrottleKey
+
 if TYPE_CHECKING:
     from kiro_crew.agent_budget_price import OwnEngine
 
@@ -31,6 +33,8 @@ class _Waiter:
     lean: bool = field(default=False, compare=False)
     #: Whether the claim's session runs on an engine of its own (``acquire``'s *own_engine*).
     own_engine: "OwnEngine" = field(default=False, compare=False)
+    #: Whose rate limit its turn will run under, as far as the claim knows.
+    throttle: ThrottleKey = field(default=ANYONE, compare=False)
 
 
 @dataclass
@@ -57,6 +61,8 @@ class _Held:
     #: The price asked at grant that gave it an engine's weight, asked again until it
     #: says shared (:meth:`AgentBudget._reprice`).
     price: "OwnEngine" = False
+    #: Whose rate limit its turn runs under (:meth:`AgentBudget.bind_throttle`).
+    throttle: ThrottleKey = ANYONE
 
     @property
     def counts(self) -> bool:

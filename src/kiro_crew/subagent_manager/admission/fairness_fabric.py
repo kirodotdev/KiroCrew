@@ -132,9 +132,13 @@ def floor_lifted_for(
     floor_gb: float | None,
 ) -> bool:
     """``floor_lifted`` of *floor_gb* (the floor the gate prices from) judged for the
-    backend the spawn starts on (:func:`_judged_backend`)."""
+    backend the spawn starts on (:func:`_judged_backend`). Never while the host is below
+    main's danger line (``fabric_engine_capacity``): the spawn waits on main's floor there."""
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
     with arriving(_judged_backend(fair, None, execution, backend, shared_parent)):
-        return bool(fair.floor_lifted(floor_gb))  # type: ignore[attr-defined]
+        lifted_here = bool(fair.floor_lifted(floor_gb))  # type: ignore[attr-defined]
+    return lifted_here and not AGENT_BUDGET.capacity.below_line()
 
 
 def pressure_for(
