@@ -238,8 +238,8 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
 
     A document for the Global library is gated on ``knowledge.auto_add_documents``,
     which keeps that library to what the owner asked it to hold. A bot's document
-    goes to its own source, which no other bot reads, like the bot's own memory, so
-    the switch does not stop it. Lives on the gateway rather than in the MCP process
+    goes to its own source, which other bots' knowledge searches leave out, so the
+    switch does not stop it. Lives on the gateway rather than in the MCP process
     because ingestion needs the pipeline (reader, chunker, extraction pool,
     embedder), which only the gateway holds.
     """
