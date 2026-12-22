@@ -31,6 +31,7 @@ Who may call:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -54,7 +55,7 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, app_credential_refusal_now
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, WORKSPACE_FIELD, Caller
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -548,9 +549,16 @@ async def _count_and_add(
     conversation: str,
 ) -> web.Response:
     """Count the caller's schedules and add one. Under ``ScheduleRuns.create_lock``:
-    only this gateway's routes make a schedule, so no two creates share the last place."""
+    only this gateway's routes make a schedule, so no two creates share the last place,
+    and a revoke's cleanup (:func:`remove_grant_schedules`) waits for the write."""
     op = CREATE_OPERATION
     crons = _crons(request)
+    if who.grant_id is not None:
+        # Token auth judged the credential before the wait for the lock: a grant revoked
+        # meanwhile is refused here as the app's next request is.
+        refused = await app_credential_refusal_now(request)
+        if refused is not None:
+            return refused
     try:
         if who.grant_id is not None:
             jobs = await crons.list_jobs_async(include_disabled=True)
@@ -771,7 +779,10 @@ async def remove_grant_schedules(state: Any, grant_id: str) -> int:
     crons = getattr(state, "crons", None)
     if crons is None:
         return 0
-    removed = await crons.remove_jobs_by_owner(owner_tag(grant_id))
+    runs = runs_of(state)
+    # After a create that judged the grant before the revoke has written its schedule.
+    async with runs.create_lock if runs is not None else contextlib.nullcontext():
+        removed = await crons.remove_jobs_by_owner(owner_tag(grant_id))
     # The store's removal leaves the runs in flight alone; end them as Cancel run does.
     await end_removed_runs(crons, removed)
     if removed:

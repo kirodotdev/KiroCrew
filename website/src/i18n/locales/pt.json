@@ -12989,6 +12989,7 @@
       "muted": "Silenciada: sem som, aviso ou selo",
       "process_released": "Em repouso: acorda na próxima mensagem",
       "chat_with_folder": "Chat com {{folder}}",
+      "open_bot_of_folder": "Abrir {{name}}",
       "conductor_tag": "maestro",
       "models": "Filtrar por modelo",
       "model_default_label": "Nenhum modelo escolhido (padrão do agente)",

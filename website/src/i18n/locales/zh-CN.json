@@ -12351,6 +12351,7 @@
       "muted": "已静音：无提示音、通知或徽标",
       "process_released": "休眠中：收到下一条消息时恢复",
       "chat_with_folder": "和 {{folder}} 聊天",
+      "open_bot_of_folder": "打开 {{name}}",
       "conductor_tag": "调度者",
       "models": "按模型筛选",
       "model_default_label": "未选择模型（智能体默认）",
