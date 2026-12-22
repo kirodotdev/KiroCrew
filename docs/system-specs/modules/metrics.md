@@ -1959,6 +1959,11 @@ change of the host's time zone puts a later turn in an earlier day's shard), wit
 context meter pair), plus `delivered` when the row carries a boolean one (the
 Spend drill-down marks a `false` turn "no reply"). A non-numeric or non-finite
 field is dropped from its row, never the row itself.
+The walk is `usage_rows.slot_turn_rows`, outside `kiro_crew.dashboard.handlers`:
+`kirocrew chat --headless` sums a run's credits through it from the data home's shard
+directory without importing that package
+(`test/test_cli_chat_headless_credits_import.py` holds that in a fresh interpreter), and
+`usage.slot_turn_usage` passes it the facade's shard lister and clock.
 `handlers/telemetry.py::api_usage_turns` serves it as
 `GET /api/usage/turns?slot=<session key>[&days=N | &since=&until=]` (`400` on a
 missing slot; the window is read by the same `resolve_window` as the panel, so the
