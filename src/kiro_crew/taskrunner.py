@@ -402,7 +402,7 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot restart while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        await self._reserve_start(task_id, run)
 
         try:
             # Sized here, ahead of the checks below, so the hop adds no yield
@@ -624,7 +624,7 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot retry while the previous run is still finishing")
 
-        await self._reserve_start(task_id)
+        await self._reserve_start(task_id, run)
         try:
             # Resolve fallible prerequisites before resetting results. After the
             # acknowledged snapshot there must be no await before task handoff.
