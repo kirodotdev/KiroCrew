@@ -55,11 +55,6 @@ concurrency:
 # on which test, in the report. If a suite here starts needing one again, add the guard
 # -- not a deselect.
 
-# BENCH ONLY: on the benchmark branch alone, skip the tests that pin the runner
-# routing and wiring the bench toggles rewrite. Empty on every other ref.
-env:
-  PYTEST_ADDOPTS: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && '--deselect=test/test_ci_additional_fleet_routes.py::test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label --deselect=test/test_ci_additional_fleet_routes.py::test_additional_routes_have_no_container_or_cloud_credential_steps --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal --deselect=test/test_ci_fleet_routing_expression_parity.py::test_every_copy_of_the_routing_expression_matches_the_canonical_one --deselect=test/test_ci_nonroot_boundary.py::test_all_linux_shards_and_memory_heavy_jobs_use_large --deselect=test/test_ci_windows_canary.py::test_all_windows_consumers_keep_output_fallback_and_matrix_names --deselect=test/test_macos_platform_tests_gate.py::TestTheOnDemandLaneCannotBecomeAGate::test_the_decide_job_ors_paths_label_and_a_deterministic_sample --deselect=test/test_coverage_omit_contract.py::test_any_deselected_test_stays_out_of_coverage --deselect=test/test_coverage_omit_contract.py::test_no_workflow_deselects_a_test_file' || '' }}
-
 jobs:
   # ── Surface detection (issue #1556) ──────────────────────────────────
   # Most tests only exercise their own surface, so a single-surface diff can

@@ -389,6 +389,39 @@ _LINUX_LARGE_CONSUMER = _fleet_or_resolved(
 _WINDOWS_CONSUMER = _fleet_or_resolved(
     "needs.changes.outputs.windows_runner", _WINDOWS_LARGE_LABEL, "windows-latest"
 )
+
+
+# BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench): the backend shards and
+# CodeQL take their size from a `changes` (or `docs-only`) output that reads
+# `large` on every ref but the bench branch, and when the output is empty.
+def _fleet_or_resolved_sized(output: str, label: str, size: str, hosted: str) -> str:
+    return (
+        f"startsWith({output}, 'codebuild-') && "
+        f"format('{label}', github.run_id, github.run_attempt, {size} || 'large') "
+        f"|| {output} || '{hosted}'"
+    )
+
+
+_CANONICAL_BENCH_LINUX_SHARD_EXPR = (
+    "${{ "
+    + _fleet_or_resolved_sized(
+        "needs.changes.outputs.linux_runner_large",
+        _LINUX_LABEL + " instance-size:{2}",
+        "needs.changes.outputs.bench_linux_size",
+        "ubuntu-latest",
+    )
+    + " }}"
+)
+_CANONICAL_BENCH_WINDOWS_SHARD_EXPR = (
+    "${{ "
+    + _fleet_or_resolved_sized(
+        "needs.changes.outputs.windows_runner",
+        "codebuild-kirocrew-gha-windows-{0}-{1} instance-size:{2}",
+        "needs.changes.outputs.bench_windows_size",
+        "windows-latest",
+    )
+    + " }}"
+)
 _CANONICAL_CONSUMER_EXPR = "${{ " + _LINUX_CONSUMER + " }}"
 _CANONICAL_CONSUMER_EXPR_LARGE = "${{ " + _LINUX_LARGE_CONSUMER + " }}"
 _CANONICAL_WINDOWS_CONSUMER_EXPR = "${{ " + _WINDOWS_CONSUMER + " }}"
@@ -409,8 +442,8 @@ _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     # large fleet for its process pool, and it runs in backend-lint.
     ("ci.yml", "backend-ratchets"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "frontend-ratchets"): _CANONICAL_CONSUMER_EXPR,
-    ("ci.yml", "backend-test"): _CANONICAL_CONSUMER_EXPR_LARGE,
-    ("ci.yml", "backend-test-windows"): _CANONICAL_WINDOWS_CONSUMER_EXPR,
+    ("ci.yml", "backend-test"): _CANONICAL_BENCH_LINUX_SHARD_EXPR,
+    ("ci.yml", "backend-test-windows"): _CANONICAL_BENCH_WINDOWS_SHARD_EXPR,
     ("ci.yml", "backend-test-windows-fail-closed"): _CANONICAL_WINDOWS_CONSUMER_EXPR,
     ("ci.yml", "backend-test-crew-container"): _CANONICAL_CONSUMER_EXPR,
     ("ci.yml", "coverage-combine"): _CANONICAL_CONSUMER_EXPR,
@@ -465,7 +498,12 @@ def _expected_inline_expression(workflow_name: str, job_id: str = "") -> str:
     if workflow_name in _MERGE_GROUP_WORKFLOWS | _MERGE_GROUP_CALLEE_WORKFLOWS:
         return _CANONICAL_MERGE_GROUP_ROUTING_EXPR
     if workflow_name in _LARGE_INSTANCE_WORKFLOWS:
-        return _CANONICAL_ROUTING_EXPR_LARGE
+        # BENCH ONLY: CodeQL's size comes from `docs-only`, `large` off the bench branch.
+        return _CANONICAL_ROUTING_EXPR.replace(
+            "format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt)",
+            "format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:{2}', "
+            "github.run_id, github.run_attempt, needs.docs-only.outputs.bench_codeql_size || 'large')",
+        )
     return _CANONICAL_ROUTING_EXPR
 
 

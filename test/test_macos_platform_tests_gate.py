@@ -401,7 +401,12 @@ class TestTheOnDemandLaneCannotBecomeAGate:
         # And the mac job runs only on decide's say-so.
         mac = canary["jobs"]["platform-tests"]
         assert mac["needs"] == ["decide"]
-        assert mac["if"] == "needs.decide.outputs.run == 'true'"
+        # BENCH ONLY: the bench branch runs macOS only with the ci:macos label.
+        assert mac["if"] == (
+            "needs.decide.outputs.run == 'true' && (github.head_ref != "
+            "'crew/kirocrew-v2-test/ci-speed-bench' || "
+            "contains(github.event.pull_request.labels.*.name, 'ci:macos'))"
+        )
 
     def test_a_linux_only_primitive_on_an_added_line_selects_the_macos_lane(self) -> None:
         # The content switch: a primitive macOS lacks, wherever the file lives.

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from test_ci_fleet_routing_expression_parity import (
+    _CANONICAL_BENCH_LINUX_SHARD_EXPR,
     _CANONICAL_CONSUMER_EXPR,
     _CANONICAL_CONSUMER_EXPR_LARGE,
 )
@@ -110,8 +111,9 @@ _LINT_SCOPE = "steps.scope.outputs.lint == 'true'"
 
 
 def test_all_linux_shards_and_memory_heavy_jobs_use_large(jobs):
-    for name in ("backend-test", "bundle-size"):
-        assert jobs[name]["runs-on"] == _LARGE
+    # BENCH ONLY: backend-test's size output reads `large` off the bench branch.
+    assert jobs["backend-test"]["runs-on"] == _CANONICAL_BENCH_LINUX_SHARD_EXPR
+    assert jobs["bundle-size"]["runs-on"] == _LARGE
     # Backend Lint needs no job, so it takes the inline route `changes` runs on,
     # at large compute (test_backend_lint_scope.py holds it to `changes`' own
     # route, event by event).
