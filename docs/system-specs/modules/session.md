@@ -8244,7 +8244,8 @@ on KAS), fixed when read and re-read every 30 s. Free memory already excludes
 what running sessions use, so their slots are added back rather than counted
 twice. It never falls below `MIN_SLOTS` (4) and has no fixed ceiling: it never
 rises past `machine_slots`, what the whole machine buys at the same price
-(physical memory, or the container's cgroup limit when lower, less `RESERVE_MB`),
+(physical memory, or the lowest cgroup limit agents run under when lower, never a cap on
+the gateway alone, less `RESERVE_MB`),
 so a slot held whose session has not yet taken its memory, and so is read again as
 free, cannot admit more turns than the machine holds (256 GB: 2032 slots; 16 GB:
 112). A held slot WEIGHS one session, except a lean one: a claim whose session's
