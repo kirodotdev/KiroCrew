@@ -393,6 +393,24 @@ async def test_a_session_yes_answers_the_same_question_that_already_waits(
 
 
 @pytest.mark.asyncio
+async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alone(run_under):
+    """A kept yes counts for nothing off Trust, so the other card still asks."""
+    run = run_under(CHAT, "trust")
+    pending = run.state._pending_approvals
+    first = asyncio.ensure_future(run.call(shell(1, CHMOD, **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 1, describe=lambda: "no first card")
+    second = asyncio.ensure_future(run.call(shell(2, CHMOD_ETC, **_ROUTED), answer=None))
+    await async_wait_until(lambda: len(pending) == 2, describe=lambda: "no second card")
+    one, other = pending
+    run.slot._trust = False
+    run.answer(one, DENY_OVERRIDE_SESSION)
+    assert (await await_until(first, what="the call being settled")).approved
+    assert list(pending) == [other] and not second.done()
+    run.answer(other, "rejected")
+    assert not (await await_until(second, what="the call being settled")).approved
+
+
+@pytest.mark.asyncio
 async def test_a_session_yes_starts_no_sub_agent_held_for_a_backend_guard(run_under, monkeypatch):
     """Two starts wait on one Bot limit, and one would also lose a guard: that one needs its
     own yes, as it does under YOLO."""
