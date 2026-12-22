@@ -580,6 +580,59 @@ async def test_boot_skips_a_relay_entry_that_claims_no_channel(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["relay", "socket"])
+async def test_a_token_less_entry_runs_over_the_relay_and_never_on_socket_mode(
+    transport: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.bot_messaging_boot.start_bot_messaging", AsyncMock()
+    )
+    monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", _Host)
+    monkeypatch.setattr(_Host, "made", [])
+    # As the Bots page saves one over the relay: no token reference at all.
+    bare = replace(_entry("slack-bare", ["C0BARE"]), env={"CHANNEL_REAL": "1"})
+    specs = [_entry("slack-momo", ["C0MOMO"]), bare]
+    monkeypatch.setattr("kiro_crew.channel_host.settings.parse_servers", lambda cfg: specs)
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
+    orch = SimpleNamespace(
+        _cfg=cfg,
+        _channel_host_task=None,
+        dashboard_state=None,
+        _slack_enabled=True,
+        _slack_transport=transport,
+    )
+    try:
+        await boot.start_channel_host(orch, lambda member: True)
+        [made] = _Host.made
+        names = [s.name for s in made["specs"]]
+        if transport == "relay":
+            assert names == ["slack-momo", "slack-bare"]
+        else:
+            assert names == ["slack-momo"]
+            assert "not starting slack-bare: no Slack bot and app token" in caplog.text
+    finally:
+        await boot.stop_channel_host(orch)
+
+
+def test_an_own_app_is_both_tokens_or_an_env_file() -> None:
+    from dataclasses import replace
+
+    from kiro_crew.channel_host.slack_relay import lacks_own_app
+
+    spec = _entry("slack-momo", ["C0MOMO"])
+    assert not lacks_own_app(spec)
+    one = {"CHANNEL_REAL": "1", "SLACK_BOT_TOKEN": "secret://b"}
+    assert lacks_own_app(replace(spec, env=one))
+    assert not lacks_own_app(replace(spec, env={**one, "SLACK_ENV_FILE": "/x"}))
+    # A fake-Slack entry (no CHANNEL_REAL) is not a real one: its own rules apply.
+    assert not lacks_own_app(replace(_entry("slack-fake", [], real=False), env={}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["relay", "socket"])
 async def test_a_bot_with_no_conversations_is_not_run_over_the_relay(
     transport: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

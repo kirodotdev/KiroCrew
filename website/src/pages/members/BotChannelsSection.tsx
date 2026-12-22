@@ -55,12 +55,20 @@ const RESTART_POLL_MS = 15_000
 
 const waitsForRestart = (c: BotChannelConnection) => c.valid && c.restart_needed
 
+/** Whether the entry references a stored token for field *id* (`has_<id>`). */
+const hasToken = (c: BotChannelConnection, id: string) =>
+  (c as unknown as Record<string, unknown>)[`has_${id}`] === true
+
+/** Over the relay a Slack Bot needs a channel id: the relay carries no direct message (D…). */
+const relayListens = (ids: Iterable<string>) => [...ids].some((id) => !id.startsWith('D'))
+
 export const botChannelsQueryKey = (slug: string, member: string) => ['bot-channels', slug, member] as const
 
 /** A refusal's code, read as the field it names, in plain words. */
 function saveErrorText(e: unknown, t: TFn): string {
   const code = apiErrorCode(e)
   if (code === 'local_only') return t('pages.membersPage.bot_channels_err_local')
+  if (code === 'relay_needs_channel') return t('pages.membersPage.bot_channels_err_relay_channel')
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
   if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
@@ -69,9 +77,12 @@ function saveErrorText(e: unknown, t: TFn): string {
   return t('pages.membersPage.bot_channels_err_generic')
 }
 
-function statusLine(c: BotChannelConnection, t: TFn): string {
+function statusLine(c: BotChannelConnection, relay: boolean, t: TFn): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   if (!c.managed || !c.valid) return t('pages.membersPage.bot_channels_status_hand')
+  // Saved over the relay, then the transport went back to socket: the host does not start it.
+  const form = CHANNEL_FORMS[c.channel_type]
+  if (!relay && form?.tokens.some((f) => !hasToken(c, f.id))) return t('pages.membersPage.bot_channels_status_needs_tokens')
   if (c.restart_needed) return t('pages.membersPage.bot_channels_status_restart')
   return t('pages.membersPage.bot_channels_status_connected')
 }
@@ -131,6 +142,8 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
   )
   // While the Restart button shows, the caption would repeat what it says.
   const waiting = connections.some(waitsForRestart)
+  // Slack over the Kiro relay takes no token of a Bot's own.
+  const slackRelay = read.data?.slack_transport === 'relay'
   return (
     <section className="flex flex-col gap-1.5" data-testid="bot-channels">
       <PanelSectionHeader label={t('pages.membersPage.bot_channels_title')} className="px-1" />
@@ -150,14 +163,14 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
                 key={c.server}
                 icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
                 label={label}
-                sub={statusLine(c, t)}
+                sub={statusLine(c, slackRelay && c.channel_type === 'slack', t)}
                 onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                 testId={`bot-channel-${c.channel_type}`}
               />
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
                 <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
-                <RowText label={label} sub={statusLine(c, t)} />
+                <RowText label={label} sub={statusLine(c, slackRelay && c.channel_type === 'slack', t)} />
               </div>
             )
           })}
@@ -182,6 +195,7 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
           kind={editing.kind}
           connection={editing.connection}
           savedOwnerId={read.data?.saved_owner_id ?? ''}
+          relay={slackRelay && editing.kind === 'slack'}
           onClose={() => setEditing(null)}
         />
       )}
@@ -306,7 +320,7 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
   )
 }
 
-function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, onClose }: {
+function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
   name: string
@@ -316,6 +330,8 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
    *  member id of the built-in Slack's workspace, which may not be this app's, so
    *  it is never filled in unasked. */
   savedOwnerId: string
+  /** Slack runs over the Kiro relay: no token fields, and at least one channel id. */
+  relay: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -344,12 +360,16 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
     onSuccess: settle,
   })
   const busy = save.isPending || remove.isPending
-  const missingToken = creating && form.tokens.some((f) => !(tokens[f.id] ?? '').trim())
+  // A field may be left empty only when a token is stored for it, or over the relay.
+  const tokenForms = relay ? [] : form.tokens
+  const missingToken = tokenForms.some(
+    (f) => !(tokens[f.id] ?? '').trim() && (creating || !connection || !hasToken(connection, f.id)),
+  )
   // The owner id goes out on a create, and on an edit only when it changed: as with
   // the channels, an id saved from another tab since this dialog opened is kept.
   const ownerSent = creating || ownerId.trim() !== (connection?.owner_id ?? '').trim()
-  const canSave = !busy && !missingToken && senderIds(senders).length > 0
   const conversationIds = new Set(senderList(conversations))
+  const canSave = !busy && !missingToken && senderIds(senders).length > 0 && (!relay || relayListens(conversationIds))
   // Untouched text sends nothing. Edited text is compared with the stored
   // entries as the host reads them, each trimmed and none split: spacing, order
   // and separators are not a change, and splitting a two-id entry is one.
@@ -411,7 +431,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
             onSubmit={(e) => { e.preventDefault(); if (canSave) submit() }}
             data-testid="bot-channel-form"
           >
-            {creating && form.createAppUrl && (
+            {creating && !relay && form.createAppUrl && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_create_app_body', { channel })}</span>
                 <a
@@ -425,7 +445,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 </a>
               </div>
             )}
-            {form.tokens.map((f) => (
+            {tokenForms.map((f) => (
               <label key={f.id} className="flex flex-col gap-1">
                 <span className="text-[13px] text-text">{f.label(t)}</span>
                 <Input
@@ -433,7 +453,7 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                   autoComplete="off"
                   spellCheck={false}
                   value={tokens[f.id] ?? ''}
-                  placeholder={creating ? `${f.prefix}…` : t('pages.membersPage.bot_channels_token_kept')}
+                  placeholder={connection && hasToken(connection, f.id) ? t('pages.membersPage.bot_channels_token_kept') : `${f.prefix}…`}
                   aria-describedby={`bot-channel-${f.id}-hint`}
                   onChange={(e) => { save.reset(); setTokens((prev) => ({ ...prev, [f.id]: e.target.value })) }}
                   data-testid={`bot-channel-${f.id}`}
@@ -464,7 +484,9 @@ function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, 
                 onChange={(e) => { save.reset(); setConversations(e.target.value) }}
                 data-testid="bot-channel-allow_conversations"
               />
-              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_conversations_hint')}</span>
+              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted" data-testid="bot-channel-conversations-hint">
+                {relay ? t('pages.membersPage.bot_channels_relay_conversations_hint') : t('pages.membersPage.bot_channels_conversations_hint')}
+              </span>
             </label>
             {/* A div, not a label: the Use button must not be the label's first
                 labelable element, or a click on the label text would press it. */}

@@ -104,6 +104,8 @@ export interface BotChannelsRead {
   preview: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
+  /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
+  slack_transport?: 'relay' | 'socket'
   /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
   saved_owner_id?: string
 }
