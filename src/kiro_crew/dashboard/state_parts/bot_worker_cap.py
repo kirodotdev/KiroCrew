@@ -272,7 +272,9 @@ def note_new_worker(slot_key: str, execution: Any) -> None:
     if member_id:
         note_crewmate_worker_session(slot_key, member_id)
     note_bot_session(slot_key, execution)
-    # Its record is known now, minted beside it (``worker_identity_unresolved``).
-    from kiro_crew.members_parts.member_sessions import _slot_part
+    # Its record is known now, minted beside it (``worker_identity_unresolved``). A
+    # record that could not be read (``None``) leaves the slot unresolved: refused.
+    if execution is not None:
+        from kiro_crew.members_parts.member_sessions import _slot_part
 
-    _RECORDS_READ.add(_slot_part(slot_key))
+        _RECORDS_READ.add(_slot_part(slot_key))

@@ -638,3 +638,16 @@ async def test_a_teammates_card_trust_is_audited_under_their_own_name(
         assert resp.status == 200, await resp.text()
     callers = {c.get("caller") for c in calls if "tool_approval:trust" in str(c.get("operation"))}
     assert callers == {f"dashboard:s1:{TEAMMATE_SUBJECT}"}
+
+
+def test_a_worker_whose_record_could_not_be_read_stays_unresolved(tmp_path) -> None:
+    """A revive that read no record (``None``) never marks the slot a session."""
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.dashboard.state_parts import bot_worker_cap
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("w3")
+    slot.agent = MATE_WORKER_AGENT
+    bot_worker_cap.note_new_worker(slot_history_key(slot), None)
+    assert bot_worker_cap.worker_identity_unresolved(slot) is True
