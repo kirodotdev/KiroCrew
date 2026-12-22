@@ -526,8 +526,15 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     session_key = request.headers.get("X-Session-Key", "").strip()
     if not session_key:
         return web.json_response({"error": "X-Session-Key required"}, status=400)
+    # Imported here so it does not join the names the sessions facade mirrors.
+    from kiro_crew.agent_sdk import background_settle
+
     provider = state.sessions.get_provider(session_key)
-    if provider is None:
+    # A sub-agent's session is outside the registry this route keeps alive
+    # (``kiro_crew.keepalive_route``). Its run holds its provider, so its `wait` can
+    # still end for its own background job; nothing else here applies to it.
+    run_provider = None if provider is not None else background_settle.run_jobs(session_key)[0]
+    if provider is None and run_provider is None:
         return web.json_response({"error": "session not found"}, status=404)
     body: dict = {}
     try:
@@ -540,6 +547,12 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
         # the half of this route that keeps the watchdog from killing the ACP
         # subprocess mid-wait.
         body = {}
+    reply: dict = {"ok": True}
+    wait_id = str(body.get("wait_id") or "").strip()[:64]
+    if provider is None:
+        if wait_id:
+            _service_wait_ping(state, session_key, wait_id, body, reply, run_provider)
+        return web.json_response(reply)
     try:
         provider.touch_activity()
     except Exception as exc:
@@ -562,8 +575,6 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
             touched(session_key)
     except Exception:
         logger.debug("last_used touch failed for %s", session_key, exc_info=True)
-    reply: dict = {"ok": True}
-    wait_id = str(body.get("wait_id") or "").strip()[:64]
     if wait_id:
         _service_wait_ping(state, session_key, wait_id, body, reply, provider)
     # The parked ``mcp_server_wait`` tool asks, on this same ping, what is true of
@@ -689,7 +700,7 @@ def _subagent_activity_at(
 def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     """Why this sleep should return early, or None to keep sleeping.
 
-    Exactly three reasons, and the narrowness is the design:
+    Exactly four reasons, and the narrowness is the design:
 
     ``"user"``
         The End-wait button parked an explicit request naming this ``wait_id``,
@@ -715,6 +726,15 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
         the ids are remembered in ``slot._wait_queue_seen`` until the turn
         ends, so a model that calls `wait` again sleeps normally rather than
         getting a `wait` that returns instantly.
+
+    ``"job_end"``
+        A background job of this session ended and its agent has not read the
+        engine's notice about it (:func:`_job_ended`). The engine hands the
+        notice over at the turn's next model call, which a sleep keeps from
+        happening. An end from before the sleep counts too: the job can end while
+        the model still writes the `wait` call. Named after ``"queued"``: the
+        notice reaches the agent whichever reason the reply gives, the queued
+        entry only once the agent is told to end its turn.
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -745,13 +765,32 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     steered_at = _provider_steer_stamp(provider)
     if steered_at > slot._wait_steer_baseline:
         return "steer"
-    return "queued" if _queued_ids(state, slot) - slot._wait_queue_seen else None
+    if _queued_ids(state, slot) - slot._wait_queue_seen:
+        return "queued"
+    return "job_end" if _job_ended(provider, wait_id) else None
 
 
 def _queued_ids(state, slot) -> frozenset[str]:
     from kiro_crew.dashboard.chat_runner import turn_end_starts
 
     return turn_end_starts(state, slot)
+
+
+def _job_ended(provider: Any, wait_id: str) -> bool:
+    """Whether *provider*'s session has a job's end for the sleep *wait_id*; takes it.
+
+    Each end ends one sleep, and a sleep that asks again is told again: its last reply
+    did not reach it.
+
+    Keyed on the notice, not on the job's status: the engine sends none for a job
+    the agent stopped itself or whose end its own call reported, and nothing new
+    would follow the reply. Only KAS sends these notices, so every other backend
+    has none. Read from the provider the ping reached, not from a tab: a channel
+    thread or a cron run has jobs too, and may have no tab.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    return bt.STORE.take_wait_end(bt.provider_session(provider)[0], wait_id)
 
 
 def _forget_wait(slot) -> None:
@@ -789,11 +828,14 @@ def _service_wait_ping(
     Mutates ``reply`` in place, adding ``end_wait`` when the sleep should return
     early (see :func:`_wait_end_reason`). The sleep is tracked on the tab showing
     the calling session, so a result tab, whose name is not its key's fold, is
-    found too. Silent no-op when no tab shows the session (a Slack/cron session
-    can call `wait` too — it just has nothing to render a countdown on).
+    found too. A session no tab shows (a Slack thread, a cron run, a sub-agent) has no
+    countdown, button or queue here, so only a background job's end ends its sleep.
     """
     slot = _displaying_slot(state, session_key)
     if slot is None:
+        if not body.get("wait_done") and _job_ended(provider, wait_id):
+            reply["end_wait"], reply["end_wait_reason"] = wait_id, "job_end"
+            logger.info("wait ending early for %s (reason=job_end)", session_key)
         return
     now = time.time()
     # How stale the incumbent's last ping must be before its sleep is presumed
@@ -893,7 +935,7 @@ def _service_wait_ping(
         # field honours ``end_wait`` alone exactly as before.
         if ended_by:
             reply["end_wait_by"] = ended_by
-        if reason == "queued":
+        if reason in ("queued", "job_end"):
             reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()

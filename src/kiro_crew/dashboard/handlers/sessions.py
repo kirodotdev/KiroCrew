@@ -164,6 +164,7 @@ if TYPE_CHECKING:
         _refuse_override_answer,
         _resolve_app_approval,
         _service_wait_ping,
+        _job_ended,
         _queued_ids,
         _subagent_activity_at,
         _wait_end_reason,

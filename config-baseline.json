@@ -15143,6 +15143,20 @@
       "defaultValue": []
     },
     {
+      "path": "hooks.sleep_guard",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sleep guard",
+      "help": "On by default; set false to turn it off. In a chat or run with background jobs, refuses a shell command that starts with a sleep of more than 10 seconds and tells the agent to use a background job, a monitor or the end of its turn instead. Not a security control. No restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "hooks.return_answer",
       "kind": "core",
       "type": "boolean",

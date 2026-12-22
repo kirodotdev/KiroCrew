@@ -33,7 +33,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, sleep_guard, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -1069,6 +1069,8 @@ async def _dispatch_events(
                 ):
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
+                    continue
+                if await sleep_guard.refuse(self, _perm_event):
                     continue
                 if _perm_event.child_low_fidelity and not self.child_fidelity_aware:
                     # This consumer never opted into the child-fidelity

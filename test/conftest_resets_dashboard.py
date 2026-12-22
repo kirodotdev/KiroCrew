@@ -220,12 +220,22 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     store = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
     if store is not None:
         _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
-        # What each session start stated, which the operating contract reads.
-        _floor_monkeypatch.setattr(store, "_STARTED_WITH_JOBS", {})
+    # What each session start stated, which the operating contract reads.
+    chats = sys.modules.get("kiro_crew.agent_sdk.background_job_chats")
+    if chats is not None:
+        _floor_monkeypatch.setattr(chats, "_STARTED_WITH_JOBS", {})
     # The runs that read their own jobs.
     settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
     if settle is not None:
-        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN", "_EARLIER"):
+        for attr in (
+            "_ADMITTED",
+            "_PROVIDERS",
+            "_STARTED",
+            "_EVENTS",
+            "_SEEN",
+            "_UNTOLD",
+            "_EARLIER",
+        ):
             _floor_monkeypatch.setattr(settle, attr, {})
         _floor_monkeypatch.setattr(settle, "_STOPPING", set())
         _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])

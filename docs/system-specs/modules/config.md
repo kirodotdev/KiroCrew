@@ -4322,7 +4322,7 @@ class AgentConfig:
     soft_stop_budget_secs: float = 10.0  # seconds to wait for cooperative cancel before hard kill [0.5, 60.0]
     dangerously_skip_permissions: bool = False  # persistent all-tool approval; restart required
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
-    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
+    kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on, read once per start); false keeps a long call in its turn until the person moves it, and the agent cannot start a job itself. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
@@ -4574,7 +4574,7 @@ class KiroCrewConfig:
     stt: SttConfig
     computer_use: ComputerUseConfig
     aws: AwsConfig
-    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
+    hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty), hooks.sleep_guard (bool, default on; read on each long foreground sleep, no restart mark, no applier) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
     auto_update: bool = True       # retired: read by nothing; an old false does not carry over
     overnight_update: bool = False # opt-in: build beside, restart onto it after local midnight
@@ -5861,8 +5861,10 @@ The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
 job, which native Windows refuses at create
 (`mcp_cron_vet._command_cron_platform_refusal`). On native Windows
 `agent_spec._render_contract` swaps that rule for
-`sections.WINDOWS_RUNTIME_PROCESS_RULE`, which names a `script` job; every other
-platform keeps it word for word.
+`sections.WINDOWS_RUNTIME_PROCESS_RULE`, which names a `script` job, and the
+background-jobs rule's bash watch loop for a description of it, since the shell there
+is PowerShell (`sections.windows_section`); every other platform keeps both word for
+word.
 
 ### Foreign-agent import onboarding state
 

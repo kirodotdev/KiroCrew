@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from chat_runner_coverage_helpers import _state as _real_state
 
+from kiro_crew import agent as agent_mod
 from kiro_crew import work_ledger as wl
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
@@ -405,10 +406,12 @@ async def test_a_ledger_wake_during_a_job_wake_turn_waits_then_runs(conductors):
 # ── the job rule in each one's contract ──
 
 
-def _render(agent: str, key: str, label: str | None = PROVIDER_LABEL_KAS) -> str:
+def _render(
+    agent: str, key: str, label: str | None = PROVIDER_LABEL_KAS, *, prompt: str = _PROMPT
+) -> str:
     return agent_spec._render_contract(
         agent,
-        _PROMPT,
+        prompt,
         key,
         cap_figure=lambda: "3",
         computer_use=lambda: False,
@@ -430,30 +433,52 @@ def _today(agent: str, key: str) -> str:
     )
 
 
-def _with_job_texts(text: str) -> str:
-    return text.replace(sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUNTIME_PROCESS_RULE).replace(
-        sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE
-    )
-
-
 @pytest.mark.parametrize(
-    ("agent", "rule"),
+    ("agent", "job_text", "rule"),
     [
-        ("kirocrew-worker", sections.JOBS_WORKER_RULE),
-        (_CONDUCTOR, sections.JOBS_CONDUCTOR_RULE),
+        ("kirocrew-worker", sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_WORKER_RULE),
+        (_CONDUCTOR, sections.JOBS_CONDUCTOR_PROCESS_RULE, sections.JOBS_CONDUCTOR_RULE),
     ],
 )
 def test_a_worker_and_a_conductor_with_jobs_are_told_how_a_job_meets_their_reports(
-    conductors, setting, agent, rule
+    conductors, setting, agent, job_text, rule
 ):
     setting(True)
     assert _start("dashboard:chat-r", agent) is True
     after = _render(agent, "dashboard:chat-r")
     assert after.count(rule) == 1
     # Only the job texts and the rule move.
-    assert after.replace(f"\n\n{rule}", "", 1) == _with_job_texts(_today(agent, "dashboard:chat-r"))
+    assert after.replace(f"\n\n{rule}", "", 1) == _today(agent, "dashboard:chat-r").replace(
+        sections.RUNTIME_PROCESS_RULE, job_text
+    ).replace(sections.WAIT_TOOL_TEXT, sections.JOBS_WAIT_TOOL_TEXT)
     other = (set([sections.JOBS_WORKER_RULE, sections.JOBS_CONDUCTOR_RULE]) - {rule}).pop()
     assert other not in after
+
+
+_CHARTERS = {
+    "goal": agent_mod._CONDUCTOR_SYSTEM_PROMPT,
+    "pipeline": agent_mod._PIPELINE_CONDUCTOR_SYSTEM_PROMPT,
+    "security": agent_mod._SECURITY_CONDUCTOR_SYSTEM_PROMPT,
+}
+
+
+@pytest.mark.parametrize("charter", _CHARTERS.values(), ids=_CHARTERS)
+def test_the_job_text_sends_no_conductor_to_its_workers_work(conductors, setting, charter):
+    """A conductor writes no code and runs no build, and its patrol watches the PRs."""
+    setting(True)
+    assert _start("dashboard:chat-h", _CONDUCTOR) is True
+    added = _render(_CONDUCTOR, "dashboard:chat-h", prompt=charter).removeprefix(charter)
+    assert sections.JOBS_CONDUCTOR_PROCESS_RULE.removeprefix("- ") in added
+    for words in ("write code", "build", "test suite", "CI", "PR check", "loop that"):
+        assert words not in added
+
+
+def test_the_conductors_job_text_says_how_a_job_behaves():
+    rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
+    assert "`start_in_background: true`" in rule and "or end the turn" in rule
+    assert "Never `sleep`, `wait`, loop `tail` or call `job_list`" in rule
+    assert "stays your patrol's work" in rule
+    assert "A gateway restart ends a job as `outcome_unknown`" in rule
 
 
 def test_a_conductor_with_no_prompt_of_its_own_still_gets_the_rule(conductors, setting):
@@ -484,6 +509,8 @@ def test_a_plain_chat_with_jobs_gets_no_role_rule(setting):
 def test_the_worker_rule_says_what_the_ledger_does():
     rule = sections.JOBS_WORKER_RULE
     assert "`progress`" in rule and "not flagged stale" in rule
+    # Its turn goes on while the job runs, and ends only with nothing left to do.
+    assert "Go on with the rest of the item" in rule and "With nothing left to do" in rule
     assert "Never report `done` while a job you started still runs" in rule
     assert "a new turn usually starts" in rule
     # The wake cap can stop that turn; both rules say what happens then.

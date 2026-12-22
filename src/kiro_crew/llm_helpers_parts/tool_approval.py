@@ -257,10 +257,19 @@ async def _steer_host_deny(
             provider, title, safe_reason, cause=cause, reason_sent=reason_sent
         )
     except asyncio.CancelledError:
-        reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
-        _orphan_rejects.add(reject)
-        reject.add_done_callback(_orphan_reject_done)
+        reject_after_cancel(provider, event)
         raise
+
+
+def reject_after_cancel(provider: Any, event: Any) -> None:
+    """Answer *event* with a reject from a task of its own, for a caller being cancelled.
+
+    An unanswered ``session/request_permission`` holds the backend's turn for good, and
+    the cancellation skips the caller's own reject. The caller re-raises at once.
+    """
+    reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
+    _orphan_rejects.add(reject)
+    reject.add_done_callback(_orphan_reject_done)
 
 
 def _orphan_reject_done(task: asyncio.Task[Any]) -> None:

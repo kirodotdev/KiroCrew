@@ -45,10 +45,12 @@ WS_WAKE_TURN = "background_wake_turn"
 #: That wake turn ended, however it ended: ``{slot}``, once per announced turn.
 WS_WAKE_TURN_END = "background_wake_turn_end"
 
-#: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`.
-WAKE_CAP = 10
+#: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`. A runaway guard: an
+#: agent that keeps its long work in the background opens one turn for each job, and a
+#: wake past the cap leaves that job's end unread.
+WAKE_CAP = 60
 #: Most turns KAS may start across every chat of this gateway in :data:`WAKE_WINDOW_SECS`.
-GATEWAY_WAKE_CAP = 30
+GATEWAY_WAKE_CAP = 240
 WAKE_WINDOW_SECS = 3600.0
 
 #: ``meta.kind`` of the notice rows this module writes.
@@ -123,6 +125,11 @@ def _registry(state: Any) -> dict[str, Any]:
 def slot_session(state: Any, slot_key: str) -> str:
     """The ACP session id :func:`watch` last bound to *slot_key*, or ``""``."""
     return str(_registry(state)["sid_by_slot"].get(slot_key, ""))
+
+
+def session_slot_key(state: Any, session_id: str) -> str:
+    """The chat :func:`watch` last bound *session_id* to, or ``""``."""
+    return str(_registry(state)["slot_by_sid"].get(session_id, ""))
 
 
 def _broadcast(state: Any, kind: str, payload: dict[str, Any]) -> None:
@@ -923,7 +930,10 @@ def install(state: Any) -> None:
     from kiro_crew import runtime_death
 
     uninstall()
+    from kiro_crew.dashboard import missed_job_wakes
+
     _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state)))
+    _UNINSTALL.append(missed_job_wakes.install(state))
     _UNINSTALL.append(runtime_death.subscribe(_on_runtime_death(state)))
     from kiro_crew.dashboard import chat_yolo
 
@@ -1056,9 +1066,16 @@ def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
     prompt reaches it, is read by this turn's stream (``STORE.note_prompt_start``);
     :func:`wake_asks_nobody` then treats the turn as that wake. Unreadable in a
     Bot's chat: the turn is treated as a wake. Never raises.
+
+    The turn Kiro Crew starts for a job's end the engine told nobody
+    (``missed_job_wakes``) stands in for that job's wake, so in any chat it is one.
     """
+    from kiro_crew.dashboard import missed_job_wakes
+
     # On the slot, so it goes with the slot; each typed turn replaces it.
     slot._kas_typed_mark = None
+    if missed_job_wakes.is_notice_turn(turn):
+        turn._kas_wake = True
     if not wake_has_no_asker(slot):
         return
     try:
@@ -1459,6 +1476,7 @@ __all__ = [
     "slot_asks_nobody",
     "tell_linked_thread",
     "on_timed_grant_expired",
+    "session_slot_key",
     "slot_session",
     "thread_wake_past_cap",
     "uninstall",

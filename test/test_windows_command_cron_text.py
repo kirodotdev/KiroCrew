@@ -1,9 +1,10 @@
-"""On native Windows no agent-facing text recommends a ``command`` cron job.
+"""On native Windows no agent-facing text recommends what does not run there.
 
 Native Windows refuses a ``command`` cron at create
 (``mcp_cron_vet._command_cron_platform_refusal``), so there the agent prompt's
-process-lifetime rule and the cron server's MCP instructions name a ``script`` job.
-Every other platform keeps both texts as they are.
+process-lifetime rule and the cron server's MCP instructions name a ``script`` job. The
+shell there is PowerShell, so the background-jobs rule describes its watch loop in words.
+Every other platform keeps these texts as they are.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import mcp_cron_vet, mcp_instructions, platform_compat
+from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.context_assembly import agent_spec, sections
 
 _PROMPT = (Path(mcp_instructions.__file__).parent / "config" / "prompt.md").read_text(
@@ -20,11 +22,12 @@ _PROMPT = (Path(mcp_instructions.__file__).parent / "config" / "prompt.md").read
 )
 
 
-def _render(agent: str = "kirocrew") -> str:
+def _render(agent: str = "kirocrew", jobs: bt.JobsStated = False) -> str:
     return agent_spec._render_contract(
         agent,
         _PROMPT,
         "dashboard:chat-1",
+        background_jobs=lambda: jobs,
         cap_figure=lambda: "3",
         computer_use=lambda: False,
         browser=lambda: False,
@@ -55,6 +58,21 @@ def test_the_windows_prompt_changes_only_that_rule(monkeypatch) -> None:
     assert _render() == posix.replace(
         sections.RUNTIME_PROCESS_RULE, sections.WINDOWS_RUNTIME_PROCESS_RULE
     )
+
+
+@pytest.mark.parametrize("jobs", [True, bt.RUN_JOBS])
+def test_the_jobs_rule_gives_no_bash_loop_to_powershell(monkeypatch, jobs) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    posix = _render(jobs=jobs)
+    assert posix.count("until <check>; do echo pending; sleep 30; done") == 1
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    text = _render(jobs=jobs)
+    assert "until <check>" not in text and "; done`" not in text
+    assert (
+        "start one job with `start_in_background: true` that checks, prints a line and "
+        "sleeps 30 s each round, and ends on any final state, failed included"
+    ) in text
+    assert text == posix.replace(sections.JOBS_WATCH_LOOP, sections.WINDOWS_JOBS_WATCH_LOOP)
 
 
 @pytest.mark.parametrize("windows", [True, False])

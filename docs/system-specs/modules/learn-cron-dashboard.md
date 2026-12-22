@@ -5299,7 +5299,26 @@ Contract:
   for a person, or a peer's message held behind running sub-agents, does not end
   a sleep for a message that will not come. The ids that
   ended a sleep are kept in `_wait_queue_seen` until the turn ends, so the same
-  entry never ends a second sleep and a repeated `wait` sleeps normally. The
+  entry never ends a second sleep and a repeated `wait` sleeps normally. The end
+  of one of the chat's background jobs ends the sleep too, with
+  `{"end_wait_reason": "job_end"}`: KAS hands a busy session the job's notice at
+  its next model call, and a sleep is the absence of one. It is keyed on the
+  notice the agent has not read (`_job_ended`, over
+  `agent_sdk.background_tasks` `STORE.take_wait_end`), not on the job's status:
+  KAS sends none for a job the agent stopped itself or whose end its own call
+  reported, and a check-in on a job that still runs does not count. An end from
+  before the sleep counts, since the job can end while the model still writes the
+  `wait` call. The session's notices remember which ended a sleep
+  (`agent_sdk/job_notes.py` `JobNotes.end_wait`), so each ends one, in whichever
+  turn; the same `wait` asking again (its reply was lost) is told again. A notice KAS dropped when a turn ended in an error reaches the agent
+  through this reply, so the reply counts as telling it once the model answers.
+  When a queued entry and a job's end are both there the reply says `queued`: the
+  notice reaches the agent whichever reason it gives. A job's end is read from the
+  provider the ping reached, so it also ends the sleep of a session no tab shows
+  (a native Slack thread, a cron run); every other early end needs a tab. A
+  `spawn_run` sub-agent's session is outside the registry the route reads, so its
+  ping finds the provider its run holds (`background_settle.run_jobs`) and only
+  serves its `wait`: it refreshes no activity. The
   tool breaks its loop and returns a normal string — deliberately **not**
   `ToolCancelled`, whose response is suppressed.
 - **Result text** states the time measured on the sleep's own monotonic clock,
@@ -5311,7 +5330,12 @@ Contract:
   session-requested end, and
   `Wait ended early after …: a message is queued for this session. It reaches
   you only after this turn ends, so end the turn instead of waiting again. Was
-  waiting for: <reason>` for a queued entry. A cancelled sleep returns no text.
+  waiting for: <reason>` for a queued entry, and
+  ``Wait ended early after …: a background job ended. Its notice with the result
+  follows this reply; if none does, `job_list` names the job's output file. Go on
+  from the result, and do not wait for that job again. Was waiting for: <reason>``
+  for a background job's end (the second half covers a notice KAS dropped when an
+  earlier turn ended in an error). A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an

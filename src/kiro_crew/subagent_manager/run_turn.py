@@ -721,11 +721,9 @@ async def _run_inner_impl(
     background_settle.track(session_key, client)
 
     async def _next_job_wake(ended: LLMEvent | None) -> bool:
-        """After a prompt that ended well, whether a job's end started this run's next
-        prompt, one turn each (``background_settle.run_next_wake``); a stop joins the answer."""
+        """Whether a job's end started this run's next prompt, one turn each
+        (``turn_support.jobs_wait``); a line about its jobs joins the answer."""
         nonlocal turns, result_text, _result_file_started
-        if not classify_stop_reason(str(getattr(ended, "stop_reason", ""))).is_success:
-            return False
         # The prompt's spend is billed by now: a run over its credit budget waits for none.
         spent = _lb.limit_reached(self._manager, 0, 0, usage, info)[0] is not None
         wake, note = await _rts.jobs_wait(

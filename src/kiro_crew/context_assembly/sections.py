@@ -843,11 +843,10 @@ def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
 
 
-# The two places in ``config/prompt.md`` that are wrong for a KAS chat whose session
-# start stated background jobs on (``background_tasks.contract_jobs_on``): there a
-# long call moves to a job that keeps the chat from being recycled and starts a turn
-# when it ends, and a ``wait`` would hold the turn that end needs. Every other chat
-# keeps both word for word. KAS's own job tools carry their own usage text.
+# The two places in ``config/prompt.md`` that are wrong for a KAS session whose start
+# stated background jobs on (``background_tasks.contract_jobs_on``): there a long command
+# belongs in a job, whose end reaches the agent by itself, and a ``wait`` or a ``sleep``
+# only holds the turn. Every other session keeps both word for word.
 RUNTIME_PROCESS_RULE = (
     "- **A process you start ends with your runtime.** Anything you launch from the shell, "
     "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
@@ -857,19 +856,67 @@ RUNTIME_PROCESS_RULE = (
     "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
     "user the command to start outside Kiro Crew."
 )
+# KAS's shell tool says to run builds and tests without ``start_in_background``, so the
+# rule names that text and overrides it. KAS hands a busy session a job's notice at its
+# next model call and opens a turn for an idle one (``acp.kas_background_jobs``).
+# The job that watches something outside. Written out for a POSIX shell, where a model
+# given the command starts it as a job more often than one given a description of it. The
+# shell on native Windows is PowerShell, so there the words stand in for the command.
+JOBS_WATCH_LOOP = (
+    "start one job with `start_in_background: true` that runs `until <check>; do echo "
+    "pending; sleep 30; done`, where the check succeeds on any final state, failed included"
+)
+WINDOWS_JOBS_WATCH_LOOP = (
+    "start one job with `start_in_background: true` that checks, prints a line and sleeps "
+    "30 s each round, and ends on any final state, failed included"
+)
+_JOBS_FLAG = (
+    "`start_in_background: true`, although the shell tool's own text keeps that flag for "
+    "servers. Never start it with `&`, `nohup`, `setsid` or `disown`: that is no job, so "
+    "nothing tells you when it ends, and it dies with your runtime"
+)
+_JOBS_RULE_HEAD = (
+    "- **Run long commands in the background and keep working.** Start a command likely to "
+    f"run over a minute (build, test suite, install, CI watch) with {_JOBS_FLAG}. Start "
+    "independent ones at once, each as its own job. Then go on in this turn: write code, "
+    "read, review. A job's result reaches you by itself: between two tool calls of this "
+    "turn, or as a new turn if this one has ended. Never `sleep`, `wait`, loop `tail` or "
+    "call `job_list` to see whether it is done; a foreground `sleep` over 10 s is refused. "
+    f"To watch CI, a PR check or a review, {JOBS_WATCH_LOOP}"
+)
+_JOBS_RULE_TAIL = (
+    "A gateway restart ends a job as `outcome_unknown`: check its work before you call it "
+    "done. Work that must survive one belongs outside Kiro Crew"
+)
 JOBS_RUNTIME_PROCESS_RULE = (
-    "- **A process you start yourself ends with your runtime; a background job does "
-    "not.** Anything you launch from the shell with `nohup`, `&`, `setsid` or `disown` "
-    "stops without notice when your runtime is recycled, which can happen between turns "
-    "while nobody is watching, so never tell the user such a process runs by itself in "
-    "the background. Run a long command as a plain foreground command instead: when the "
-    "turn stops waiting for it, the call moves to a background job, and its result says "
-    "so. While that job runs, this chat is kept busy and is not recycled; when it ends, "
-    "a new turn starts that tells you how it ended. So you may tell the user it runs in "
-    "the background and that you will report its result then. A gateway restart still "
-    "ends it: the job is then `outcome_unknown`, so check its work before you call it "
-    "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
-    "user the command to start there."
+    f"{_JOBS_RULE_HEAD}; or use a monitor. When you start a job, say so in one line. When "
+    "nothing is left to do without a result, end the turn at once instead of calling `wait`: "
+    "tell the user what still runs and that you will report it then. The job's end starts "
+    "your next turn. "
+    f"{_JOBS_RULE_TAIL}: give the user the command."
+)
+# A cron run and a ``spawn_run`` sub-agent wait for their own jobs and read each end as a
+# turn of theirs, and their result is every turn's text in order
+# (``agent_sdk.background_settle``): a promise would stand in it, and a repeated report twice.
+JOBS_RUN_PROCESS_RULE = (
+    f"{_JOBS_RULE_HEAD}. When nothing is left to do without a result, end the turn at once "
+    "instead of calling `wait`, with one line on what is done and what still runs. This run "
+    "then waits for every job (stop one you no longer need, such as a server, with "
+    "`job_cancel`), and each end starts a new turn. A turn can also start while a job still "
+    "runs, when it printed nothing for minutes: end that one without text. All your turns' "
+    "text is joined into the run's one result, so write the full report once, when no job "
+    "runs any more. The run's time limit stops jobs still running. "
+    f"{_JOBS_RULE_TAIL}."
+)
+# A conductor writes no code and runs no build, and its patrol watches its workers and
+# their PRs: the two texts above would send it to its workers' work.
+JOBS_CONDUCTOR_PROCESS_RULE = (
+    "- **Run a long command of your own in the background.** Start one likely to run over a "
+    f"minute with {_JOBS_FLAG}. Then go on with your own work, or end the turn when nothing "
+    "is left: the result reaches you by itself, between two tool calls or as a new turn. "
+    "Never `sleep`, `wait`, loop `tail` or call `job_list` to see whether it is done; a "
+    "foreground `sleep` over 10 s is refused. Watching your workers and their PRs stays your "
+    f"patrol's work. {_JOBS_RULE_TAIL}: give the user the command."
 )
 # The same rule on native Windows, which refuses a ``command`` cron at create
 # (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
@@ -877,48 +924,58 @@ WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
     "a one-shot `cron_add` `command` job's `timeout`",
     "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
 )
-WAIT_UNTIL_PID_SENTENCE = (
-    "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
-    "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
+WAIT_TOOL_TEXT = (
+    "pause in-turn for something outside that cannot notify you, with nothing else left to do, "
+    "then check it yourself. For CI, a PR check or a review use a monitor instead (below). For "
+    "a build or test you started in the background (`cmd > log 2>&1 & echo $!`), do your other "
+    "work first, then pass its pid as `until_pid` so the wait returns when it exits, and read "
+    "its log."
 )
-JOBS_WAIT_SENTENCE = (
-    "Do not `wait` on a build or test of your own: `wait` holds this turn, and a "
-    "background job's end can start its turn only after this one ends. Run it as a "
-    "plain command, let it move to a background job, and end your turn; the turn its "
-    "end starts brings you the result."
+JOBS_WAIT_TOOL_TEXT = (
+    "pause in-turn, only when nothing can notify you and nothing else is left to do. Your own "
+    "commands, CI and reviews run in the background (see Rules)."
 )
 
 
-def background_jobs_section(prompt: str) -> str:
-    """*prompt* with its process-lifetime rule and ``until_pid`` sentence for jobs.
+def background_jobs_section(prompt: str, *, run: bool = False, conductor: bool = False) -> str:
+    """*prompt* with its process-lifetime rule and ``wait`` text for jobs.
 
-    Each is replaced once where it appears word for word; a prompt without them
-    (a custom agent, an edited ``prompt.md``) is returned unchanged.
+    *run*: the session is a run that reads its own jobs, not a person's chat. *conductor*:
+    it is a conductor's chat, which hands the work to workers. Each text is replaced once
+    where it appears word for word. A prompt without the rule (a conductor's, a custom
+    agent's, an edited ``prompt.md``, none at all) gets it at its end: its jobs behave the
+    same.
     """
-    prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
-    return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+    rule = JOBS_RUNTIME_PROCESS_RULE
+    if run:
+        rule = JOBS_RUN_PROCESS_RULE
+    elif conductor:
+        rule = JOBS_CONDUCTOR_PROCESS_RULE
+    if RUNTIME_PROCESS_RULE in prompt:
+        prompt = prompt.replace(RUNTIME_PROCESS_RULE, rule, 1)
+    else:
+        rule = rule.removeprefix("- ")
+        prompt = f"{prompt}\n\n{rule}" if prompt else rule
+    return prompt.replace(WAIT_TOOL_TEXT, JOBS_WAIT_TOOL_TEXT, 1)
 
 
-# What a dispatched worker and a conductor are told when their session start stated
-# background jobs on: how a job meets the work ledger. Appended to their own contract,
-# so every other chat, and these two with jobs off, keep theirs byte for byte.
+# What a dispatched worker and a conductor are told besides when their session start
+# stated background jobs on: how a job meets the work ledger. Appended to their own
+# contract, so every other chat, and these two with jobs off, keep theirs byte for byte.
 JOBS_WORKER_RULE = (
-    "**A background job you started is live work on your item.** While it runs you may "
-    "end your turn with a `work_report` `progress`: your item is not flagged stale "
-    "while the job runs. When the job ends, a new turn usually starts that tells you "
-    "how it ended; go on from there and send your next report in that turn. If too "
-    "many such turns ran this hour, none starts: your item then goes stale and your "
-    "conductor checks on you. Never report `done` while a job you started still runs: "
-    "that report is refused, and closing your session would stop the job."
+    "**A background job you started is live work on your item.** Go on with the rest of the "
+    "item while it runs. With nothing left to do without its result, end your turn with a "
+    "`work_report` `progress`: your item is not flagged stale while the job runs. When it "
+    "ends, a new turn usually starts: go on there, and report in it. If none starts, your "
+    "item goes stale and your conductor checks on you. Never report `done` while a job you "
+    "started still runs: that report is refused, and closing your session would stop the job."
 )
 JOBS_CONDUCTOR_RULE = (
-    "**A worker's background job is live work.** A worker whose job runs may end its "
-    "turn with `progress`; its item is not stale while the job runs, and the turn the "
-    "job's end usually starts sends its next report. Past the hourly cap on such turns "
-    "none starts, and the item goes stale: then ask the worker for the job's result. "
-    "Do not close or redispatch a worker while its job runs: closing its session stops "
-    "the job. A job you start yourself works the same way: end your turn, and the turn "
-    "its end starts brings you the result, or ask for it if none comes."
+    "**A worker's background job is live work.** A worker whose job runs may end its turn "
+    "with `progress`; its item is not stale while the job runs, and the turn the job's end "
+    "usually starts sends its next report. If none starts, the item goes stale: then ask the "
+    "worker for the job's result. Do not close or redispatch a worker while its job runs: "
+    "closing its session stops the job."
 )
 
 
@@ -929,15 +986,13 @@ def background_jobs_role_rule(kind: str) -> str:
     return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
 
 
-def names_background_jobs_rules(prompt: str) -> bool:
-    """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
-    return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt
+def windows_section(prompt: str) -> str:
+    """*prompt* with each rule that names what native Windows does not run, reworded.
 
-
-def windows_cron_section(prompt: str) -> str:
-    """*prompt* with its process-lifetime rule naming a ``script`` job, for native Windows.
-
-    Replaced once where it appears word for word; a prompt without it (a custom agent,
-    an edited ``prompt.md``, a chat that took the background-jobs rule) is unchanged.
+    The process-lifetime rule names a ``script`` job, and the background-jobs rule, which
+    takes that rule's place, describes its watch loop in words. Each text is replaced once
+    where it appears word for word; a prompt without them (a custom agent, an edited
+    ``prompt.md``) is unchanged.
     """
-    return prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)
+    prompt = prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)
+    return prompt.replace(JOBS_WATCH_LOOP, WINDOWS_JOBS_WATCH_LOOP, 1)

@@ -25,7 +25,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll |
+| Your own command, build or test | None: with background jobs on, `start_in_background: true` and keep working; off, `wait` with `until_pid` |
+| CI, a PR check or a review while you have other work, background jobs on | A background loop, see below |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
@@ -35,6 +36,7 @@ On Webex, use the finite legacy path even for a supported pull request.
 | Fresh-session work needing no approval-bound tools | `cron_add` |
 | Post-merge cleanup after verified merge | Script cron, roughly every 5 minutes |
 | External system calls back | `register_hook` |
+| Nothing can notify you and nothing else is left to do | Bounded in-turn `wait` + poll |
 
 Never use an agent cron or `HEARTBEAT.md` to fix and push review findings. Cron
 has no owning chat slot's trust and can time out at tool approval while still
@@ -55,18 +57,31 @@ An installation setting can make `monitor_watch` the default for a supported
 pull request; evidence the typed provider cannot see stays on `monitor_start`.
 See [references/arming-preference.md](references/arming-preference.md).
 
-### In-turn wait and poll
+### Wait without holding the turn
 
-For a user who is waiting and work that fits in about 30 minutes, stay in this
-turn rather than arming a loop:
+Take the first that fits, also when the user is there and waiting for the result:
 
-1. Make the change and publish it (push the revision, submit the review).
-2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
-3. Read the host state below; fix and publish again within your authorization, or
-   report done when it is clean.
-4. Stop with an open-findings report when three settled polls read the same
-   progress key with no push between them (the stall tripwire below), or the
-   30 minutes run out.
+1. **It outlives this turn, you have nothing else to do, or background jobs are off:** a
+   monitor from the table.
+2. **Background jobs are on** (your rules then name `start_in_background`), **and you
+   have other work or no monitor can be armed here:** run one command with
+   `start_in_background: true` that prints a line each round and ends on any final
+   state, failed included, or on time, and go on working. Its end reaches you. GitHub:
+
+   ```bash
+   n=0; sleep 60
+   until gh pr checks <PR URL> >/dev/null 2>&1; [ $? -ne 8 ] || [ $((n+=1)) -ge 60 ]; do echo pending; sleep 30; done
+   gh pr checks <PR URL>
+   ```
+
+   `gh` exits 8 while a check is pending: this ends on green, red, an error or after
+   30 minutes. If it reports no checks, start it again.
+3. **No monitor can be armed here, background jobs are off, and nothing else is left to
+   do:** poll in this turn, for at most 30 minutes. Publish the change, then
+   `wait(seconds=300, reason="Waiting for <what> on <target>")` and read the host state
+   below; fix and publish again within your authorization, or report done when it is
+   clean. Stop with an open-findings report when three settled polls read the same
+   progress key with no push between them (the stall tripwire below).
 
 ### Structured pull-request watch
 
@@ -155,7 +170,8 @@ Follow the execution steps below.
 ### Same-session timer
 
 The legacy timer binds to THIS session. Slot-less subagents, cron, webhook and
-task-runner turns cannot arm it; use bounded in-turn wait/poll instead.
+task-runner turns cannot arm it; use the background loop above where background jobs
+are on, else bounded in-turn wait/poll.
 Loops persist in the data home's `autonudge.json`. User turns defer a due fire
 until their end but do not restart its countdown. Each delivered cycle's next
 countdown starts after its own work, so cadence includes turn time. Busy cycles
@@ -205,7 +221,8 @@ security. Fix, commit and push only within the user's authorization.
    acknowledgement alone proves active monitoring.
 4. A create-only refusal means a loop may already be active: inspect state,
    never add wait/poll beside it. Missing hosting context permits bounded in-turn
-   wait/poll. A retained-stop refusal needs the owner, not a retry or another driver.
+   wait/poll, or the background loop above. A retained-stop refusal needs the owner,
+   not a retry or another driver.
    Read an absent/frozen loop's reason and report the blocker; do not silently
    substitute an unbounded poll or retry arming before the pending request applies.
 5. Each wake reads durable state, checks the subject and acts only on real

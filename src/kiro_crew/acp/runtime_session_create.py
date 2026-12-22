@@ -51,7 +51,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
-from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
@@ -770,7 +770,7 @@ async def create_session(
         params = with_client_meta_settings(params, workflow_setting)
     if self._harness.client_meta_settings:
         # The Auto background switch, read at this start like the jobs setting itself.
-        auto = await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
+        auto = moves_long_calls(session_key or "")
         params = with_client_meta_settings(params, jobs_settings(kas_jobs, auto_move=auto))
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except

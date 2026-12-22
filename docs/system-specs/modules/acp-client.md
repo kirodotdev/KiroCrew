@@ -181,6 +181,7 @@ inventory, the binding, the reach and the import inventory.
 | Session-handle owner | Owns |
 |---|---|
 | `acp/session_handle_agent_turns.py` | turns the agent starts on its own after the dashboard's turn ended (a background command's task notification, a background agent's permission request), told to the handle by its queue (`AgentTurnQueue`) |
+| `acp/kas_background_jobs.py` | KAS background jobs: the setting each session states, the job frames and notices read into the record (`agent_sdk/background_tasks.py`), and which engine turn is a job's |
 | `acp/session_handle_harness_surfaces.py` | the claude-agent-acp surfaces a shared-runtime session shows: adapter notices, mode changes and the `plan` checklist, read through the same readers `AcpClient` uses |
 | `acp/session_handle_runtime_contract.py` | the contract between a handle and its runtime: the `AcpRuntimeError` family (`AcpRuntimeDead`, `AcpRequestTimeout`, ...) and `AcpRuntimeProtocol`, the interface the handle needs from `AcpRuntime` |
 | `acp/session_handle_watchdog.py` | the per-session stale/stall watchdog: `WatchdogSettings` and `_load_watchdog_settings`, the turn park clocks, the liveness-oracle consult, the WORKING deferral log and metric, the stalled-tool end and the input-wait status |
@@ -199,6 +200,7 @@ inventory, the binding, the reach and the import inventory.
 | `acp/session_handle_turn.py` | one turn end to end: `prompt`, `stream_command`, the per-turn reset and pre-turn drain in `_run_turn`, the abandoned-turn close and `wait_turn_done` |
 | `acp/session_handle_class.py` | the class statement: the constructor, the properties, the class default, the member table that binds every owner's members, and the `_MEMBER_OWNERS` set it passes to `own_methods` (`_facade_bindings.py`) |
 | `acp/session_handle_dispatch.py` | the per-turn event loop `_dispatch_events`: it reads the session queue, routes each frame and runs the in-band watchdog arm |
+| `acp/sleep_guard.py` | the refusal of a long foreground `sleep` in a KAS session with background jobs on; `_dispatch_events` runs it on each permission request before a consumer sees it |
 
 The class statement sets `__module__ = "kiro_crew.acp.session_handle"`, so reprs, pickles
 and `typing.get_type_hints` on the class name the facade, and `acp/session_handle.py`
@@ -2120,6 +2122,54 @@ Sending the wrong shape yields `-32602 Invalid params` or `-32601 Method not fou
 **Request-id namespaces are independent.** Our outbound requests (prompt, initialize, set_model, ...) use `_next_req_id()`; the agent's inbound server→client requests (`session/request_permission`) carry their own id counter. The two collide on small integers, so `JsonRpcMessage.is_response_for(req_id)` requires both `id == req_id` **and** `method is None` — a response never has a `method`. Without the `method is None` guard, a permission request whose id equals the in-flight prompt's `req_id` was misclassified as that prompt's completion in `_process_message`, ending the turn early and leaving the tool's permission unanswered → the agent turn hangs on follow-up messages (the agent waits forever for a `session/request_permission` response that never comes).
 
 This same method-aware discipline is enforced in `_wait_for_response()`. While it awaits a specific `req_id`, an inbound server→client **request** (method + id — e.g. a colliding `session/request_permission`) or a **foreign-id response** (id ≠ req_id, no method) must not be misread as the awaited response, must not be dropped, and must not be re-appended to `self._buffer` and `continue`-d. The last is the critical hazard: `_read_message()` pops `self._buffer` first, so re-buffering + looping immediately re-reads the same frame and **spins until the deadline** (the original bug — stuck `init`/`load`/`set_config_option` ending in `AcpTimeoutError`). Instead, non-matching survivable frames are collected into a **local `deferred` list** and re-injected at the **front** of `self._buffer` *in arrival order* once the matching response arrives (or on timeout/shutdown), so a later `_prompt_loop`/`_process_message` can still answer a deferred permission request. Notifications (method, no id) continue to go to `_mcp_notifications` for `_drain_notifications`.
+
+### Sleep guard in the event loop (`sleep_guard.py`)
+
+KAS never moves a shell command whose first word is `sleep` or `Start-Sleep` to a
+background job, not even with `start_in_background: true`, so a long one holds the
+turn while nothing is done. `sleep_guard.refuse` answers such a permission request
+itself and tells the model what to use instead: `start_in_background: true` for its
+own command, a background loop that checks and prints a line each round or a monitor
+for something outside, the end of the turn when nothing is left, and `sleep 10` or less
+for a pause.
+
+`AcpSessionHandle._dispatch_events` runs it on every permission request, after the
+identity, spec and provenance refusals and before the event reaches a consumer. Chat
+(with or without Trust), YOLO, cron, `spawn_run` sub-agents and messaging channels all
+read their requests from that loop. Nobody is shown a card for a call that would be
+refused, and no consumer records the answer as a security refusal. Like
+`hooks.batch_write_guard` it is a discipline guard, not a denied-command rule, so it also
+answers under YOLO and Trust.
+
+It refuses only when all of these hold:
+
+- the session's queue is a `KasJobsFrameQueue`, so background jobs are on;
+- the call is a shell call of the session itself. A KAS native sub-agent has no
+  background jobs and is not judged;
+- the first word, read as KAS reads it, is `sleep` or `start-sleep` in any case, and the
+  command does not send it to the shell's background with `&`;
+- the operands add up to more than 10 seconds (`MAX_SLEEP_SECONDS`): numbers with the
+  GNU suffixes `s`, `m`, `h` and `d`, decimals, `Start-Sleep -Seconds` and
+  `-Milliseconds`. A duration it cannot read, such as a variable, is let through;
+- the record of the session's start is True or `RUN_JOBS` (`session_jobs_record`). With
+  `MOVED_JOBS` KAS does not read `start_in_background`, so the advice would be wrong
+  there. The store keeps a bounded number of records, so a live session's can be gone; a
+  session with none is let through;
+- `hooks.sleep_guard` is on (default `true`), read when the call is judged.
+
+`cd x && sleep 60`, `env sleep 60` and a loop that sleeps are let through: KAS moves
+those to a job by itself, so no further spelling is matched. An error in the guard, or a
+config that cannot be read, lets the call run. A turn cancelled while the switch is read
+answers the request with a reject, since no consumer has seen it. A call KAS runs without
+asking sends no request and is not seen: one the person's own `allow` rule in
+`permissions.yaml` covers, or a `sleep` in one of KAS's own modes, whose default policy
+allows it.
+
+The refusal goes through `_reject_with_host_notice` with cause
+`DENY_CAUSE_FOREGROUND_SLEEP` (`foreground_sleep`). The text is one line, because KAS
+puts only the first line of a reject reason in the tool result. Its SEL row has the
+outcome `rejected_sleep_guard`, which is not a security refusal, and
+`failure_recurrence` does not count it. Pinned by `test_sleep_guard.py`.
 
 ### MCP elicitation (`acp/elicitation.py`)
 
@@ -4971,7 +5021,8 @@ with background jobs on read such a turn. Design record:
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
   `_meta.kiro.settings.universalBackgroundTool` on or off
   (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
-  `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
+  `JOB_CHAT_KINDS` (`agent_sdk/background_job_chats.py` `chat_kind`, `chat_gets_jobs`,
+  served through `agent_sdk/background_tasks`): a person's own plain dashboard
   chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
   `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
   to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
@@ -4984,6 +5035,17 @@ with background jobs on read such a turn. Design record:
   also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **What the start recorded.** `kas_jobs_on` records what the start stated for the
+  session key (`record_session_jobs`): False, True for a chat, `RUN_JOBS` for a cron run
+  or `spawn_run` sub-agent that reads its own jobs (`run_reads_jobs`), or `MOVED_JOBS`
+  for a chat whose Auto background switch (`agent.kas_auto_background`) was off. The
+  request's `autoMoveToBackground` follows that record (`moves_long_calls`), so the
+  switch is read once per start. With it off KAS's shell tool takes no
+  `start_in_background`: the flag is ignored, the command runs in the turn, and only the
+  person starts a job, by moving a call. `contract_jobs_on` reads the record when the
+  operating contract is rendered, so a chat and a run each get their own background-jobs
+  text (`context_assembly/sections.background_jobs_section`), and a session that started
+  with jobs off or with `MOVED_JOBS` keeps the shipped one.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain
@@ -4999,6 +5061,28 @@ with background jobs on read such a turn. Design record:
   before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
   the queue; the pre-turn drain may then discard it, and the record does not depend
   on it.
+- **Which job a turn is for.** A turn KAS starts is a job's only while a notice of
+  that job is unread (`agent_sdk/job_notes.py`), so a turn it starts for something
+  else, such as a Kiro Workflows step, never passes for a wake. KAS sends the notice as
+  a `user_message_chunk` with `_meta.kiro.notification` (`kas_background_jobs.notice_of`).
+  A job's end names `jobId`; a check-in on a job silent for 5 minutes names the job
+  only in `notifyId` (`notify-job-<job id>-check-in-<n>`), and its turn carries the reason
+  `job-end-wake` too, so the origin comes from the notice, not from the reason.
+  `bufferOnly: true` means KAS holds the notice for the turn that runs now, and
+  `steering_injected` says that turn's next model call carries it. The agent has heard
+  it only once the model answers that call (`note_model_output`): KAS announces the
+  notice before the call can fail. When that turn is cancelled first, KAS starts a turn
+  with the reason `notification-rewake` and no new row. When it ends in an error, KAS
+  drops the notice and starts nothing; `dashboard/missed_job_wakes.py` then tells the
+  agent. A job's status and its end notice can come in either order, any time apart, and
+  the store tells its listeners of both, so the later one starts that watch.
+  `steering_cleared` follows every turn that held a notice, read or not, so
+  nothing here reads it. Recorded frames, in `test/fixtures/acp_frames/kas/`:
+  `jobs-end-read-in-turn-live.jsonl`, `jobs-cancelled-turn-rewake-live.jsonl` and
+  `jobs-check-in-then-end-live.jsonl`.
+- **A prompt whose reader left.** No turn is watched for until KAS answers that prompt
+  (`_abandoned_prompt_id`). The answer ends the hold (`_note_queued_frame`), so a job's
+  wake behind it is read; the next prompt's close would have cancelled it.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none

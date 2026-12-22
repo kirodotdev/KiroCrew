@@ -15,9 +15,9 @@ from conftest_guards import per_test_guard
 @per_test_guard
 def _no_slack_wake_state_carried(_floor_monkeypatch):
     """No test inherits Slack wake state (read via ``sys.modules``, never imported here)."""
-    background_tasks = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
-    if background_tasks is not None:
-        _floor_monkeypatch.setattr(background_tasks, "_SLACK_BINDINGS", {})
+    job_chats = sys.modules.get("kiro_crew.agent_sdk.background_job_chats")
+    if job_chats is not None:
+        _floor_monkeypatch.setattr(job_chats, "_SLACK_BINDINGS", {})
     wake_turns = sys.modules.get("kiro_crew.slack.wake_turns")
     if wake_turns is not None:
         for name in ("_RUNNERS", "_PAUSED", "_HANDOFF", "_WATCHED", "_CAP_NOTICE_OWED"):

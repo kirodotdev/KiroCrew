@@ -134,7 +134,7 @@ def _availability(
     # names its Bot on the slot, not the conductor agent its session runs.
     if (
         not gets_jobs
-        and bt.session_jobs_record(effective_session_key(slot)) is not True
+        and not bt.session_jobs_record(effective_session_key(slot))
         and not (_bot_slot(slot) and bt.provider_jobs_on(provider))
     ):
         return False, _UNAVAILABLE_CHAT, backend or None, session_id

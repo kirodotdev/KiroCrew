@@ -200,27 +200,26 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "wait",
             "description": (
-                "Pause for a set duration, keeping full session context. Use when "
-                "waiting for external systems (code review, CI pipeline, "
-                "deployment). Range 60-1800s. After it returns, check the results "
-                "yourself. A wait can end early (the user's End-wait button, a "
-                "mid-turn steer or a message queued for this session stops it), so "
-                "read the returned end reason instead of assuming the full "
-                "duration elapsed, and do not re-issue a wait that was ended "
-                "deliberately. until_pid ends it within 5s of that process exiting "
-                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
-                "read its log."
+                "Pause this turn (60-1800s). Not for your own command or build: run it in "
+                "the background and go on working. Not for CI, PR checks or reviews: use "
+                "monitor_start or, with background jobs on, a job that loops the check. Not "
+                "for a sub-agent: its result arrives by itself. Only for something that "
+                "cannot notify you, with nothing else to do. Can end early (End-wait button, "
+                "steer, queued message, job end): read the end reason, check results "
+                "yourself, do not re-issue a wait ended deliberately. With jobs off, "
+                "until_pid ends it within 5s of that process exiting "
+                "(`cmd > log 2>&1 & echo $!`); its log has the result."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "seconds": {
                         "type": "integer",
-                        "description": "Duration to wait in seconds (60-1800)",
+                        "description": "60-1800",
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Why we are waiting (shown to user)",
+                        "description": "Why, shown to the user",
                     },
                     "until_pid": {
                         "type": "integer",

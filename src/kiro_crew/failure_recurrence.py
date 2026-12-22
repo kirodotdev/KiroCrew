@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from itertools import groupby
 from typing import Literal, Protocol
 
+from kiro_crew.deny_notice import DENY_CAUSE_FOREGROUND_SLEEP
 from kiro_crew.sel_reader import _parse_timestamp
 
 Trend = Literal["new", "growing", "steady"]
@@ -31,8 +32,9 @@ _FAILED_OUTCOMES = frozenset(
 )
 _FAILED_PREFIXES = ("denied_", "rejected_")
 
-#: Error texts that are startup gating, not a failure worth a lesson.
-_IGNORED_ERRORS = frozenset({"feature disabled"})
+#: Error texts that are no failure worth a lesson: startup gating, and the sleep guard
+#: (``acp.sleep_guard``), whose refusal already told the model what to run instead.
+_IGNORED_ERRORS = frozenset({"feature disabled", DENY_CAUSE_FOREGROUND_SLEEP})
 
 #: Errors that name a failure class on their own; the tool that happened to be
 #: running when it fired would split one class into many.

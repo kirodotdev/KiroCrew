@@ -450,6 +450,33 @@ async def test_a_slot_still_ending_its_turn_starts_the_agent_turn_when_that_task
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prompt_took_it", [False, True])
+async def test_a_slot_reserved_for_a_send_starts_the_agent_turn_when_the_send_gives_up(
+    tmp_path, monkeypatch, prompt_took_it: bool
+):
+    # A send that is refused after it reserved the slot starts no turn, so nobody else
+    # would read the agent's.
+    monkeypatch.setattr(chat_runner, "_RESERVED_RETRY_SECS", 0.0)
+    state, _client = _make_state(tmp_path)
+    slot = _make_slot()
+    provider = MagicMock()
+    _registered(state, slot, provider)
+    slot._turn_admission_reserved = True
+    started: list = []
+
+    with patch.object(chat_runner, "spawn_guarded_turn", _capture_spawns(started)):
+        chat_runner._on_agent_turn(state, slot, provider)
+        await async_wait_until(lambda: provider.agent_turn_pending.call_count >= 2)
+        assert started == []
+        slot._turn_admission_reserved = False
+        provider.agent_turn_pending.return_value = not prompt_took_it
+        seen = provider.agent_turn_pending.call_count
+        await async_wait_until(lambda: provider.agent_turn_pending.call_count > seen)
+
+    assert len(started) == (0 if prompt_took_it else 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["slot_replaced", "session_replaced", "nothing_pending"])
 async def test_nothing_starts_when_the_turn_no_longer_belongs_to_the_slot(tmp_path, case: str):
     state, _client = _make_state(tmp_path)

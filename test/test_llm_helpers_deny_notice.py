@@ -45,6 +45,7 @@ import kiro_crew.slack.gateway  # noqa: F401
 from kiro_crew import llm_helpers
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
+from kiro_crew.llm_helpers_parts import tool_approval
 from kiro_crew.name_grant import Refusal
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
@@ -730,13 +731,17 @@ class TestEveryHostDenyInLlmHelpersSteersFirst:
         import inspect
 
         src = self._text()
-        # The one non-awaited spelling is the cancellation fallback INSIDE the
-        # steer helper -- it answers the wire for a site whose own reject the
+        # The one non-awaited spelling is the cancellation fallback the steer
+        # helper calls -- it answers the wire for a site whose own reject the
         # cancellation skipped, so it is not a deny site of its own. Pin it to
-        # that helper and exclude exactly it.
+        # that helper, called from the steer alone, and exclude exactly it.
         scheduled = "ensure_future(provider.reject_tool("
         assert src.count(scheduled) == 1
-        assert scheduled in inspect.getsource(llm_helpers._steer_host_deny)
+        assert scheduled in inspect.getsource(tool_approval.reject_after_cancel)
+        assert src.count("reject_after_cancel(") == 2  # its def and that one call
+        assert "reject_after_cancel(provider, event)" in inspect.getsource(
+            llm_helpers._steer_host_deny
+        )
         textual = src.count(".reject_tool(") - 1
         found = len(self._reject_sites())
         assert textual >= 10, textual

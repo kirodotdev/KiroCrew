@@ -31,6 +31,7 @@ Design record: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -47,8 +48,13 @@ JOB_CLIENT_METHODS = bt.JOB_CLIENT_METHODS
 #: The ``_meta.kiro.settings`` key KAS reads per session.
 SETTING_KEY = "universalBackgroundTool"
 
-#: ``agentInitiatedReason`` values KAS puts on the chunks of a turn it started.
+#: ``agentInitiatedReason`` values KAS puts on the chunks of a turn it started for a job.
 REASON_JOB_END_WAKE = "job-end-wake"
+#: The turn that delivers the notices a stopped turn left unread.
+REASON_NOTIFICATION_REWAKE = "notification-rewake"
+_JOB_END_REASONS = frozenset({REASON_JOB_END_WAKE, REASON_NOTIFICATION_REWAKE})
+#: A check-in's row names its job only here: ``notify-job-<job id>-check-in-<n>``.
+_CHECK_IN_NOTE = re.compile(r"notify-job-(?P<job>.+)-check-in-\d+")
 #: Kiro Crew's own names for the reason (the wake row's ``meta.origin.reason``).
 ORIGIN_JOB_END = "job_end"
 ORIGIN_CHECK_IN = "check_in"
@@ -70,8 +76,9 @@ _KAS_STOP_REASONS = frozenset({"user", "model", "session_close", "shutdown"})
 def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
     """The ``_meta.kiro.settings`` entry a session's start states, on or off.
 
-    *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
-    the person moves it; KAS still moves a call the model starts in the background.
+    *auto_move* off (:func:`moves_long_calls`) keeps a long call in its turn until the
+    person moves it. KAS's shell tool then takes no ``start_in_background`` either: the
+    flag is ignored and the command runs in the turn.
     """
     if enabled:
         return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
@@ -208,11 +215,25 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
             on = await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
-    # The operating contract says how jobs behave only where this start stated them on.
-    # It tells a chat how to tell its person about a job; a run that reads its own
-    # jobs answers when they end, so it keeps today's contract.
-    bt.record_session_jobs(session_key, on and not run_reads_jobs(session_key))
+    # The operating contract says how jobs behave only where this start stated them on,
+    # in a chat's words or in those of a run that reads its own jobs.
+    stated: bt.JobsStated = on
+    if on and run_reads_jobs(session_key):
+        stated = bt.RUN_JOBS
+    elif on and not await asyncio.to_thread(auto_background_on, session_key):
+        stated = bt.MOVED_JOBS
+    bt.record_session_jobs(session_key, stated)
     return on
+
+
+def moves_long_calls(session_key: str) -> bool:
+    """Whether the last start for *session_key* stated ``autoMoveToBackground`` on.
+
+    From the start's own record (:func:`kas_jobs_on`), so the request and the contract
+    follow one read of the person's Auto background switch. For the start itself, which
+    has just written it: a missing record reads as on.
+    """
+    return bt.session_jobs_record(session_key) != bt.MOVED_JOBS
 
 
 def starts_wake_turn(msg: Any) -> bool:
@@ -249,19 +270,28 @@ def note_drained(session_id: str, frames: list[Any]) -> None:
 
 def is_turn_end(msg: Any) -> bool:
     """Whether *msg* is a ``turn_end`` boundary (any turn's, any stop reason)."""
+    return _turn_end_of(msg) is not None
+
+
+def _turn_end_of(msg: Any) -> str | None:
+    """The stop reason of a ``turn_end`` *msg* (``""`` when it names none), else None."""
     from kiro_crew.acp import kas_wire
 
     params = getattr(msg, "params", None)
     update = params.get("update") if isinstance(params, dict) else None
     boundary = kas_wire.turn_boundary(update) if isinstance(update, dict) else None
-    return boundary is not None and boundary[0] == kas_wire.KIND_TURN_END
+    if boundary is None or boundary[0] != kas_wire.KIND_TURN_END:
+        return None
+    return boundary[1]
 
 
 def wake_reason(update: Any) -> str | None:
     """Kiro Crew's origin reason for a chunk of a turn KAS started, else None.
 
-    ``job_end`` for ``job-end-wake``, ``check_in`` for any other agent-initiated reason
-    (KAS's check-ins on a silent job).
+    ``job_end`` for ``job-end-wake`` and for the ``notification-rewake`` that delivers a
+    notice a stopped turn left unread, ``check_in`` for any other agent-initiated reason.
+    KAS names ``job-end-wake`` on a check-in's turn too; the store knows which notice the
+    turn is for and tells them apart (``note_wake_start``).
     """
     from kiro_crew.acp import kas_wire
 
@@ -269,10 +299,14 @@ def wake_reason(update: Any) -> str | None:
     if not isinstance(kiro, dict) or kiro.get("agentInitiated") is not True:
         return None
     reason = kiro.get("agentInitiatedReason")
-    return ORIGIN_JOB_END if reason == REASON_JOB_END_WAKE else ORIGIN_CHECK_IN
+    return ORIGIN_JOB_END if reason in _JOB_END_REASONS else ORIGIN_CHECK_IN
 
 
 # ── frames into the store ──
+
+
+#: The updates that carry the model's own output: a chunk of its text or thought, a call.
+_MODEL_OUTPUT = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call"})
 
 
 def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
@@ -280,7 +314,6 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
 
     Never raises and never consumes the frame: it still goes to the session's queue.
     """
-    notified = False
     try:
         method = getattr(msg, "method", None)
         params = getattr(msg, "params", None)
@@ -293,18 +326,19 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
         if not isinstance(update, dict):
             return False
         kind = update.get("sessionUpdate")
+        if kind in _MODEL_OUTPUT:
+            bt.STORE.note_model_output(session_id)
         if kind == "tool_call_update":
             return _card_update(session_id, update, runtime_tag)
         if kind == "user_message_chunk":
-            notified = _notification_row(session_id, update)
-            return notified
+            return _notification_row(session_id, update)
         if kind == "agent_message_chunk":
             reason = wake_reason(update)
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
-        if is_turn_end(msg):
-            bt.STORE.note_turn_end(session_id, msg)
+        if (stop_reason := _turn_end_of(msg)) is not None:
+            bt.STORE.note_turn_end(session_id, msg, failed=stop_reason == "error")
             bt.STORE.note_wake_running(session_id, False)
             return False
         start = _turn_start_of(msg)
@@ -318,26 +352,52 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             # drain hands it the pending turn's frames), so no queued origin is left.
             bt.STORE.note_prompt_start(session_id)
             bt.STORE.note_wake_running(session_id, False)
+        elif (read := _notice_read(update)) is not None:
+            bt.STORE.note_notice_read(session_id, read)
     except Exception:  # noqa: BLE001 -- a record is a view; the frame must still route
         logger.debug("KAS job frame not recorded", exc_info=True)
-    finally:
-        if not notified:
-            # Only the frame right after a job's notification can be its wake.
-            bt.STORE.disarm_wake(session_id)
     return False
 
 
+def _notice_read(update: dict[str, Any]) -> str | None:
+    """The id of the buffered notice KAS just put into a running turn's model call, else None."""
+    from kiro_crew.acp import kas_wire
+
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get("kind") != "steering_injected":
+        return None
+    return bt.plain_id(kiro.get("messageId"))
+
+
 def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
-    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread."""
+    """Record a job's notice row, its end or a check-in; its text is never read."""
+    notice = notice_of(update)
+    if notice is None:
+        return False
+    note_id, job_id, buffered, ended = notice
+    bt.STORE.note_wake_notification(session_id, job_id, note_id, buffered=buffered, ended=ended)
+    return True
+
+
+def notice_of(update: dict[str, Any]) -> tuple[str, str, bool, bool] | None:
+    """``(notice id, job id, buffered, ended)`` of a job's notice row, else None.
+
+    *buffered*: KAS holds it for the turn that runs now (``bufferOnly``). *ended* is
+    False for a check-in on a job that still runs. A row a load replays is no notice.
+    """
     from kiro_crew.acp import kas_wire
 
     kiro = kas_wire.kiro_meta(update) or {}
     note = kiro.get("notification")
-    job_id = bt.plain_id(note.get("jobId")) if isinstance(note, dict) else None
-    if job_id is None:
-        return False
-    bt.STORE.note_wake_notification(session_id, job_id)
-    return True
+    if not isinstance(note, dict) or kiro.get("replay") is True:
+        return None
+    note_id = bt.plain_id(note.get("notifyId")) or ""
+    buffered = note.get("bufferOnly") is True
+    job_id = bt.plain_id(note.get("jobId"))
+    if job_id is not None:
+        return note_id, job_id, buffered, True
+    check_in = _CHECK_IN_NOTE.fullmatch(note_id)
+    return None if check_in is None else (note_id, check_in["job"], buffered, False)
 
 
 def _job_update(session_id: str, params: dict[str, Any], runtime_tag: str) -> None:
@@ -406,6 +466,7 @@ __all__ = [
     "chat_kind",
     "is_bot_thread",
     "auto_background_on",
+    "moves_long_calls",
     "jobs_settings",
     "observe_frame",
     "run_reads_jobs",

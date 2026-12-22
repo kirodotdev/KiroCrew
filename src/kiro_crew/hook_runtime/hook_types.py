@@ -295,6 +295,10 @@ class HooksConfig:
     #: Extra shell write-command prefixes for that guard (``"tool upload"``), for
     #: tools a local install knows and the built-in table does not. Empty by default.
     batch_write_guard_commands: list[str] = field(default_factory=list)
+    #: The sleep guard (``acp.sleep_guard``): refuse a long foreground ``sleep`` in a
+    #: KAS session with background jobs on. On by default; only an explicit ``false``
+    #: turns it off.
+    sleep_guard: bool = True
     #: Set when the load could not read a config file that names
     #: ``confirm_tools`` (``governance.confirm_tools_unknown``), whatever list it
     #: kept. The gate then withholds every ``auto_approve_tools`` grant, since the
@@ -482,6 +486,8 @@ class HooksConfig:
             batch_write_guard_commands=[
                 c for c in _str_list(data.get("batch_write_guard_commands", [])) if c.strip()
             ],
+            # On unless ``false``, as the batch write guard is.
+            sleep_guard=_coerce_bool(data.get("sleep_guard", True), default=True),
             auto_replies=auto_replies,
             transforms=transforms,
             context_rules=context_rules,
@@ -517,6 +523,7 @@ class HooksConfig:
             "confirm_tools": list(self.confirm_tools),
             "batch_write_guard": self.batch_write_guard,
             "batch_write_guard_commands": list(self.batch_write_guard_commands),
+            "sleep_guard": self.sleep_guard,
             "auto_replies": [asdict(h) for h in self.auto_replies],
             "transforms": [asdict(h) for h in self.transforms],
             "context_rules": [asdict(r) for r in self.context_rules],

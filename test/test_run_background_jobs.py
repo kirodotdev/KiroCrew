@@ -384,3 +384,110 @@ def test_only_the_engines_own_error_answer_counts_as_refused(dead, refused):
     with pytest.raises(bt.JobCallError) as caught:
         asyncio.run(bt.provider_job_call(_Prov(), bt.METHOD_JOB_CANCEL, {"jobId": "a"}, 1.0))
     assert caught.value.refused is refused and caught.value.timed_out is False
+
+
+# ── a job's end the run's agent already heard, or was never told ──
+
+
+@pytest.fixture
+def quick_grace(monkeypatch):
+    """No wait for a turn that does not come: the grace is over at the first look."""
+    monkeypatch.setattr(settle, "WAKE_GRACE_SECS", 0.0)
+
+
+def _notice(job: str, *, read: bool) -> None:
+    """KAS sent *job*'s end into a running turn, which *read* it or ended before that."""
+    bt.STORE.note_prompt_start(SID)
+    bt.STORE.note_wake_notification(SID, job, f"n-{job}", buffered=True)
+    if read:
+        bt.STORE.note_notice_read(SID, f"n-{job}")
+    bt.STORE.note_turn_end(SID, failed=not read)
+
+
+@pytest.mark.asyncio
+async def test_a_run_waits_for_no_turn_for_an_end_its_agent_heard(held):
+    for job in ("a", "b"):
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, job, status=bt.STATUS_COMPLETED)
+    for job in "abc":
+        _notice(job, read=True)
+    # The run's time is up now: it ends as idle, not on a deadline it sat out for a turn.
+    assert await settle.next_wake(KEY, held, settle.awake()) == settle.IDLE
+    assert settle.lost_note(KEY, held) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_run_names_the_job_whose_end_its_agent_was_never_told(held, quick_grace):
+    for job in ("a", "b"):
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, job, status=bt.STATUS_COMPLETED)
+    for job in "ac":
+        _notice(job, read=True)
+    _notice("b", read=False)
+    assert await settle.next_wake(KEY, held, settle.awake() + 5) == settle.IDLE
+    note = settle.lost_note(KEY, held)
+    assert '"test"' in note and '"build"' not in note and "told" in note
+
+
+@pytest.mark.asyncio
+async def test_an_end_with_no_notice_at_all_is_not_called_lost(held, quick_grace):
+    for job in ("a", "b"):
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, job, status=bt.STATUS_COMPLETED)
+    assert await settle.next_wake(KEY, held, settle.awake() + 5) == settle.IDLE
+    assert settle.lost_note(KEY, held) == ""
+
+
+@pytest.mark.parametrize("stopped_for", [None, bt.STOP_TRUST_EXPIRED, bt.STOP_JOB_CAP])
+def test_a_failed_prompts_lost_end_is_named_though_the_run_waited_for_nothing(held, stopped_for):
+    """A prompt that ends in an error reads no wake (``gateway_runtime.cron_turn``).
+
+    A job Kiro Crew stopped while the run went on is named too: no other line says so.
+    """
+    if stopped_for:
+        bt.STORE.mark_crew_stop(SID, "c", stopped_for, "stopped")
+    _notice("c", read=False)
+    note = settle.lost_note(KEY, held)
+    assert '"lint"' in note and "never told" in note
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_started_and_failed_names_the_job_it_was_for(held):
+    for job in ("a", "b"):
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, job, status=bt.STATUS_COMPLETED)
+        _notice(job, read=True)
+    # An idle session's notice opens a turn of its own.
+    bt.STORE.note_wake_notification(SID, "c", "n-c")
+    bt.STORE.note_wake_start(SID)
+    held.agent_turn_pending = lambda: True
+
+    async def _fails() -> str:
+        bt.STORE.note_turn_end(SID, failed=True)
+        raise RuntimeError("model error")
+
+    texts, line = await settle.read_wakes(KEY, held, settle.awake() + 5, _fails, max_wakes=5)
+    assert texts == [] and "model error" in line
+    assert line.count('"lint"') == 1 and "never told" in line
+
+
+@pytest.mark.asyncio
+async def test_a_job_stopped_at_the_deadline_is_named_by_the_stop_line_alone(held, monkeypatch):
+    async def _unused() -> str:
+        raise AssertionError("no turn of a job is pending")
+
+    async def _cancel(prov, method, params, timeout):
+        # KAS ends the job and sends its notice before it answers.
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, params["jobId"], status=bt.STATUS_CANCELLED)
+        bt.STORE.note_wake_notification(SID, params["jobId"], f"n-{params['jobId']}")
+        return {"results": [{"jobId": params["jobId"], "confirmed": True}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", _cancel)
+    _texts, line = await settle.read_wakes(KEY, held, settle.awake(), _unused, max_wakes=5)
+    assert bt.STORE.unread_ends(SID)
+    assert line.count('"build"') == line.count('"test"') == 1
+    assert "never told" not in line
+
+
+def test_an_earlier_runs_lost_end_is_not_the_next_runs(held):
+    """A kept session's notices outlive the run whose prompt failed."""
+    _notice("c", read=False)
+    with settle._LOCK:
+        settle._EARLIER[KEY] = frozenset({"c"})
+    assert settle.lost_note(KEY, held) == ""

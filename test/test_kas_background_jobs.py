@@ -23,6 +23,7 @@ from kiro_crew.acp.types import (
     EVENT_TEXT_CHUNK,
     METHOD_REQUEST_PERMISSION,
     METHOD_SESSION_UPDATE,
+    JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as dash_bt
@@ -369,7 +370,7 @@ def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     assert store.wake_origin("s") == {"reason": "check_in", "task_id": None}
 
 
-def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
+def test_an_engine_turn_with_no_unread_job_notice_is_no_wake():
     store = _store()
     store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
     store.upsert("s", bt.BACKEND_KAS, "live", status=bt.STATUS_RUNNING)
@@ -377,9 +378,9 @@ def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
     # A running job alone is no reason: a workflow step's turn would pass.
     assert store.note_wake_start("s", frame) is False
     assert store.is_job_wake("s", frame) is False
-    # A notification with another frame after it is no reason either.
-    store.note_wake_notification("s", "done")
-    store.disarm_wake("s")
+    # Nor is a notice the running turn read already.
+    store.note_wake_notification("s", "done", "note-1", buffered=True)
+    store.note_notice_read("s", "note-1")
     assert store.note_wake_start("s", frame) is False
     store.note_wake_notification("s", "done")
     assert store.note_wake_start("s", frame) is True
@@ -788,20 +789,92 @@ async def test_a_turn_the_engine_starts_with_no_job_behind_it_stays_unread(_fres
 
 @pytest.mark.asyncio
 async def test_a_turn_started_while_a_job_runs_with_no_notification_stays_unread(_fresh_store):
-    # Only the frame right after a job's notification opens a wake: a running job
-    # alone does not, or a workflow step's turn would take the chat's Trust.
+    # Only an unread job notice opens a wake: a running job alone does not, or a
+    # workflow step's turn would take the chat's Trust.
     rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
         _feed(reader, _job_update("running"))
-        _feed(reader, _notification())
-        _feed(reader, _card())  # another frame between the notification and the turn
+        _feed(reader, _card())
         _feed(reader, _info("turn_start", turnStart=True))
-        await async_wait_until(lambda: handle._queue.qsize() >= 4, describe=lambda: "4 queued")
+        await async_wait_until(lambda: handle._queue.qsize() >= 3, describe=lambda: "3 queued")
     finally:
         await _stop(task)
     assert calls == [] and not handle.agent_turn_pending()
+
+
+@pytest.mark.asyncio
+async def test_a_frame_between_a_jobs_notice_and_its_turn_does_not_hide_the_turn(_fresh_store):
+    rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
+    called = asyncio.Event()
+    try:
+        handle.watch_agent_turns(called.set)
+        _feed(reader, _job_update("running"))
+        _feed(reader, _notification())
+        _feed(reader, _card())
+        _feed(reader, _info("turn_start", turnStart=True))
+        await await_until(called, what="the agent turn callback")
+    finally:
+        await _stop(task)
+    assert handle.agent_turn_pending()
+
+
+async def _cut_prompt(reader: asyncio.StreamReader, handle: Any) -> int:
+    """Start a prompt and leave its stream before its answer, as a person's Stop does."""
+    stream = handle.prompt("go on")
+    reading = asyncio.ensure_future(stream.__anext__())
+    await async_wait_until(lambda: not handle._turn_done.is_set(), describe=lambda: "turn open")
+    _feed(reader, _info("turn_start", userMessageTag="t1"))
+    _feed(reader, _update({"sessionUpdate": "agent_message_chunk", "content": _TEXT}))
+    await await_until(reading, what="the prompt's first event")
+    await stream.aclose()
+    assert handle._abandoned_prompt_id is not None
+    return handle._abandoned_prompt_id
+
+
+_TEXT = {"type": "text", "text": "working on it"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered_before_the_cut", [False, True])
+async def test_a_job_that_ends_after_a_cut_turn_still_wakes_the_chat(
+    _fresh_store, answered_before_the_cut
+):
+    rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
+    called = asyncio.Event()
+    try:
+        handle.watch_agent_turns(called.set)
+        if answered_before_the_cut:
+            # The answer was read into the queue first, so the cut turn's own exit is
+            # what finds it: no later frame clears the cut prompt.
+            rid = 7
+            handle._queue.put_nowait(_answer(rid))
+            handle._abandoned_prompt_id = rid
+            handle._rearm_agent_turn()
+            assert handle._abandoned_prompt_id is None
+        else:
+            rid = await _cut_prompt(reader, handle)
+            _feed(reader, {"id": rid, "result": {"stopReason": "cancelled"}})
+        _feed(reader, _job_update("completed", endedAt=_END["endedAt"]))
+        _feed(reader, _notification())
+        _feed(reader, _info("turn_start"))
+        await await_until(called, what="the agent turn callback")
+        sent = proc.stdin.write.call_count
+        _feed(reader, _wake_chunk("the tests passed"))
+        _feed(reader, _info("turn_end", stopReason="end_turn"))
+        events = await await_until(
+            asyncio.ensure_future(_collect(handle.stream_unsolicited())), what="the wake turn"
+        )
+    finally:
+        await _stop(task)
+    assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["the tests passed"]
+    # Closing the cut prompt again would send a cancel, which ends the wake instead.
+    assert proc.stdin.write.call_count == sent
+
+
+def _answer(rid: int) -> JsonRpcMessage:
+    return JsonRpcMessage.from_dict({"id": rid, "result": {"stopReason": "cancelled"}})
 
 
 # ── the dashboard side: wake cap, holds, Crew's own stops (dashboard.background_tasks) ──
@@ -935,6 +1008,15 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
     assert len(notices) == 1
     assert dash_bt.wake_paused_until(state, slot.key) is not None
     assert [k for k, _p in state.frames] == [dash_bt.WS_WAKE_STATE]
+
+
+def test_an_hour_of_steady_background_work_stays_under_the_wake_caps():
+    """The caps stop a runaway: a chat that hands a job over each minute is not one."""
+    from kiro_crew.agent_sdk import background_settle
+
+    assert dash_bt.WAKE_CAP >= dash_bt.WAKE_WINDOW_SECS / 60
+    assert dash_bt.GATEWAY_WAKE_CAP >= 4 * dash_bt.WAKE_CAP
+    assert background_settle.MAX_RUN_WAKES == dash_bt.WAKE_CAP
 
 
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):

@@ -16,6 +16,7 @@ Design record: ``docs/request-for-change/rfc-agent-started-turns.md``.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
@@ -39,6 +40,9 @@ AGENT_STARTED_ACTOR = "agent"
 #: The assistant row meta key that says who started the turn the row answers.
 AGENT_ORIGIN_META_KEY = "origin"
 
+
+#: How soon the start looks again at a slot a send reserved but has not started.
+_RESERVED_RETRY_SECS = 1.0
 
 #: The reasons a turn KAS started for a background job can name (``meta.origin.reason``).
 AGENT_ORIGIN_REASONS = frozenset({"job_end", "check_in"})
@@ -170,7 +174,9 @@ def _on_agent_turn(state: DashboardState, slot: _ChatSlot, provider: Any) -> Non
     prompt already read the turn as its own. While another turn holds the slot
     (the previous turn still ending, or a user turn waiting for its session), the
     start is retried when that turn's task ends: a user turn that read the frames
-    by then leaves nothing pending, and the retry starts nothing.
+    by then leaves nothing pending, and the retry starts nothing. A slot a send only
+    reserved has no task to wait on, so it is looked at again shortly: a send refused
+    after it reserved the slot starts no turn that would read the frames.
     """
     try:
         if state._slots.get(slot.key) is not slot:
@@ -184,7 +190,9 @@ def _on_agent_turn(state: DashboardState, slot: _ChatSlot, provider: Any) -> Non
             task.add_done_callback(lambda _task: _on_agent_turn(state, slot, provider))
             return
         if slot.running:
-            # Admitted but not yet started: that turn reads the frames as its own.
+            asyncio.get_running_loop().call_later(
+                _RESERVED_RETRY_SECS, _on_agent_turn, state, slot, provider
+            )
             return
         # Imported here, as the queue drain does.
         from kiro_crew.shared_crew.turn_gate import independent_turn

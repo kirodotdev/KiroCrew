@@ -678,6 +678,7 @@ from kiro_crew.dashboard.handlers.agents_harness_effort import (  # noqa: F401
 )
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request  # noqa: F401
 from kiro_crew.dashboard.interaction_coordinator import native_resolution_target  # noqa: F401
+from kiro_crew.dashboard.missed_job_wakes import JOB_NOTICE_META_KEY
 from kiro_crew.dashboard.relay_archive import is_relay_archive, relay_archive_refusal  # noqa: F401
 from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F401
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
@@ -929,6 +930,9 @@ _SESSION_RELOAD_NOTICE = (
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
 #: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
+#: ``JOB_NOTICE_META_KEY`` marks the gateway's notice of a background job's end, whose
+#: turn follows the chat's own approval mode as the job's wake does; a caller-supplied
+#: one would run an app's turn on the owner's YOLO or Trust.
 #: ``PERSON_REQUEST_META_KEY`` gives such a row's regenerate the person's authority
 #: over session directives (``chat_regenerate``), so only the API route writes it.
 #: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
@@ -962,6 +966,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
+        JOB_NOTICE_META_KEY,
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
         CARRIED_USER_SEGMENT_META_KEY,

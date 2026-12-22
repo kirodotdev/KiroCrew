@@ -135,15 +135,15 @@ def test_a_run_gets_no_jobs_where_kiro_crews_own_job_limits_do_not_watch(preview
     assert jobs.session_gets_jobs("dashboard:chat-1", "default", _CAPS) is True
 
 
-def test_a_run_that_reads_its_jobs_keeps_todays_operating_contract(preview):
+def test_a_run_that_reads_its_jobs_is_told_so_as_a_run(preview):
     runtime = SimpleNamespace(_agent_capabilities=_CAPS, _harness=SimpleNamespace())
     settle.admit("cron:nightly")
     try:
         assert asyncio.run(jobs.kas_jobs_on(runtime, "cron:nightly", "default")) is True
     finally:
         settle.release("cron:nightly")
-    # The contract tells of calls that move by themselves, which these do not.
-    assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "cron:nightly") is False
+    # Its own text (``sections.JOBS_RUN_PROCESS_RULE``): no person reads along there.
+    assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "cron:nightly") == bt.RUN_JOBS
     assert asyncio.run(jobs.kas_jobs_on(runtime, "dashboard:chat-1", "default")) is True
     assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "dashboard:chat-1") is True
 
@@ -599,6 +599,27 @@ async def test_a_sub_agent_whose_prompt_failed_reads_no_wake_and_stops_its_job(r
         await async_wait_until(lambda: run_provider.cancels)
     assert provider.stream_unsolicited.call_count == 0 and info.turns == 0
     assert events.count("subagent_done") == 1 and run_provider.cancels == [{"jobId": JOB}]
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_whose_failed_prompt_lost_a_jobs_end_names_the_job(run_provider):
+    provider, manager, _events = await _subagent(run_provider, end_job=False)
+
+    async def _fails(*_a: object, **_kw: object):
+        bt.STORE.note_prompt_start(SID)
+        _start_job()
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, JOB, status=bt.STATUS_COMPLETED)
+        bt.STORE.note_wake_notification(SID, JOB, "n-1", buffered=True)
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="started the build.")
+        bt.STORE.note_turn_end(SID, failed=True)
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="max_tokens")
+
+    provider.stream = MagicMock(side_effect=_fails)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("build it", parent_session_key="dashboard:parent")
+        await asyncio.wait_for(manager._tasks[info.id], 30)
+    assert info.error and info.partial and "started the build." in info.result
+    assert "never told the agent that 1 background job(s) ended" in info.result
 
 
 @pytest.mark.asyncio

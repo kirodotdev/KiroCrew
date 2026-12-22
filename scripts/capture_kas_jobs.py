@@ -7,27 +7,38 @@ when a job ends. This script records those frames off a live engine, as one comm
 
     python3 scripts/capture_kas_jobs.py
     python3 scripts/capture_kas_jobs.py --out-dir build/kas-jobs
+    python3 scripts/capture_kas_jobs.py --parts c
+
+``--parts`` names the steps to run (``abcde``, all of them, unless given). Step d
+takes about 7 minutes: KAS checks in on a job only after 5 silent minutes.
 
 It spawns KAS the way Crew's production relay does (``kiro-cli acp --agent-engine v3
 --auth-method cli``), opens one session with the jobs setting Crew sends
 (:func:`kiro_crew.acp.kas_background_jobs.jobs_settings`), and in a scratch project:
 
-1. asks for one short shell command started in the background: the job starts, its
+a. asks for one short shell command started in the background: the job starts, its
    output is read with ``_kiro/job/output``, it ends, and KAS starts a turn of its own;
-2. asks for one long shell command in the foreground, moves it with
+b. asks for one long shell command in the foreground, moves it with
    ``_kiro/job/moveToBackground`` while the turn waits for it, then stops every
    running job at once with ``_kiro/job/cancel`` ``{"all": true}``; KAS starts a turn
-   for that end as well.
+   for that end as well;
+c. asks for a short job and then a long text, and cancels that turn once the job has
+   ended and before the turn read it: KAS starts a turn of its own for the notice it
+   still held (``notification-rewake``), with no notification row before it;
+d. asks for a job that prints nothing for more than 5 minutes: KAS checks in on it
+   with a turn of its own while it still runs, then starts another when it ends;
+e. asks for a short job and then a long text, and lets that turn run on: it reads the
+   job's end notice itself (``steering_injected``), and KAS starts no turn for it.
 
-It writes two fixtures, one per part, in the corpus's shape
-(``test/fixtures/acp_frames/README.md``): ``jobs-start-output-end-wake-live.jsonl`` and
-``jobs-move-cancel-all-live.jsonl``. Agent-to-client lines only, verbatim and in
+It writes one fixture per part (:data:`PARTS`) in the corpus's shape
+(``test/fixtures/acp_frames/README.md``). Agent-to-client lines only, verbatim and in
 order, with these reductions, each named in the header's note:
 
 * host inventory frames are omitted (as ``capture_kas_workflow.py`` omits them),
   and host state the first prompt brings (:data:`DROPPED_METHODS`);
 * model thinking is omitted, and of each turn's message chunks only the first is
-  kept: it carries the turn's ``agentInitiated`` marks, and the rest is prose;
+  kept, and the first after a notice the turn read: they carry the turn's
+  ``agentInitiated`` marks and the model's answer to the notice, and the rest is prose;
 * a running shell's streamed ``tool_call_update`` without a status or a job mark is
   omitted: it is the command's own output;
 * the scratch project reads as ``/work``, the home directory as ``~`` and the job
@@ -84,12 +95,26 @@ from kiro_crew.acp.kas_background_jobs import (  # noqa: E402
 
 EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_TIMEOUT, EXIT_MARKERS = 0, 2, 3, 4, 5
 
-#: The only two commands the capture runs; a permission for anything else is refused.
+
+def _silent_job(seconds: int) -> str:
+    """A command that prints nothing for *seconds*, then one line."""
+    return (
+        f'python3 -c "import time,sys\nfor i in range({seconds * 5}): time.sleep(.2)\n'
+        "print('A_DONE')\""
+    )
+
+
+#: The only commands the capture runs; a permission for anything else is refused.
 COMMAND_A = (
     "python3 -c \"import time; print('JOB_A_START', flush=True); time.sleep(15); "
     "print('JOB_A_DONE')\""
 )
 COMMAND_B = "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\""
+COMMAND_C = _silent_job(9)
+#: Past the 5 silent minutes after which KAS checks in, well before a second check-in.
+JOB_D_SECONDS = 400
+COMMAND_D = _silent_job(JOB_D_SECONDS)
+COMMANDS = (COMMAND_A, COMMAND_B, COMMAND_C, COMMAND_D)
 PROMPT_BACKGROUND = (
     "Use your shell tool once, with start_in_background set to true, to run exactly: "
     f"{COMMAND_A} . Do not wait for it. Reply with the single word started "
@@ -101,6 +126,18 @@ PROMPT_FOREGROUND = (
     f"exactly: {COMMAND_B} . Wait for it. If it moves to the background, reply with the "
     "single word moved and end your turn; if it is stopped, reply with the single "
     "word stopped and run nothing."
+)
+#: One model call writes the text, so the turn cannot read the job's notice before it ends.
+PROMPT_LONG_REPLY = (
+    f"Use the shell tool once with start_in_background true to run exactly: {COMMAND_C} . "
+    "Then, without any other tool call, write a 1500 word essay on rivers as your final "
+    "reply. If you are told the job finished, reply with the single word GOTIT."
+)
+PROMPT_SILENT = (
+    f"Use the shell tool once with start_in_background true to run exactly: {COMMAND_D} . "
+    "Reply with the single word started and end your turn. If you are told it is still "
+    "running, reply with the single word STILL and run nothing. When told it finished, "
+    "reply with the single word GOTIT and run nothing."
 )
 #: A model tool-use id (``toolu_bdrk_...``), alone or inside a card id (``run_command_...``).
 _TOOL_USE_ID = re.compile(r"toolu(?:se)?_(?:bdrk_)?[A-Za-z0-9]{8,}")
@@ -124,6 +161,13 @@ def _job_update(msg: dict[str, Any], status: str | None = None) -> dict[str, Any
     return params if status is None or params.get("status") == status else None
 
 
+def _notice(msg: dict[str, Any]) -> dict[str, Any]:
+    """The ``_meta.kiro.notification`` of a job's notice row, else ``{}``."""
+    kiro = (_update(msg).get("_meta") or {}).get("kiro") or {}
+    note = kiro.get("notification") if isinstance(kiro, dict) else None
+    return note if isinstance(note, dict) else {}
+
+
 #: KAS's shell tool names its card ``run_command_<tool use id>``.
 _SHELL_CARD = "run_command_"
 
@@ -131,21 +175,25 @@ _SHELL_CARD = "run_command_"
 def permission_option(params: dict[str, Any]) -> str | None:
     """The option to answer a ``session/request_permission`` with.
 
-    ``allow_once`` only for a shell call whose command is exactly one of the two the
-    prompts name (:data:`COMMAND_A`, :data:`COMMAND_B`); KAS states it as the card's
-    ``title``. Any other call, or one that states no command, gets a reject option, so
-    a model that strays runs nothing. ``None`` when no such option is offered.
+    ``allow_once`` only for a shell call whose command is exactly one the prompts name
+    (:data:`COMMANDS`); KAS states it as the card's ``title``. Any other call, or one
+    that states no command, gets a reject option, so a model that strays runs nothing.
+    ``None`` when no such option is offered.
     """
     options = [o for o in params.get("options") or [] if isinstance(o, dict)]
     call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
     shell = str(call.get("toolCallId") or "").startswith(_SHELL_CARD)
-    expected = shell and str(call.get("title") or "").strip() in (COMMAND_A, COMMAND_B)
+    expected = shell and str(call.get("title") or "").strip() in COMMANDS
     wanted = ("allow_once",) if expected else ("reject_once", "reject_always")
     return next((o.get("optionId") for o in options if o.get("kind") in wanted), None)
 
 
 class _JobsDriver(wf.Driver):  # type: ignore[misc,name-defined]
     """The workflow capture's driver, answering a permission only for the expected commands."""
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        """Send a notification: a line KAS answers with no response."""
+        self._write({"jsonrpc": "2.0", "method": method, "params": params})
 
     def _answer(self, msg: dict[str, Any]) -> None:
         if msg.get("method") != "session/request_permission":
@@ -208,8 +256,8 @@ def _turn_answered(rid: int) -> Any:
     return lambda m: m.get("id") == rid and "method" not in m
 
 
-def drive(driver: Any, work: Path, timeout: float) -> dict[str, Any]:
-    """Both parts; returns ``{part: (first_index, last_index)}`` and facts for the notes."""
+def _open_session(driver: Any, work: Path) -> str:
+    """Initialize as Crew does and start one session with jobs on; its id."""
     from kiro_crew.acp.types import KAS_CLIENT_CAPABILITIES
     from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 
@@ -227,33 +275,33 @@ def drive(driver: Any, work: Path, timeout: float) -> dict[str, Any]:
     sid = (session or {}).get("sessionId")
     if not sid:
         raise wf.Refused("session/new returned no sessionId")
-    facts: dict[str, Any] = {}
+    return str(sid)
 
-    # Part 1: a job started in the background, its output, its end, the wake turn.
-    a_from = len(driver.frames)
-    deadline = time.monotonic() + timeout
-    rid = driver.send(
-        "session/prompt",
-        {"sessionId": sid, "prompt": [{"type": "text", "text": PROMPT_BACKGROUND}]},
-    )
+
+def _prompt(driver: Any, sid: str, text: str) -> int:
+    """Send *text* as a prompt; its request id."""
+    params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+    return int(driver.send("session/prompt", params))
+
+
+def _drive_background(driver: Any, sid: str, deadline: float) -> dict[str, Any]:
+    """Part a: a job started in the background, its output, its end, the wake turn."""
+    since = len(driver.frames)
+    rid = _prompt(driver, sid, PROMPT_BACKGROUND)
     started = _wait_for(driver, deadline, lambda m: _job_update(m, "running"), "job start")
-    job_a = started["params"]["id"]
-    _wait_for(driver, deadline, _turn_answered(rid), "first answer", a_from)
+    job = started["params"]["id"]
+    _wait_for(driver, deadline, _turn_answered(rid), "first answer", since)
     time.sleep(2)
-    out = driver.call(METHOD_JOB_OUTPUT, {"sessionId": sid, "jobId": job_a, "lines": 20})
-    facts["output_lines"] = len((out or {}).get("lines") or [])
-    ended = _wait_for(driver, deadline, lambda m: _job_update(m, "completed"), "job end", a_from)
-    after = driver.frames.index(ended)
-    _wait_wake(driver, deadline, after, "wake")
-    a_to = len(driver.frames)
+    out = driver.call(METHOD_JOB_OUTPUT, {"sessionId": sid, "jobId": job, "lines": 20})
+    ended = _wait_for(driver, deadline, lambda m: _job_update(m, "completed"), "job end", since)
+    _wait_wake(driver, deadline, driver.frames.index(ended), "wake")
+    return {"output_lines": len((out or {}).get("lines") or [])}
 
-    # Part 2: a foreground call moved by the client, then every job stopped at once.
-    deadline = time.monotonic() + timeout
-    b_from = len(driver.frames)
-    rid = driver.send(
-        "session/prompt",
-        {"sessionId": sid, "prompt": [{"type": "text", "text": PROMPT_FOREGROUND}]},
-    )
+
+def _drive_move_and_stop(driver: Any, sid: str, deadline: float) -> dict[str, Any]:
+    """Part b: a foreground call moved by the client, then every job stopped at once."""
+    since = len(driver.frames)
+    rid = _prompt(driver, sid, PROMPT_FOREGROUND)
     call = _wait_for(
         driver,
         deadline,
@@ -272,25 +320,110 @@ def drive(driver: Any, work: Path, timeout: float) -> dict[str, Any]:
     )
     time.sleep(3)
     moved = driver.call(METHOD_JOB_MOVE, {"sessionId": sid, "toolCallId": tool_call_id})
-    facts["move_outcome"] = (moved or {}).get("outcome")
-    if facts["move_outcome"] != "moved":
+    outcome = (moved or {}).get("outcome")
+    if outcome != "moved":
         raise wf.Refused(f"the move answered {moved!r}")
-    _wait_for(driver, deadline, _turn_answered(rid), "second answer", b_from)
+    _wait_for(driver, deadline, _turn_answered(rid), "second answer", since)
     cancelled = driver.call(METHOD_JOB_CANCEL, {"sessionId": sid, "all": True}, timeout=60)
-    facts["cancel_results"] = len((cancelled or {}).get("jobs") or [])
     stopped = _wait_for(
-        driver, deadline, lambda m: _job_update(m, "cancelled"), "cancelled end", b_from
+        driver, deadline, lambda m: _job_update(m, "cancelled"), "cancelled end", since
     )
     # KAS 0.66.179 starts a wake turn after a person's stop too: the fixture needs
     # that turn whole, so a missing start or end fails the capture.
-    after = driver.frames.index(stopped)
-    _wait_wake(driver, deadline, after, "stop wake")
-    # Then whatever else arrives shortly (the wake's own trailing frames).
-    settle = time.monotonic() + 5
-    while driver.pump(settle) is not None:
-        pass
-    b_to = len(driver.frames)
-    return {"parts": {"a": (a_from, a_to), "b": (b_from, b_to)}, **facts}
+    _wait_wake(driver, deadline, driver.frames.index(stopped), "stop wake")
+    return {
+        "move_outcome": outcome,
+        "cancel_results": len((cancelled or {}).get("jobs") or []),
+    }
+
+
+def _drive_cancelled_turn(driver: Any, sid: str, deadline: float) -> dict[str, Any]:
+    """Part c: a turn cancelled with a job's end notice still unread, then KAS's own turn."""
+    since = len(driver.frames)
+    rid = _prompt(driver, sid, PROMPT_LONG_REPLY)
+    _wait_for(
+        driver,
+        deadline,
+        lambda m: _notice(m).get("bufferOnly") is True,
+        "end notice held for the running turn",
+        since,
+    )
+    driver.notify("session/cancel", {"sessionId": sid})
+    answer = _wait_for(driver, deadline, _turn_answered(rid), "cancelled answer", since)
+    if (answer.get("result") or {}).get("stopReason") != "cancelled":
+        raise wf.Refused(f"the cancelled turn answered {answer!r}")
+    _wait_wake(driver, deadline, driver.frames.index(answer), "rewake")
+    return {}
+
+
+def _drive_check_in(driver: Any, sid: str, deadline: float) -> dict[str, Any]:
+    """Part d: KAS's check-in on a job silent for 5 minutes, then that job's own end."""
+    since = len(driver.frames)
+    rid = _prompt(driver, sid, PROMPT_SILENT)
+    _wait_for(driver, deadline, _turn_answered(rid), "first answer", since)
+    row = _wait_for(
+        driver,
+        deadline,
+        lambda m: "-check-in-" in str(_notice(m).get("notifyId")),
+        "check-in",
+        since,
+    )
+    _wait_wake(driver, deadline, driver.frames.index(row), "check-in wake")
+    ended = _wait_for(driver, deadline, lambda m: _job_update(m, "completed"), "job end", since)
+    _wait_wake(driver, deadline, driver.frames.index(ended), "wake")
+    return {}
+
+
+def _drive_read_in_turn(driver: Any, sid: str, deadline: float) -> dict[str, Any]:
+    """Part e: a job's end notice held for the running turn, which reads it itself."""
+    since = len(driver.frames)
+    rid = _prompt(driver, sid, PROMPT_LONG_REPLY)
+    row = _wait_for(
+        driver,
+        deadline,
+        lambda m: _notice(m).get("bufferOnly") is True,
+        "end notice held for the running turn",
+        since,
+    )
+    _wait_for(
+        driver,
+        deadline,
+        lambda m: wf._info_kind(m) == "steering_injected",
+        "the turn reading the notice",
+        driver.frames.index(row),
+    )
+    answer = _wait_for(driver, deadline, _turn_answered(rid), "the turn's answer", since)
+    if (answer.get("result") or {}).get("stopReason") != "end_turn":
+        raise wf.Refused(f"the turn answered {answer!r}")
+    return {}
+
+
+#: Each part's fixture, how it is driven, and the seconds its job adds to ``--timeout``.
+PARTS: dict[str, tuple[str, Any, float]] = {
+    "a": ("jobs-start-output-end-wake-live.jsonl", _drive_background, 0),
+    "b": ("jobs-move-cancel-all-live.jsonl", _drive_move_and_stop, 0),
+    "c": ("jobs-cancelled-turn-rewake-live.jsonl", _drive_cancelled_turn, 0),
+    "d": ("jobs-check-in-then-end-live.jsonl", _drive_check_in, JOB_D_SECONDS),
+    "e": ("jobs-end-read-in-turn-live.jsonl", _drive_read_in_turn, 0),
+}
+
+
+def drive(driver: Any, work: Path, timeout: float, parts: str) -> dict[str, Any]:
+    """Every part of *parts* on one session: ``{part: (first, last)}`` and facts for the notes."""
+    sid = _open_session(driver, work)
+    spans: dict[str, tuple[int, int]] = {}
+    facts: dict[str, Any] = {}
+    for part in parts:
+        _file, drive_part, job_seconds = PARTS[part]
+        since = len(driver.frames)
+        facts.update(drive_part(driver, sid, time.monotonic() + timeout + job_seconds))
+        # Then whatever else arrives shortly (the wake's own trailing frames), so the
+        # next part waits on none of this one's lines.
+        settle = time.monotonic() + 5
+        while driver.pump(settle) is not None:
+            pass
+        spans[part] = (since, len(driver.frames))
+    return {"parts": spans, **facts}
 
 
 def _write_output(path: Path, text: str, mode: int) -> None:
@@ -324,6 +457,10 @@ DROPPED_METHODS = wf.DROPPED_METHODS | {
     "_kiro/policy/changed",
     "_kiro/sandbox/status",
 }
+#: Kept beside the turn boundaries. ``steering_injected``: the running turn's next model
+#: call carries a notice KAS held. ``steering_cleared``: KAS emptied what it held when a
+#: turn ended, read or not, so it does not say that a notice went unread.
+KEPT_INFO_KINDS = wf.KEPT_INFO_KINDS | {"steering_injected", "steering_cleared"}
 #: The per-workspace folder KAS keeps a session's job logs in.
 _SESSIONS_DIR = re.compile(r"(~/\.kiro/sessions/)[0-9a-f]{8,}/")
 
@@ -341,9 +478,9 @@ def reduce_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if kind == "session_info_update":
             info = wf._info_kind(msg)
-            if info not in wf.KEPT_INFO_KINDS:
+            if info not in KEPT_INFO_KINDS:
                 continue
-            chunk_kept = False if info == "turn_start" else chunk_kept
+            chunk_kept = chunk_kept and info not in ("turn_start", "steering_injected")
         if kind == "agent_message_chunk":
             if chunk_kept:
                 continue
@@ -371,8 +508,9 @@ _NOTE_TAIL = (
     "omitted (as scripts/capture_kas_workflow.py omits them, plus _kiro/memory/syncStatus, "
     "_kiro/customAgent/not_found, _kiro/policy/changed and _kiro/sandbox/status), "
     "agent_thought_chunk is "
-    "omitted, only the first agent_message_chunk of each turn is kept (it carries the "
-    "turn's agentInitiated marks; the rest is prose), a running shell's streamed "
+    "omitted, only the first agent_message_chunk of each turn, and the first after a "
+    "steering_injected, is kept (they carry the turn's agentInitiated marks and the "
+    "model's answer to the notice; the rest is prose), a running shell's streamed "
     "tool_call_update with no status and no _meta.kiro.job is omitted, the scratch "
     "project reads as /work and the home directory as ~, the job log folder reads as "
     "~/.kiro/sessions/workspace-1/, and every uuid, session id and tool-use id is a "
@@ -388,7 +526,7 @@ def meta_header(cli: str, agent: str, part: str, facts: dict[str, Any]) -> dict[
             f"_kiro/job/output ({facts['output_lines']} line(s)), the job's end and the "
             "turn KAS starts itself (turn_start, job-end-wake chunk, turn_end)."
         )
-    else:
+    elif part == "b":
         what = (
             "one foreground shell call moved by the client with "
             f"_kiro/job/moveToBackground (outcome {facts['move_outcome']}), the turn's "
@@ -396,6 +534,29 @@ def meta_header(cli: str, agent: str, part: str, facts: dict[str, Any]) -> dict[
             f"{facts['cancel_results']} result(s), the job's cancelled end, and the "
             "turn KAS starts itself for that end too (turn_start, job-end-wake chunk, "
             "turn_end)."
+        )
+    elif part == "c":
+        what = (
+            "one shell call started with start_in_background whose job ends while the turn "
+            "still writes its reply: the job's end notice is held for that turn "
+            "(notification.bufferOnly), session/cancel is sent before it reads the notice, "
+            "the turn ends cancelled, KAS clears the steering, and starts a turn itself with "
+            "no notification row before it (turn_start, notification-rewake chunk, turn_end)."
+        )
+    elif part == "e":
+        what = (
+            "one shell call started with start_in_background whose job ends while the turn "
+            "still writes its reply: the job's end notice is held for that turn "
+            "(notification.bufferOnly), KAS puts it into the turn's next model call "
+            "(steering_injected with the notice's id), the model answers it, the turn ends, "
+            "KAS clears the steering it already read, and starts no turn of its own."
+        )
+    else:
+        what = (
+            "one shell call started with start_in_background whose job prints nothing for "
+            f"{JOB_D_SECONDS} s: the turn's end, KAS's check-in on the idle session (a "
+            "notification row with no jobId, turn_start, job-end-wake chunk, turn_end), then "
+            "the job's own end and the turn KAS starts for it."
         )
     return {
         "_meta": {
@@ -440,16 +601,18 @@ def versions(kiro_cli: str, home: Path) -> tuple[str, str]:
     raise RuntimeError(f"no @kiro/agent package.json for kiro-cli {cli} under {runtime}")
 
 
-PART_FILES = {"a": "jobs-start-output-end-wake-live.jsonl", "b": "jobs-move-cancel-all-live.jsonl"}
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out-dir", type=Path, default=REPO_ROOT / "build" / "kas-jobs")
+    p.add_argument("--parts", default="".join(PARTS), help="the parts to record, as in 'cd'")
     p.add_argument("--kiro-cli", default=shutil.which("kiro-cli") or "kiro-cli")
-    p.add_argument("--timeout", type=float, default=300.0, help="seconds per part")
+    p.add_argument(
+        "--timeout", type=float, default=300.0, help="seconds per part, its job's own time aside"
+    )
     p.add_argument("--frame-timeout", type=float, default=90.0, help="seconds per request")
     args = p.parse_args(sys.argv[1:] if argv is None else argv)
+    if not args.parts or set(args.parts) - set(PARTS):
+        p.error(f"--parts takes letters of {''.join(PARTS)}")
     home = Path.home()
     if shutil.which(args.kiro_cli) is None:
         print(f"error: kiro-cli not found: {args.kiro_cli}", file=sys.stderr)
@@ -458,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     driver = _JobsDriver([args.kiro_cli, *wf.RELAY_ARGV], work, args.frame_timeout)
     code, facts = EXIT_OK, {}
     try:
-        facts = drive(driver, work, args.timeout)
+        facts = drive(driver, work, args.timeout, args.parts)
     except wf.Refused as exc:
         print(f"KAS refused: {exc}", file=sys.stderr)
         code = EXIT_REFUSED
@@ -483,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     for part, (start, end) in facts["parts"].items():
         body = scrub(reduce_frames(driver.frames[start:end]), work, home)
         text = json.dumps(meta_header(cli, agent, part, facts), ensure_ascii=False) + "\n" + body
-        target = args.out_dir / PART_FILES[part]
+        target = args.out_dir / PARTS[part][0]
         # Owner-only until a person reviews it into the corpus: frames can hold file text.
         _write_output(target, text, 0o600)
         print(f"wrote {target} ({body.count(chr(10))} frames)")

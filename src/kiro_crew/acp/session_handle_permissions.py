@@ -770,11 +770,11 @@ def _audit_handle_reject(
 ) -> None:
     """SEL-audit a permission decision this handle made ITSELF.
 
-    ``outcome`` is a parameter because one caller is not a rejection:
+    ``outcome`` is a parameter because two callers are no security rejection:
     :meth:`_tripwire_spec_disabled_tool` records that a switched-off call RAN, and
-    writing that down as ``denied`` would put a false record in the SEL -- the one
-    place an operator goes to find out what happened. Every other caller takes the
-    default.
+    ``acp.sleep_guard`` refuses a long foreground ``sleep`` to save the turn. Writing
+    either down as ``denied`` would put a false record in the SEL -- the one place an
+    operator goes to find out what happened. Every other caller takes the default.
 
     The fail-close fidelity gate and the pre-turn drain answer requests
     that never reach a consumer, so no consumer-side audit fires — every

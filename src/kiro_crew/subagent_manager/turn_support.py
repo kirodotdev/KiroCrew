@@ -93,13 +93,18 @@ async def jobs_wait(
     with no turn limit (*turn_limit* 0) has a turn for every wake: 0 is "no limit" on a
     sub-agent, and ``run_next_wake`` reads its numbers as limits. *spent*: the run has
     crossed its credit budget, the one limit such a run still has, so it waits for
-    nothing: its jobs are stopped and the line says why."""
+    nothing: its jobs are stopped and the line says why. A prompt that failed (*ended*)
+    waits for nothing either: the run's end stops its jobs, and the line names a job
+    whose end that prompt never read."""
     import asyncio
     import math
     import sys
 
     from kiro_crew.agent_sdk import background_settle
+    from kiro_crew.agent_sdk.drivers.acp_vocab import classify_stop_reason
 
+    if not classify_stop_reason(str(getattr(ended, "stop_reason", ""))).is_success:
+        return False, background_settle.lost_note(session_key, client)
     scope, budget = info._exec_timeout, float(info.timeout_secs or 0)
     if budget <= 0:
         left, margin = math.inf, _JOBS_STOP_MARGIN_SECS

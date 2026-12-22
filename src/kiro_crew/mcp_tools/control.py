@@ -169,9 +169,9 @@ class _WaitStep(DeferredTool):
         # it back through the keepalive response, so a request left over from
         # an earlier sleep can never terminate the next one in the same
         # session. The same reply also ends the sleep when a mid-turn steer
-        # lands after it began: the backend can only inject a steer at a
-        # model-inference boundary, and this sleep is the absence of one (see
-        # _wait_end_reason).
+        # lands after it began or a background job ended: the backend can only
+        # hand either over at a model-inference boundary, and this sleep is the
+        # absence of one (see _wait_end_reason).
         self.wait_id = uuid.uuid4().hex
         # Ping session-keepalive every WAIT_PING_SECS so the gateway's
         # is_responsive() doesn't flag this session as stale and SIGTERM the
@@ -267,7 +267,7 @@ class _WaitStep(DeferredTool):
             return self._finish(
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
-                queued=reply.get("end_wait_reason") == "queued",
+                end_reason=reply.get("end_wait_reason"),
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -314,7 +314,7 @@ class _WaitStep(DeferredTool):
         ended_early: bool,
         ended_by: str,
         process_exited: bool = False,
-        queued: bool = False,
+        end_reason: object = None,
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -330,11 +330,18 @@ class _WaitStep(DeferredTool):
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
-        if ended_early and queued:
+        if ended_early and end_reason == "queued":
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
                 f"waiting again. Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_end":
+            return (
+                f"Wait ended early after {elapsed}: a background job ended. Its notice "
+                "with the result follows this reply; if none does, `job_list` names the "
+                "job's output file. Go on from the result, and do not wait for that job "
+                f"again. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"

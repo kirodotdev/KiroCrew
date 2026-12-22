@@ -68,7 +68,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import verdict_log
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
@@ -92,6 +92,9 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
+
+if TYPE_CHECKING:
+    from kiro_crew.hooks import HooksConfig
 
 logger = logging.getLogger(__name__)
 
@@ -1495,15 +1498,12 @@ def _backend_of(transport: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def guard_settings() -> tuple[bool, tuple[str, ...]]:
-    """``(enabled, extra write-command prefixes)`` from the ``hooks`` section.
+def read_hooks_config() -> HooksConfig | None:
+    """The ``hooks`` section, or ``None`` when config cannot be read.
 
-    ``hooks.batch_write_guard`` (on unless ``false``) turns the guard on;
-    ``hooks.batch_write_guard_commands``
-    adds the operator's own write-command prefixes to the shell table. Off, with no
-    extras, when config cannot be read: a load error, or a ``config.json`` (or its
-    overlay) the load could not read, whose ``hooks`` came back empty and so could
-    not carry an operator's ``false``.
+    Unreadable is a load error, or a ``config.json`` (or its overlay) the load could
+    not read: its ``hooks`` came back empty, so it could not carry an operator's
+    ``false``. A guard that must not block on its own fault is off then.
     """
     try:
         from kiro_crew import hooks as hooks_mod
@@ -1513,13 +1513,26 @@ def guard_settings() -> tuple[bool, tuple[str, ...]]:
         if getattr(loaded, "_base_unreadable", False) or getattr(
             loaded, "_overlay_unreadable", False
         ):
-            logger.debug("batch guard: config.json unreadable; guard off")
-            return False, ()
-        config = hooks_mod.HooksConfig.from_dict(loaded.hooks)
-        return config.batch_write_guard, tuple(config.batch_write_guard_commands)
+            logger.debug("config.json unreadable; the tool-call guards are off")
+            return None
+        return hooks_mod.HooksConfig.from_dict(loaded.hooks)
     except Exception:
-        logger.debug("batch guard: config unreadable; guard off", exc_info=True)
+        logger.debug("config unreadable; the tool-call guards are off", exc_info=True)
+        return None
+
+
+def guard_settings() -> tuple[bool, tuple[str, ...]]:
+    """``(enabled, extra write-command prefixes)`` from the ``hooks`` section.
+
+    ``hooks.batch_write_guard`` (on unless ``false``) turns the guard on;
+    ``hooks.batch_write_guard_commands``
+    adds the operator's own write-command prefixes to the shell table. Off, with no
+    extras, when config cannot be read (:func:`read_hooks_config`).
+    """
+    config = read_hooks_config()
+    if config is None:
         return False, ()
+    return config.batch_write_guard, tuple(config.batch_write_guard_commands)
 
 
 async def screen_approval(transport: Any, event: Any) -> str | None:

@@ -4,8 +4,11 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
 
    - **10** → still running. In a chat slot, load `kirocrew-core::monitor_start`
      as the `[TOOL NAMES]` block says, request a finite same-session loop, then END THE TURN.
-     Slot-less subagent, cron, webhook and task-runner turns cannot arm one: use
-     bounded in-turn `wait` + re-poll and disclose that fallback.
+     Slot-less subagent, cron, webhook and task-runner turns cannot arm one: where
+     background jobs are on, use the `babysit` skill's background loop with step 5's
+     `pr_status.py` call as its check, exit **10** meaning still running, `sleep 240`
+     and at most 15 rounds (one read is 8 `gh` calls); elsewhere use bounded in-turn
+     `wait` + re-poll. Disclose that fallback.
 
      Arm it with the call in `references/monitor-loop.md` (read it first, swap in the
      real PR URL): `interval_secs=600, max_cycles=144, max_runtime_secs=86400,
@@ -17,7 +20,7 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
 
      A create-only refusal means a loop may already be active: inspect it on a
      later turn; never start another driver beside it. Missing hosting context
-     permits bounded wait/poll. A retained-stop refusal needs the owner, not a
+     permits that same fallback. A retained-stop refusal needs the owner, not a
      retry. A manual pause or user stop is preserved; only an authorized budget
      increase revives a budget-paused loop.
 

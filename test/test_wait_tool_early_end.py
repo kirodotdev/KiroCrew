@@ -16,7 +16,8 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew.mcp_core import WAIT_PING_SECS, _call_tool
+from kiro_crew.constants import WAIT_TOOL_MAX_SECS
+from kiro_crew.mcp_core import WAIT_PING_SECS, _call_tool, _list_tools
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: A GitHub token with a valid checksum.
@@ -186,9 +187,25 @@ class TestWaitLoopEarlyEnd:
             "ends, so end the turn instead of waiting again. Was waiting for: farm build"
         )
 
-    def test_a_queued_reason_on_a_reply_for_another_wait_is_ignored(self):
+    def test_a_jobs_end_says_where_the_result_is_and_not_to_wait_again(self):
         def replies(n, body):
-            return {"ok": True, "end_wait": "other-wait", "end_wait_reason": "queued"}
+            if n == 2:
+                return {"ok": True, "end_wait": body["wait_id"], "end_wait_reason": "job_end"}
+            return {"ok": True}
+
+        result, _, _ = _run_wait(replies, reason="unit tests")
+
+        assert result == (
+            f"Wait ended early after {WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s: "
+            "a background job ended. Its notice with the result follows this reply; if "
+            "none does, `job_list` names the job's output file. Go on from the result, "
+            "and do not wait for that job again. Was waiting for: unit tests"
+        )
+
+    @pytest.mark.parametrize("reason", ["queued", "job_end"])
+    def test_a_reason_on_a_reply_for_another_wait_is_ignored(self, reason):
+        def replies(n, body):
+            return {"ok": True, "end_wait": "other-wait", "end_wait_reason": reason}
 
         result, _, _ = _run_wait(replies)
 
@@ -327,6 +344,20 @@ class TestWaitLoopEarlyEnd:
         assert clock.t == 0.0
         # The impostor saw the unadvanced clock too.
         assert leaked == [0.0]
+
+
+def test_the_description_states_the_real_limits_and_where_a_long_wait_belongs():
+    tools = {tool["name"]: tool for tool in _list_tools()}
+    wait = tools["wait"]
+    seconds = wait["inputSchema"]["properties"]["seconds"]["description"]
+
+    assert seconds == f"{MIN_WAIT}-{WAIT_TOOL_MAX_SECS}"
+    assert "monitor_start" in tools
+    for part in ("monitor_start", "run it in the background", "until_pid"):
+        assert part in wait["description"]
+    # Every reason the reply can carry, so an early return is expected.
+    for end in ("End-wait button", "steer", "queued message", "job end"):
+        assert end in wait["description"]
 
 
 class TestUnauthoritativeIdentityGate:

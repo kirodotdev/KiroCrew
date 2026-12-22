@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from typing import Any
 
+    from kiro_crew.agent_sdk.background_tasks import JobsStated
     from kiro_crew.context import _ReadingT
 
 logger = logging.getLogger("kiro_crew.context")
@@ -1269,8 +1270,8 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
 
 
-def _live_background_jobs(provider_type: str | None, key: str) -> bool:
-    """A live reading of whether *key*'s contract says how background jobs behave."""
+def _live_background_jobs(provider_type: str | None, key: str) -> JobsStated:
+    """A live reading of which background-jobs text *key*'s contract carries, if any."""
     from kiro_crew.agent_sdk.background_tasks import contract_jobs_on
 
     return contract_jobs_on(provider_type, key)
@@ -1315,7 +1316,7 @@ def _render_contract(
     browser: Callable[[], bool],
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
-    background_jobs: Callable[[], bool] = lambda: False,
+    background_jobs: Callable[[], JobsStated] = lambda: False,
     member_dispatch_mounted: bool | None = None,
 ) -> str:
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
@@ -1359,23 +1360,24 @@ def _render_contract(
     if _engine.SPAWN_SUB_AGENTS_SENTENCE in agent_prompt:
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
-    # A KAS chat whose session start stated background jobs on: its long calls move to
-    # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
-    if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
-        agent_prompt = _sections.background_jobs_section(agent_prompt)
-    # A worker or conductor with jobs on: how a job it starts meets its reports.
-    # A custom agent with no prompt of its own gets the rule alone.
-    if background_jobs():
-        from kiro_crew.agent_sdk.background_tasks import chat_kind
+    # A KAS session whose start stated background jobs on is told to use them, as a
+    # person's chat, a conductor's, or a run that reads its own jobs. A worker or
+    # conductor also learns how a job meets the work ledger.
+    if jobs := background_jobs():
+        from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, RUN_JOBS, chat_kind
 
-        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
+        kind = chat_kind(session_key or "", agent or "")
+        agent_prompt = _sections.background_jobs_section(
+            agent_prompt, run=jobs == RUN_JOBS, conductor=kind == CHAT_CONDUCTOR
+        )
+        role_rule = _sections.background_jobs_role_rule(kind)
         if role_rule:
-            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
-    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+            agent_prompt = f"{agent_prompt}\n\n{role_rule}"
+    # Native Windows refuses a ``command`` cron and its shell is PowerShell.
     from kiro_crew import platform_compat
 
     if platform_compat.IS_WINDOWS:
-        agent_prompt = _sections.windows_cron_section(agent_prompt)
+        agent_prompt = _sections.windows_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

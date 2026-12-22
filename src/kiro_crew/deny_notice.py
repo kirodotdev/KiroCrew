@@ -61,6 +61,11 @@ DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
 #: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
 DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 
+#: A long foreground ``sleep`` in a session with background jobs on, refused by the
+#: sleep guard (``acp.sleep_guard``); its reason names what to use instead. Kept here as
+#: the three above are.
+DENY_CAUSE_FOREGROUND_SLEEP = "foreground_sleep"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -154,6 +159,12 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "no fixed order",
         "the command itself was not judged and nothing ran. Run this command again "
         "in your next step, once the write has returned.",
+    ),
+    DENY_CAUSE_FOREGROUND_SLEEP: (
+        "was a long foreground `sleep`, which holds the turn while nothing is done, "
+        "so none of it ran",
+        "pick what fits from the reason above, ending your turn included. Do not send "
+        "the same `sleep` again.",
     ),
     DENY_CAUSE_APPROVAL_TIMEOUT: (
         "was auto-declined because its approval prompt expired unanswered",

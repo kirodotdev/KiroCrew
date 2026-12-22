@@ -460,6 +460,20 @@ class KiroCrewConfig:
                         ),
                     },
                 },
+                "sleep_guard": {
+                    "type": "boolean",
+                    "default": True,
+                    "x-meta": {
+                        "label": "Sleep guard",
+                        "help": (
+                            "On by default; set false to turn it off. In a chat or run "
+                            "with background jobs, refuses a shell command that starts "
+                            "with a sleep of more than 10 seconds and tells the agent to "
+                            "use a background job, a monitor or the end of its turn "
+                            "instead. Not a security control. No restart."
+                        ),
+                    },
+                },
                 "return_answer": {
                     "type": "boolean",
                     "default": False,

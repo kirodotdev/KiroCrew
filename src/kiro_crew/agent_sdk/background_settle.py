@@ -41,7 +41,7 @@ _POLL_SECS = 1.0
 _CANCEL_TIMEOUT_SECS = 30.0
 #: Most turns a cron run reads for its jobs, as many as a chat's wake cap allows
 #: in an hour (``dashboard.background_tasks.WAKE_CAP``); past it the jobs stop.
-MAX_RUN_WAKES = 10
+MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
 
@@ -54,6 +54,8 @@ _PROVIDERS: dict[str, Any] = {}
 _EVENTS: dict[str, asyncio.Event] = {}
 #: Ended jobs a run already read the turn for (or that start none), by session key.
 _SEEN: dict[str, set[str]] = {}
+#: Ended jobs KAS had a notice for that the run's agent never read, by session key.
+_UNTOLD: dict[str, set[str]] = {}
 #: Jobs that had ended before each admitted key's run took its session (a kept
 #: session's earlier run): not this run's, so its list leaves them out (:func:`run_jobs`).
 _EARLIER: dict[str, frozenset[str]] = {}
@@ -90,6 +92,7 @@ def release(session_key: str) -> None:
         _STARTED.pop(session_key, None)
         _EVENTS.pop(session_key, None)
         _SEEN.pop(session_key, None)
+        _UNTOLD.pop(session_key, None)
         _EARLIER.pop(session_key, None)
     if provider is None:
         return
@@ -244,12 +247,14 @@ def _pending(provider: Any) -> bool:
 
 
 def _unread_end(session_key: str, session_id: str) -> bool:
-    """Whether a job of *session_id* ended and its turn was not read yet."""
+    """Whether a job of *session_id* ended and its agent was not told yet."""
     with _LOCK:
         seen = set(_SEEN.get(session_key, ()))
     for task in bt.STORE.tasks(session_id):
         if task.live or task.id in seen or task.stop_reason == "model":
             continue
+        if bt.STORE.end_heard(session_id, task.id):
+            continue  # read inside a turn that already ran: no turn comes for it
         if task.status == bt.STATUS_OUTCOME_UNKNOWN:
             continue  # its engine stopped: no turn comes for it (``lost_note``)
         return True
@@ -276,14 +281,21 @@ def begin_wake(session_key: str, provider: Any) -> None:
 
 
 def _all_ended_seen(session_key: str, session_id: str) -> None:
-    """No turn came for the jobs ended by now: they are accounted for."""
+    """No turn came for the jobs ended by now: they are accounted for.
+
+    KAS may still hold a notice for one of them, which nobody will read now
+    (``agent_sdk.job_notes``): :func:`lost_note` names it.
+    """
     ended = {
         t.id
         for t in bt.STORE.tasks(session_id)
         if not t.live and t.status != bt.STATUS_OUTCOME_UNKNOWN  # ``lost_note`` names those
     }
+    unread = ended.intersection(bt.STORE.unread_ends(session_id))
     with _LOCK:
-        _SEEN.setdefault(session_key, set()).update(ended)
+        seen = _SEEN.setdefault(session_key, set())
+        _UNTOLD.setdefault(session_key, set()).update(unread - seen)
+        seen.update(ended)
 
 
 async def next_wake(session_key: str, provider: Any, until: float) -> str:
@@ -493,21 +505,42 @@ def has_work(session_key: str, provider: Any) -> bool:
 
 
 def lost_note(session_key: str, provider: Any) -> str:
-    """A line for this run's jobs whose engine stopped while they ran (``outcome_unknown``)."""
+    """A line for this run's jobs whose outcome its agent does not know, else ``""``.
+
+    The engine stopped while the job ran (``outcome_unknown``), or it never told the
+    agent that the job ended: no turn came for its notice (:func:`_all_ended_seen`), or
+    the notice is still unread as the run ends, which is all a run whose prompt or wake
+    turn failed has to go by. Not a job the run's end stopped: that stop's line names it.
+    """
     session_id = bt.provider_session(provider)[0]
     with _LOCK:
         seen = set(_SEEN.get(session_key, ()))
+        untold_ids = set(_UNTOLD.get(session_key, ()))
+        earlier = _EARLIER.get(session_key, frozenset())
+    tasks = bt.STORE.tasks(session_id) if session_id else []
+    unread = set(bt.STORE.unread_ends(session_id)) - earlier
     lost = [
         t.description or t.id
-        for t in (bt.STORE.tasks(session_id) if session_id else [])
+        for t in tasks
         if t.status == bt.STATUS_OUTCOME_UNKNOWN and t.id not in seen
     ]
-    if not lost:
-        return ""
-    return (
-        f"The engine that ran {len(lost)} background job(s) stopped while they ran, so how "
-        f"they ended is not known: {_named(lost)}."
-    )
+    untold = [
+        t.description or t.id
+        for t in tasks
+        if t.id in untold_ids or (t.id in unread and t.stop_reason != bt.STOP_RUN_DEADLINE)
+    ]
+    parts: list[str] = []
+    if lost:
+        parts.append(
+            f"The engine that ran {len(lost)} background job(s) stopped while they ran, so how "
+            f"they ended is not known: {_named(lost)}."
+        )
+    if untold:
+        parts.append(
+            f"The engine never told the agent that {len(untold)} background job(s) ended, so "
+            f"this result may leave them out: {_named(untold)}."
+        )
+    return " ".join(parts)
 
 
 def _unread(session_key: str, provider: Any, found: str) -> bool:

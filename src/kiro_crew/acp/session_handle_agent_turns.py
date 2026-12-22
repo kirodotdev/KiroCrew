@@ -20,10 +20,11 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: none (its eleven fields are class defaults on the handle).
+Instance fields written: ``_abandoned_prompt_id`` (the others are class defaults on the
+handle).
 
-Instance fields read: ``_abandoned_prompt_id``, ``_awaited_responses``, ``_queue``,
-``_runtime``, ``_session_id``, ``_turn_done``.
+Instance fields read: ``_awaited_responses``, ``_queue``, ``_runtime``, ``_session_id``,
+``_turn_done``.
 """
 
 from __future__ import annotations
@@ -138,6 +139,10 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     # Only a KAS session's store records job wakes (``holds_job_wake``), so this is a
     # no-op on every other backend.
     _note_job_wake_request(self, msg)
+    if _answers_abandoned_prompt(self, msg):
+        # That prompt's turn is over in the engine: a job's wake after this frame is
+        # nobody's tail, and closing the prompt again would cancel the wake.
+        self._abandoned_prompt_id = None
     if (
         self._agent_turn_start is not None
         or not self._turn_done.is_set()
@@ -152,6 +157,21 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     callback = self._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+def _answers_abandoned_prompt(handle: AcpSessionHandle, msg: JsonRpcMessage) -> bool:
+    """Whether *msg* is the answer of the prompt whose reader left, on a KAS jobs queue.
+
+    KAS answers a prompt after its last frame, so what follows belongs to another turn.
+    While a request wait holds the answer (``_close_abandoned_turn``), that wait settles it.
+    """
+    rid = handle._abandoned_prompt_id
+    return (
+        rid is not None
+        and msg.is_response_for(rid)
+        and not handle._awaited_responses
+        and isinstance(handle._queue, KasJobsFrameQueue)
+    )
 
 
 #: The most permission request ids of job-end turns a handle remembers.
@@ -255,8 +275,9 @@ def _rearm_agent_turn(self: AcpSessionHandle) -> None:
         or queue.on_frame is None
         or self._agent_turn_start is not None
         # A turn whose reader left early: its own frames are still arriving, and
-        # the next prompt closes it (``_close_abandoned_turn``).
-        or self._abandoned_prompt_id is not None
+        # the next prompt closes it (``_close_abandoned_turn``). A KAS jobs queue may
+        # hold its answer already, which ends it here (``_note_queued_frame``).
+        or (self._abandoned_prompt_id is not None and not isinstance(queue, KasJobsFrameQueue))
     ):
         return
     held: list[JsonRpcMessage | None] = []

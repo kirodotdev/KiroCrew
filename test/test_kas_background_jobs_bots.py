@@ -99,9 +99,8 @@ def test_with_agent_started_turns_off_a_bots_thread_starts_as_on_main(monkeypatc
     from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 
     assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, _THREAD) is False
-    prompt = f"{sections.RUNTIME_PROCESS_RULE}\n{sections.WAIT_UNTIL_PID_SENTENCE}"
+    prompt = f"{sections.RUNTIME_PROCESS_RULE}\n{sections.WAIT_TOOL_TEXT}"
     assert sections.background_jobs_section(prompt) != prompt  # what jobs-on would change
-    assert sections.names_background_jobs_rules(prompt) is True
 
 
 # ── the wake rule ──
@@ -950,6 +949,20 @@ def test_a_bots_thread_lists_its_jobs_once_its_session_started_with_them(monkeyp
     assert routes._availability(None, slot, object(), False)[0] is True
     monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: False)
     assert routes._availability(None, slot, object(), False)[0] is False
+
+
+@pytest.mark.parametrize("stated", [True, bt.RUN_JOBS, bt.MOVED_JOBS])
+def test_a_session_that_started_with_jobs_lists_them_whichever_way_they_start(monkeypatch, stated):
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers import background_tasks as routes
+
+    slot = _make_slot("chat-1")
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-ui", bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_engine_has_jobs", lambda _p: True)
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)
+    assert routes._availability(None, slot, object(), False)[0] is False
+    bt.record_session_jobs(effective_session_key(slot), stated)
+    assert routes._availability(None, slot, object(), False)[0] is True
 
 
 def test_approve_for_me_answers_nothing_in_a_bots_job_turn(monkeypatch):

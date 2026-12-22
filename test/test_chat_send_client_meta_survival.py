@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import updates
+from kiro_crew.dashboard.missed_job_wakes import JOB_NOTICE_META_KEY
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.testing.wait import finished
 
@@ -112,9 +113,15 @@ def _user_rows(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row.get("role") == "user"]
 
 
+def test_the_job_notice_mark_is_the_servers_to_write():
+    assert JOB_NOTICE_META_KEY in RESERVED_ROW_META_KEYS
+
+
 def _assert_server_meta_stripped(meta: dict) -> None:
     assert _RESERVED not in meta
     assert _RELAY not in meta
+    # The mark runs its turn on the chat's own approval mode, as a job's wake.
+    assert JOB_NOTICE_META_KEY not in meta
     assert "mergedFrom" not in meta
     assert "noteId" not in meta
     assert "noteRowFor" not in meta
@@ -157,6 +164,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
                     _STAMP: True,
                     _RESERVED: {"forged": True},
                     _RELAY: {"senderKey": "chat-forged", "via": "session_send"},
+                    JOB_NOTICE_META_KEY: True,
                     "mergedFrom": {"forged": True},
                     "noteId": "forged-note",
                     "noteRowFor": "forged-row",

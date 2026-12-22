@@ -7765,7 +7765,9 @@ A source of CANDIDATE lessons, not a writer of them. `scan(log, now=, window=)`
 reads `tool_invocation` rows from the security event log with one bounded `recent()`
 call covering the current window and the one before it, and `find_recurring()` groups
 the failed ones (`denied`, `rejected`, `blocked`, `failed`, `failure`, `error`,
-`timeout`, `expired`, and any `denied_*` / `rejected_*` outcome) by signature. It returns `Recurrence` records and
+`timeout`, `expired`, and any `denied_*` / `rejected_*` outcome) by signature, except
+startup gating and the sleep guard's refusals (`_IGNORED_ERRORS`), which already told the
+model what to run instead. It returns `Recurrence` records and
 writes nothing: no lesson, no file, no event. Anything that turns a finding into a
 lesson must show it to the person and write only on their say-so, through
 `write_lesson()` like every other lesson.
@@ -12417,7 +12419,7 @@ importable from `kiro_crew.context`:
 |---|---|
 | `markers.py` | marker and fence neutralization of untrusted text (`_neutralize_structural_markers` and `_member_marker_spans` stay on the facade) |
 | `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission (`_resolve_caps` stays on the facade) |
-| `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer |
+| `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer, and the operating-contract texts that change with the session, such as the background-jobs rule (`background_jobs_section`, `background_jobs_role_rule`): a KAS chat that started with jobs on gets the chat's, a cron run or `spawn_run` sub-agent that reads its own jobs gets the run's, and every other session, one with Auto background off included, keeps the shipped text (`agent_sdk/background_job_chats.py` `contract_jobs_on`) |
 | `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget, thread-history fallback, turn restores |
 | `cancelled_turn_rows.py` | the transcript rows a cancelled-turn restore reads: where the stopped turn starts, and the rows left out of it (`_newest_turn_rows` stays bound on the facade) |
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |

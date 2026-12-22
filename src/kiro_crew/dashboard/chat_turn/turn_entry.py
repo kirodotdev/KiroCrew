@@ -24,6 +24,7 @@ from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
+from kiro_crew.dashboard.missed_job_wakes import is_notice_turn
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
@@ -397,7 +398,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        # So is the turn Kiro Crew starts for a job's end the engine told nobody.
+        _kas_wake_turn = is_notice_turn(turn) or (
+            turn._agent_started and is_kas_wake_slot(state, slot)
+        )
         note_turn_opener(
             slot,
             _crew_log_actor,

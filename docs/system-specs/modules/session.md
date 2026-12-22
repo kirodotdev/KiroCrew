@@ -2175,7 +2175,9 @@ against sweep completeness, and are torn down at `close_all`.
   `[Automation notice] …` text never appears as a row beside the refusal's own
   `notice` bar. Regenerate on the answer to that turn refuses
   (`automated_turn_reply`) and removes nothing. The Sessions page keeps drawing
-  the `notice` bar as today.
+  the `notice` bar as today. `dashboard/missed_job_wakes.py` queues the same kind into
+  any chat whose engine dropped its notice of a background job's end
+  ([rfc-crew-background-jobs](../../request-for-change/rfc-crew-background-jobs.md)).
   `ask_question` needs no exemption here: the tool BLOCKS and returns the
   user's answers as its own result, so the turn that asked continues and ends
   with ordinary visible output rather than parking on an unanswered card.
