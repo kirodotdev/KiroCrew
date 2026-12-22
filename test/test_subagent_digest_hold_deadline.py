@@ -24,6 +24,7 @@ from test_cron_thread_routing import _capture_subagent_done, _make_gateway
 
 from kiro_crew import subagent as sa
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
@@ -140,6 +141,8 @@ async def test_a_timer_that_fires_before_the_deadline_re_arms_for_the_rest(monke
 
     The sweep would find the hold still young and force nothing, so the timer has to
     re-arm for the rest of the hold instead of leaving the result to the reaper.
+    The timer reads a frozen clock and the hold's stamp is set from it, so the hold
+    is exactly ``short`` from its deadline when the early timer fires.
     """
     monkeypatch.setattr(sa, "DIGEST_HOLD_SECS", FALLBACK_TIMEOUT_SECS)
     mgr, done_cb, members = _wave()
@@ -150,8 +153,10 @@ async def test_a_timer_that_fires_before_the_deadline_re_arms_for_the_rest(monke
     assert len(early) == 1
 
     announced = _record_flushes(monkeypatch, mgr)
+    clock = ManualClock()
+    clock.install(monkeypatch, sa)
     short = 1.0
-    finished._digest_held_at -= sa.DIGEST_HOLD_SECS - short
+    finished._digest_held_at = clock.monotonic() - (sa.DIGEST_HOLD_SECS - short)
     _fire(early)
     rearmed = _hold_timers(mgr, armed)
     assert len(rearmed) == 1, "a timer that fired before the deadline did not re-arm"
