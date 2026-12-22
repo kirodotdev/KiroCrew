@@ -414,7 +414,8 @@ Notable terminal (non-retryable) classes:
   and failing they await
   `usage_limit_pause.resolve_reset`, one bounded read through the dashboard's own
   refresh (`dashboard/usage_limit_refresh.py`, bound when the dashboard starts and
-  gated like the usage poll: a signed-out kiro-cli is never read), so a spent
+  gated like the usage poll: a signed-out kiro-cli is never read; callers that meet
+  the limit together share one read, which follows a refresh already running), so a spent
   window's reset is known when they decide. The chat's error card awaits the same
   read, for at most `CHAT_RESOLVE_SECS` and after the partial reply is saved. Only a published reading, one that passed the account
   checks, tells the pause rule its windows, and an account change drops them and

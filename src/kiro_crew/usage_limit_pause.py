@@ -31,9 +31,9 @@ gateway restart forgets them, so the first request after a restart meets the
 limit once more and records it again; persist them if that one request ever
 matters. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
 consolidation pass read usage once before they decide (:func:`resolve_reset`,
-through the dashboard's own refresh); shortcut: a refresh already running when the 402 lands is not
-waited for, and a process with no dashboard reads none, so that request keeps the
-plain stop. The chat's error card waits for the same read, at most
+through the dashboard's own refresh), and callers that meet the limit together share
+that read; a process with no dashboard reads none, so its request keeps the plain
+stop. The chat's error card waits for the same read, at most
 :data:`CHAT_RESOLVE_SECS`. The hold is not per backend either: a limit on one harness
 pauses background passes on another until its reset; split it by backend once
 the error names its harness.
@@ -208,9 +208,10 @@ async def resolve_reset(exc: BaseException, timeout: float = _RESOLVE_SECS) -> N
     (a cron run, a sub-agent, a TaskRunner step, a workflow agent call, a
     consolidation pass) the reading that names the spent window is fetched here,
     bounded by *timeout*; the reading notes its windows (:func:`note_usage_windows`)
-    and :func:`limit_reset_at` then answers. No refresher (no dashboard in this process), any other error, or a
-    reset already known returns at once. A slow refresh goes on after *timeout* and
-    the caller keeps today's stop. Never raises.
+    and :func:`limit_reset_at` then answers. Parallel runs meet one limit together,
+    so a caller joins the read another one started. No refresher (no dashboard in this
+    process), any other error, or a reset already known returns at once. A slow refresh
+    goes on after *timeout* and the caller keeps today's stop. Never raises.
     """
     if getattr(exc, "kiro_usage_limit", False) is not True or limit_reset_at(exc) is not None:
         return
@@ -218,9 +219,11 @@ async def resolve_reset(exc: BaseException, timeout: float = _RESOLVE_SECS) -> N
     if refresher is None:
         return
     try:
-        task = asyncio.ensure_future(refresher())
-        _refreshing.add(task)
-        task.add_done_callback(_refreshing.discard)
+        task = next((t for t in _refreshing if not t.done()), None)
+        if task is None:
+            task = asyncio.ensure_future(refresher())
+            _refreshing.add(task)
+            task.add_done_callback(_refreshing.discard)
         await asyncio.wait_for(asyncio.shield(task), timeout)
     except Exception:  # noqa: BLE001 - a failed read keeps today's stop
         logger.debug("Usage read after a usage limit failed", exc_info=True)

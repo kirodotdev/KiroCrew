@@ -13,7 +13,11 @@ dashboard reads nothing.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Final
+
+#: How often a read looks whether the usage refresh already running has ended.
+_IN_FLIGHT_POLL_SECS: Final[float] = 0.1
+_pause = asyncio.sleep
 
 
 async def _read(state: Any) -> None:
@@ -28,6 +32,12 @@ async def _read(state: Any) -> None:
         service = getattr(state, "kiro_prerequisite_service", None)
         if not await kiro_verified_ready(service, max_age_secs=_POLL_GATE_MAX_AGE_SECS):
             return
+    # A refresh already running (the timer's, a click's, or the one the poll starts for
+    # this same 402) makes a second one return at once with nothing read, and its own
+    # reading may be from before the limit: let it end, then read. The caller's
+    # timeout bounds the wait.
+    while sessions._usage_fetching:
+        await _pause(_IN_FLIGHT_POLL_SECS)
     await sessions._fetch_usage_bg(vault_owned=vault_owned)
 
 

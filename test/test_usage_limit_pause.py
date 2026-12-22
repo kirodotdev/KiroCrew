@@ -237,6 +237,31 @@ class TestUsageRefresh:
         finally:
             usage_limit_pause.set_usage_refresher(None)
 
+    @pytest.mark.asyncio
+    async def test_runs_that_meet_the_limit_together_share_one_read(self):
+        """Parallel sub-agents hit one 402 each before the first read lands: all of them
+        learn the reset, and usage is read once."""
+        now = time.time()
+        landed = asyncio.Event()
+        calls: list[int] = []
+
+        async def refresher() -> None:
+            calls.append(1)
+            await landed.wait()
+            usage_limit_pause.note_usage_windows(_windows(now))
+
+        limits = [_limit(MONTHLY_NO_RESET) for _ in range(3)]
+        for exc in limits:
+            exc.kiro_usage_limit = True
+        usage_limit_pause.set_usage_refresher(refresher)
+        waits = [asyncio.ensure_future(usage_limit_pause.resolve_reset(e)) for e in limits]
+        await async_wait_until(lambda: calls)
+        assert not any(w.done() for w in waits)
+        landed.set()
+        await await_until(asyncio.gather(*waits))
+        assert calls == [1]
+        assert [usage_limit_pause.limit_reset_at(e, now) for e in limits] == [now + 3600] * 3
+
     def test_resolve_reset_reads_nothing_for_another_error_or_without_a_refresher(self):
         calls: list[int] = []
 
@@ -906,6 +931,40 @@ class TestAccountChange:
 
 
 class TestLimitRefreshGates:
+    @pytest.mark.asyncio
+    async def test_a_read_follows_the_refresh_already_running(self, monkeypatch):
+        """The dashboard's poll may refresh for the same 402: its single flight makes a
+        second refresh read nothing, so the read waits for it to end, then reads."""
+        from kiro_crew.dashboard import usage_limit_refresh
+        from kiro_crew.dashboard.handlers import sessions
+
+        fetched: list[bool] = []
+
+        async def fetch(*, vault_owned: bool = False) -> None:
+            fetched.append(vault_owned)
+
+        async def vault() -> bool:
+            return True
+
+        polled = asyncio.Event()
+
+        async def sleep(_secs: float) -> None:
+            polled.set()
+            await asyncio.wait({asyncio.ensure_future(running_ends.wait())})
+
+        running_ends = asyncio.Event()
+        monkeypatch.setattr(sessions, "_vault_owns_usage", vault)
+        monkeypatch.setattr(sessions, "_fetch_usage_bg", fetch)
+        monkeypatch.setattr(sessions, "_usage_fetching", True)
+        monkeypatch.setattr(usage_limit_refresh, "_pause", sleep)
+        read = asyncio.ensure_future(usage_limit_refresh._read(MagicMock()))
+        await await_until(polled)
+        assert fetched == []
+        sessions._usage_fetching = False
+        running_ends.set()
+        await await_until(read)
+        assert fetched == [True]
+
     def test_a_signed_out_kiro_cli_is_never_read(self):
         import asyncio
         from types import SimpleNamespace
