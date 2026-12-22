@@ -32,6 +32,24 @@ def _fresh_decision_provider_error_warnings():
 
 
 @per_test_guard
+def _forget_local_decision_prompt_costs():
+    """No local model's cost per prompt token measured yet: ``prompt_fit`` keeps one
+    per endpoint and model, and a cost an earlier test on the same worker measured
+    would skip this test's long prompt. Cleared only when the module is imported."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.decisions.prompt_fit")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_decision_model_offers():
     """No edition entry's check has answered yet: ``decision_models._offers`` keeps the
     last answer of each registered entry's check, and the gate sends nothing to an entry

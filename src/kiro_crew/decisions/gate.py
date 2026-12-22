@@ -55,6 +55,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import prompt_fit as _prompt_fit
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import (
@@ -186,6 +187,10 @@ ERROR_PROVIDER = "provider"
 #: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
 ERROR_REFUSED_PREFIX = "refused:"
 ERROR_INVALID_RESULT = "invalid-result"
+#: A local model's measured cost per token says this prompt would outlast the
+#: budget (``decisions.prompt_fit``), so nothing was sent and the caller's own
+#: fallback ran at once instead of after the whole wait.
+ERROR_SKIPPED_PROMPT_LENGTH = "skipped:prompt-length"
 ERROR_SCRUBBED_CREDENTIAL = "scrubbed:credential"
 ERROR_SCRUBBED_URL = "scrubbed:exfiltration-url"
 ERROR_SCRUBBED_SCAN_FAILED = "scrubbed:scan-failed"
@@ -1479,6 +1484,16 @@ async def decide(
     # an unconsented install, which never reaches this line.
     if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
+    fit = _prompt_fit.begin(
+        answering_spec,
+        provider,
+        model,
+        lambda: _scan_text(state, questions),
+        budget,
+    )
+    if fit is _prompt_fit.SKIP:
+        await _write(latency_ms=0, answers=None, error=ERROR_SKIPPED_PROMPT_LENGTH)
+        return None
 
     started = time.monotonic()
     # When the latest provider attempt started, for the latency sample.
@@ -1541,11 +1556,16 @@ async def decide(
         raise AssertionError("unreachable")  # pragma: no cover
 
     try:
-        answers = await asyncio.wait_for(_ask(), timeout=budget)
+        try:
+            answers = await asyncio.wait_for(_ask(), timeout=budget)
+        finally:
+            _prompt_fit.finish(fit)
     except asyncio.TimeoutError:
         # Named apart from the generic branch: "timeout" is the one failure an
         # operator can act on mechanically (raise timeout_ms, or accept the rate).
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT)
+        waited_ms = _elapsed_ms(started)
+        _prompt_fit.note_timeout(fit, budget, waited_ms)
+        await _write(latency_ms=waited_ms, answers=None, error=ERROR_TIMEOUT)
         return None
     except asyncio.CancelledError:
         raise
@@ -1576,6 +1596,7 @@ async def decide(
         # error rather than as an answer.
         await _write(latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT)
         return None
+    _prompt_fit.note_answer(fit, answered_ms)
 
     # Written with the answers in hand, outside ``budget`` and under
     # ``_LOG_BUDGET_SECS``: the write cannot spend the provider deadline, cannot
