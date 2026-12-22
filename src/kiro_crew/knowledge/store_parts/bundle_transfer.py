@@ -323,7 +323,8 @@ def _mention_writers(bundle: dict) -> dict[str, str]:
     """Per entity id, the writer audience its text gets from the bundle's own mentions.
 
     For a bundle that records no writer: ``''`` (Global) when every bundle source
-    holding a document that mentions the entity is Global, else
+    holding a document that mentions the entity is Global (a document in no source
+    counts as Global), else
     :data:`UNKNOWN_WRITER` (a bot-only holder, or a holder the bundle cannot name).
     An entity no mention names is absent, and reads as unknown too.
     """
@@ -344,7 +345,10 @@ def _mention_writers(bundle: dict) -> dict[str, str]:
         entity_id = m.get("entity_id")
         if not isinstance(entity_id, str):
             continue
-        sources = holders.get(m.get("item_id")) or [None]
+        # A document the bundle carries in no source is Global, as the live library
+        # reads one; a mention of a document the bundle does not carry is unknown.
+        item_id = m.get("item_id")
+        sources = holders[item_id] if item_id in holders else [None]
         globals_only = all(sid in audiences and audiences[sid] is None for sid in sources)
         if not globals_only or out.get(entity_id) == UNKNOWN_WRITER:
             out[entity_id] = UNKNOWN_WRITER

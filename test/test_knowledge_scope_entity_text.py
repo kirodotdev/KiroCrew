@@ -308,6 +308,57 @@ def test_an_old_backup_of_global_documents_restores_text_for_every_reader(tmp_pa
         origin._close_all_for_tests()
 
 
+def _sourceless(bundle: dict, *names: str) -> dict:
+    """*bundle* with the documents titled *names* in no source, as an old backup may hold them."""
+    ids = {i["id"] for i in bundle["items"] if i["title"] in names}
+    for item in bundle["items"]:
+        if item["id"] in ids:
+            item["source_id"] = None
+    bundle["source_locations"] = [
+        loc for loc in bundle.get("source_locations", []) if loc.get("item_id") not in ids
+    ]
+    return bundle
+
+
+@pytest.mark.parametrize("writers", ["absent", "audience not text"])
+def test_an_old_backup_of_sourceless_documents_restores_text_for_every_reader(tmp_path, writers):
+    """A document in no source is Global, as the live library reads one."""
+    origin, _ids, _items = _library(tmp_path, None)
+    bundle = _sourceless(_strip_writers(origin.export_all(), writers), "writer note", "global note")
+    target = _restore(tmp_path, bundle)
+    try:
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: True}
+        assert target.find_entity(SECRETS[1], scope=APP)["id"] == entity["id"]
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()
+
+
+@pytest.mark.parametrize("writers", ["absent", "audience not text"])
+def test_an_old_backup_with_a_sourceless_and_a_bot_only_mention_keeps_text_hidden(
+    tmp_path, writers
+):
+    origin, _ids, _items = _library(tmp_path, "member-a")
+    bundle = _sourceless(_strip_writers(origin.export_all(), writers), "global note")
+    target = _restore(tmp_path, bundle)
+    try:
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        # The bot's source goes: only the sourceless mention is left, and the text
+        # stays hidden because the restore recorded its writer as unknown.
+        writer = target.db.execute("SELECT id FROM sources WHERE name = 'Writer docs'").fetchone()
+        target.delete_source_cascade(writer[0])
+        assert target.find_entity(SECRETS[1])["id"] == entity["id"]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        assert target.find_entity(SECRETS[1], scope=APP) is None
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()
+
+
 @pytest.mark.parametrize("writers", ["absent", "audience not text"])
 def test_an_old_backup_with_a_bot_only_mention_restores_text_for_the_owner_only(tmp_path, writers):
     origin, ids, _items = _library(tmp_path, "member-a")
