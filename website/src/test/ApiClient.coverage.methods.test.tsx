@@ -359,6 +359,39 @@ describe('uploadFiles', () => {
     expect(out.paths).toEqual([])
     expect(out.error).toBeTruthy()
   })
+
+  it('asks for the Upload anyway ceilings with over_limit=1, and only when told to', async () => {
+    const anyway = api.uploadFiles([png('a.png')], undefined, undefined, { overLimit: true })
+    const xhr = await nextXhr()
+    expect([xhr.method, xhr.url]).toEqual(['POST', '/api/upload/file?over_limit=1'])
+    xhr.respond(200, { paths: ['/up/a.png'] })
+    expect((await anyway).paths).toEqual(['/up/a.png'])
+    const plain = api.uploadFiles([png('b.png')], undefined, undefined, { overLimit: false })
+    const next = await nextXhr()
+    expect(next.url).toBe('/api/upload/file')
+    next.respond(200, { paths: ['/up/b.png'] })
+    await plain
+  })
+})
+
+describe('uploadToDirectory', () => {
+  const file = new File(['x'], 'notes.txt', { type: 'text/plain' })
+
+  it('sends the Files panel Upload anyway as over_limit=1 next to dir', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/w/docs/notes.txt', name: 'notes.txt' }))
+    expect(await api.uploadToDirectory('/w/docs', file, { overLimit: true })).toEqual({ ok: true, path: '/w/docs/notes.txt', name: 'notes.txt' })
+    const { url, method } = call()
+    expect(method).toBe('POST')
+    const [path, query] = url.split('?')
+    expect(path).toBe('/api/directory-upload')
+    expect(Object.fromEntries(new URLSearchParams(query))).toEqual({ dir: '/w/docs', over_limit: '1' })
+  })
+
+  it('sends no over_limit without Upload anyway', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/w/docs/notes.txt', name: 'notes.txt' }))
+    await api.uploadToDirectory('/w/docs', file)
+    expect(Object.fromEntries(new URLSearchParams(call().url.split('?')[1]))).toEqual({ dir: '/w/docs' })
+  })
 })
 
 describe('exportPlanYaml', () => {

@@ -4,6 +4,7 @@ import { api } from '../../api/client'
 import { BYTE_BACKED_FILE_TYPES, detectFileType } from '../../components/FileRenderers'
 import { i18nT } from '../../i18n/t'
 import { backslashIsSeparator, pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
+import { loadUploadLimits, oversizeHint, oversizeRefusal } from '../../utils/uploadLimits'
 
 export interface DirectoryUploadHandle {
   /** Upload one or more OS files into `absDir` (the tree root for a drop on
@@ -27,6 +28,12 @@ export interface DirectoryUploadHandle {
   /** The most recent upload failure, or null. */
   error: string | null
   dismissError: () => void
+  /** Files held back before upload for being over the limit, or null: the
+   *  hint naming one, and whether `uploadAnyway` can send them all. */
+  oversize: { message: string; anyway: boolean } | null
+  /** Send the held-back files once, past the configured limit. */
+  uploadAnyway: () => void
+  dismissOversize: () => void
   /** "Uploaded report.md to docs." after a batch with no failures, or null. */
   success: string | null
   dismissSuccess: () => void
@@ -64,12 +71,14 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
   // A chat-slot switch changes projectDir in place without remounting the
   // rail (React's adjust-state-on-prop pattern, synchronous before paint):
   // one project's notices must not show in another project's panel.
+  const [oversize, setOversize] = useState<{ message: string; anyway: boolean; dir: string; files: File[] } | null>(null)
   const [errorDir, setErrorDir] = useState(projectDir)
   if (errorDir !== projectDir) {
     setErrorDir(projectDir)
     setError(null)
     setSuccess(null)
     setRunning([])
+    setOversize(null)
   }
   // The project the rail shows now; an upload batch that finishes after a
   // switch reads it to keep its failures out of the new project's panel.
@@ -101,8 +110,8 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
   // useMutation/mutateAsync rather than a bare fetch call (website/AGENTS.md:
   // "Data fetching is React Query").
   const uploadMutation = useMutation({
-    mutationFn: ({ absDir, file }: { absDir: string; file: File }) =>
-      api.uploadToDirectory(absDir, file),
+    mutationFn: ({ absDir, file, overLimit }: { absDir: string; file: File; overLimit: boolean }) =>
+      overLimit ? api.uploadToDirectory(absDir, file, { overLimit }) : api.uploadToDirectory(absDir, file),
   })
 
   // api.uploadToDirectory wraps fetch(); a transport failure (offline, DNS,
@@ -116,17 +125,17 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
   // response, so uploadOne's own handling covers both without a second
   // error path.
   const attemptUpload = useCallback(async (
-    absDir: string, file: File,
+    absDir: string, file: File, overLimit = false,
   ): Promise<Awaited<ReturnType<typeof api.uploadToDirectory>>> => {
     try {
-      return await uploadMutation.mutateAsync({ absDir, file })
+      return await uploadMutation.mutateAsync({ absDir, file, overLimit })
     } catch (err) {
       return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) }
     }
   }, [uploadMutation])
 
-  const uploadOne = useCallback(async (absDir: string, file: File): Promise<string | null> => {
-    const result = await attemptUpload(absDir, file)
+  const uploadOne = useCallback(async (absDir: string, file: File, overLimit: boolean): Promise<string | null> => {
+    const result = await attemptUpload(absDir, file, overLimit)
     if (result.ok) return null
     if (result.code === 'name_collision') {
       return i18nT('pages.chat.fileBrowserRail.upload_exists', { name: file.name })
@@ -146,7 +155,26 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
     return pathBasename(dir) || dir
   }, [rootDir, projectDir])
 
-  const uploadFiles = useCallback(async (absDir: string, files: File[]) => {
+  const uploadFiles = useCallback(async (absDir: string, picked: File[], overLimit = false) => {
+    let files = picked
+    if (overLimit) {
+      setOversize(null)
+    } else {
+      // Checked before any byte is sent: a file over `dashboard.upload_max_mb`,
+      // video included, would otherwise upload in full only for the server to
+      // refuse it. It is held back with a hint that can send it anyway; the
+      // rest of the set still goes. No limit read means the server checks alone.
+      const limits = await loadUploadLimits(qc)
+      const over = files.filter(f => oversizeRefusal([f], limits, { video: false }))
+      const refusal = oversizeRefusal(over, limits, { video: false })
+      // A hint about this folder is not shown over another project's panel.
+      if (currentDirRef.current === projectDir) {
+        setOversize(refusal
+          ? { message: oversizeHint(refusal), anyway: refusal.anyway, dir: absDir, files: over }
+          : null)
+      }
+      files = files.filter(f => !over.includes(f))
+    }
     // A name still uploading into this folder (typically dropped again because
     // the first drop seemed to do nothing) is not sent a second time: the server
     // would refuse it as a collision with the copy it is still writing. The
@@ -163,12 +191,16 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
     }
     if (batch.length === 0) return
     const id = ++batchIdRef.current
-    setError(null)
-    setSuccess(null)
-    setRunning(prev => [...prev, { id, names: batch.map(f => f.name) }])
+    // The size check above can wait for the limits: a batch whose project left
+    // the panel meanwhile still uploads, but does not touch the new panel's notices.
+    if (currentDirRef.current === projectDir) {
+      setError(null)
+      setSuccess(null)
+      setRunning(prev => [...prev, { id, names: batch.map(f => f.name) }])
+    }
     const failures: string[] = []
     for (const file of batch) {
-      const failure = await uploadOne(absDir, file)
+      const failure = await uploadOne(absDir, file, overLimit)
       if (failure) failures.push(failure)
     }
     for (const key of keys) inFlightRef.current.delete(key)
@@ -184,7 +216,13 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
       }
     }
     invalidate()
-  }, [uploadOne, invalidate, projectDir, folderLabel])
+  }, [uploadOne, invalidate, projectDir, folderLabel, qc])
+
+  const uploadAnyway = useCallback(() => {
+    if (!oversize?.anyway) return
+    void uploadFiles(oversize.dir, oversize.files, true)
+  }, [oversize, uploadFiles])
+  const dismissOversize = useCallback(() => setOversize(null), [])
 
   const createFile = useCallback(async (absDir: string, name: string): Promise<{ path: string } | { error: string; retryable?: boolean }> => {
     // Byte-backed viewers cannot edit the one-line body of a new text file.
@@ -250,6 +288,9 @@ export function useDirectoryUpload(projectDir: string, rootDir: string = project
     progress,
     error,
     dismissError: () => setError(null),
+    oversize: oversize ? { message: oversize.message, anyway: oversize.anyway } : null,
+    uploadAnyway,
+    dismissOversize,
     success,
     dismissSuccess: () => setSuccess(null),
     fileInput,

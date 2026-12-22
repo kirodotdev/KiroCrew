@@ -30,6 +30,9 @@ import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { GRILL_LIMITS, grillFieldText, grillKeyLine, type GrillProposal } from '../../app-sdk/protocol/grillMarker'
 import { api } from '../../api/client'
+import { queryClient } from '../../api/queryClient'
+import { loadUploadLimits, oversizeHint, oversizeRefusal } from '../../utils/uploadLimits'
+import { UploadAnywayButton } from '../UploadAnyway'
 import { btnCls, btnPrimaryCls } from '../redactionPrimitives'
 import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
@@ -123,6 +126,8 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
   const [uploadError, setUploadError] = useState('')
   // A pre-check refusal: nothing was sent, so it is a hint, not a failure.
   const [uploadHint, setUploadHint] = useState('')
+  // The pictures a too-large hint can send anyway; cleared with the hint.
+  const [anyway, setAnyway] = useState<File[] | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   // shortcut: an upload still running when the row scrolls away is cancelled,
   // so its pictures never show as added; pick them again on return. Upgrade by
@@ -149,18 +154,35 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
   const locked = pressed || answered
   const shownResult = answered ? 'sent' : result
 
-  const pick = async (e: ChangeEvent<HTMLInputElement>) => {
+  const pick = (e: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (!picked.length || uploadCtl.current) return
+    if (picked.length) void send(picked, false)
+  }
+
+  // `overLimit` is the too-large hint's "Upload anyway": no size check, and the
+  // server holds the request to its "Upload anyway" ceilings.
+  const send = async (picked: File[], overLimit: boolean) => {
+    if (uploadCtl.current) return
     setUploadError('')
     setUploadHint('')
+    setAnyway(null)
     if (files.length + picked.length > MAX_FILES) { setUploadHint(t('pages.chatPage.too_many_files_max_20')); return }
     const controller = new AbortController()
     uploadCtl.current = controller
     setUploading(true)
     try {
-      const res = await api.uploadFiles(picked, controller.signal)
+      // Checked before any byte is sent, as the chat box checks its files.
+      if (!overLimit) {
+        const over = oversizeRefusal(picked, await loadUploadLimits(queryClient))
+        if (controller.signal.aborted) return
+        if (over) {
+          setUploadHint(oversizeHint(over))
+          if (over.anyway) setAnyway(picked)
+          return
+        }
+      }
+      const res = await api.uploadFiles(picked, controller.signal, undefined, { overLimit })
       if (controller.signal.aborted) return
       if (res.error) setUploadError(t('pages.chatPage.upload_failed_error', { error: res.error }))
       else setFiles(cur => [...cur, ...res.paths.filter(p => p && !cur.includes(p))])
@@ -272,7 +294,14 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
       </div>}
       {/* No hand-off: asking the agent would navigate away from the card's unsent edited lines and picked pictures. */}
       {uploadError && !locked && <ErrorNotice message={uploadError} variant="inline" askAgent={false} onDismiss={() => setUploadError('')} testId="grill-card-upload-failed" />}
-      {!locked && <StatusNotice message={uploadHint} onDismiss={() => setUploadHint('')} testId="grill-card-upload-hint" />}
+      {!locked && (
+        <StatusNotice
+          message={uploadHint}
+          onDismiss={() => { setUploadHint(''); setAnyway(null) }}
+          testId="grill-card-upload-hint"
+          footer={anyway ? <UploadAnywayButton onClick={() => void send(anyway, true)} testId="grill-card-upload-anyway" /> : undefined}
+        />
+      )}
       <div className="flex flex-col gap-0.5">
         <div className={LABEL}>{t('components.grillCard.who')}</div>
         <ul className="m-0 pl-4 list-disc text-[13px] leading-5 break-words" data-testid="grill-card-who">

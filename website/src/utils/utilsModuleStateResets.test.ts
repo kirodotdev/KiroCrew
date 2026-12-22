@@ -23,6 +23,7 @@ import { registerSourceProvider, sourceProviderDescriptor, type SourceProviderDe
 import { claimScrollOwnership } from './searchScroll'
 import { recordSlotSuccession, resolveSlotSuccession } from './slotSuccession'
 import { holdSlotUploadFailure, takeSlotUploadFailure } from './slotUploadFailures'
+import { holdSlotUploadHint, takeSlotUploadHint } from './slotUploadHints'
 import { skipFocusOnNextShow, willSkipFocusOnShow } from './terminalQuietShow'
 import { getTerminalWs, isTerminalEnabled, registerTerminalWs, setTerminalEnabledFlag } from './terminalRegistry'
 import { getExperienceChoice, saveExperienceChoice } from './themeConsent'
@@ -205,6 +206,15 @@ describe('slotUploadFailures', () => {
   })
   it(LOAD_STATE, () => {
     expect(takeSlotUploadFailure('probe-slot')).toBe('')
+  })
+})
+
+describe('slotUploadHints', () => {
+  it('a test holds a size refusal nobody takes', () => {
+    holdSlotUploadHint('probe-slot', { message: 'Too large', offer: null })
+  })
+  it(LOAD_STATE, () => {
+    expect(takeSlotUploadHint('probe-slot')).toBeUndefined()
   })
 })
 
