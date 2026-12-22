@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "publish-helm.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
@@ -79,7 +81,7 @@ class TestStampStep:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=60,
+            timeout=FALLBACK_TIMEOUT_SECS,
             check=False,
         )
 

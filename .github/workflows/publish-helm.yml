@@ -376,11 +376,11 @@ jobs:
           create-storage-record: false
 
       - name: Pause before retrying chart provenance
-        if: ${{ env.PUBLISH == 'true' && (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        if: ${{ (env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
         run: sleep 45
 
       - name: Attest chart provenance (fresh push) (retry)
-        if: ${{ env.PUBLISH == 'true' && (steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
+        if: ${{ (env.PUBLISH == 'true' && steps.existing.outputs.exists == 'false') && steps.attest_chart.outcome == 'failure' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.chart.outputs.name }}
