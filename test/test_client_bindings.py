@@ -571,6 +571,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_claude_starting_mode",
     ),
+    "_wait_for_response": ("function", True, "9d13604697d8", "client_claude_mode_seams"),
     "_withdraw_shared_reader_lease": ("function", False, "af8a01ae1d8e", "client_seed_ownership"),
     "_worker_settings_lag": ("function", False, "61b6ef5a7c97", "client_seed_ownership"),
     "_write_claude_local_settings": ("function", False, "b60c5fea256e", "client_claude_seed"),

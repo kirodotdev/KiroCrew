@@ -135,6 +135,12 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # starts pass them in --settings; kept for the client's life
         # (client_claude_mode_seams._start_again_with_settings_in_flag).
         self._claude_settings_in_flag = False
+        # Whether the last envelope's settings could go over stdin and fit the argv
+        # budget whole, and whether Claude Code refused a resume's settings over stdin,
+        # so its later starts pass settings that fit in --settings and send the rest
+        # over stdin; kept for the client's life (client_claude_mode_seams._initialize_session).
+        self._claude_sent_settings_fit_argv = False
+        self._claude_whole_settings_in_flag = False
         # Whether the last envelope's inline settings, with Crew's own seed carried for
         # a held repository-root file, were past the budget only because of Crew's own
         # file asks (_claude_session_meta).
@@ -526,6 +532,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _push_model_config_option = _client_claude_mode_seams._push_model_config_option
     ensure_ready = _client_claude_mode_seams.ensure_ready
     _initialize_session = _client_claude_mode_seams._initialize_session
+    _wait_for_response = _client_claude_mode_seams._wait_for_response
     _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
     _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed
