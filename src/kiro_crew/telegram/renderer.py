@@ -158,6 +158,22 @@ _GENERIC_ERROR_TEXT = "⚠️ Error — please try again"
 _LOST_PART_NOTICE = "Part of this reply may not have been delivered."
 
 
+def _screen_shown_form(safe: str) -> str:
+    """*safe*, or its redacted shown form when the HTML would show what no screen reading scans.
+
+    The screen reads the text in several forms, and the HTML pass pairs backticks in a
+    way none of them has to match (a multi-line fence is stashed before an inline span
+    is paired). So the text the reader will see is scanned here: the HTML's own output
+    with its tags removed. When the redactor changes it, that redacted text is sent
+    instead of the source.
+    """
+    if "`" not in safe:
+        return safe
+    shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(safe)))
+    redacted = _default_redactor(shown)
+    return safe if redacted == shown else redacted
+
+
 def md_to_telegram_html_safe(text: str) -> str:
     """Redact against the rendered form, THEN translate markdown to HTML.
 
@@ -177,7 +193,7 @@ def md_to_telegram_html_safe(text: str) -> str:
     the render, and redacting there would size a segment against text that is not
     the text being sent.
     """
-    return _md_to_telegram_html(_display_safe(text.replace("\x00", "")))
+    return _md_to_telegram_html(_screen_shown_form(_display_safe(text.replace("\x00", ""))))
 
 
 # Widest label that still shows whole on a half-width inline button on a
@@ -355,8 +371,9 @@ def _md_to_telegram_html(text: str) -> str:
                 return ""
             marker = _keep(f"<code>{html.escape(inner)}</code>")
             # An inline span around it shows the trimmed text, which the plain reading
-            # scans. A body with a backtick has no one form every reading scans, so it
-            # keeps its stash marker, as on main.
+            # scans. A body with a backtick has no one form every reading scans, so that
+            # span is shown as typed (see ``_keep_inline``); the seal path also scans
+            # the shown text (``_screen_shown_form``).
             if "`" not in inner:
                 span_sources[marker] = inner
             fence_sources[marker] = m.group(0)
@@ -1036,7 +1053,7 @@ class TelegramRenderer(Renderer):
         """
         # NUL is dropped before redaction: the plain fallback and the HTML pass both
         # drop it later, and a key split by one would join after the screen.
-        safe = _display_safe(text.replace("\x00", ""))
+        safe = _screen_shown_form(_display_safe(text.replace("\x00", "")))
         repaired = repaired_after_a_sent_tail(self._sent_tail, safe, _default_redactor)
         return repaired if repaired is not None else safe
 

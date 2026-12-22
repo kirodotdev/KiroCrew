@@ -7,7 +7,12 @@ import re
 
 import pytest
 
-from kiro_crew.telegram.renderer import _default_redactor, _md_to_telegram_html, _strip_md
+from kiro_crew.telegram.renderer import (
+    _default_redactor,
+    _md_to_telegram_html,
+    _screen_shown_form,
+    _strip_md,
+)
 from kiro_crew.telegram.renderer_display import _display_safe
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
@@ -30,7 +35,7 @@ def test_multi_line_fence_is_still_a_pre_block() -> None:
 
 def _on_screen(source: str) -> str:
     """What Telegram shows for *source* after display redaction and the HTML pass."""
-    shown = _md_to_telegram_html(_display_safe(source))
+    shown = _md_to_telegram_html(_screen_shown_form(_display_safe(source)))
     return html.unescape(re.sub(r"<[^>]+>", "", shown))
 
 
@@ -118,3 +123,14 @@ def test_a_nested_span_with_a_body_backtick_sends_its_source_not_a_placeholder()
     out = _md_to_telegram_html("a ` ```a`b``` ` c")
     assert "\x00" not in out
     assert out == "a ` ```a`b``` ` c"
+
+
+def test_a_fence_body_backtick_before_a_nested_span_keeps_a_key_apart() -> None:
+    s = github_classic()
+    source = f"```\nx`y``` `{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    assert _default_redactor(source) == source
+    assert s not in _on_screen(source)
+
+
+def test_an_as_typed_nested_span_escapes_html_in_its_fence_body() -> None:
+    assert _md_to_telegram_html("a ` ```<b>&`x``` ` c") == "a ` ```&lt;b&gt;&amp;`x``` ` c"
