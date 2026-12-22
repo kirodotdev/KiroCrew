@@ -16,7 +16,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
@@ -43,7 +43,7 @@ import { DefaultApprovalModeSetting } from '../pages/settings/DefaultApprovalMod
 
 let lastQc: QueryClient
 function renderSetting(disabled: string[] = [], yoloScope = 'off') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   lastQc = qc
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
   return render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>)
@@ -143,6 +143,16 @@ describe('DefaultApprovalModeSetting', () => {
     await act(async () => { await lastQc.invalidateQueries({ queryKey: ['dashboardConfig'] }) })
     await waitFor(() => expect(screen.queryByText('Done. Your open chats use Trust where they can.')).toBeNull())
     expect(screen.getByTestId('default-approval-mode-use-open')).toBeInTheDocument()
+  })
+
+  it('reads the default again when the window regains focus, so another window\'s save shows', async () => {
+    renderSetting()
+    const el = await select()
+    expect(el.value).toBe('normal')
+    server.mode = 'trust_reads'
+    act(() => { focusManager.setFocused(false); focusManager.setFocused(true) })
+    await waitFor(() => expect(el.value).toBe('trust_reads'))
+    focusManager.setFocused(undefined)
   })
 
   it('offers no press while YOLO holds the whole gateway, and says why', async () => {

@@ -12,7 +12,11 @@ import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
  * owner. When the All chats route takes teammates, change this check to the
  * one that route uses; today it is the machine owner, as that route requires.
  */
-export function useCanSetApprovalModes(remote = false): boolean {
-  const { owner } = useViewerIsNotOwner(dashboardQueryClient)
+export function useCanSetApprovalModes(
+  remote = false,
+  /** `false` reads only the cached answer: the Command Bar's root issues no request. */
+  { fetch = true }: { fetch?: boolean } = {},
+): boolean {
+  const { owner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
   return !remote && owner
 }

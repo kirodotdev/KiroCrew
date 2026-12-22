@@ -143,7 +143,8 @@ for (const theme of ['light', 'dark']) {
     await note.waitFor()
     await page.waitForTimeout(400)
     const text = await note.innerText()
-    if (check(`changed-${theme}`, text.includes('New chats start on Reads'), JSON.stringify(text))) {
+    const picked = await apRow.getByRole('combobox').innerText()
+    if (check(`changed-${theme}`, picked.includes('Reads') && text.includes('Your open chats keep their mode.'), JSON.stringify({ picked, text }))) {
       await shotSessions(page, `after-sessions-changed-${theme}`, 60)
     }
     // ---- the info mark's popover, on keyboard focus

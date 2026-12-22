@@ -110,8 +110,8 @@ export function useSettingsSearchGovernance(
   const cursorMotionShown = computerUse
     ? computerUse.supported && computerUse.cursor_motion_supported
     : undefined
-  // The gate Default Approval Mode's row is drawn by.
-  const approvalModesShown = useCanSetApprovalModes()
+  // The gate Default Approval Mode's row is drawn by, from cache only in the Command Bar.
+  const approvalModesShown = useCanSetApprovalModes(false, { fetch })
   return useMemo(
     () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown }),
     [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown],

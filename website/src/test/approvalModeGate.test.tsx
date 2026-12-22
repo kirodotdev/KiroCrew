@@ -5,13 +5,15 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const viewer = vi.hoisted(() => ({ owner: true }))
-vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({ useViewerIsNotOwner: () => ({ owner: viewer.owner }) }))
+const viewer = vi.hoisted(() => ({ owner: true, enabled: [] as unknown[] }))
+vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({
+  useViewerIsNotOwner: (_client: unknown, enabled: unknown) => { viewer.enabled.push(enabled); return { owner: viewer.owner } },
+}))
 
 import { renderHook } from '@testing-library/react'
 import { useCanSetApprovalModes } from '../components/approvalModeGate'
 
-beforeEach(() => { viewer.owner = true })
+beforeEach(() => { viewer.owner = true; viewer.enabled = [] })
 
 describe('useCanSetApprovalModes', () => {
   it('opens for the viewer the gateway confirms, on a local session', () => {
@@ -25,5 +27,11 @@ describe('useCanSetApprovalModes', () => {
   it('stays closed while the gateway does not confirm the viewer', () => {
     viewer.owner = false
     expect(renderHook(() => useCanSetApprovalModes()).result.current).toBe(false)
+  })
+
+  it('reads the owner check, and sends it only when asked to fetch', () => {
+    renderHook(() => useCanSetApprovalModes())
+    renderHook(() => useCanSetApprovalModes(false, { fetch: false }))
+    expect(viewer.enabled).toEqual([true, false])
   })
 })

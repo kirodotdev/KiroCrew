@@ -61,7 +61,9 @@ const OVERLAY_CODES = new Set(['all_chats_overlay_owned', 'config_overlay_owned'
 export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean }) {
   const canSet = useCanSetApprovalModes()
   const qc = useQueryClient()
-  const config = useQuery<DashboardConfig>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig })
+  // Read again on each return to the window: no push says another window saved a
+  // new default, and the press sends what this row shows as `shown`.
+  const config = useQuery<DashboardConfig>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, refetchOnWindowFocus: 'always' })
   // Until the first status frame the policy is unknown, not empty: no pick yet.
   const statusKnown = useAppSelector(s => s.dashboard.status != null)
   const policyDisabled = useAppSelector(s => s.dashboard.status?.disabled_approval_modes) ?? []
