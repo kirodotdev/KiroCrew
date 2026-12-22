@@ -121,9 +121,13 @@ def _inputs_of(
     a source it reads has no record. A row a summary wrote is never a source's data,
     even under a name a newer page reuses as a refresh type before its script has
     written. The prompt and the sources are part of the digest: a new prompt over the
-    same data is a new summary."""
+    same data is a new summary. Each source's data is what the page itself may show
+    (``_page_safe``: session keys dropped, strings redacted), so a model never gets a
+    field the page withholds, and a change to such a field alone runs no model."""
+    from kiro_crew.dashboard.handlers.member_dashboard_page_safe import _page_safe
+
     inputs = {
-        t: (latest.get(t) or {}).get("data")
+        t: _page_safe((latest.get(t) or {}).get("data"))
         for t in summary.get("from") or []
         if isinstance(latest.get(t), dict) and latest[t].get("writer") != WRITER
     }
@@ -399,16 +403,15 @@ async def _confirm_still_wanted(
     is had, since getting one can take seconds in which any of its answers can change,
     then the floor is booked. Returns the booked time, ``0`` for none.
 
-    Off the loop. A tick that arrived meanwhile (``_AGAIN``) refuses too: the run goes
-    round again on the newer data. The booking is taken back when the send gate then
-    refuses (:func:`_summarize`), so a prompt never sent holds back no later tick.
+    Off the loop. The digest check in :func:`_still_wanted` is what refuses a prompt
+    whose own data was replaced; a record of another type does not. The booking is
+    taken back when the send gate then refuses (:func:`_summarize`), so a prompt never
+    sent holds back no later tick.
     """
     from kiro_crew import crew_pause
 
     await crew_pause.ensure_loaded()
     await asyncio.to_thread(_still_wanted, slug, summary, slot, digest)
-    if slug in _AGAIN:
-        raise _NotSent("a newer record arrived")
     if not slug:
         return 0.0
     at = time.time()
@@ -416,16 +419,15 @@ async def _confirm_still_wanted(
     return at
 
 
-def _send_gate(slug: str, slot: str) -> None:
+def _send_gate(slot: str) -> None:
     """``run_bg_oneliner``'s ``prompt_gate``: memory only, since the transport calls it
     on the loop under its write lock. Another turn can hold the send permit for a while
-    after :func:`_confirm_still_wanted`; a pause or a newer record meanwhile stops it."""
+    after :func:`_confirm_still_wanted`, and a pause meanwhile stops the send. A source
+    replaced meanwhile does not: the write-back's digest check drops that answer."""
     from kiro_crew import crew_pause
 
     if crew_pause.root_paused(slot):
         raise _NotSent("the Bot is paused")
-    if slug in _AGAIN:
-        raise _NotSent("a newer record arrived")
 
 
 async def _summarize(
@@ -451,7 +453,7 @@ async def _summarize(
         booked["at"] = await _confirm_still_wanted(slug, summary, slot, names, digest)
 
     def gate() -> None:
-        _send_gate(slug, slot)
+        _send_gate(slot)
         booked["sent"] = True
 
     try:

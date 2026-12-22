@@ -68,7 +68,7 @@ async def _sent(slug, summary, slot, names, digest):
     """What the real call does before the prompt goes out: the session's check, then
     which books the floor, then the memory-only send gate after the permit."""
     await page_summaries._confirm_still_wanted(slug, summary, slot, names, digest)
-    page_summaries._send_gate(slug, slot)
+    page_summaries._send_gate(slot)
 
 
 @pytest.fixture
@@ -612,8 +612,34 @@ def test_the_send_gate_reads_nothing_from_disk(monkeypatch) -> None:
 
     for name in ("applied_summaries", "latest_records", "_may_reach_model", "_mark_attempt"):
         monkeypatch.setattr(page_summaries, name, no_disk)
-    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
-    page_summaries._send_gate("ada-bot", "s1")
-    page_summaries._AGAIN.add("ada-bot")
+    paused = [False]
+    monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: paused[0])
+    page_summaries._send_gate("s1")
+    paused[0] = True
     with pytest.raises(page_summaries._NotSent):
-        page_summaries._send_gate("ada-bot", "s1")
+        page_summaries._send_gate("s1")
+
+
+def test_a_record_of_another_type_does_not_stop_a_due_summary(wired, monkeypatch) -> None:
+    """A Bot-wide tick (another type's record, a Heartbeat) during the session wait
+    leaves this summary's own data current, so its prompt still goes out."""
+
+    async def summarize(_state, summary, inputs, slot, slug, names, digest):
+        page_summaries._AGAIN.add(slug)  # another type's record lands meanwhile
+        wired["latest"]["tickets"] = {"data": {"open": 3}}
+        await _sent(slug, summary, slot, names, digest)
+        wired["calls"].append(inputs)
+        return "CI is green."
+
+    monkeypatch.setattr(page_summaries, "_summarize", summarize)
+    assert _tick() == 1
+
+
+def test_a_field_the_page_withholds_never_reaches_the_prompt() -> None:
+    latest = {"ci": {"data": {"state": "green", "worker_session_key": "slot-secret-1"}}}
+    inputs, _digest = page_summaries._inputs_of(SUMMARY, latest)
+    assert "worker_session_key" not in json.dumps(inputs)
+    other, digest2 = page_summaries._inputs_of(
+        SUMMARY, {"ci": {"data": {"state": "green", "worker_session_key": "slot-secret-2"}}}
+    )
+    assert digest2 == _digest  # a change to a withheld field alone runs no model
