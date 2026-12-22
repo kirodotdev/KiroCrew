@@ -313,6 +313,24 @@ async def test_a_run_waiting_out_its_start_delay_is_the_next_run(client) -> None
 
 
 @pytest.mark.asyncio
+async def test_a_schedule_the_owner_set_to_the_local_zone_lists_no_timezone(client) -> None:
+    # The owner can set the cron store's "local" alias outside the API, which refuses it.
+    daily = {"cron": "0 9 * * *", "timezone": "Asia/Shanghai"}
+    _, created = await _create(client, {**ASK, "schedule": daily})
+    assert created["schedule"] == daily
+    job_id = created["id"].removeprefix("sch_")
+    await client.state.crons.update_job_async(job_id, timezone="Local")
+    response, listed = await _call(client, "GET", schedules.PATH)
+    assert response.status == 200, listed
+    _valid("ScheduleList", listed)
+    assert listed["data"][0]["schedule"] == {"cron": "0 9 * * *"}
+    echo = {"schedule": listed["data"][0]["schedule"]}
+    response, changed = await _call(client, "PATCH", _item(created["id"]), echo)
+    assert response.status == 200, changed
+    assert client.state.crons.get_job(job_id).timezone == "local"
+
+
+@pytest.mark.asyncio
 async def test_each_caller_reaches_only_its_own_schedules(client) -> None:
     _, mine = await _create(client)
     _, owners = await _create(client, {**ASK, "model": OWNER_MODEL}, headers=AS_OWNER)
