@@ -15216,7 +15216,7 @@ restore also persists a stricter source on the target. Companion and sub-agent s
 inherit the parent floor; `subagent:` cache entries remain memory-only.
 
 `open` refuses retryably during a delete window. Its pending reservation covers the
-write and final awaited checks; the identity check and mint then run without yielding.
+write; the identity check and mint then run without yielding.
 A changed slot or session key restarts the whole open, including creation permissions,
 after releasing the prior reservation. A cancelled open mints nothing; its worker may
 still save a stricter record. Status reads the warmed or refreshed cache without IO.

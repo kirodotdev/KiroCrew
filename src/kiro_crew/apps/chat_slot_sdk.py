@@ -563,9 +563,6 @@ class ChatSlotSDK:
             raise ChatSlotRefused("this session is being deleted; try again")
         with floors.opening(state, keys):
             await asyncio.to_thread(floors.save_floor, session_key, floor, keys)
-            if hidden and existing is None:
-                if not await asyncio.to_thread(may_hide, self._app):
-                    raise ChatSlotRefused(f"{self._app!r} may not hide its chats")
         if state.get_slot(key) is not existing or (
             existing is not None and effective_session_key(existing) != session_key
         ):

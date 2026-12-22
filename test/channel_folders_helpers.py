@@ -19,7 +19,9 @@ from kiro_crew.history_projection import METADATA_LINE_READABLE
 
 @pytest.fixture(name="dashboard_state")
 def dashboard_state_fixture(tmp_path: Any) -> Any:
-    return _make_state(tmp_path)
+    state = _make_state(tmp_path)
+    state.sessions.channel_key_for_stem.side_effect = lambda key: key
+    return state
 
 
 def _write_config(section: str, folder: str) -> None:

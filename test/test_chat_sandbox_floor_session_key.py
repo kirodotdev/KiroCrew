@@ -13,6 +13,7 @@ from sandbox_floor_helpers import delete_chat, session_manager, share_store, sta
 from kiro_crew import chat_sandbox_floor
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
+from kiro_crew.testing.wait import await_until
 
 
 async def _strict_record(state, key):
@@ -412,12 +413,12 @@ async def test_link_after_restore_before_factory_keeps_warmed_floor(tmp_path, mo
     manager = session_manager()
     task = asyncio.create_task(manager.get_or_create(target))
     try:
-        await asyncio.wait_for(entered.wait(), 10)
+        await await_until(entered)
         slot.linked_session_key = target
         bind_transcript(state, slot)
     finally:
         release.set()
-        provider, _, _ = await asyncio.wait_for(task, 10)
+        provider, _, _ = await await_until(task)
         manager.release(target)
         await manager.close_all()
     assert provider.sandbox_mode == "strict"

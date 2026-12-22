@@ -16,6 +16,7 @@ from kiro_crew import chat_sandbox_floor, sandbox
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.config.paths import data_home
 from kiro_crew.history_files import transcript_stem
+from kiro_crew.testing.wait import await_until
 
 APP = "slot-probe"
 KEY = f"{APP}-job-1"
@@ -350,12 +351,12 @@ async def test_hidden_reopen_rechecks_permission_after_close(tmp_path, monkeypat
     monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", no_permission)
     task = asyncio.create_task(sdk.open(state, KEY, hidden=True, sandbox="strict"))
     try:
-        await asyncio.wait_for(entered.wait(), 10)
+        await await_until(entered)
         state._slots.pop(KEY)
     finally:
         release.set()
     with pytest.raises(ChatSlotRefused, match="may not hide"):
-        await asyncio.wait_for(task, 10)
+        await await_until(task)
     assert state.get_slot(KEY) is None
 
 
@@ -412,27 +413,25 @@ async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, mon
     await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
-    checks = 0
+    write = chat_sandbox_floor.save_floor
 
-    def may_hide(app):
-        nonlocal checks
-        checks += 1
-        if checks == 2:
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(10), "hidden permission read never released"
-        return True
+    def parked(*args, **kwargs):
+        written = write(*args, **kwargs)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(10), "the open was never released"
+        return written
 
-    monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", may_hide)
-    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, hidden=True, sandbox="strict"))
+    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
+    task = asyncio.create_task(ChatSlotSDK(APP).open(state, KEY, sandbox="strict"))
     try:
-        await asyncio.wait_for(entered.wait(), 10)
+        await await_until(entered)
         assert json.loads(_path().read_text())["floor"] == "strict"
         assert state.get_slot(KEY) is None
         assert await delete_chat(state, SESSION)
         assert _path().exists()
     finally:
         release.set()
-        slot, created = await asyncio.wait_for(task, 10)
+        slot, created = await await_until(task)
     assert created and state.get_slot(KEY) is slot
     assert json.loads(_path().read_text())["floor"] == "strict"
     assert not chat_sandbox_floor._OPENING
@@ -472,7 +471,7 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
             _remove_slot_for_history_key(state, "cron:linked-floor", delete_claim=claim)
         )
         try:
-            await asyncio.wait_for(entered.wait(), 10)
+            await await_until(entered)
             assert state.conversation_log.delete_in_flight(SESSION)
             task.cancel()
             with pytest.raises(ChatSlotRefused, match="being deleted"):
@@ -480,7 +479,7 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
         finally:
             release.set()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 10)
+                await await_until(task)
     assert not _path().exists()
     assert not state.conversation_log.delete_in_flight(SESSION)
 
