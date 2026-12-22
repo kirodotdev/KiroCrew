@@ -8792,7 +8792,7 @@ returns `404 / approval_not_pending` without cross-origin fallback. A request's
 `mid` must therefore be unique across every slot sharing that session key, not
 only within one slot.
 
-**3-tier interactive trust escalation** (`dashboard/chat_turn/tool_approval.py`, `dashboard/chat_turn/permission_prompt.py`, `dashboard/chat_api/slot_approval.py`):
+**3-tier interactive trust escalation** (`dashboard/chat_turn/tool_approval.py`, `dashboard/chat_turn/permission_prompt.py`, `dashboard/chat_api/slot_approve.py`):
 
 When the dashboard presents a tool approval prompt, users can now choose from three trust levels:
 

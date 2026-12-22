@@ -1201,6 +1201,7 @@ custom-rules:
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
       - "src/kiro_crew/dashboard/deny_override.py"
       - "src/kiro_crew/dashboard/chat_api/slot_approval.py"
+      - "src/kiro_crew/dashboard/chat_api/slot_approve.py"
       - "src/kiro_crew/dashboard/state_parts/chat_slot.py"
       - "src/kiro_crew/dashboard/state_parts/slot_turns.py"
       - "src/kiro_crew/safety_override*.py"
