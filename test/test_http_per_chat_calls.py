@@ -278,7 +278,7 @@ async def test_a_call_whose_client_hung_up_is_still_the_sessions_to_stop(servers
         with pytest.raises(asyncio.CancelledError):
             await call
     first, second = (m["id"] for m in server.calls())
-    # The first answers late: it reaches no session and is no longer the chat's.
+    # The first answers late: it reaches no session and leaves the chat.
     server.events.put_nowait({"jsonrpc": "2.0", "id": first, "result": {}})
     await async_wait_until(lambda: first not in chat.outstanding)
     assert await http_per_chat.abort_session_calls("stub-chat", set()) == 1
