@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _safe_int,
         _usage_scrape_argv,
         _whoami_says_signed_out,
+        _windows_reading_is_current,
         _wrap_argv_at_configured_tier,
         _wrap_argv_whoami,
     )
