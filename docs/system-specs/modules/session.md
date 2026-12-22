@@ -5117,6 +5117,8 @@ Invariant: the turn is never re-sent once a tool ran in it, since that could rep
 
 Not armed: Telegram/Discord transport dispatch, workflows, the task-queue ACP adapter and the CLI chat surface a lost session as a plain error.
 
+With the runtime fabric on, a chat can also give up its session on purpose: it leaves a shared engine for one of its own ([runtime-ownership](runtime-ownership.md), "A chat on a shared engine whose agent turns to such servers"). The error takes this same path, and carries `session_lost_reason` `engine_native_leave`, on which the dashboard arm leaves `_session_not_found_retry_used` as it is: nothing was lost, the next engine is not shared so the leave cannot repeat, and a real loss right after it still has its one retry.
+
 ### Cross-Provider Continuity
 
 Each ACP harness keeps its own native session ids, which are NOT interchangeable,

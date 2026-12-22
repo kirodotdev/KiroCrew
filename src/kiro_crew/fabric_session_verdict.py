@@ -38,6 +38,9 @@ class Tri(enum.Enum):
     UNKNOWN = "unknown"
 
 
+#: Why a session gave up a shared engine mid-placement (``acp.engine_native_leave``).
+ENGINE_NATIVE_LEAVE: Final = "engine_native_leave"
+
 HttpScope = Literal["all", "control_plane", "none"]
 
 
@@ -65,7 +68,8 @@ class SessionFacts:
     * ``engine_native``: whether the engine starts MCP servers of its own for the
       session, outside Crew's session scope (``agent_sdk.kas_engine_native``). UNKNOWN:
       unreadable, which counts as YES. Owner: the share placement; decides joining, and
-      whether a child rides its parent's engine (:func:`child_may_ride`).
+      whether a child rides its parent's engine (:func:`child_may_ride`). A re-injection
+      reads it again for a session on a shared engine (``acp.engine_native_leave``).
     """
 
     bound_work_dir: bool = False

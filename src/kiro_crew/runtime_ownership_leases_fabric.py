@@ -282,6 +282,9 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         #: Whether a session key's chat is a person's (``dashboard.person_chats_fabric``);
         #: None until a dashboard binds it.
         self.person_chats: Callable[[str], bool] | None = None
+        #: Whether leaving its engine now would end work a session key's session holds
+        #: (``session_hibernate.holds_live_work``); None until a dashboard binds it.
+        self.live_work: Callable[[str], Awaitable[bool]] | None = None
 
     def is_person_chat(self, session_key: str) -> bool:
         """Whether *session_key* is a chat a person opened, whatever turn starts it now."""

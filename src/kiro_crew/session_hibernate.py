@@ -87,6 +87,25 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
         return True
 
 
+async def holds_live_work(sessions: Any, key: str) -> bool:
+    """Whether a reset of *key*'s session would end work it holds.
+
+    *sessions* is the gateway's session manager. The idle sweep's own three questions,
+    asked for a session that leaves a shared engine inside its turn
+    (``acp.engine_native_leave``): its attached sub-agents first, the only one that
+    awaits, then :func:`keeps_resident` and an injection on its way. A caller that acts
+    on False with no await in between acts on the present. A session the manager does
+    not hold cannot be judged, so it counts as busy.
+    """
+    cleanup = sessions._cleanup_boundary()
+    if await cleanup._has_attached_subagents(key):
+        return True
+    session = sessions._sessions.get(key)
+    if session is None:
+        return True
+    return keeps_resident(cleanup, key, session) or cleanup._injection_pending(key)
+
+
 def limit_for(
     cleanup: SessionCleanup, key: str, session: Any, full_limit: int, now: float | None = None
 ) -> int:

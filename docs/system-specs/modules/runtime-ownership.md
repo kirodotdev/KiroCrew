@@ -365,6 +365,43 @@ read it and is priced as sharing, and the start then takes a dedicated start's w
 (`_ensure_dedicated_start_priced`). `spawn_continue` needs no question: a continued run is
 a kept run, which never shares. Pinned by `test_kas_engine_native.py`.
 
+**A chat on a shared engine whose agent turns to such servers.** A config change is
+applied at the session's next turn ([acp-client](acp-client.md), the MCP re-injection).
+On a shared KAS engine that turn first reads `engine_native` again, and only it, off the
+event loop and before anything is closed (`acp.engine_native_leave.settle_engine_native`).
+NO goes on as main. On YES or an unreadable answer:
+
+- **No live work: the chat leaves.** The session is closed with its record kept and the
+  turn raises `EngineNativeLeave`, an `AcpError` marked `session_unknown` whose
+  `session_lost_reason` is `engine_native_leave`. The lost-session recovery
+  ([session](session.md)) resets the provider, which returns the lease, and runs the
+  turn again; that start reads the same agent file, is refused `session_engine_native`,
+  opens an engine of its own and loads the same session id. Nothing swaps the runtime
+  inside the provider, so its lease, its shared mark and its hibernation limit are the
+  ones a normal start sets. On the dashboard the leave does not spend the turn's one
+  lost-session retry.
+- **Live work: the change applies in place.** Live work is what the idle sweep holds a
+  session for: attached sub-agents, background work its harness launched, an armed
+  monitor loop, a remote workspace, an injection on its way
+  (`session_hibernate.holds_live_work`, bound to the lease table by the dashboard; nobody
+  to ask counts as live work). Nothing is queued and no turn runs on the old set: main's
+  close and load run on the same engine, so a server the change removed or muted is gone
+  in that turn, and the servers the engine would start itself are held back
+  (`engine_native_deferred`, kept on the engine's harness by session key). While it is
+  set `kas_projection.project` stamps the agent and every registered sub-agent
+  `optedIn: false` and `legacy: false`, drops the shadows Crew declared for those
+  servers, and denies the sub-agent tool each agent the engine loads from disk itself
+  (`kas_engine_native.without_engine_servers`). They start at the session's next
+  placement, on its own engine. A session whose surface does not re-run a lost turn (a
+  workflow step, a consolidation) takes this arm too.
+- **The close goes unanswered.** The engine may still hold the session, and KAS refuses
+  its prompts from any other engine, so nothing is loaded elsewhere:
+  `close_after_unconfirmed_close` closes the engine to joins and records the session, the
+  turn is refused with the change still pending, as main refuses one it could not
+  compose, and the next placement goes back to the same engine.
+
+Pinned by `test_engine_native_leave.py`.
+
 `limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
 on the `session/new` gates, the cold-start permits or the spawn admission),
 `agent_budget` (no agent budget), `subagent_queue` (no sub-agent count cap,

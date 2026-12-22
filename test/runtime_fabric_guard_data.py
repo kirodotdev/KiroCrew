@@ -21,6 +21,7 @@ DRAFT_RED = False
 #: Any module whose last name part ends in ``_fabric`` (seam pattern d) counts too.
 FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.acp.child_spawn_record": "L3",
+    "kiro_crew.acp.engine_native_leave": "L5b-1",
     "kiro_crew.acp.joined_session_folder": "L6b",
     "kiro_crew.acp.kas_app_loader": "L5b-1",
     "kiro_crew.acp.kas_engine_native": "L5b-1",
@@ -720,6 +721,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_runner", "_run_chat"),
         ("kiro_crew.dashboard.chat_summary", "generate_session_summary"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_posttoken_transient"),
+        ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_session_not_found"),
         ("kiro_crew.dashboard.chat_turn.acp_recovery", "_on_acp_transient_retry"),
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),
@@ -1073,6 +1075,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/client.py": "L6b",
     "src/kiro_crew/acp/client_claude_session.py": "L5b-1",
     "src/kiro_crew/acp/client_mcp_array.py": "L5b-1",
+    "src/kiro_crew/acp/engine_native_leave.py": "L5b-1",
     "src/kiro_crew/acp/harness/kas.py": "L1",
     "src/kiro_crew/acp/harness/kas_projection.py": "L1",
     "src/kiro_crew/acp/harness/kas_spec_projection.py": "L1",

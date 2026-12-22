@@ -2775,6 +2775,13 @@ session), evicts and the load goes out. Once the hook has closed the session it
 answers "send" to every later call, so a fallback retry that recomposes the load
 cannot keep the closed session even when its compose equals the old digest.
 
+With the runtime fabric on, a session on a shared engine is asked one question before any
+of this: whether its agent now has the engine start MCP servers itself. If so the session
+leaves for an engine of its own through the lost-session recovery, or, with live work,
+takes the change here with those servers held back
+(`acp.engine_native_leave`; [runtime-ownership](runtime-ownership.md), "A chat on a shared
+engine whose agent turns to such servers").
+
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
 (`default`, `acceptEdits`, `plan`, ...) rather than agent names. A claude
