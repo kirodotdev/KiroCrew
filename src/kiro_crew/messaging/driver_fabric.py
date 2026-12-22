@@ -125,7 +125,7 @@ def conversation_generation_now(sessions: Any, session_key: str) -> int:
     reads a waiting re-send repeats on the event loop: a worker thread's ``batched_save`` holds
     that lock through its disk write. ``/new`` reserves its generation on the loop, so a
     read there sees it whole."""
-    from kiro_crew.messaging.dispatch_recovery import session_conversation_generation
+    from kiro_crew.messaging.dispatch import session_conversation_generation
     from kiro_crew.session_map import SessionMap
 
     live = getattr(sessions, "_session_map", None)
