@@ -100,6 +100,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_agent_calls import WorkflowAgentCalls
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 
@@ -228,6 +229,8 @@ class RawSdkState:
     on_lost: Callable[[], None] | None = None
     dashboard_turn: bool = False
     seen_cards: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    #: Calls on the session with no result yet, a Workflow agent's among them.
+    agent_calls: WorkflowAgentCalls = field(default_factory=WorkflowAgentCalls)
     #: Items :attr:`pending` dropped at its bound, and tasks refused at
     #: :data:`MAX_TRACKED_TASKS`, since the last drain said them.
     dropped: int = 0
