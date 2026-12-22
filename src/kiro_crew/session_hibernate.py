@@ -11,7 +11,8 @@ returns its lease (the process dies with its last holder), on a process of its
 own it ends the process. The conversation stays on disk, and the next message
 reaches it through the usual resume: the session map still names the session
 id, so the start loads it (``session/load``). Nothing is shown to the person,
-because nothing about the conversation changed.
+because nothing about the conversation changed. A session that carries a server which may
+keep state in its process stays until the idle timeout (:func:`holds_tool_state`).
 
 What hibernation must NOT do is run the session's expiry early. Expiry
 (``on_session_expire``: consolidating the transcript into memory) belongs to the
@@ -80,12 +81,37 @@ def resumable(owner: Any, key: str, provider: Any) -> bool:
     return not stateless or owner._is_continuable_key(key) is True
 
 
+def holds_tool_state(session: Any) -> bool:
+    """Whether *session* carries an MCP server that is not one of Kiro Crew's own.
+
+    Such a server may keep state in its process or per connection (an open page, a
+    login, a cursor), which the session's end loses and nothing brings back; Crew's own
+    keep theirs on disk. Read from the session's own MCP report, in memory: the servers
+    its start was sent, the ones its agent's spec leaves enabled after any narrowing, and
+    the ones the engine reported ready. A spec with more servers than the report keeps
+    names for counts as holding one.
+    """
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    report = session.provider.mcp_session_report()
+    if report is None:
+        return False
+    if report.declared_omitted:
+        return True
+    said = report.payload() or {}
+    names = {*report.declared, *said.get("configured", ()), *said.get("ready", ())}
+    crew = {mcp_server_alias(name) for name in KIROCREW_BIN_MCP_SERVERS}
+    return any(mcp_server_alias(name) not in crew for name in names)
+
+
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether something about *session* rules out an early hibernation.
 
     All read synchronously: background work its harness launched (a backgrounded
     command or Workflow, at any age: the hold window only bounds the ordinary
-    expiry), an armed monitor loop bound to its slot, and the session verdict
+    expiry), an MCP server that may keep state (:func:`holds_tool_state`), an armed
+    monitor loop bound to its slot, and the session verdict
     (``fabric_session_verdict.may_hibernate_early``) over :func:`resumable` and
     :func:`workspace_hold`, asked last: the only one that reads the disk. Such a
     session keeps the ordinary idle timeout and the hold, exactly as without
@@ -94,6 +120,8 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
+            return True
+        if holds_tool_state(session):
             return True
         from kiro_crew import autonudge
 

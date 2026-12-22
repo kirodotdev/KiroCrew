@@ -10,10 +10,12 @@ back first. A session no later start can resume keeps the idle timeout.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.metrics.usage_attrs import (
     _CURRENT_TRIGGER,
@@ -34,9 +36,11 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's own be
 
 KEY = "dashboard:chat-hibernate"
 TIMEOUT = 10_000
+#: What a worker nobody named a server for carries.
+LEAN = ("kirocrew-core", "kirocrew-work")
 
 
-def _factory(*, kas: bool = True, shared: bool = False):
+def _factory(*, kas: bool = True, shared: bool = False, servers: tuple[str, ...] = LEAN):
     def factory(session_key=None, agent=None, channel_id=None, **kwargs):
         provider = AsyncMock()
         provider._client._shared_runtime = shared
@@ -44,6 +48,10 @@ def _factory(*, kas: bool = True, shared: bool = False):
         provider.has_active_turn = lambda: False
         provider.is_kas_backend = kas
         provider.memory_mode = "persistent"
+        report = McpSessionReport()
+        report.begin_session([])
+        report.record_declared({"mcpServers": {n: {} for n in servers}})
+        provider.mcp_session_report = lambda: report
         return provider
 
     return factory
@@ -459,4 +467,66 @@ async def test_a_hold_answered_in_memory_reads_no_disk(_choices, monkeypatch):
     await _idle_past_hibernation(manager)
     assert KEY in manager._sessions and expired == []
     assert asked == [], "the sweep asked the disk-reading hold of a chat its monitor holds"
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(
+    ("trigger", "key"),
+    [(TRIGGER_CRON, KEY), (None, "subagent:kept-1"), (TRIGGER_USER, KEY)],
+    ids=["worker", "kept-sub-agent", "person"],
+)
+async def test_rf_row_12_a_session_holding_a_server_that_may_keep_state_stays(trigger, key, shared):
+    """Its open page or login would end with the session, and no load brings it back, so
+    it idles for main's timeout. A lean one leaves early (``test_background_sessions_leave
+    _sooner``)."""
+    manager, expired = _manager(shared=shared, servers=(*LEAN, "puppeteer"))
+    manager.mark_continuable("subagent:kept-1")
+    await _turn(manager, trigger, key)
+    await _idle_for(manager, TIMEOUT - 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key in manager._sessions and manager._cleanup.state.hibernated == {}
+    await _idle_for(manager, TIMEOUT + 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key not in manager._sessions and expired == [key]
+    await manager.close_all()
+
+
+def _reported(**fields: object) -> SimpleNamespace:
+    report = McpSessionReport(**fields)
+    report.begin_session([{"name": n} for n in fields.get("configured", ())])
+    return SimpleNamespace(provider=SimpleNamespace(mcp_session_report=lambda: report))
+
+
+def test_rf_row_12_what_counts_as_a_server_that_may_keep_state():
+    from kiro_crew.session_hibernate import holds_tool_state
+
+    assert not holds_tool_state(_reported())
+    lean = _reported(configured=LEAN)
+    assert not holds_tool_state(lean)
+    # A server the engine started from a config of its own is on no list Crew sent.
+    lean.provider.mcp_session_report().record_event("mcp_server_initialized", "from-mcp-json")
+    assert holds_tool_state(lean)
+    assert holds_tool_state(_reported(configured=(*LEAN, "slack")))
+    many = _reported(configured=LEAN)
+    many.provider.mcp_session_report().declared_omitted = 1
+    assert holds_tool_state(many)
+    assert not holds_tool_state(
+        SimpleNamespace(provider=SimpleNamespace(mcp_session_report=lambda: None))
+    )
+
+
+@pytest.mark.asyncio
+async def test_rf_row_12_an_unreadable_report_keeps_the_session():
+    manager, _expired = _manager()
+    await _turn(manager, TRIGGER_CRON)
+
+    def unreadable():
+        raise RuntimeError("no client")
+
+    manager._sessions[KEY].provider.mcp_session_report = unreadable
+    await _idle_for(manager, AUTOMATED_HIBERNATE_AFTER_SECS + 1)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY in manager._sessions
     await manager.close_all()

@@ -2752,7 +2752,8 @@ against sweep completeness, and are torn down at `close_all`.
 
   3600 s is the default `session.timeout_secs`, so with that default a person's chat
   ends when it does with the fabric off and never hibernates; a longer timeout still
-  lets it leave its process after an hour, and defers only the expiry. A session no
+  lets one with Crew's servers only leave its process after an hour, and defers only
+  the expiry. A session no
   later start can resume keeps `session.timeout_secs` (`session_hibernate.resumable`,
   the `resumable` fact of `fabric_session_verdict`): an incognito or temporary one,
   and any stateless key (`session_parts/policy.py`: a side chat, a reply thread, a
@@ -2767,7 +2768,11 @@ against sweep completeness, and are torn down at `close_all`.
   `keeps_resident`): one whose harness launched background work (any age; the
   hold bounds only the ordinary expiry) or whose slot has an armed monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
-  too. So does a session bound to a remote workspace
+  too. So does one that carries an MCP server other than Kiro Crew's own
+  (`session_hibernate.holds_tool_state`, read from the session's own MCP report, in
+  memory): such a server may keep state in its process or per connection, which the end
+  loses and `session/load` does not bring back. So a worker with Crew's servers only
+  leaves early and one given a server of the person's does not. So does a session bound to a remote workspace
   (`session_hibernate.workspace_hold`): its runtime holds the guest worker, relay
   and Git proxy, and ending the runtime stops them and every command the worker
   still runs. Bound means its runtime works in a remote workspace now
