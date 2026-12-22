@@ -3044,10 +3044,20 @@ only from the peer the kernel names as its owner (`facade._OWNER_PID`), and
 answers `401` with no body for a missing, unknown or revoked token, a `Host` that
 is not its own loopback address, or any `Origin`. A grant ends with
 `http_revoke`, or when its runtime pid is gone or carries another start token;
-gatewayd sweeps for such grants every 30 s (`http_front.sweep_gone`), since a
+gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone`), since a
 virtual session's in-process socket never fails a write, and closes their sessions.
 One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
 closing the oldest past that.
+The front is four modules. `http_front.py` is the import path and owns the grants, the
+state, the virtual session and the request handlers. `http_front_probes.py` holds what a
+grant asks and opens before any request (is a server's backend up, is it kept one copy
+per chat, the sessions opened ahead). `http_front_stop.py` holds what ends things (a
+revoke, the sweep, room in a full table, a closed session's socket drain, the front's
+two-step stop). `http_front_stream.py` holds the GET event stream. The last three read
+every name they share with the front, their own functions included, as
+`http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
+directly), so a patch on `http_front` reaches them; new front code goes to the module
+whose job it is.
 The gateway sends `http_revoke` with the session's stub token when the session
 unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
 every grant carrying that token, and with them the token's claim and agent bindings
@@ -3078,7 +3088,7 @@ it whatever order it and a re-grant reach gatewayd in, on every daemon
 grants whose runtime is gone first, then the oldest grant whose MCP sessions were
 opened and have all closed; a grant not opened yet or with an open session is never
 dropped, so with every grant live the new grant is refused and that session keeps
-its stubs (`http_front._make_room`). A restarted gatewayd has no grant,
+its stubs (`http_front_stop._make_room`). A restarted gatewayd has no grant,
 while each KAS session keeps the URL and token it was given, so the gateway keeps
 every grant it sent (`http_session._GRANTED`, by stub token) and grants each live
 session again (`regrant_after_restart`) right after it spawns the next daemon with the
@@ -3159,7 +3169,7 @@ Each `Mcp-Session-Id` is one virtual connection on `_handle_connection`
 (`virtual=`): no peer check, the grant's caller as its identity, indexed under the
 runtime so a claim still reaches it; pooling, admission, caller injection and
 respawn are the stub path's. A new grant opens one such connection per granted
-server at once (`http_front._open_ahead`: register and `ensure_backend`, which starts
+server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, which starts
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
 out before `session/new` and KAS asks for its servers only after that answers, so
 a backend that was not running starts during `session/new` instead of after it.
