@@ -686,3 +686,31 @@ def test_an_owner_servers_unanswered_client_is_replaced_while_the_stored_one_sta
     # Staged only: the stored client and its pair are still the working ones.
     assert ClientStore().read(key)[0].client_id == "old"
     assert TokenStore().read(key)[0].access == "at"
+
+
+def test_declining_the_owners_own_client_keeps_the_mark_of_the_stored_one(vendor, monkeypatch):
+    """The owner's ``clientId`` is not the stored registration, even under the same id."""
+    import aiohttp
+
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    key = crew_oauth.custom_key("acme", MCP)
+    entry = {"url": MCP, "oauth": {"clientId": "old"}}
+    crew_oauth_dcr.sign_in_opened(key, "old")
+
+    async def _decline() -> None:
+        await crew_oauth.start_mint_row(key, (), {"slug": "acme", "mcp_url": MCP, "entry": entry})
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        sign_in, watcher = row["client"], row["watcher"]
+        params = {"state": sign_in._state, "error": "access_denied"}
+        async with aiohttp.ClientSession() as s:
+            target = f"http://127.0.0.1:{sign_in.bound_port}/callback"
+            async with s.get(target, params=params) as r:
+                assert r.status == 200
+        await asyncio.wait_for(watcher, 30)
+
+    asyncio.run(_decline())
+    assert crew_oauth_dcr._unanswered == {key: "old"}

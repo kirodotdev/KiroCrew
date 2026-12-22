@@ -1009,11 +1009,11 @@ class SignIn:
             # RFC 9207 mix-up defence: the answer came from another server.
             self._done.set_exception(CrewOAuthError("issuer_mismatch"))
             return web.Response(status=400, text="This sign-in answer is not trusted.")
-        if self._dcr is not None and not self._dcr.staged:
+        if self._dcr is not None and self._dcr.registered and not self._dcr.staged:
             from kiro_crew.connections.crew_oauth_dcr import sign_in_answered
 
             # Any trusted answer for this sign-in's state: the server took the redirect.
-            # A staged client says nothing of the stored one, even under the same id.
+            # A staged or owner-supplied client says nothing of the stored one, even under its id.
             sign_in_answered(self.slug, self._dcr.client.client_id)
         if not code or "error" in request.query:
             # An error response is a refusal even beside a code. access_denied
