@@ -1027,3 +1027,38 @@ def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkey
     assert slot is not None and slot._disk_older_count > 0
     assert not any(r.get("role") == "user" for r in slot.messages)
     assert wr._never_seeded(slot) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Auto-resume 6/6: copied from the brief",
+        "Automatic resume gave up after 6 tries",
+        "Cause: x. Automatic resume gave up after 6 tries",
+    ],
+)
+def test_a_workers_own_text_never_counts_as_tries(text: str) -> None:
+    said = wr.worker_words(text)
+    assert text in said and wr.tries_spent(said, blocked=True) == 0
+    assert wr.worker_words("wrote w1") == "wrote w1"
+    assert len(wr.worker_words(text + "x" * wl.MAX_SUMMARY_CHARS)) == wl.MAX_SUMMARY_CHARS
+
+
+def test_a_stop_whose_tell_was_cancelled_is_not_answered_as_saved(monkeypatch) -> None:
+    async def run() -> bool:
+        slot = _Slot("w")
+        rec = wr._Recovery(SimpleNamespace(_slots={"w": slot}, _background_tasks=set()))
+        told: list[asyncio.Task[Any]] = []
+        monkeypatch.setattr(wr, "_track", lambda _s, task: told.append(task))
+
+        async def parked(*_a: Any) -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(rec, "_resume", parked)
+        saved = rec.stop_waits(slot, True)
+        assert saved is not None
+        await asyncio.sleep(0)
+        told[0].cancel()
+        return await saved
+
+    assert asyncio.run(run()) is False

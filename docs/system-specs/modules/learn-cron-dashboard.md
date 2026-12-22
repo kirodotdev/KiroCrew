@@ -667,7 +667,9 @@ stopped, and a restart before the flush lands resumes it. A tell that ends befor
 (the chat running again, not interrupted, a newer turn, no open item) has nothing to save.
 A tell that raises before its save (its item or window read) answers `stop_not_saved` too;
 `_missed` schedules it again, and that run writes the mark. A newer turn has a newer opener, so its death goes on as itself. The work item's
-text is not read: a worker's own report never meets it. The mark is never sent to the
+text is not read: a worker's own report never meets it. A turn whose error a re-send is
+refused again on (`refused:<kind>`) carries the mark too; when its report does not land,
+the later try files that report and rings no second bell. The mark is never sent to the
 model (the replay reads named meta keys only). Limit: `_stopped` calls
 `save_slot_off_loop` with its default `best_effort=True`, so an I/O error such as a full
 disk is logged and the slot is marked `_dirty` for the periodic flush to retry; the save
@@ -948,7 +950,9 @@ Bounds: `max_tries()` resumes per streak (`work_ledger.auto_resume_tries`, defau
 `MAX_TRIES` 6, clamped 1-20 at load, read through `config.live.adopted()` at each use, so
 lowering it mid-streak gives up at the next try), counted from the item's own summary
 (`Auto-resume N/<cap>: …`), so the count survives a restart and the worker's own next
-report resets it; backoff 30 s doubling to 600 s with ±50% jitter; at most
+report resets it (`worker_words` puts a lead on a worker's text that would read as one of the
+recovery's own summaries), and a resume out of the sign-in wait is try 1 whether or not
+the wait's own trace landed; backoff 30 s doubling to 600 s with ±50% jitter; at most
 `RESUMES_PER_SEC` (2) resumes start per second gateway-wide. Each resume files a
 `progress` trace on the item (`work_ledger.apply_recovery_report`, recorded as the
 worker's own through `record_gateway_report`, `wake_at` 20 min ahead so the stale

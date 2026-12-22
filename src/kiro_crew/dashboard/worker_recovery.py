@@ -179,6 +179,16 @@ def tries_spent(summary: str, *, blocked: bool = False) -> int:
     return int(match.group(1)) if match else 0
 
 
+def worker_words(summary: str) -> str:
+    """A worker's own report text, never read as this recovery's: text that would count
+    as tries (:func:`tries_spent`), such as a trace the worker copied, gets a lead."""
+    from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
+
+    if not tries_spent(summary, blocked=True):
+        return summary
+    return f"Worker: {summary}"[:MAX_SUMMARY_CHARS]
+
+
 def backoff_secs(tries: int) -> float:
     """The delay before the next resume after *tries* resumes, with +-50% jitter."""
     # The exponent stops at 16, far past the cap: an unbounded one overflows ``float``.
@@ -396,8 +406,9 @@ class _Recovery:
             self._resume(name, "stopped", _last_error_text(slot), None, saved)
         )
         _track(self.state, task)
-        # Its tell may end before any mark (no dead turn to mark): nothing to save.
-        task.add_done_callback(functools.partial(_answer, saved, True))
+        # Its tell may end before any mark (no dead turn to mark): nothing to save. One
+        # a gateway stop cancelled saved nothing.
+        task.add_done_callback(lambda done: _answer(saved, not done.cancelled()))
         return saved
 
     async def _tell_stop_if_bound(self, name: str, key: str, detail: str) -> None:
@@ -610,19 +621,26 @@ class _Recovery:
             return
         await load_window_off_loop(slot)  # the rows the Stop's report is read against
         # ``meta.recovery_stop_told`` on a row of the turn: the gateway told a Stop on it.
-        if reason != "stopped" and any("recovery_stop_told" in r["meta"] for r in _dead_rows(slot)):
+        # ``refused:`` comes here only for its report that did not land: told, never sent.
+        tell = reason == "stopped" or reason.startswith(REFUSED)
+        told = any("recovery_stop_told" in r["meta"] for r in _dead_rows(slot))
+        if told and not tell:
             return  # a Stop already told on this turn: never sent, never said again
-        if not auto_resume_on() or reason == "stopped":  # off since, or a Stop: told, never sent
+        if tell or not auto_resume_on():  # a Stop, or off since: told, never sent
             self.starts_taken.discard(name)  # the bell below is that start's own
             turns = getattr(slot, "_turns_started", 0)
-            if slot.running or not _ch._is_interrupted(slot):
+            # A refused turn may read as settled: its own card, still the newest, is the death.
+            dead = _ch._is_interrupted(slot) or reason == REFUSED + _kinded_card(slot)
+            if slot.running or not dead:
                 return  # running again, or it went on and reported: no death to tell
             if self.stop_turns.pop(name, turns) != turns:
                 return  # a newer turn began after the Stop: its own death tells itself
 
             note = "chat_stopped_signed_out" if reason == "signed_out" else "chat_stopped_error"
             bell = SimpleNamespace(state=state, slot=slot, session_key=session_key)
-            return await self._stopped(bell, note, found, reason, detail, saved)
+            # The mark is saved before the bell: a refused death that carries it has rung.
+            rung = told and reason != "stopped"
+            return await self._stopped(bell, note, found, reason, detail, saved, rung)
         conductor_key, item_id, item = found
         if not _conductor_live(state, conductor_key):
             await self._file_gone_conductor(session_key, conductor_key, item_id, item)
@@ -630,6 +648,8 @@ class _Recovery:
         self.starts_taken.discard(name)  # the start it took is being resumed now
         blocked = item.status == "blocked"
         attempt = tries_spent(item.summary, blocked=blocked) + 1
+        if reason == "signed_out" and not blocked:
+            attempt = 1  # the wait spends no try, though its own trace did not land
         why = WHY.get(reason, WHY["error"]) + (f": {detail}" if detail else "")
         cap = max_tries()
         if attempt > cap:
@@ -828,6 +848,7 @@ class _Recovery:
         reason: str,
         detail: str,
         saved: asyncio.Future[bool] | None = None,
+        rung: bool = False,
     ) -> None:
         """Switched off, or a Stop ended it: the bell, and a ``blocked`` report for each death. A live death is
         new by construction; a restart's replay is new only when a turn opened after the
@@ -841,7 +862,8 @@ class _Recovery:
             turn.slot._dirty = True  # an edited loaded row: a clean restored slot's save skips
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
-        _ring_turn_died(turn, note)  # type: ignore[arg-type]
+        if not rung:
+            _ring_turn_died(turn, note)  # type: ignore[arg-type]
         # found: (conductor_key, item_id, item). A person's Stop is told even with the
         # conductor gone: the gone text says to dispatch it again, which the Stop forbids.
         if reason != "stopped" and not _conductor_live(self.state, found[0]):
@@ -1090,7 +1112,7 @@ def _stopped_since_hold(on_stop: Callable[[], bool], slot: Any) -> bool:
     return True
 
 
-def _answer(saved: asyncio.Future[bool] | None, landed: bool, *_done: Any) -> None:
+def _answer(saved: asyncio.Future[bool] | None, landed: bool) -> None:
     if saved is not None and not saved.done():
         saved.set_result(landed)
 
