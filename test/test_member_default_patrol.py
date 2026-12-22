@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol, execution_context
 from kiro_crew.autonudge import AutoNudgeService
@@ -526,6 +527,7 @@ def _real_state() -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("watches_part_off")
 async def test_the_real_patrol_fires_and_the_crewmates_own_arm_replaces_it(tmp_path, audits):
     svc = AutoNudgeService(base_dir=tmp_path / "an")
     state = _real_state()

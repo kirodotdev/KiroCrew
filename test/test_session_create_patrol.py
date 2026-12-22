@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from watches_part import watches_part_off  # noqa: F401 -- per-watch identity pinned off
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol, mcp_dashboard
 from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict
@@ -142,6 +143,7 @@ def test_the_create_arm_is_audited_as_a_session_create(tmp_path, svc, ledger, mo
     assert seen == ["session-create"]
 
 
+@pytest.mark.usefixtures("watches_part_off")
 def test_a_system_stopped_loop_is_replaced(tmp_path, svc, ledger):
     svc.loops["chat-1"] = SimpleNamespace(
         id="done",
@@ -217,6 +219,7 @@ def test_a_caller_with_no_ledger_gets_no_patrol_and_keeps_its_stopped_row(tmp_pa
     assert svc.loops["chat-1"] is merged
 
 
+@pytest.mark.usefixtures("watches_part_off")
 def test_a_caller_with_no_ledger_and_an_active_loop_is_told_nothing(tmp_path, svc):
     """Its active loop (a session or PR watch) is the patrol: no arm, no note."""
     live = SimpleNamespace(id="pr", slot_key="chat-1", active=True, watch="")
@@ -253,6 +256,7 @@ def _arm_the_no_ledger_note_asks_for(store: AutoNudgeService) -> None:
     )
 
 
+@pytest.mark.usefixtures("watches_part_off")
 @pytest.mark.parametrize("paused_reason", [autonudge.MANUAL_STOP_REASON, ""])
 def test_a_caller_with_no_ledger_over_a_person_stopped_loop_is_told_it_is_kept(
     tmp_path, real_svc, paused_reason
