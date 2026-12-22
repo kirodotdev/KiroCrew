@@ -434,6 +434,8 @@ class PerChatCopy:
             self._pump = asyncio.ensure_future(self._relay(virtual))
             if self._late is not None:
                 self._late.cancel()
+            if not (self.given_lists or self._subscribers):
+                return None  # nothing to bring back: the call goes first, as it came first
             # The copy's own task: a call that hangs up while it waits below ends no recheck.
             self._late = asyncio.ensure_future(self._restore(virtual))
         left = (ask_by or time.monotonic() + _START_ANSWER_SECS) - time.monotonic()

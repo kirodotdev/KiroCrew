@@ -245,6 +245,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         turn_timing.lap("place", "_place")
         try:
             await self._open_mounted_scratch(recorded_scratch, runtime)
+            turn_timing.lap("place", "_open_mounted_scratch")
             return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
         except BaseException:
             # The lease is already held (``_accept``) and the caller's release

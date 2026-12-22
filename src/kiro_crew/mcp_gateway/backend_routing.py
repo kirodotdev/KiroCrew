@@ -941,7 +941,7 @@ async def _route_backend_message(
     logger.debug("backend pid=%s emitted malformed JSON-RPC: %r", self.pid, msg)
 
 
-def _asked_stub(self: Backend, msg: dict[str, Any]) -> Optional[str]:
+def _asked_stub(backend: Backend, msg: dict[str, Any]) -> Optional[str]:
     """With the runtime fabric on, ``connection_fabric.asked_stub``; off, ``None``: main
     drops a server's cancel of its own request as unattributable."""
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
@@ -950,7 +950,7 @@ def _asked_stub(self: Backend, msg: dict[str, Any]) -> Optional[str]:
         return None
     from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
 
-    stub: Optional[str] = connection_fabric.asked_stub(self, msg)
+    stub: Optional[str] = connection_fabric.asked_stub(backend, msg)
     return stub
 
 
