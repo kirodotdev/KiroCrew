@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.metrics.usage_attrs import (
     _CURRENT_TRIGGER,
@@ -40,9 +41,9 @@ def _factory(*, kas: bool = True, shared: bool = False):
     def factory(session_key=None, agent=None, channel_id=None, **kwargs):
         provider = AsyncMock()
         provider._client._shared_runtime = shared
+        provider._client.backend = ACP_BACKEND_KAS if kas else ACP_BACKEND_CLAUDE
         provider.context_usage_pct = lambda: 0.0
         provider.has_active_turn = lambda: False
-        provider.is_kas_backend = kas
         provider.memory_mode = "persistent"
         return provider
 

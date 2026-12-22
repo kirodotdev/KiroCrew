@@ -267,11 +267,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # The Bot's own file, merged in per session, decides this worker's tool
             # surface, and no key field observes it.
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
+        spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
                 self.key,
                 self.session_key,
-                _in_instance_slice(spawn),
+                spawn_shared,
                 cap=self.cap,
                 clock=self._clock,
             )
@@ -366,6 +367,35 @@ class ChatSharePlacement(main.ChatSharePlacement):
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
         )
+
+    def _closed_below_the_floor(
+        self, spawn: Callable[[], Awaitable[AcpRuntime]]
+    ) -> Callable[[], Awaitable[AcpRuntime]]:
+        """*spawn*, with an engine below its harness's recorded floor closed to joins.
+
+        The release is in the handshake, so it is read once the process answered and
+        before the table publishes it: this session keeps the engine and nobody joins it.
+        The next starts are refused before they spawn (``below_floor_reason``).
+        """
+
+        async def found() -> AcpRuntime:
+            runtime = await spawn()
+            backend = self._provider._client.backend
+            version = chat_runtime_sharing_fabric.chat_sharing_version_of(runtime)
+            refusal = chat_runtime_sharing_fabric.version_refusal(backend, version)
+            if refusal:
+                runtime.chat_joinable = False
+                logger.warning(
+                    "chat-runtime-sharing ineligible reason=%s backend=%s version=%s session=%s",
+                    refusal,
+                    backend,
+                    sanitize_sink_text(version, 40) or "unknown",
+                    self.session_key,
+                )
+                main.record_refused(refusal, backend=backend)
+            return runtime
+
+        return found
 
     async def _spec_needs_own_process_now(self) -> bool:
         """Re-read the spec-decided admission after the acquisition (fails closed).

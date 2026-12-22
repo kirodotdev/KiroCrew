@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,11 @@ from kiro_crew.acp.chat_runtime_sharing import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_KAS,
+    ACP_BACKENDS_BOT_SHARED_RUNTIME,
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
+    ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION,
+    ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS,
+    CHAT_SHARING_MIN_VERSIONS,
 )
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP
@@ -100,6 +105,10 @@ KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 11
 #: * ``workflow_pool`` and ``workflow``: a warm pool worker (``wf-pool:<run>:<n>``)
 #:   and a cold stage (``wf:<run>:<n>``).
 #:
+#: ``dashboard`` shares on every harness that shares chats at all. The others share only
+#: on a harness recorded for them (``ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS``); on any
+#: other they keep a process each, as with the fabric off.
+#:
 #: The last four are ended by the provider's shared shutdown like a chat: a pool
 #: worker's ``destroy`` and hard reset, and a cold stage's ``destroy``, all go through
 #: ``AcpSessionProvider.shutdown``, which leaves a shared process to its last holder.
@@ -110,6 +119,72 @@ KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 11
 SHAREABLE_ORIGINS: Final[frozenset[str]] = frozenset(
     {"dashboard", "cron", "other", "consolidation", "workflow_pool", "workflow"}
 )
+
+
+#: The one origin a harness shares without a recording of its own beyond main's.
+_CHAT_ORIGIN: Final = "dashboard"
+
+
+def _origin_shares(backend: str, session_key: str | None) -> bool:
+    """Whether a session of *session_key*'s origin may share a process of *backend*."""
+    origin = telemetry_channel_of(session_key)
+    if origin == _CHAT_ORIGIN:
+        return True
+    return origin in SHAREABLE_ORIGINS and backend in ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS
+
+
+def unrecorded_reason(backend: str) -> str:
+    """The recording *backend* lacks to share a process with the fabric on, ``""`` for none.
+
+    Worked out from what is recorded (``agent_sdk.backends_sessions``), so a harness
+    added to main's sharing set needs no entry here: until its recordings join the sets,
+    each of its sessions keeps an engine of its own and the code says why.
+    """
+    if backend not in ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION:
+        return "same_name_mcp_unrecorded"
+    if backend == ACP_BACKEND_KAS:
+        return ""  # its floor is its engine's, asked as ``kas_engine_ready``
+    return "" if backend in CHAT_SHARING_MIN_VERSIONS else "harness_version_unrecorded"
+
+
+#: How long a harness seen below its floor is refused before a spawn asks it again. An
+#: upgrade is picked up after it, and until then no start founds an engine that only
+#: itself may use, or waits behind one.
+BELOW_FLOOR_SECS: Final = 600.0
+
+#: Backend -> when an engine of it last reported a release below the floor (monotonic).
+_BELOW_FLOOR_AT: dict[str, float] = {}
+
+
+def chat_sharing_version_of(runtime: object) -> str:
+    """The release *runtime*'s process runs, as its harness reads it
+    (``HarnessAdapter.chat_sharing_version``), ``""`` when unknown."""
+    read = getattr(getattr(runtime, "_harness", None), "chat_sharing_version", None)
+    version = read(getattr(runtime, "agent_version", "")) if callable(read) else ""
+    return version if isinstance(version, str) else ""
+
+
+def version_refusal(backend: str, version: str) -> str:
+    """Why an engine of *backend* at *version* serves no second session, ``""`` when it may.
+
+    An unknown version is below every floor: absence of evidence keeps one process per
+    session. A backend with no row was judged before the spawn (:func:`unrecorded_reason`;
+    KAS by the engine its route runs).
+    """
+    floor = CHAT_SHARING_MIN_VERSIONS.get(backend)
+    if floor is None or engine_shares_chats(version, floor):
+        _BELOW_FLOOR_AT.pop(backend, None)
+        return ""
+    _BELOW_FLOOR_AT[backend] = time.monotonic()
+    return "harness_below_recorded_floor"
+
+
+def below_floor_reason(backend: str) -> str:
+    """:func:`version_refusal`'s code while *backend* was seen below its floor in the last
+    :data:`BELOW_FLOOR_SECS`, else ``""``."""
+    seen = _BELOW_FLOOR_AT.get(backend)
+    recent = seen is not None and time.monotonic() - seen < BELOW_FLOOR_SECS
+    return "harness_below_recorded_floor" if recent else ""
 
 
 #: The share principal every session takes: one pool for every caller of the gateway.
@@ -276,6 +351,8 @@ def chat_sharing_ineligible_reason(
         return "backend_not_chat_shareable"
     if not harness_enabled:
         return "harness_switched_off"
+    if missing := unrecorded_reason(backend) or below_floor_reason(backend):
+        return missing
     if backend == ACP_BACKEND_KAS and not kas_engine_ready:
         return "kas_engine_not_shareable"
     if backend == ACP_BACKEND_KAS:
@@ -295,7 +372,7 @@ def chat_sharing_ineligible_reason(
         return "session_workspace"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:
         return "memory_mode_not_shareable"
-    if telemetry_channel_of(session_key) not in SHAREABLE_ORIGINS:
+    if not _origin_shares(backend, session_key):
         return "origin_not_dashboard"
     if member_context and not member_scope_known:
         return "member_session"
@@ -316,11 +393,10 @@ def eligible_for_chat_sharing(
 ) -> bool:
     """Whether this session may join (or found) a shared chat runtime.
 
-    Scoped to dashboard chat slots. ``telemetry_channel_of`` is the repository's
-    single classification of a session key's origin, and it answers
-    ``"dashboard"`` only for a chat slot -- a cron, hook, task-runner, subagent
-    or channel-bound key classifies as something else, so each keeps its own
-    process without this function naming any of them.
+    Scoped to :data:`SHAREABLE_ORIGINS`. ``telemetry_channel_of`` is the repository's
+    single classification of a session key's origin: a hook, task-runner, subagent or
+    channel-bound key classifies as something else, so each keeps its own process
+    without this function naming any of them.
 
     A chat slot is necessary but NOT sufficient. ``backend`` must also be a host
     that may share a runtime under a top-level CHAT slot, asked as membership in
@@ -398,14 +474,8 @@ def member_scope_of(session_key: str) -> tuple[str, str]:
     return member, str(execution.store.store_id)
 
 
-#: Harnesses whose processes Bots share: everything a Bot is reaches
-#: the process per session. On KAS each ``session/new`` carries the session's own
-#: agent (``customAgents``), MCP array and stub token (so its memory stub, App
-#: tools and member dispatch are its own), its own ``member_context`` projection,
-#: and permission requests route back by ``sessionId``; ``resolve_spawn`` reads
-#: no member input. A mirrored host (codex and the rest) still confirms a member
-#: projection against the PROCESS's member flag, so it keeps the Bot in the key.
-BOT_SHARING_BACKENDS: Final[frozenset[str]] = frozenset({ACP_BACKEND_KAS})
+#: Harnesses whose processes Bots share (``agent_sdk.backends_sessions``).
+BOT_SHARING_BACKENDS: Final[frozenset[str]] = ACP_BACKENDS_BOT_SHARED_RUNTIME
 
 
 def trust_scope_for(

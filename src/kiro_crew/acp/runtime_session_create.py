@@ -97,7 +97,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS, ACP_BACKENDS_SCOPED_LAZY_MCP
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.bot_chat_ending_fence import (
     abandoned_start,
@@ -696,7 +696,7 @@ async def create_session(
         user_servers=kas_extras.hoist_user_servers,
         registry_pointers=kas_extras.hoist_registry_pointers,
     )
-    if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
+    if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
         from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
 
         kas_agents, mcp_servers = await fabric.scoped_kas(kas_agents, mcp_servers, session_key)

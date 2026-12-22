@@ -206,6 +206,99 @@ CHAT_RUNTIME_SHARING_HARNESSES: Mapping[str, bool] = MappingProxyType(
     }
 )
 
+# ── What the runtime fabric asks of a harness (read only with the fabric on) ──
+#
+# A row in ``CHAT_RUNTIME_SHARING_HARNESSES`` lets a harness share dashboard chats
+# with the fabric off. With it on, the harness also needs what was RECORDED for it
+# below, and one without a recording keeps an engine per session with a refusal code
+# that names what is missing (``acp.chat_runtime_sharing_fabric``). So a new row above
+# works as it is; there is no list of exceptions to edit.
+
+# Harnesses whose ONE process keeps two sessions' MCP servers of the SAME name apart.
+# Crew mounts its servers under the same names in every session, each with that
+# session's own token, so a harness that kept one server per name would answer one chat
+# through another chat's server.
+#
+# Recorded with two sessions on one process, each mounting a server of one name with
+# its own argv and environment: every call, one at a time and both at once, reached the
+# calling session's own server process, and so did a call after one session was closed
+# and restored. claude-agent-acp 0.94.0 and 0.115.0, codex-acp 2.3.0 and 2.15.0, goose
+# 1.57.0 and 1.63.0, dsh 0.2.0-rc.2 and 0.2.2-rc.5; the Real Adapter Contract lane repeats
+# it on its pins (``test_real_adapter_harness_probe.py``). KAS 0.66.127, not kiro-cli:
+# ``test_kas_subagent_sharing_real.py``.
+ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION = frozenset(
+    {
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_DEEPSEEK,
+    }
+)
+
+# Harnesses whose cron runs, app turns and workflow steps may share a process, as chats
+# do. A harness outside it shares dashboard chats only, as with the fabric off.
+#
+# Recorded through a gateway with the fabric on. Two cron runs on one process: the first
+# to finish left while the other's tool call was running. That call and the next one were
+# answered, the leaver's own MCP server ended with it, the last to leave ended the
+# process, and the chats open on another process were not touched. Eight workflow steps,
+# two or three to a process: each step's calls reached its own server, and the processes
+# ended with the run. KAS 0.66.117, goose 1.63.0, claude-agent-acp 0.115.0,
+# codex-acp 2.15.0 and dsh 0.2.2-rc.5. Two codex facts: a session's MCP servers outlive its
+# ``session/close``, so a codex process takes nobody new once one session has left
+# (``chat_closes_on_departure``), and a start waits while a neighbour calls a server both
+# declare alike, so each session's launches are made its own (``acp.codex_session_fabric``).
+# kiro-cli shares no chats, so it is in none of these sets.
+ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS = frozenset(
+    {
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_DEEPSEEK,
+    }
+)
+
+# The oldest release of each harness that was recorded sharing a process. An engine that
+# reports an older one, or none, serves the session that started it and no other. KAS is
+# not here: its floor is the engine its route runs, judged before the spawn
+# (``chat_runtime_sharing_fabric.KAS_CHAT_SHARING_MIN_ENGINE``).
+CHAT_SHARING_MIN_VERSIONS: Mapping[str, tuple[int, int, int]] = MappingProxyType(
+    {
+        ACP_BACKEND_CODEX: (2, 3, 0),
+        ACP_BACKEND_CLAUDE: (0, 94, 0),
+        ACP_BACKEND_GOOSE: (1, 57, 0),
+        ACP_BACKEND_DEEPSEEK: (0, 2, 0),
+    }
+)
+
+# Harnesses that take per-session names for their stdio MCP servers and start each one
+# at its first use (``acp.kas_mcp_session_scope``, ``acp.kas_mcp_list_ask``). KAS keys a
+# server it shares between sessions by its launch, so an equal launch is made unequal.
+# Every other harness, kiro-cli included, mounts per session already.
+ACP_BACKENDS_SCOPED_LAZY_MCP = frozenset({ACP_BACKEND_KAS})
+
+# Harnesses whose idle session leaves its process before the idle timeout and is loaded
+# back by its next turn (``session_idle_clock.hibernate_limit``). KAS keeps a closed
+# session's record and restores it with ``session/load``. kiro-cli ends its own idle
+# sessions.
+ACP_BACKENDS_IDLE_HIBERNATION = frozenset({ACP_BACKEND_KAS})
+
+# Harnesses whose emptied shared process is kept for the next chat
+# (``runtime_spare.keep``). A KAS start signs in and loads its engine, the wait a spare
+# saves; it holds no session of the chats that left. No kiro-cli chat shares a process.
+ACP_BACKENDS_WARM_SPARE = frozenset({ACP_BACKEND_KAS})
+
+# Harnesses whose processes Bots share: everything a Bot is reaches the process per
+# session. On KAS each ``session/new`` carries the session's own agent
+# (``customAgents``), MCP array and stub token (so its memory stub, App tools and member
+# dispatch are its own) and its own ``member_context`` projection, permission requests
+# route back by ``sessionId``, and ``resolve_spawn`` reads no member input. A mirrored
+# host (codex and the rest) confirms a member projection against the PROCESS's member
+# flag, so it keeps the Bot in the sharing key. A kiro-cli chat shares no process.
+ACP_BACKENDS_BOT_SHARED_RUNTIME = frozenset({ACP_BACKEND_KAS})
+
 # Backends served by AcpRuntime + AcpSessionHandle — the kiro-agent family
 # (kiro-cli and KAS) whose single process hosts N sessions via demux.
 # claude-agent-acp runs one AcpClient per session and is NOT a

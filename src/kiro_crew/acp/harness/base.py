@@ -938,6 +938,16 @@ class HarnessAdapter(LaunchAdapter):
     #: (harness-parity H13).
     per_session_state: bool = False
 
+    def chat_sharing_version(self, handshake_version: str) -> str:
+        """The release this process runs, for the floor a shared process must meet
+        (``agent_sdk.backends_sessions.CHAT_SHARING_MIN_VERSIONS``), ``""`` when unknown.
+
+        *handshake_version* is its ``agentInfo.version``. A host whose handshake does not
+        state its release answers from what its spawn read instead. Asked with the runtime
+        fabric on, once per shared process.
+        """
+        return handshake_version
+
     #: True on a host that keeps no per-session state but still acts on each session
     #: in :meth:`after_session_start`, with *state* None (codex titles its helper
     #: sessions there). False keeps the call off kiro-cli and KAS (H13).
