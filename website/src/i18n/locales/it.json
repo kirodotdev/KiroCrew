@@ -8728,6 +8728,7 @@
     },
     "externalOpenFailed": {
       "title": "Impossibile aprire il browser",
+      "editor_title": "Impossibile aprire il tuo editor",
       "copy": "Copia link",
       "copied": "Copiato"
     },

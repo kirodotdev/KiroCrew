@@ -4932,6 +4932,7 @@
     },
     "externalOpenFailed": {
       "title": "Couldn't open your browser",
+      "editor_title": "Couldn't open your editor",
       "copy": "Copy link",
       "copied": "Copied"
     },

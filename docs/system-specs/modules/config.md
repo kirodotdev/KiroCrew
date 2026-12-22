@@ -1615,11 +1615,22 @@ and exits 0, then prints a stderr warning per overlay key that decides a written
 non-object value at an ancestor, which the deep merge puts in place of the whole
 subtree. An empty object written where the overlay holds an object is not named: the
 merge keeps the overlay's keys over it, and the write still clears every other key
-there (`_written_leaves_overlay_decides`). Paths are segment tuples, so a mapping key with a literal dot (a model id)
+there (`_written_leaves_overlay_decides`). An unmodelled key outside
+`resolution.OVERLAY_READ_UNMODELLED_KEYS` is not named either when it sits at the top level
+or directly inside a modelled section or a named record: no reader takes the overlay's value
+for it, and where it has a reader, that reader takes `config.json` alone
+(`resolution.overlay_keys_not_in_effect`). That rule runs the loader's capture on the model's
+shape, each record the overlay names standing in by its map's record type, so it needs no
+loaded config. The legacy `wechat` section (`resolution._LEGACY_SECTION_ALIASES`) is still
+named when neither file holds `wecom`: the loader then reads it from the merged document. A key deeper inside a modelled
+field's own object is not judged by that rule, and neither is whether the loader builds a
+record: a modelled field of one it skips (an empty `apps` or `templates` name, an unsafe
+`agents` row) is still named. The warning's keys and that
+judgement come from one read of the overlay. Paths are segment tuples, so a mapping key with a literal dot (a model id)
 stays one segment, and the warning names its parent, the deepest dotted key that can
 address it. The overlay is read as the loader reads it (`read_endorsed_config_text`),
 shared with the `config defaults --adopt` report through `_read_overlay`. The
-overlay's value is what loads, and the warning points at `config get` and
+warning points at `config get` and
 `config set --local`. The overlay's value is not printed. For a shadowed `agent.bot_name` the "will load as" sanitizer warning is
 left out, since the typed name does not load at all.
 

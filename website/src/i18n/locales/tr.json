@@ -4372,6 +4372,7 @@
     "externalOpenFailed": {
       "copied": "Kopyalandı",
       "copy": "Bağlantıyı kopyala",
+      "editor_title": "Düzenleyiciniz açılamadı",
       "title": "Tarayıcınız açılamadı"
     },
     "fastModeToggle": {
