@@ -9,11 +9,11 @@ import { downloadFileToDisk, isAbsolutePath } from '../utils/fileReadUrl'
 import { copyToClipboard } from '../utils/clipboard'
 import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
 import { i18nT } from '../i18n/t'
-import { useBranding } from '../hooks/useBranding'
 import { isEmbeddedPane } from '../lib/embedded'
 import { isElectron } from '../lib/electron'
-import { REMOTE_EDITORS, remoteEditorUrl } from '../utils/remoteEditorUrl'
+import { useOpenInEditor } from './largeDiff/useOpenInEditor'
 import Clickable from './Clickable'
+import { ChatRunsHereCtx } from './markdown/contexts'
 import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import FilePathMenu, { revealOrOpen, useRevealLabel, useCanOpenFile, useCanReveal } from './FilePathMenu'
 import { useFileArtifactState, useFileKnowledgeState, type ReportError } from './useMarkdownPanelFileState'
@@ -105,6 +105,9 @@ export function FileHeaderBreadcrumb({ filePath, onFolderOpen }: { filePath: str
     // header BAR (its relative ancestor), not to this row, so its width is the
     // panel's, not the compressed breadcrumb's -- see the readout comment.
     <>
+      {/* The panel shows the gateway's own copy of the file, so its path is no
+          chat transcript's: the menu may offer the local editor row. */}
+      <ChatRunsHereCtx.Provider value>
       <FilePathMenu filePath={filePath} onFolderOpen={onFolderOpen}>
         {/* Focusable so a keyboard user can read the full path: a screen reader
             from the accessible name, a sighted keyboard user from the readout
@@ -136,6 +139,7 @@ export function FileHeaderBreadcrumb({ filePath, onFolderOpen }: { filePath: str
           ))}
         </div>
       </FilePathMenu>
+      </ChatRunsHereCtx.Provider>
       {focused && (
         // The visible half of the keyboard route: the full path on screen for a
         // sighted keyboard user. aria-hidden because the group's aria-label
@@ -402,13 +406,14 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   // Platform-aware reveal label from the shared owner (FilePathMenu) so this
   // overflow and FileViewer's overflow name the identical action identically.
   const revealLabel = useRevealLabel()
-  // "Open in <editor>": this gateway file in the viewer's own editor over the
-  // viewer's own SSH, once Settings names an editor and a host. Not gated on
-  // `directLocal`, which reads true through an `ssh -L` forward. Only this menu
-  // offers it: the panel shows the gateway's copy of the file, while a path in a
-  // transcript may name a file on another machine (a session environment).
-  const { remoteEditor, remoteEditorHost } = useBranding()
-  const remoteEditorHref = remoteEditorUrl(remoteEditor, remoteEditorHost, filePath)
+  // "Open in <editor>": this gateway file in the viewer's editor, Kiro IDE
+  // unless Settings names VS Code: the local `<editor>://file` link on a desktop
+  // app whose gateway runs on this machine, or the viewer's own SSH once Settings
+  // names a host. Only this menu offers the SSH link: the panel shows the
+  // gateway's copy of the file, while a path in a transcript may name a file on
+  // another machine (a session environment).
+  const openInEditor = useOpenInEditor(filePath)
+  const openInEditorHref = openInEditor?.hrefAt(1) ?? null
   // "Open in <app>": the in-dashboard destination, gated on an app page that
   // opens a path being enabled and natively routed (see usePathOpenerTarget) and
   // on the path being absolute — the app's backend has no project directory to
@@ -581,9 +586,9 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
           {/* The desktop app refuses an in-window navigation to an editor scheme, in a
               window and in an embedded pane alike, so there the link opens as a new
               window, which the desktop app confirms before handing it to the OS. */}
-          {remoteEditorHref && (
-            <a role="menuitem" data-option tabIndex={-1} className={menuRowCls} href={remoteEditorHref} target={isElectron || isEmbeddedPane() ? '_blank' : undefined} onClick={() => setOpen(false)}>
-              {i18nT('components.markdownPanel.open_in_remote_editor', { editor: REMOTE_EDITORS[remoteEditor] })}
+          {openInEditor && openInEditorHref && (
+            <a role="menuitem" data-option tabIndex={-1} className={menuRowCls} href={openInEditorHref} target={isElectron || isEmbeddedPane() ? '_blank' : undefined} onClick={() => setOpen(false)}>
+              {i18nT('components.markdownPanel.open_in_remote_editor', { editor: openInEditor.editorName })}
             </a>
           )}
           <button role="menuitem" data-option tabIndex={-1} className={menuRowCls} onClick={() => { copyToClipboard(filePath); setOpen(false) }}>

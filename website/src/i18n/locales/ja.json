@@ -8398,6 +8398,7 @@
       "open_settings": "設定を開く"
     },
     "externalOpenFailed": {
+      "editor_title": "エディタを開けませんでした",
       "title": "ブラウザーを開けませんでした",
       "copy": "リンクをコピー",
       "copied": "コピーしました"
@@ -13975,6 +13976,16 @@
         "extraction_effort_label": "抽出の effort",
         "effort_hint": "「デフォルト」はレベルを選ぶまで High の effort で動きます。",
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
+      },
+      "audience": {
+        "all_sources": "すべてのソース",
+        "global": "グローバル（すべての Bot）",
+        "global_only": "グローバルのみ",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot の一覧を読み込めませんでした。",
+        "for_bot": "Bot {{name}} 専用",
+        "removed_bot": "削除された Bot",
+        "add_for": "対象"
       }
     },
     "localStorageDebug": {
@@ -20184,6 +20195,7 @@
       "bot_channels_restart_note": "開いているチャットは一時的に切断されます。実行中の作業がある場合、{{productName}} は停止する前に確認します。",
       "bot_channels_status_connected": "接続済み",
       "bot_channels_status_restart": "接続するには {{productName}} を再起動してください",
+      "bot_channels_status_needs_tokens": "Socket Mode にはボットトークンとアプリトークンが必要です",
       "bot_channels_status_denied": "組織のチャンネルポリシーで無効になっています",
       "bot_channels_status_hand": "config.json で設定",
       "bot_channels_load_error": "この Bot のチャンネルを読み込めませんでした。",
@@ -20197,6 +20209,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} では、ここに登録した Slack ボットは、登録した人と同じように確認なしでツールを実行できます。* を使うと、下に登録したチャンネルとグループ DM にいる全員も同じことができます。ボットや 1 対 1 の DM は含まれません。",
       "bot_channels_conversations": "どのチャンネルで聞くか",
       "bot_channels_conversations_hint": "空にすると、アプリが参加しているすべてのチャンネルで聞きます。1 対 1 のダイレクトメッセージは常に届きます。先にアプリを招待します。チャンネルで /invite @ とアプリ名を入力してください。チャンネル ID はチャンネル名をクリックし、About の下にあります。",
+      "bot_channels_relay_conversations_hint": "チャンネル ID を 1 つ以上入力してください。Bot はそのチャンネルでだけ聞き、ダイレクトメッセージは受け取りません。",
       "bot_channels_preview_off": "チャットアプリをつなぐには、{{place}} でオンにします",
       "bot_channels_sender_owner": "オーナー",
       "bot_channels_sender_not_shared": "ゲスト: Slack アクセスを共有 に入っていません",
@@ -20221,6 +20234,7 @@
       "bot_channels_err_everyone": "* を使うには、「どのチャンネルで聞くか」にチャンネルを 1 つ以上追加してください。",
       "bot_channels_err_conversations": "Slack チャンネル ID は C0123ABC のような形式です。",
       "bot_channels_err_owner": "Slack メンバー ID は U0123ABC のような形式です。",
+      "bot_channels_err_relay_channel": "Kiro relay 経由では、C0123ABC のようなチャンネル ID を 1 つ以上追加してください。ダイレクトメッセージは数えません。",
       "bot_channels_err_generic": "問題が発生しました。もう一度お試しください。",
       "drawer_delegated_working": "委任したタスクを実行中",
       "details": "詳細",
@@ -21939,6 +21953,8 @@
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
     "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "knowledge_docs_failed": "この Bot の Knowledge ソースを読み込めませんでした。",
+    "knowledge_docs": "この Bot の知識: {{formatted}}",
     "undecodable_files_title": "記憶から除外：有効な UTF-8 ではありません",
     "undecodable_files_fix": "記憶フォルダー内の各ファイルを UTF-8 テキストとして保存してください：{{files}}",
     "undecodable_files_more": "他 {{more}} 件"

@@ -8561,6 +8561,7 @@
       "open_settings": "सेटिंग्स खोलो"
     },
     "externalOpenFailed": {
+      "editor_title": "तुम्हारा एडिटर नहीं खुल सका",
       "title": "ब्राउज़र नहीं खुल सका",
       "copy": "लिंक कॉपी करो",
       "copied": "कॉपी हो गया"
@@ -14328,6 +14329,16 @@
         "extraction_effort_label": "एक्सट्रैक्शन एफ़र्ट",
         "effort_hint": "कोई स्तर चुनने तक, डिफ़ॉल्ट रूप से High effort चलता है।",
         "effort_model_unknown_hint": "मॉडल रनटाइम पर चुना जाता है, इसलिए effort तभी लागू होता है जब चुना गया मॉडल उसे सपोर्ट करता हो। डिफ़ॉल्ट High effort चलता है।"
+      },
+      "audience": {
+        "all_sources": "सभी स्रोत",
+        "global": "वैश्विक (सभी Bot)",
+        "global_only": "सिर्फ़ वैश्विक",
+        "show_documents_for": "Bot",
+        "bots_failed": "Bot सूची लोड नहीं हो सकी।",
+        "for_bot": "केवल Bot {{name}} के लिए",
+        "removed_bot": "हटाया गया एक Bot",
+        "add_for": "किसके लिए"
       }
     },
     "localStorageDebug": {
@@ -20663,6 +20674,7 @@
       "bot_channels_restart_note": "खुली चैट कुछ देर के लिए डिस्कनेक्ट होती हैं। अगर कोई काम चल रहा है, तो {{productName}} उसे रोकने से पहले पूछता है।",
       "bot_channels_status_connected": "जुड़ा हुआ",
       "bot_channels_status_restart": "जोड़ने के लिए {{productName}} फिर से शुरू करो",
+      "bot_channels_status_needs_tokens": "Socket Mode के लिए बॉट टोकन और ऐप टोकन चाहिए",
       "bot_channels_status_denied": "तुम्हारे संगठन की चैनल नीति से बंद",
       "bot_channels_status_hand": "config.json में सेट किया गया",
       "bot_channels_load_error": "इस Bot के चैनल लोड नहीं हो सके।",
@@ -20676,6 +20688,7 @@
       "bot_channels_senders_trust_hint": "{{trust}} पर, यहाँ सूची में रखा Slack बॉट तुमसे पूछे बिना टूल चला सकता है, जैसे सूची में रखा कोई इंसान। * के साथ नीचे लिखे चैनलों और ग्रुप DM में हर कोई ऐसा कर सकता है, पर कभी कोई बॉट या आमने-सामने का DM नहीं।",
       "bot_channels_conversations": "यह किन चैनलों में सुनता है",
       "bot_channels_conversations_hint": "खाली का मतलब है हर वह चैनल जिसमें ऐप है; एक-से-एक डायरेक्ट मैसेज हमेशा पहुँचते हैं। पहले ऐप को बुलाओ: चैनल में /invite @ और ऐप का नाम लिखो। चैनल ID के लिए चैनल के नाम पर क्लिक करो और About में नीचे जाओ।",
+      "bot_channels_relay_conversations_hint": "कम से कम एक चैनल ID लिखो: Bot सिर्फ़ उन्हीं चैनलों में सुनता है, डायरेक्ट मैसेज कभी नहीं।",
       "bot_channels_preview_off": "चैट ऐप जोड़ने के लिए {{place}} में चालू करो",
       "bot_channels_sender_owner": "मालिक",
       "bot_channels_sender_not_shared": "मेहमान: Slack एक्सेस साझा करने की सूची में नहीं",
@@ -20700,6 +20713,7 @@
       "bot_channels_err_everyone": "* इस्तेमाल करने के लिए, यह किन चैनलों में सुनता है में कम से कम एक चैनल जोड़ो।",
       "bot_channels_err_conversations": "Slack चैनल ID कुछ ऐसा दिखता है: C0123ABC।",
       "bot_channels_err_owner": "Slack मेंबर ID कुछ ऐसा दिखता है: U0123ABC।",
+      "bot_channels_err_relay_channel": "Kiro relay से चलाने पर कम से कम एक चैनल ID जोड़ो, जैसे C0123ABC। डायरेक्ट मैसेज नहीं गिने जाते।",
       "bot_channels_err_generic": "कुछ गड़बड़ हो गई। फिर से कोशिश करो।",
       "drawer_delegated_working": "सौंपे गए कार्य चल रहे हैं",
       "details": "विवरण",
@@ -22461,6 +22475,8 @@
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
     "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "knowledge_docs_failed": "इस Bot के Knowledge स्रोत नहीं पढ़े जा सके।",
+    "knowledge_docs": "इस Bot का ज्ञान: {{formatted}}",
     "undecodable_files_title": "मेमोरी से बाहर: मान्य UTF-8 नहीं",
     "undecodable_files_fix": "मेमोरी फ़ोल्डर की हर फ़ाइल को UTF-8 टेक्स्ट के रूप में सहेजो: {{files}}",
     "undecodable_files_more": "और {{more}}"
