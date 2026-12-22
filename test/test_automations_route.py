@@ -100,3 +100,26 @@ async def test_cron_counts_as_running_from_start_to_stop(tmp_path) -> None:
         await svc.stop()
     assert _cron_running(state) is False
     assert _cron_running(SimpleNamespace()) is False
+
+
+class _Nudge:
+    def __init__(self, refused: bool) -> None:
+        self.load_refused = refused
+
+
+@pytest.mark.parametrize(
+    "service, running", [(None, False), (_Nudge(True), False), (_Nudge(False), True)]
+)
+def test_autonudge_counts_as_running_only_when_its_load_was_not_refused(service, running) -> None:
+    from kiro_crew.dashboard.handlers.automations import _autonudge_running
+
+    assert _autonudge_running(service) is running
+
+
+def test_a_real_autonudge_service_reports_its_load_refusal(tmp_path) -> None:
+    from kiro_crew.autonudge import AutoNudgeService
+
+    svc = AutoNudgeService(base_dir=tmp_path)
+    assert svc.load_refused is False
+    svc._store.load_refused = True
+    assert svc.load_refused is True

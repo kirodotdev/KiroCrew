@@ -726,6 +726,12 @@ class AutoNudgeService:
         return self._accepting_mutations
 
     @property
+    def load_refused(self) -> bool:
+        """Whether this generation refused its store at load (an unreadable
+        sidecar): it arms and fires no loop until a restart loads the store."""
+        return self._store.load_refused
+
+    @property
     def _path(self) -> Path:
         """The store file's path, which callers and tests read off the service.
 

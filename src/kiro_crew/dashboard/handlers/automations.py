@@ -43,6 +43,12 @@ def _cron_running(state: object) -> bool:
     return bool(crons is not None and crons.status().get("running"))
 
 
+def _autonudge_running(service: object) -> bool:
+    """Whether AutoNudge will fire the saved loops: a service exists and its
+    store load was not refused (a refused load arms and fires nothing)."""
+    return bool(service is not None and not getattr(service, "load_refused", True))
+
+
 def _subscriptions_running(service: object) -> bool:
     """Whether the subscription service holds the saved rows: started, and its
     startup read of the store succeeded, as the subscription routes require.
@@ -68,7 +74,7 @@ def _snapshot(cron_running: bool) -> dict:
         workspace_dir(),
         legacy_webhook_token=bool(_legacy_hook_token()),
         cron_running=cron_running,
-        autonudge_running=autonudge.get_instance() is not None,
+        autonudge_running=_autonudge_running(autonudge.get_instance()),
         subscriptions_running=_subscriptions_running(resource_subscriptions._service()),
         bot_names=_bot_names(),
     )
