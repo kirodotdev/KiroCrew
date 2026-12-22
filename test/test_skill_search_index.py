@@ -55,7 +55,9 @@ def _wait_for_prune(loader: SkillsLoader) -> None:
     import time
 
     deadline = time.monotonic() + 30.0
-    while loader._prune_job is not None or loader._metadata_pruning:
+    while getattr(loader, "_prune_job", None) is not None or getattr(
+        loader, "_metadata_pruning", False
+    ):
         assert time.monotonic() < deadline, "the metadata prune never finished"
         time.sleep(0.01)
 
