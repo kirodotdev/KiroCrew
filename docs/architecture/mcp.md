@@ -2652,7 +2652,10 @@ error saying it may or may not have executed. Stubs for retained targets reconne
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
-(`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
+(`StubSession.target_withdrawn`), not that the gateway stopped responding. With the
+runtime fabric on, a server the rewrite took out only because it asked for its
+client's roots keeps its target for those stubs
+([mcp-shareability](../system-specs/modules/mcp-shareability.md)). Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
 reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response
@@ -3186,6 +3189,9 @@ server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, 
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
 out before `session/new` and KAS asks for its servers only after that answers, so
 a backend that was not running starts during `session/new` instead of after it.
+The backend is told which chat the connection speaks for before it attaches
+(`connection_fabric.name_caller`), so a `roots/list` sent before that `initialize` is
+answered as for any local chat.
 A re-grant after a gatewayd restart opens nothing ahead: the engine connected its
 servers before the restart and may never initialize one again, so each session opens
 at the engine's own `initialize` instead.
