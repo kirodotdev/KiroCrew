@@ -84,6 +84,9 @@ class _Log:
     def get_metadata(self, key: str) -> dict[str, Any]:
         return {"app": self.owners[key]} if key in self.owners else {}
 
+    def get_metadata_status(self, key: str) -> tuple[dict[str, Any], bool]:
+        return self.get_metadata(key), True
+
 
 class _State:
     def __init__(self, *slots: _Slot) -> None:

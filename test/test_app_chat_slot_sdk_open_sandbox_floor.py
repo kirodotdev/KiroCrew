@@ -176,46 +176,8 @@ async def test_permanent_delete_retires_only_the_deleted_chats_floor(
     assert slot.sandbox_floor == ("strict" if replacement else "")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("write_ok", [False, True])
-async def test_floor_only_create_answers_only_after_persistence(tmp_path, monkeypatch, write_ok):
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.dashboard import chat_handlers
-
-    state = _make_state(tmp_path)
-    cfg = KiroCrewConfig()
-    cfg.agent.sandbox = "auto"
-    monkeypatch.setattr(chat_handlers, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg))
-    monkeypatch.setattr(chat_handlers, "schedule_eager_spawn", lambda *args, **kwargs: None)
-    existing = state.get_or_create_slot(name=KEY)
-    assert await ensure_slot_recorded(state, existing, extra={"app": ""})
-    if not write_ok:
-        monkeypatch.setattr(state.conversation_log, "update_metadata_if", lambda *a, **kw: False)
-    raw = json.dumps({"name": KEY, "sandbox": "strict"}).encode()
-    request = make_mocked_request(
-        "POST",
-        "/api/chat/slots",
-        headers={"Content-Type": "application/json", "Content-Length": str(len(raw))},
-        payload=BodyStreamPayload(raw),
-    )
-    request.app["state"] = state
-    response = await chat_handlers.api_chat_slot_create(request)
-
-    if write_ok:
-        assert response.status == 200, response.text
-        meta = await asyncio.to_thread(state.conversation_log.get_metadata, SESSION)
-        assert meta["sandbox_floor"] == "strict"
-        assert chat_sandbox_floor.floor_for(SESSION) == "strict"
-    else:
-        assert response.status == 503, response.text
-        payload = json.loads(response.text)
-        assert payload["code"] == "sandbox_floor_unpersisted"
-        assert payload["error"] == "Could not save the chat's sandbox floor. Try again."
-        assert chat_sandbox_floor.floor_for(SESSION) == ""
-        assert state.get_slot(KEY) is existing
-
-
-async def _round_two_create(state, monkeypatch, body, *, owner=False):
+async def _create(state, monkeypatch, body):
+    """``POST /api/chat/slots`` with *body*, with no session started."""
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard import chat_handlers
 
@@ -231,48 +193,7 @@ async def _round_two_create(state, monkeypatch, body, *, owner=False):
         payload=BodyStreamPayload(raw),
     )
     request.app["state"] = state
-    if owner:
-        request["user"] = "local-app"
-        request["app"] = ""
     return await chat_handlers.api_chat_slot_create(request)
-
-
-@pytest.mark.asyncio
-async def test_round_two_app_birth_line_keeps_embed_app_and_floor(tmp_path, monkeypatch):
-    state = _make_state(tmp_path)
-    response = await _round_two_create(
-        state, monkeypatch, {"name": KEY, "sandbox": "strict", "embed_app": APP}
-    )
-    assert response.status == 200, response.text
-    meta = await asyncio.to_thread(state.conversation_log.get_metadata, SESSION)
-    assert (meta.get("embed_app"), meta.get("sandbox_floor")) == (APP, "strict")
-
-
-@pytest.mark.asyncio
-async def test_round_two_refused_worker_has_no_floor_transcript(tmp_path, monkeypatch):
-    from aiohttp import web
-
-    from kiro_crew.dashboard.handlers import remote_work_item
-
-    state = _make_state(tmp_path)
-    claimed = []
-
-    async def parsed(*args):
-        return SimpleNamespace(), None
-
-    async def refuse(request, key, item):
-        claimed.append(key)
-        return web.json_response({"error": "busy", "code": "crew_busy"}, status=409)
-
-    monkeypatch.setattr(remote_work_item, "work_item_for_create", parsed)
-    monkeypatch.setattr(remote_work_item, "bind_work_item", refuse)
-    response = await _round_two_create(
-        state, monkeypatch, {"sandbox": "strict", "work_item": {"id": "probe"}}
-    )
-    assert response.status == 409, response.text
-    assert len(claimed) == 1
-    assert state.get_slot(claimed[0]) is None
-    assert not await asyncio.to_thread(state.conversation_log.has_log, f"dashboard:{claimed[0]}")
 
 
 @pytest.mark.asyncio
@@ -363,21 +284,6 @@ async def test_status_does_not_probe_a_cold_backend(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_owner_plain_create_persists_floor_after_selection_record(tmp_path, monkeypatch):
-    from kiro_crew.history import ConversationLog
-
-    state = _make_state(tmp_path)
-    state.conversation_log = ConversationLog()
-    response = await _round_two_create(
-        state, monkeypatch, {"name": KEY, "sandbox": "strict"}, owner=True
-    )
-    assert response.status == 200, response.text
-    meta = await asyncio.to_thread(state.conversation_log.get_metadata, SESSION)
-    assert "execution_context" in meta
-    assert meta.get("sandbox_floor") == "strict"
-
-
-@pytest.mark.asyncio
 async def test_failed_cold_raise_keeps_the_already_saved_floor(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     await asyncio.to_thread(
@@ -396,3 +302,195 @@ async def test_failed_cold_raise_keeps_the_already_saved_floor(tmp_path, monkeyp
     slot = sdk.get(state, KEY)
     assert slot.sandbox_floor == "strict"
     assert chat_sandbox_floor.session_tier("auto", SESSION) == "strict"
+
+
+def _host(monkeypatch, probe):
+    """An ``auto`` gateway on a host whose verdict is not cached yet."""
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+    monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: None)
+    monkeypatch.setattr(sandbox, "_backend", None)
+    monkeypatch.setattr(sandbox, "detect_backend", probe)
+
+
+def _live_state(tmp_path):
+    state = _make_state(tmp_path)
+    state.sessions._cfg = SimpleNamespace(agent=SimpleNamespace(sandbox="auto"))
+    state.sessions.get_provider.return_value = None
+    state.sessions.session_keys.return_value = set()
+    return state
+
+
+async def _save(state, **meta):
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, SESSION, {"_type": "metadata", **meta}
+    )
+
+
+async def _mint(path, state, monkeypatch):
+    """Mint ``KEY`` through *path*; its slot, or the refusal it answered with."""
+    if path == "create":
+        response = await _create(state, monkeypatch, {"name": KEY})
+        return state.get_slot(KEY) or response
+    if path == "worker":
+        from kiro_crew.apps.worker_slots import acquire_worker_slot
+
+        project = str(state.conversation_log._dir)
+        return (await acquire_worker_slot(state, APP, KEY, project=project)).slot
+    if path == "sdk":
+        return (await ChatSlotSDK(APP).open(state, KEY))[0]
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app
+
+    from kiro_crew.dashboard import chat_handlers, openai_compat
+
+    async def no_turn(*args, **kwargs):
+        return None
+
+    app = _make_app(state)
+    if path == "openai":
+        from aiohttp import web
+
+        async def stop_after_the_mint(*args, **kwargs):
+            raise web.HTTPConflict()
+
+        monkeypatch.setattr(openai_compat, "rerun_signs_in_via_kiro_cli", stop_after_the_mint)
+        app.router.add_post("/probe/completions", openai_compat.api_completions)
+        url, body = "/probe/completions", {
+            "id": KEY,
+            "model": "auto",
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    else:
+        monkeypatch.setattr(chat_handlers, "_run_chat", no_turn)
+        url, body = "/api/chat", {"slot": KEY, "message": "hello"}
+    async with TestClient(TestServer(app)) as client:
+        async with client.post(url, json=body) as response:
+            text = await response.text() if response.status >= 400 else ""
+            slot = state.get_slot(KEY)
+            return slot or SimpleNamespace(status=response.status, text=text)
+
+
+MINTS = ["create", "send", "openai", "worker", "sdk"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", MINTS)
+async def test_a_name_minted_again_after_a_restart_keeps_its_saved_floor(
+    tmp_path, monkeypatch, path
+):
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    app = APP if path in ("worker", "sdk") else ""
+    await _save(state, app=app, sandbox_floor="strict", closed=True)
+    assert chat_sandbox_floor.floor_for(SESSION) == ""
+
+    slot = await _mint(path, state, monkeypatch)
+
+    assert getattr(slot, "sandbox_floor", slot) == "strict"
+    assert chat_sandbox_floor.session_tier("auto", SESSION) == "strict"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", MINTS)
+async def test_a_name_whose_saved_line_cannot_be_read_mints_nothing(tmp_path, monkeypatch, path):
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    await _save(state, app=APP, sandbox_floor="strict", closed=True)
+    monkeypatch.setattr(state.conversation_log, "get_metadata_status", lambda key: ({}, False))
+
+    if path in ("worker", "sdk"):
+        with pytest.raises(OSError):
+            await _mint(path, state, monkeypatch)
+    else:
+        response = await _mint(path, state, monkeypatch)
+        assert response.status == 503, response.text
+        assert json.loads(response.text)["code"] == "history_unavailable"
+    assert state.get_slot(KEY) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", MINTS)
+async def test_an_ordinary_new_chat_has_no_floor(tmp_path, monkeypatch, path):
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    slot = await _mint(path, state, monkeypatch)
+    assert getattr(slot, "sandbox_floor", slot) == ""
+    assert chat_sandbox_floor.session_tier("auto", SESSION) == "auto"
+
+
+@pytest.mark.asyncio
+async def test_the_create_route_takes_no_floor(tmp_path, monkeypatch):
+    state = _live_state(tmp_path)
+    response = await _create(state, monkeypatch, {"name": KEY, "sandbox": "strict"})
+    assert response.status == 200, response.text
+    assert state.get_slot(KEY).sandbox_floor == ""
+    assert "sandbox_floor" not in json.loads(response.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", MINTS)
+@pytest.mark.parametrize("live", [False, True], ids=["ended", "runtime-live"])
+async def test_a_chat_closed_unsaved_leaves_no_floor_to_the_next_of_its_name(
+    tmp_path, monkeypatch, path, live
+):
+    monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+    state = _live_state(tmp_path)
+    await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    del state._slots[KEY]
+    if live:
+        state.sessions.session_keys.return_value = {SESSION}
+    assert chat_sandbox_floor.floor_for(SESSION) == "strict"
+
+    await _mint(path, state, monkeypatch)
+
+    assert chat_sandbox_floor.floor_for(SESSION) == ("strict" if live else "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [None, "strict"])
+@pytest.mark.parametrize("chat", ["new", "cold", "live"])
+async def test_every_open_of_a_floored_chat_resolves_its_level_off_the_loop(
+    tmp_path, monkeypatch, chat, asked
+):
+    import threading
+
+    probed = []
+
+    def probe(**kwargs):
+        probed.append(threading.current_thread() is threading.main_thread())
+        sandbox._backend = "namespace"  # what the real probe publishes
+        return "namespace"
+
+    _host(monkeypatch, probe)
+    state = _live_state(tmp_path)
+    sdk = ChatSlotSDK(APP)
+    if chat == "cold":
+        await _save(state, app=APP, sandbox_floor="strict", closed=True)
+    elif chat == "live":
+        chat_sandbox_floor.stamp_newborn(state.get_or_create_slot(name=KEY, app=APP), "strict")
+
+    await sdk.open(state, KEY, sandbox=asked)
+
+    status = sdk.status(state, KEY)
+    if chat == "new" and asked is None:
+        assert (status["sandbox_floor"], probed) == ("", [])
+        return
+    assert (status["sandbox_floor"], status["sandbox_level"]) == ("strict", "strict")
+    assert probed and not any(probed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", ["new", "cold"])
+async def test_a_failed_host_probe_does_not_fail_the_open(tmp_path, monkeypatch, chat):
+    def broken(**kwargs):
+        raise RuntimeError("probe failed")
+
+    _host(monkeypatch, broken)
+    state = _live_state(tmp_path)
+    if chat == "cold":
+        await _save(state, app=APP, sandbox_floor="strict", closed=True)
+    sdk = ChatSlotSDK(APP)
+    slot, created = await sdk.open(state, KEY, sandbox="strict")
+    assert created and slot.sandbox_floor == "strict"
+    assert sdk.status(state, KEY)["sandbox_level"] == ""

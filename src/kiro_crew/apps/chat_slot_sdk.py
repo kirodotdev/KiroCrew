@@ -506,11 +506,12 @@ class ChatSlotSDK:
         ``code``, and creates nothing. Unlike the fields above it reaches an existing
         slot too: its floor is raised to *sandbox*, never lowered, and a live session
         spawned looser is replaced at its next turn. A newborn takes its floor without
-        yielding or writing an extra line; codec-based first writes persist it, and an
-        owner's partial selection record is followed by a checked floor raise. An
+        yielding or writing an extra line; codec-based first writes persist it. An
         existing line is raised before success; a failed write raises :class:`OSError`
         without publishing the raise. A cold open restores the saved floor before any
-        write, retaining it even if that write fails. ``""`` or ``None`` adds no floor.
+        write, retaining it even if that write fails; a saved line that cannot be read
+        raises :class:`OSError` and creates nothing. ``""`` or ``None`` adds no floor.
+        Every open of a slot with a floor resolves the host verdict off the event loop;
         :meth:`status` reports the confinement the host can apply, not just the request.
         """
         self.check_key(key)
@@ -530,7 +531,12 @@ class ChatSlotSDK:
         birth_project = ""
         birth_workspace = ""
         if existing is None:
-            meta = await asyncio.to_thread(self._saved_meta, state, key)
+            saved = await _host("kiro_crew.chat_sandbox_floor", "saved_line_for_mint")(
+                state, key, self._app
+            )
+            if saved is None:
+                raise OSError(f"the saved conversation under {key!r} could not be read; try again")
+            meta = saved
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
@@ -560,6 +566,7 @@ class ChatSlotSDK:
             self._require_own(existing)
             await _load_window(existing)
             await self._stamp_floor(state, existing, floor)
+            await self._resolve_level(existing, sandbox)
             return existing, False
         # An empty model leaves the choice to the chat runner, as the route does, and
         # an empty agent or workspace leaves the slot's own default.
@@ -584,26 +591,43 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
         if birth_project and not getattr(slot, "project", ""):
             slot.project = birth_project
+        _host("kiro_crew.chat_sandbox_floor", "restore_slot_floor")(slot, meta)
         if not meta:
             _host("kiro_crew.chat_sandbox_floor", "stamp_newborn")(slot, floor)
         else:
-            _host("kiro_crew.chat_sandbox_floor", "restore_slot_floor")(slot, meta)
             await self._stamp_floor(state, slot, floor)
+        await self._resolve_level(slot, sandbox)
         return slot, True
 
     async def _judged_floor(self, sandbox: str | None) -> str:
-        """Judge the floor against the gateway and resolve its display verdict off-loop."""
+        """*sandbox* judged against the gateway's own tier, which is read off the loop."""
         if not sandbox:
             return ""
         gateway = await asyncio.to_thread(_host("kiro_crew.sandbox", "configured_sandbox_mode"))
-        floor = str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
+        return str(_host("kiro_crew.chat_sandbox_floor", "judged_floor")(sandbox, gateway))
+
+    async def _resolve_level(self, slot: Any, sandbox: str | None) -> None:
+        """Resolve, off the loop, the host verdict :meth:`status` reads for *slot*.
+
+        The tier is the one the chat requests: the stricter of the gateway's and its
+        floor. Last in an open, since a mint can load governance state, which makes a
+        verdict resolved before it stale. A slot with no floor whose open named no
+        *sandbox* costs nothing. A probe that fails leaves ``sandbox_level`` unknown and
+        never fails the open.
+        """
+        floor = _host("kiro_crew.chat_sandbox_floor", "slot_floor")(slot)
+        if not sandbox and not floor:
+            return
+
+        def resolve() -> None:
+            gateway = _host("kiro_crew.sandbox", "configured_sandbox_mode")()
+            tier = _host("kiro_crew.chat_sandbox_floor", "strictest")(gateway, floor)
+            _host("kiro_crew.sandbox", "applied_sandbox_state")(tier or gateway)
+
         try:
-            await asyncio.to_thread(
-                _host("kiro_crew.sandbox", "applied_sandbox_state"), floor or gateway
-            )
+            await asyncio.to_thread(resolve)
         except Exception:
             logger.debug("Sandbox display verdict unavailable", exc_info=True)
-        return floor
 
     async def _stamp_floor(self, state: Any, slot: Any, floor: str) -> None:
         """Save *slot*'s raised floor before publishing it for the session its turns run on."""

@@ -133,3 +133,112 @@ async def test_a_cold_manual_rebuild_restores_the_saved_floor(tmp_path, monkeypa
     assert effective_session_key(slot) == key
     assert chat_sandbox_floor.floor_for(key) == expected_floor
     assert chat_sandbox_floor.session_tier("auto", key) == (expected_floor or "auto")
+
+
+def _sub_agents(monkeypatch):
+    """A manager whose runs start and end with no real process, and the tiers they start at."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.subagent import SubagentManager
+
+    manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), max_concurrent=4)
+    manager._sessions.session_keys.return_value = set()
+    for name in ("_fire_event", "_on_done", "_teardown_run_session"):
+        monkeypatch.setattr(manager, name, AsyncMock())
+    for name in ("_write_tombstone", "_record_cost"):
+        monkeypatch.setattr(manager, name, MagicMock())
+    return manager
+
+
+async def _run_child(manager, info, *, during=None):
+    """Run *info* through its real start and its real end; the tier its session starts at."""
+    from kiro_crew.subagent_manager.turn_session import _start_session
+
+    tiers = []
+
+    class Started(Exception):
+        pass
+
+    async def shared(run, key, agent):
+        tiers.append(chat_sandbox_floor.session_tier("auto", key))
+        raise Started
+
+    async def inner(run, key):
+        from kiro_crew import subagent_backend_guards as guards
+
+        manager._create_shared_session = shared
+        with pytest.MonkeyPatch.context() as patch:
+
+            async def allowed(*args, **kwargs):
+                return None
+
+            async def no_price(*args, **kwargs):
+                raise Started
+
+            patch.setattr(guards, "check_start", allowed)
+            patch.setattr(guards, "planned_host_backend", lambda *a: "")
+            patch.setattr(manager, "_ensure_dedicated_start_priced", no_price)
+            with pytest.raises(Started):
+                await _start_session(
+                    manager._run_events,
+                    run,
+                    key,
+                    "",
+                    parent_policy="",
+                    extra_kwargs={},
+                    use_session_sharing=True,
+                )
+        if during is not None:
+            during()
+        run.result = "done"
+
+    manager._run_inner = inner
+    manager._agents[info.id] = info
+    manager._running_count += 1
+    await asyncio.wait_for(manager._run(info), 30)
+    return tiers
+
+
+@pytest.mark.asyncio
+async def test_a_finished_sub_agent_leaves_no_floor_and_a_continuation_inherits_again(monkeypatch):
+    from kiro_crew.subagent import SubagentInfo
+
+    chat = "dashboard:floorparent"
+    chat_sandbox_floor.note_floor(chat, "strict")
+    manager = _sub_agents(monkeypatch)
+    first = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=chat)
+    assert await _run_child(manager, first) == ["strict"]
+    assert chat_sandbox_floor.floor_for("subagent:a1b2c3d4") == ""
+
+    again = SubagentInfo(
+        id="b1b2c3d4", task="t", parent_session_key=chat, conversation_key="subagent:a1b2c3d4"
+    )
+    assert await _run_child(manager, again) == ["strict"]
+    assert chat_sandbox_floor.floor_for("subagent:a1b2c3d4") == ""
+
+    nested = SubagentInfo(id="c1b2c3d4", task="t", parent_session_key="subagent:a1b2c3d4")
+    nested.root_session_key = chat
+    assert await _run_child(manager, nested) == ["strict"]
+    assert chat_sandbox_floor.floor_for(chat) == "strict"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["continuation", "runtime"])
+async def test_a_teardown_keeps_the_floor_of_a_conversation_still_in_use(monkeypatch, holder):
+    from kiro_crew.subagent import SubagentInfo
+
+    chat = "dashboard:floorparent"
+    chat_sandbox_floor.note_floor(chat, "strict")
+    manager = _sub_agents(monkeypatch)
+
+    def hold():
+        if holder == "runtime":
+            manager._sessions.session_keys.return_value = {"subagent:a1b2c3d4"}
+            return
+        manager._agents["b1b2c3d4"] = SubagentInfo(
+            id="b1b2c3d4", task="t", conversation_key="subagent:a1b2c3d4"
+        )
+
+    first = SubagentInfo(id="a1b2c3d4", task="t", parent_session_key=chat)
+    await _run_child(manager, first, during=hold)
+    assert chat_sandbox_floor.floor_for("subagent:a1b2c3d4") == "strict"

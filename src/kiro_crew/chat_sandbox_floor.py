@@ -1,12 +1,12 @@
 """A chat's sandbox floor: an app opens its chat at a stricter tier than the gateway's.
 
-``ChatSlotSDK.open(sandbox=...)`` (seam level 104) and ``POST /api/chat/slots`` with a
-``sandbox`` field stamp a floor on a chat. Every session the chat's key starts requests the
-stricter of the tier the gateway would start it at (``agent.sandbox``, raised by
-``agent.harness_sandbox``) and the floor, so a floor only ever tightens. The order is
-governance's own ``sandbox`` scale (``off < standard < cc < strict``, ``auto`` read as
-``standard``), the one ``sandbox.min_level`` clamps on (``sandbox_tiers``); nothing here
-re-encodes it, and a governed floor still raises the tier at the wrap.
+``ChatSlotSDK.open(sandbox=...)`` (seam level 104) stamps a floor on a chat. Every session
+the chat's key starts requests the stricter of the tier the gateway would start it at
+(``agent.sandbox``, raised by ``agent.harness_sandbox``) and the floor, so a floor only ever
+tightens. The order is governance's own ``sandbox`` scale (``off < standard < cc < strict``,
+``auto`` read as ``standard``), the one ``sandbox.min_level`` clamps on
+(``sandbox_tiers``); nothing here re-encodes it, and a governed floor still raises the tier
+at the wrap.
 
 A floor the order does not know is refused, and so is one looser than the gateway's
 ``agent.sandbox`` (:class:`SandboxFloorRefused`). A chat asked for a floor again keeps
@@ -14,16 +14,19 @@ the stricter of the two: a floor is raised, never lowered.
 
 The floor sticks to the chat. It rides the slot's metadata line (:data:`META_KEY`) and is
 noted here under the session key the chat's turns run on: at birth, at each restore once
-the slot's link is read, and whenever a link moves the chat onto another session. The
+the slot's link is read, and whenever a link moves the chat onto another session. A path
+that mints a slot by a caller's name reads the name's saved line first
+(:func:`saved_line_for_mint`) and restores the newborn from it (:func:`restore_slot_floor`),
+so a chat reopened by name keeps its floor; a line that cannot be read mints nothing. The
 provider factory reads it here for every start of the key, whoever asks for it: a turn,
 an eager spawn, a reset or hard-stop respawn, a compaction restart, a model swap. A live
 session spawned looser than the floor is recycled at its next claim, as for a stricter
 ``agent.sandbox`` (``eviction._sandbox_tightened``); a pooled child, spawned with no key,
 is never handed to a key with a floor; a dedicated sub-agent process of the chat takes
-the chat's floor (:func:`inherit_floor`). A later looser ``agent.sandbox`` leaves the
-chat at its floor, and a stricter one tightens it as it tightens every session. Status
-reads the cached host verdict without probing: permitted unconfined launches report
-``off``, and an unknown verdict reports ``""``.
+the chat's floor (:func:`inherit_floor`) until its run's session is torn down. A later
+looser ``agent.sandbox`` leaves the chat at its floor, and a stricter one tightens it as it
+tightens every session. Status reads the cached host verdict without probing: permitted
+unconfined launches report ``off``, and an unknown verdict reports ``""``.
 
 Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 """
@@ -38,16 +41,16 @@ from typing import Any
 #: The slot attribute and the metadata-line key that carry a chat's floor.
 META_KEY = "sandbox_floor"
 
-#: Floor refusal and persistence error codes.
+#: Floor refusal error codes.
 UNKNOWN_SANDBOX = "unknown_sandbox"
 SANDBOX_LOOSER_THAN_GATEWAY = "sandbox_looser_than_gateway"
-SANDBOX_FLOOR_UNPERSISTED = "sandbox_floor_unpersisted"
 
 #: Every chat's floor, by session key without its ``dashboard`` layer prefix. Noted under
 #: the key a chat's turns run on: at birth, at each restore once its link is read, at each
 #: later link, and for a dedicated sub-agent process from its parent's. The provider factory
-#: reads it with no file read. An entry is only raised during the chat's lifetime;
-#: confirmed permanent deletion retires it once no live slot or runtime owns its key.
+#: reads it with no file read. An entry is only raised during the chat's lifetime. It is
+#: retired, once no live slot or runtime owns its key, by a confirmed permanent deletion, by
+#: a sub-agent run's teardown, and by a mint of a name whose earlier chat was never saved.
 _FLOORS: dict[str, str] = {}
 
 
@@ -130,15 +133,19 @@ def floor_for(session_key: str | None) -> str:
 
 
 def forget_floor(session_key: str, *, live_keys: Iterable[str]) -> None:
-    """Retire a deleted chat's floor only when none of its key's aliases is still live."""
+    """Retire an ended session's floor only when none of its key's aliases is still live."""
     key = _key(session_key)
     if all(_key(live) != key for live in live_keys):
         _FLOORS.pop(key, None)
 
 
-def inherit_floor(child_key: str, parent_key: str | None) -> None:
-    """Give a sub-agent's own session *child_key* the floor of the chat *parent_key*."""
-    note_floor(child_key, floor_for(parent_key))
+def inherit_floor(child_key: str, parent_key: str | None, root_key: str | None = None) -> None:
+    """Give a sub-agent's own session *child_key* the floor of the chat that spawned it.
+
+    *root_key* is the chat its spawn tree started from: a parent that is itself a finished
+    sub-agent has already had its entry retired.
+    """
+    note_floor(child_key, strictest(floor_for(parent_key), floor_for(root_key)))
 
 
 def session_tier(mode: str, session_key: str | None) -> str:
@@ -161,30 +168,50 @@ def slot_floor(slot: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-async def has_saved_line(state: Any, name: str | None) -> bool:
-    """Read whether a named create already has a durable line, before it mints its slot."""
-    if not name or state.conversation_log is None:
-        return False
-    from kiro_crew.dashboard.chat_utils import _history_key_for, _normalize_slot_key
+async def saved_line_for_mint(state: Any, name: str, app: str = "") -> dict[str, Any] | None:
+    """The metadata line a mint named *name* would reopen: ``{}`` for a new chat.
 
+    ``None`` when a line is there and cannot be read: its floor is unknown, so the caller
+    mints no slot rather than run the chat looser. *app* is the slot's owner; only a
+    person's slot adopts a channel conversation from its name. The read runs off the loop.
+    With no line, an entry left by an earlier chat of the name that closed unsaved is
+    dropped here, unless a live slot or runtime owns the key: one noted after this read
+    belongs to a newer chat and stays.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
+    from kiro_crew.dashboard.state import _normalize_slot_key
+    from kiro_crew.messaging.link import is_channel_session_key
+
+    log = getattr(state, "conversation_log", None)
+    if log is None:
+        return {}
+    key = _normalize_slot_key(name)
+    if app or not is_channel_session_key(key):
+        key = _history_key_for(key)
     try:
-        meta, readable = await asyncio.to_thread(
-            state.conversation_log.get_metadata_status,
-            _history_key_for(_normalize_slot_key(name)),
-        )
-        if readable:
-            return bool(meta)
+        meta, readable = await asyncio.to_thread(log.get_metadata_status, key)
     except Exception:
-        logging.getLogger(__name__).warning(
-            "Could not read the chat's sandbox floor", exc_info=True
-        )
-    raise SandboxFloorRefused(SANDBOX_FLOOR_UNPERSISTED, "Could not read the chat. Try again.")
+        logging.getLogger(__name__).warning("Could not read a chat's saved floor", exc_info=True)
+        return None
+    if not readable:
+        return None
+    if not meta and floor_for(key):
+        slots = [effective_session_key(slot) for slot in state._slots.values()]
+        forget_floor(key, live_keys=(*slots, *state.sessions.session_keys()))
+    return dict(meta)
 
 
-async def prepare(state: Any, name: str | None, value: object, config: Any) -> tuple[str, bool]:
-    """Judge a create's floor and whether its named chat already has a record."""
-    floor = judged_floor(value, getattr(getattr(config, "agent", None), "sandbox", ""))
-    return floor, await has_saved_line(state, name) if floor else False
+def unread_line_refusal() -> Any:
+    """The retryable 503 for a named mint whose saved line could not be read."""
+    from aiohttp import web
+
+    return web.json_response(
+        {
+            "error": "Could not read the saved session. Try again.",
+            "code": "history_unavailable",
+        },
+        status=503,
+    )
 
 
 def stamp_newborn(slot: Any, floor: str) -> None:
@@ -242,42 +269,6 @@ async def stamp_slot(state: Any, slot: Any, floor: str, session_key: str) -> Non
     await run_to_completion(commit())
 
 
-async def stamp_slot_error(state: Any, slot: Any, floor: str) -> str | None:
-    """The create route's error text when a floor cannot be saved, otherwise ``None``.
-
-    The route answers it as ``{"error": <this>, "code": SANDBOX_FLOOR_UNPERSISTED}``.
-    """
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-    try:
-        await stamp_slot(state, slot, floor, effective_session_key(slot))
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Could not save the chat's sandbox floor", exc_info=True
-        )
-        return "Could not save the chat's sandbox floor. Try again."
-    return None
-
-
-async def finish_owner(state: Any, slot: Any, selection_change: Any) -> Any:
-    """Finish the floor after the owner's selection writer creates its partial first line."""
-    from aiohttp import web
-
-    from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn
-    from kiro_crew.dashboard.chat_utils import drained_to_thread, effective_session_key
-    from kiro_crew.session_agent_selection import restore_agent_selection
-
-    key = effective_session_key(slot)
-    error = await stamp_slot_error(state, slot, slot_floor(slot))
-    if error is None:
-        return None
-    if _retract_failed_newborn(state, slot):
-        await drained_to_thread(restore_agent_selection, key, selection_change)
-    else:
-        slot._dirty = True
-    return web.json_response({"error": error, "code": SANDBOX_FLOOR_UNPERSISTED}, status=503)
-
-
 def restored(value: object) -> str:
     """The floor a metadata line carries; a value that raises no tier carries none."""
     if not isinstance(value, str) or tier_name(value) != value:
@@ -330,26 +321,23 @@ def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, st
 
 __all__ = [
     "META_KEY",
-    "SANDBOX_FLOOR_UNPERSISTED",
     "SANDBOX_LOOSER_THAN_GATEWAY",
     "UNKNOWN_SANDBOX",
     "SandboxFloorRefused",
-    "finish_owner",
     "floor_for",
     "forget_floor",
-    "has_saved_line",
     "inherit_floor",
     "judged_floor",
     "note_floor",
-    "prepare",
     "restore_slot_floor",
     "restored",
+    "saved_line_for_mint",
     "session_tier",
     "slot_floor",
     "slot_sandbox_status",
     "stamp_newborn",
     "stamp_slot",
-    "stamp_slot_error",
     "strictest",
     "tier_name",
+    "unread_line_refusal",
 ]

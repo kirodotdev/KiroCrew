@@ -15176,41 +15176,46 @@ and the gateway's own model write stamps `_model_runtime_pick_gen` with the gene
 produced. A writer added later keeps that rule;
 `test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
 Level 104 lets an app open its chat at a stricter sandbox tier than the gateway's, never a
-looser one (`chat_sandbox_floor`): `open(sandbox=...)` and `POST /api/chat/slots` with a
-`sandbox` field take a tier name (`auto`, `standard`, `cc`, `strict`, `off`), refuse one the
-order does not know or one looser than the operator's `agent.sandbox`
-(`SandboxFloorRefused`, a `ValueError` whose `code` is `unknown_sandbox` or
-`sandbox_looser_than_gateway`, a 400 on the route), and raise the slot's `sandbox_floor`
+looser one (`chat_sandbox_floor`): `open(sandbox=...)` takes a tier name (`auto`,
+`standard`, `cc`, `strict`, `off`), refuses one the order does not know or one looser than
+the operator's `agent.sandbox` (`SandboxFloorRefused`, a `ValueError` whose `code` is
+`unknown_sandbox` or `sandbox_looser_than_gateway`), and raises the slot's `sandbox_floor`
 to it, never lower it, on a new slot and an existing one alike. The order is governance's
 `sandbox` scale (`off < standard < cc < strict`, `auto` read as `standard`), the one
 `sandbox.min_level` clamps on. A newborn's in-memory slot is the authority until its
 first record exists: the floor is stamped without yielding, with no extra birth-line
-writer. Codec-based first writes include it; an owner's partial selection record is
-followed by an awaited floor raise before success, with selection rollback on failure.
-For a chat with a saved line, the floor-only update is awaited and checked before
-publication; a failure raises from the SDK or answers 503 on the route without publishing
-the raise. Both full saves and
+writer. Codec-based first writes include it. For a chat with a saved line, the floor-only
+update is awaited and checked before publication; a failure raises without publishing the
+raise. Both full saves and
 empty-window merges retain the stricter of the live floor and the line read under the
 transcript lock. A cold `open` restores the saved floor before attempting another write,
-so a write failure still leaves the durable floor in force. The floor is noted under
-the session key the chat's turns run on:
-at birth, at each restore once the link is read (`metadata_codec.seed_session_keyed`),
+so a write failure still leaves the durable floor in force. No HTTP route takes a floor, but
+every path that mints a slot by a caller's name restores the one on that name's saved line
+before a session can start: `open`, `POST /api/chat/slots`, a cold `POST /api/chat`, a cold
+OpenAI-compatible thread id and `acquire_worker_slot` (`saved_line_for_mint`,
+`restore_slot_floor`). A line that is there and cannot be read mints nothing: the routes
+answer the retryable 503 `history_unavailable` and the SDKs raise `OSError`. A name with no
+line is a new chat, which drops a floor left by an earlier chat of that name that closed
+unsaved. The floor is noted under the session key the chat's turns run on: at birth, at each restore once the link is read (`metadata_codec.seed_session_keyed`),
 and wherever a link moves the chat (a History resume past its refusals, a cron or workflow
 bind, or a channel rebind). Fresh channel surfaces, cron tabs and workflow result tabs
 also restore the floor from the saved line. Confirmed permanent deletion retires the
-entry only when no live slot or runtime owns that key. The provider factory raises every
+entry only when no live slot or runtime owns that key, and a sub-agent run's teardown retires
+the entry it inherited unless another run or runtime holds its conversation. The provider factory raises every
 start of that key to it after `agent.harness_sandbox` (`config/loader_config.py`), so a turn,
 an eager spawn, a reset or hard-stop respawn, a compaction restart and a model swap all
 start at it. A live session spawned looser is recycled at its next claim, the check a stricter
 `agent.sandbox` already makes (`eviction._sandbox_tightened`, which now also reads the
 key's floor); a pooled child is never handed to a key with a floor
-(`bypass_sandbox_floor`); a dedicated sub-agent process of the chat takes its floor
+(`bypass_sandbox_floor`); a dedicated sub-agent process of the chat takes its floor at each
+start, from its parent and from the chat its spawn tree started from
 (`subagent_manager/turn_session.py`), and a shared one already runs in the chat's process.
 A later looser `agent.sandbox` leaves the chat at its floor. `status` adds `sandbox_floor`
 (`""` for none) and `sandbox_level`, the tier a new launch would be confined at:
 `"off"` when unconfined, `""` when not known yet or refused. Status reads the cached
-host verdict without probing or loading config/profiles; SDK `open` resolves the verdict
-off the loop. Backend resets and changed config, governance or enclosing-sandbox inputs
+host verdict without probing or loading config/profiles; every SDK `open` of a slot with a
+floor resolves the verdict off the loop for the stricter of the gateway's tier and that
+floor, and a failed probe does not fail the open. Backend resets and changed config, governance or enclosing-sandbox inputs
 make the cached verdict unknown. Delegated harness confinement is not attested by this
 host verdict. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and

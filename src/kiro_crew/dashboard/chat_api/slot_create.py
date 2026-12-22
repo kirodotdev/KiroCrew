@@ -447,13 +447,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Infra failure loading config must not block slot creation outright, so
         # validation below is skipped rather than failing closed.
         logger.warning("Failed to load config for slot create", exc_info=True)
-    from kiro_crew import chat_sandbox_floor as floor
-
-    try:
-        sandbox_floor, floor_saved = await floor.prepare(state, name, body.get("sandbox"), cfg)
-    except floor.SandboxFloorRefused as exc:
-        status = 503 if exc.code == floor.SANDBOX_FLOOR_UNPERSISTED else 400
-        return web.json_response({"error": str(exc), "code": exc.code}, status=status)
     # A hub's `session_create(crew=)` asks (`refuse_unserved_model`) that its model be
     # judged as a local `session_create` judges one, on the harness this unnamed chat
     # launches on: refused before anything is made, a Kiro CLI alias stored as that
@@ -700,6 +693,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
     ):
         return slot_not_found()
+    # A name can reopen a saved chat; its sandbox floor is on the line read here.
+    from kiro_crew import chat_sandbox_floor as floor
+
+    reopens = is_new_slot and bool(_requested_key)
+    saved_line = await floor.saved_line_for_mint(state, name, request_app) if reopens else None
 
     # Coalesce every push inside into ONE broadcast at exit, so the first frame
     # any client sees already carries the folder, title, artifact binding and
@@ -750,6 +748,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if launch_refused is not None:
                 return launch_refused
         is_new_slot = not _requested_key or _requested_key not in state._slots
+        if is_new_slot and _requested_key and saved_line is None:
+            # Unreadable, or a live slot closed since: its floor is unknown.
+            return floor.unread_line_refusal()
         # The binding is stamped only on the owner's own fresh local create below;
         # any request that would skip that branch is refused, never left unbound.
         if app_agent_owner and not (
@@ -811,8 +812,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
-        if is_new_slot and not floor_saved:
-            floor.stamp_newborn(slot, sandbox_floor)
+        if is_new_slot and saved_line is not None:
+            floor.restore_slot_floor(slot, saved_line)
         joined = is_new_slot and joined_agent_holder(slot, held)
         if joined:
             # Minted onto a live conversation, so it holds that conversation's agent:
@@ -919,12 +920,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             if is_new_slot:
                 _retract_failed_newborn(state, slot)
             return _mate_home_locked_response()
-        update_floor = sandbox_floor if floor_saved or not is_new_slot else ""
-        if error := await floor.stamp_slot_error(state, slot, update_floor):
-            if is_new_slot:
-                _retract_failed_newborn(state, slot)
-            code = floor.SANDBOX_FLOOR_UNPERSISTED
-            return web.json_response({"error": error, "code": code}, status=503)
         # Pin title if explicitly provided (prevents auto-title from overwriting).
         # A cron caller uses this route as both create and reopen. Its title names
         # the new session, but a later reopen must not undo a user's rename.
@@ -960,7 +955,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # checked against the store this route gives the slot.
             from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
 
-            floor.restore_slot_floor(slot, persisted_cron_meta)
             seed_minted_cron_tab(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
@@ -1208,9 +1202,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         },
                         status=409,
                     )
-                if sandbox_floor and not floor_saved:
-                    if (err := await floor.finish_owner(state, slot, selection_change)) is not None:
-                        return err
                 if assigned_store:
                     slot.memory_store = assigned_store
                 # The owner's start mode for a plain New chat, before its first
@@ -1541,8 +1532,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             await grant_remote_trust(state, slot, work_item)
     if model_warning:
         created["warning"] = model_warning
-    if floor.slot_floor(slot):  # read back: sandbox_floor and sandbox_level
-        created.update(floor.slot_sandbox_status(state, slot, effective_session_key(slot)))
     return web.json_response(created)
 
 
