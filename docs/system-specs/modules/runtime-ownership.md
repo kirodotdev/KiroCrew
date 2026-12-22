@@ -141,8 +141,9 @@ budget is on) are kept, so the next burst of chats joins that many started engin
 instead of starting each again; one closed to joins, dead, not placed by sharing or
 not KAS never is. It is
 killed after `runtime_spare.SPARE_IDLE_SECS` (600 s) with nobody on it, so cold idle
-still reaches no agent process, and `close_all` kills it and keeps no new one
-(`runtime_spare.kill_spares`). Only a close keeps a spare. A reset whose session is
+still reaches no agent process, and `close_all` kills the spares and keeps no new one
+(`runtime_spare.kill_spares`): all at once, and after the session map's last write and
+the session-end records, so a caller's shutdown deadline spent on them loses neither. Only a close keeps a spare. A reset whose session is
 the last holder of its engine wants a fresh process (an RSS recycle, the circuit
 breaker, a slot Reload, an idle-sweep hibernation), so it closes the engine to joins
 before its shutdown (`close_to_joins`, when `lease_keys_on_pid` is exactly its own

@@ -113,9 +113,10 @@ async def _kill(runtime: Any, reason: str) -> None:
 
 
 async def kill_spares(table: RuntimeOwnership) -> None:
-    """Kill the spare now, and keep none after (gateway shutdown)."""
+    """Kill the spares now, all at once, and keep none after (gateway shutdown).
+
+    One kill waits seconds for its process to go and a shutdown has a deadline, so the
+    spares together cost what one does."""
     _state["closing"] = True
-    for entry in list(_spares(table)):
-        runtime = _take(table, entry)
-        if runtime is not None:
-            await _kill(runtime, "graceful shutdown")
+    taken = [_take(table, entry) for entry in list(_spares(table))]
+    await asyncio.gather(*(_kill(r, "graceful shutdown") for r in taken if r is not None))

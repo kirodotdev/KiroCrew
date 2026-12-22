@@ -117,3 +117,54 @@ async def test_shutdown_kills_the_spare_and_keeps_no_new_one():
     await runtime_spare.kill_spares(ro.table())
     assert a.runtime.killed.is_set()
     assert await ro.table().release(b.lease, keep_spare=True) is b.runtime
+
+
+@pytest.mark.asyncio
+async def test_shutdown_kills_every_spare_at_once():
+    """Each kill here ends only once both have begun, so one at a time never would."""
+    spawn = _spawner()
+    acquired = [await _place(f"k{i}", f"dashboard:chat-{i}-1", spawn) for i in range(2)]
+    both = asyncio.Barrier(2)
+
+    async def kill(**_kwargs):
+        await both.wait()
+
+    for acq in acquired:
+        await ro.table().release(acq.lease, keep_spare=True)
+        acq.runtime.kill = kill
+    await finished(runtime_spare.kill_spares(ro.table()), "every spare killed")
+    assert runtime_spare._spares(ro.table()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_cut_at_the_spares_has_recorded_its_sessions(monkeypatch):
+    """The caller of ``close_all`` leaves it at a deadline, and a spare can take seconds
+    to die: the session map and the session-end records are written before it."""
+    from compaction_stop_declined_helpers import _setup
+
+    from kiro_crew.session_lifecycle_parts import fleet
+
+    mgr, key, *_ = await _setup()
+    order: list[str] = []
+    real_aclose = mgr._session_map.aclose
+
+    async def aclose() -> None:
+        order.append("map")
+        await real_aclose()
+
+    async def ended(sessions, **_kwargs) -> None:
+        assert key in sessions
+        order.append("ended")
+
+    async def spares(_table) -> None:
+        order.append("spares")
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as m:
+        m.setattr(mgr._session_map, "aclose", aclose)
+        m.setattr(fleet, "record_sessions_ended", ended)
+        m.setattr(runtime_spare, "kill_spares", spares)
+        with pytest.raises(asyncio.CancelledError):
+            await mgr.close_all()
+    assert order == ["map", "ended", "spares"]
+    await mgr.close_all()
