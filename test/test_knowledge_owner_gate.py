@@ -204,11 +204,11 @@ def _member_scope(session, verified, member=None, mode="persistent"):
 )
 async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, scope, status, code):
     """``knowledge.auto_add_documents`` keeps the Global library to what the owner
-    asked it to hold. A bot's document goes to that bot's own source, read only by
+    asked it to hold. A bot's document goes to that bot's own source, searched only by
     the bot, its workers and the owner, so the switch does not stop it. A caller
     that is no bot still needs the switch, a session the gateway cannot vouch for
     is refused before the switch is read, and an incognito or temporary bot chat
-    keeps nothing, so it adds nothing."""
+    adds nothing."""
 
     async def scope_of(_request):
         return scope

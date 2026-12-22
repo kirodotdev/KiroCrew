@@ -264,14 +264,14 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
         return unproven
-    # A bot's incognito or temporary chat, and a worker or child it started, keeps
-    # nothing past its session: a document outlives it, so none is added.
+    # A bot's incognito or temporary chat, and a worker or child it started, adds
+    # nothing to the bot's memory, so it adds no document either.
     if member_id is not None and await _session_keeps_nothing(request):
         return refusal(
             "agent_document.add",
             "restricted_session",
-            "This chat keeps nothing after it ends. Add the document from a chat "
-            "that keeps memory.",
+            "This chat adds nothing to memory or knowledge. Add the document from a "
+            "chat that keeps memory.",
         )
     if (
         member_id is None
