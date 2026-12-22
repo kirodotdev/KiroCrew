@@ -129,16 +129,22 @@ Stated limits, both for that one seed only:
 ## When what came before is lost
 
 A pre-change app whose installed `app.json` cannot be read has nothing to seed from,
-and a record that no longer parses names nothing. Either way the update marks the record
-`historyIncomplete` (`protected_app_state.HISTORY_INCOMPLETE`), and from then on no
-update of that app approves an added entry by itself: each one waits for the owner, as
-before this change. The mark stays until an uninstall, because no later update can bring
-back what was lost. This case is rare, so a prompt there is fine.
+and a record that no longer parses names nothing. Either way the update marks the whole
+record `historyIncomplete` (`protected_app_state.HISTORY_INCOMPLETE`, value
+`HISTORY_LOST`), and from then on no update of that app approves an added entry by
+itself: each one waits for the owner, as before this change. The mark stays until an
+uninstall, because no later update can bring back what was lost. This case is rare, so
+a prompt there is fine.
 
-The record keeps at most `MAX_DECLARED_ENTRIES` entries of at most
-`MAX_DECLARED_ENTRY_CHARS` characters, plus the `historyIncomplete` mark. A version that declares past those limits keeps
-what is stored, leaves out the rest and marks the record `historyIncomplete` the same
-way: the owner sees every entry a later update adds waiting on the app's page.
+The record is bounded where it stores. An entry longer than `MAX_DECLARED_ENTRY_CHARS`
+is stored and compared as its `sha256:` digest (`declared_key`), so a long entry in a
+routine family keeps its history like any other entry; a long entry in a held family,
+such as a browser recipe's whole definition, is held anyway and no longer marks the
+record. A family keeps at most `MAX_DECLARED_ENTRIES` entries over every version. Once
+a version would push it past that, the record keeps what is stored, leaves out the rest
+and puts that family's name under `historyIncomplete`: the owner then sees every entry a
+later update adds to that family waiting on the app's page, and the update still
+approves the other families.
 
 ## The audit row
 

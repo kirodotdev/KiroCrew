@@ -64,6 +64,7 @@ call it.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import math
@@ -579,10 +580,14 @@ def _write_declared_before_text(app_name: str, text: str | None) -> None:
 
 
 HISTORY_INCOMPLETE = "historyIncomplete"
-"""The record key set when what an earlier version declared is lost (no manifest to
-seed from, or a record that does not parse): no update approves an added entry then."""
+"""The record key naming what is lost. ``HISTORY_LOST`` under it: what earlier versions
+declared is unknown (no manifest to seed from, or a record that does not parse), so no
+update approves an added entry. A family name under it: that family went past
+``MAX_DECLARED_ENTRIES``, so an update holds what that family adds."""
 
-_INCOMPLETE: dict[str, frozenset[str]] = {HISTORY_INCOMPLETE: frozenset({"true"})}
+HISTORY_LOST = "true"
+
+_INCOMPLETE: dict[str, frozenset[str]] = {HISTORY_INCOMPLETE: frozenset({HISTORY_LOST})}
 
 
 def _declared_before_snapshot(app_name: str) -> str | None:
@@ -591,7 +596,7 @@ def _declared_before_snapshot(app_name: str) -> str | None:
     try:
         return _read_optional_text(_declared_before_path(app_name))
     except ValueError:
-        return json.dumps({HISTORY_INCOMPLETE: ["true"]}) + "\n"
+        return json.dumps({HISTORY_INCOMPLETE: [HISTORY_LOST]}) + "\n"
 
 
 def _parse_declared(text: str) -> dict[str, frozenset[str]]:
@@ -608,14 +613,36 @@ def _parse_declared(text: str) -> dict[str, frozenset[str]]:
 def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
     """The staged entries, by family, that every version of *app_name* put in place declared.
 
-    Empty when nothing wrote the record yet. A record that does not parse reads as
-    ``HISTORY_INCOMPLETE``. Raises ``OSError`` when it cannot be read.
+    Entries are stored as :func:`declared_key` gives them. Empty when nothing wrote the
+    record yet. A record that does not parse reads as ``HISTORY_INCOMPLETE``. Raises
+    ``OSError`` when it cannot be read.
     """
     try:
         text = _read_optional_text(_declared_before_path(app_name))
         return {} if text is None else _parse_declared(text)
     except ValueError:  # UnicodeDecodeError included
         return dict(_INCOMPLETE)
+
+
+MAX_DECLARED_ENTRIES = 2_000
+"""Most entries the record keeps in one family, over every version (the strings come
+from manifests)."""
+
+MAX_DECLARED_ENTRY_CHARS = 512
+"""Longest entry the record keeps as it is; a longer one is kept as its digest. Part of
+the record's format with :func:`declared_key`: changing either needs a migration of
+stored records, or a stored digest no longer matches its entry and that entry would be
+approved."""
+
+
+def declared_key(entry: str) -> str:
+    """How the record stores and compares *entry*: as it is, or as ``sha256:<hex>`` when
+    it is longer than ``MAX_DECLARED_ENTRY_CHARS``, so a long valid entry in a routine
+    family (a ``messageActions`` or ``linkPreviewTextPatterns`` entry) keeps its history
+    in a bounded record."""
+    if len(entry) <= MAX_DECLARED_ENTRY_CHARS:
+        return entry
+    return "sha256:" + hashlib.sha256(entry.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def declared_before(app_name: str, seed: dict[str, list[str]] | None) -> dict[str, frozenset[str]]:
@@ -635,14 +662,7 @@ def declared_before(app_name: str, seed: dict[str, list[str]] | None) -> dict[st
         return read_declared_before(app_name)
     if seed is None:
         return dict(_INCOMPLETE)
-    return {f: frozenset(e) for f, e in seed.items() if e}
-
-
-MAX_DECLARED_ENTRIES = 2_000
-"""Most entries the record keeps, over every family (the strings come from manifests)."""
-
-MAX_DECLARED_ENTRY_CHARS = 512
-"""Longest entry the record keeps."""
+    return {f: frozenset(declared_key(x) for x in e) for f, e in seed.items() if e}
 
 
 def record_declared(
@@ -650,38 +670,39 @@ def record_declared(
 ) -> str | None:
     """Write *before* and the version now put in place's *entries* into the record.
 
-    Called as the version is put in place. The record only grows, up to
-    ``MAX_DECLARED_ENTRIES`` entries of at most ``MAX_DECLARED_ENTRY_CHARS``, plus the
-    ``HISTORY_INCOMPLETE`` mark: what is stored stays, what is past a limit is left out, and the record is then marked
-    ``HISTORY_INCOMPLETE``, so every later update holds what it adds for the owner.
-    Returns the text it replaced, for :func:`restore_declared_before` when that
-    version is rolled back. Raises ``OSError`` when it cannot be read or written.
+    Called as the version is put in place. The record only grows, each entry stored as
+    :func:`declared_key` gives it, up to ``MAX_DECLARED_ENTRIES`` per family: past that,
+    what is stored stays, the rest is left out and the family's name goes under
+    ``HISTORY_INCOMPLETE``, so later updates hold what that family adds for the owner
+    and still approve the others. Returns the text it replaced, for
+    :func:`restore_declared_before` when that version is rolled back. Raises
+    ``OSError`` when it cannot be read or written.
     """
     path = _declared_before_path(app_name)
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
         prior_text = _declared_before_snapshot(app_name)
         seen = read_declared_before(app_name)
         merged: dict[str, set[str]] = {f: set(e) for f, e in seen.items()}
-        kept = sum(len(e) for e in merged.values())
-        left_out = 0
+        marks = merged.setdefault(HISTORY_INCOMPLETE, set())
         for part in (before, entries):
             for family, values in part.items():
-                for value in values:
-                    if value in merged.get(family, ()):
-                        continue
-                    if len(value) > MAX_DECLARED_ENTRY_CHARS or kept >= MAX_DECLARED_ENTRIES:
-                        left_out += 1
-                        continue
-                    merged.setdefault(family, set()).add(value)
-                    kept += 1
-        if left_out and HISTORY_INCOMPLETE not in seen:  # logged once, when first marked
-            logger.warning(
-                "App %s: %d declared grant entries are past the record's limits; "
-                "its later updates hold every added entry for the owner",
-                app_name,
-                left_out,
-            )
-            merged.setdefault(HISTORY_INCOMPLETE, set()).add("true")
+                if family == HISTORY_INCOMPLETE:
+                    marks.update(values)
+                    continue
+                stored = merged.setdefault(family, set())
+                for key in sorted({declared_key(value) for value in values} - stored):
+                    if len(stored) >= MAX_DECLARED_ENTRIES:
+                        if family not in marks:  # logged once, when the family is marked
+                            logger.warning(
+                                "App %s: %s declares more than %d grant entries; its "
+                                "later updates hold what that family adds for the owner",
+                                app_name,
+                                family,
+                                MAX_DECLARED_ENTRIES,
+                            )
+                        marks.add(family)
+                        break
+                    stored.add(key)
         mkdirs_owner_only(path.parent)
         atomic_write(
             path, json.dumps({f: sorted(e) for f, e in sorted(merged.items()) if e}) + "\n"

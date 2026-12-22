@@ -1387,16 +1387,18 @@ def _approved_grants_after_update(
     """:func:`_approved_grants_after_manifest_change`, plus what the update approves itself.
 
     An added entry *declared_before* (``protected_app_state.declared_before``) does not
-    name and ``held_on_update`` does not hold is approved; one it names waits. A
-    ``HISTORY_INCOMPLETE`` record approves nothing new; a tool the owner turned off stays
-    off. A changed ``agentTools`` entry is new, even if its old one waited.
+    name and ``held_on_update`` does not hold is approved; one it names waits. A record
+    whose history is lost approves nothing new, and a family marked over its limit
+    approves nothing new in that family; a tool the owner turned off stays off. A changed
+    ``agentTools`` entry is new, even if its old one waited.
     """
     approved = _approved_grants_after_manifest_change(
         existing_approved=existing_approved,
         old_permissions=old_permissions,
         new_permissions=new_permissions,
     )
-    if old_permissions is None or protected_app_state.HISTORY_INCOMPLETE in declared_before:
+    marked = declared_before.get(protected_app_state.HISTORY_INCOMPLETE, frozenset())
+    if old_permissions is None or protected_app_state.HISTORY_LOST in marked:
         return approved
     from kiro_crew.apps.update_held_grants import held_on_update  # noqa: PLC0415 - light
 
@@ -1407,8 +1409,10 @@ def _approved_grants_after_update(
         kept = set(approved[family])
         before = declared_before.get(family, frozenset())
         added: set[str] = set()
-        for entry in declared[family]:
-            if entry in kept or entry in before or held_on_update(family, entry):
+        for entry in [] if family in marked else declared[family]:
+            if entry in kept or held_on_update(family, entry):
+                continue
+            if protected_app_state.declared_key(entry) in before:
                 continue
             if family == "agentTools":
                 if revoked is None:

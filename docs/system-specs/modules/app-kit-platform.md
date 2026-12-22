@@ -3788,7 +3788,10 @@ the one-time import first, so the import's lock is the only lock needed.
   know is a stated limit (`rfc-app-update-held-grants.md`). With no manifest to seed
   from, or a record that does not parse, the record is marked `historyIncomplete`, and
   from then until an uninstall no update of that app approves an added entry by itself;
-  a record that cannot be read at all refuses the update. Built-in registration writes no
+  a record that cannot be read at all refuses the update. The record is bounded: an
+  entry over `MAX_DECLARED_ENTRY_CHARS` is kept as its `sha256:` digest (`declared_key`),
+  and a family past `MAX_DECLARED_ENTRIES` is marked by name, so updates hold only what
+  that family adds. Built-in registration writes no
   record: a built-in approves what it ships. Each entry an update or a re-registration approves
   itself is logged as SEL `grants_approved` / `auto_on_update`
   (`update_held_grants.approved_by_update`). An automatic

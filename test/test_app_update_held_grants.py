@@ -341,7 +341,8 @@ def test_a_pre_change_app_with_a_damaged_app_json_holds_every_added_entry(tmp_pa
 
     # v2 drops ``notification``; what v1 declared is lost, so the record says so.
     assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"])).ok
-    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+    marks = protected_app_state.read_declared_before(APP)[protected_app_state.HISTORY_INCOMPLETE]
+    assert protected_app_state.HISTORY_LOST in marks
 
     # v3 brings ``notification`` back and adds ``subagent``: both wait for the owner.
     assert update_app(
@@ -366,7 +367,8 @@ def test_a_pre_change_registration_with_a_damaged_app_json_marks_the_history_inc
     (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
 
     assert _register("2.0.0", ["slots:own"]).ok
-    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+    marks = protected_app_state.read_declared_before(APP)[protected_app_state.HISTORY_INCOMPLETE]
+    assert protected_app_state.HISTORY_LOST in marks
     assert _register("3.0.0", ["slots:own", "subagent"]).ok
     assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
 
@@ -432,23 +434,64 @@ def test_a_damaged_declared_before_record_holds_every_added_entry(tmp_path, dama
     ).ok
 
     assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
-    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+    marks = protected_app_state.read_declared_before(APP)[protected_app_state.HISTORY_INCOMPLETE]
+    assert protected_app_state.HISTORY_LOST in marks
 
 
-def test_the_declared_before_record_keeps_what_it_stored_and_marks_entries_past_its_limits(
-    monkeypatch,
-):
+def test_a_long_entry_keeps_its_history_as_a_digest_and_is_held_when_declared_again():
+    """A browser recipe's entry is its whole definition and can pass the length limit."""
+    waiting = "x" * (protected_app_state.MAX_DECLARED_ENTRY_CHARS + 1)
+    protected_app_state.record_declared(APP, {}, {"messageActions": [waiting]})
+    record = protected_app_state.read_declared_before(APP)
+    assert record == {"messageActions": frozenset({protected_app_state.declared_key(waiting)})}
+    assert all(
+        len(e) <= protected_app_state.MAX_DECLARED_ENTRY_CHARS for e in record["messageActions"]
+    )
+
+    approved = _after_update(
+        existing_approved={"api": [], "events": [], "messageActions": []},
+        old_permissions={"messageActions": []},
+        new_permissions={"messageActions": [waiting]},
+        declared_before=record,
+    )
+
+    assert approved["messageActions"] == []
+
+
+def test_a_seeded_long_entry_is_held_when_declared_again():
+    """A pre-change app's seed is keyed like the record, so a long waiting entry stays."""
+    _as_pre_change_install()
+    waiting = "y" * (protected_app_state.MAX_DECLARED_ENTRY_CHARS + 1)
+    seed = {"messageActions": [waiting]}
+
+    approved = _after_update(
+        existing_approved={"api": [], "events": [], "messageActions": []},
+        old_permissions=seed,
+        new_permissions=seed,
+        declared_before=protected_app_state.declared_before(APP, seed),
+    )
+
+    assert approved["messageActions"] == []
+
+
+def test_a_family_past_the_count_limit_holds_only_that_family(monkeypatch):
     monkeypatch.setattr(protected_app_state, "MAX_DECLARED_ENTRIES", 2)
-    protected_app_state.record_declared(APP, {}, {"events": ["notification"]})
-    long_entry = "x" * (protected_app_state.MAX_DECLARED_ENTRY_CHARS + 1)
-
-    protected_app_state.record_declared(APP, {}, {"members": [long_entry, "a", "b"]})
-
-    assert protected_app_state.read_declared_before(APP) == {
-        "events": frozenset({"notification"}),
-        "members": frozenset({"a"}),
-        protected_app_state.HISTORY_INCOMPLETE: frozenset({"true"}),
+    protected_app_state.record_declared(APP, {}, {"linkPreviewHosts": ["a", "b", "c"]})
+    record = protected_app_state.read_declared_before(APP)
+    assert record == {
+        "linkPreviewHosts": frozenset({"a", "b"}),
+        protected_app_state.HISTORY_INCOMPLETE: frozenset({"linkPreviewHosts"}),
     }
+
+    approved = _after_update(
+        existing_approved={"api": [], "events": [], "linkPreviewHosts": []},
+        old_permissions={"linkPreviewHosts": ["a", "b", "c"]},
+        new_permissions={"linkPreviewHosts": ["a", "b", "c", "d"], "events": ["slots:own"]},
+        declared_before=record,
+    )
+
+    assert approved["events"] == ["slots:own"]
+    assert "d" not in approved["linkPreviewHosts"]
 
 
 def test_an_app_json_that_dropped_a_waiting_entry_does_not_approve_it(tmp_path):
@@ -626,7 +669,8 @@ def test_a_malformed_family_in_the_record_reads_as_incomplete(record):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(record, encoding="utf-8")
 
-    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+    marks = protected_app_state.read_declared_before(APP)[protected_app_state.HISTORY_INCOMPLETE]
+    assert protected_app_state.HISTORY_LOST in marks
 
 
 def test_a_first_registration_whose_record_write_fails_is_refused(monkeypatch):
