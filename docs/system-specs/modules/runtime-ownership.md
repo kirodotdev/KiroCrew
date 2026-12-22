@@ -302,13 +302,15 @@ holds one placement's facts in `SessionFacts` and answers three questions from t
 `join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
 MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
 the callers already make and replaces none of them. The share placement
-(`providers.chat_share_fabric`) asks `join_refusal`; the other two answers have no caller
-yet. It reads the facts off the event loop, since an edition's masks may read the
+(`providers.chat_share_fabric`) asks `join_refusal` and the idle sweep
+(`session_hibernate`) asks `may_hibernate_early`; `http_replace_scope` has no caller yet.
+The share placement reads the facts off the event loop, since an edition's masks may read the
 filesystem, keeps them on the provider for that one placement, and reads them again after
 the acquisition with the other keyed inputs. Each fact has one owner. The share
 placement owns `masks` and `engine_native`, which decide joining; the HTTP front's
 session setup owns `registry_declared` and `org_rule_start`, which decide the HTTP
-scope; the idle sweep owns `resumable`, which decides early hibernation. An owner that
+scope; the idle sweep owns `resumable` (`session_hibernate.resumable`), which
+decides early hibernation. An owner that
 does not fill its slot leaves it `None`, and no answer changes on it. Today
 `facts_at_placement` fills `remote_workspace` and `bound_work_dir`, main's
 `session_environment` and `session_workspace` refusals, and `masks`: masks that cannot be

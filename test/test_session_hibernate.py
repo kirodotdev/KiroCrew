@@ -1,10 +1,10 @@
-"""Idle hibernation: a resumable KAS session leaves its process after five idle minutes.
+"""Idle hibernation: a resumable KAS session leaves its process before its idle timeout.
 
 Its conversation stays on disk and the next message loads it back, so the sweep
-ends the resident copy long before the idle timeout. That timeout still decides
-the session's expiry: the consolidation runs once it has passed, unless the
-session came back first. Only a KAS session in persistent memory mode
-hibernates; the off switch is an environment variable, not a setting.
+ends the resident copy early: a person's chat and an app's session after an hour (the
+default idle timeout), background work sooner. The idle timeout still decides the
+session's expiry: the consolidation runs once it has passed, unless the session came
+back first. A session no later start can resume keeps the idle timeout.
 """
 
 from __future__ import annotations
@@ -15,13 +15,20 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.metrics.usage_attrs import _CURRENT_TRIGGER, TRIGGER_CRON, TRIGGER_USER
+from kiro_crew.metrics.usage_attrs import (
+    _CURRENT_TRIGGER,
+    TRIGGER_APP,
+    TRIGGER_CRON,
+    TRIGGER_USER,
+)
 from kiro_crew.session import SessionManager
 from kiro_crew.session_idle_clock import (
     AUTOMATED_HIBERNATE_AFTER_SECS,
     HIBERNATE_AFTER_SECS,
+    PERSON_HIBERNATE_AFTER_SECS,
     SHARED_HIBERNATE_AFTER_SECS,
 )
+from kiro_crew.session_parts.policy import _STATELESS_PREFIXES, CONSOLIDATE_KEY
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's own behaviour
 
@@ -49,26 +56,28 @@ def _manager(**kw) -> tuple[SessionManager, list[str]]:
     return manager, expired
 
 
-async def _turn(manager: SessionManager, trigger: str = TRIGGER_USER) -> None:
+async def _turn(
+    manager: SessionManager, trigger: str | None = TRIGGER_USER, key: str = KEY
+) -> None:
     previous = _CURRENT_TRIGGER.get()
     _CURRENT_TRIGGER.set(trigger)
     try:
-        await manager.get_or_create(KEY)
-        manager.release(KEY)
+        await manager.get_or_create(key)
+        manager.release(key)
     finally:
         _CURRENT_TRIGGER.set(previous)
 
 
-async def _idle_for(manager: SessionManager, secs: float) -> None:
+async def _idle_for(manager: SessionManager, secs: float, key: str = KEY) -> None:
     async with manager._lock:
-        manager._sessions[KEY].last_used = time.monotonic() - secs
+        manager._sessions[key].last_used = time.monotonic() - secs
 
 
 @pytest.mark.asyncio
 async def test_an_idle_kas_session_hibernates_without_expiring():
     manager, expired = _manager()
     await _turn(manager)
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY not in manager._sessions, "the resident copy stayed past the hibernation"
     assert expired == [], "hibernation ran the expiry early"
@@ -80,7 +89,7 @@ async def test_an_idle_kas_session_hibernates_without_expiring():
 async def test_a_hibernated_session_expires_once_its_idle_timeout_passes():
     manager, expired = _manager()
     await _turn(manager)
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     # The timeout passes with the session still away.
     manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
@@ -94,7 +103,7 @@ async def test_a_hibernated_session_expires_once_its_idle_timeout_passes():
 async def test_a_session_that_came_back_is_on_its_own_clock_again():
     manager, expired = _manager()
     await _turn(manager)
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     await _turn(manager)  # the next message brings it back
     manager._cleanup.state.hibernated[KEY] = time.monotonic() - 1
@@ -136,26 +145,121 @@ async def test_only_a_resumable_kas_session_hibernates(kw):
     await _turn(manager)
     # The memory mode comes from the session's execution record, set at the start.
     manager._sessions[KEY].provider.memory_mode = kw.get("memory_mode", "persistent")
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions
     await manager.close_all()
 
 
+async def _left_after(manager: SessionManager, key: str, secs: float) -> bool:
+    """Whether a sweep at *secs* idle seconds ends *key*, and not one just before."""
+    await _idle_for(manager, secs - 30, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key in manager._sessions, f"{key} left before {secs} idle seconds"
+    await _idle_for(manager, secs + 30, key)
+    await manager._expire_idle(TIMEOUT)
+    return key not in manager._sessions
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trigger", [TRIGGER_USER, TRIGGER_CRON])
-async def test_a_session_on_a_shared_process_stays_resident_for_half_an_hour(trigger):
-    """On a shared process an idle session costs megabytes and leaving costs a
-    close on the busy node thread, so it stays until 30 idle minutes."""
-    manager, expired = _manager(shared=True)
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("trigger", [TRIGGER_USER, None])
+async def test_rf_row_40_a_persons_chat_stays_for_an_hour(shared, trigger):
+    """Back after 40 to 60 minutes, a person meets a live session, as on main. A turn
+    that declared no starter is not judged automated."""
+    manager, expired = _manager(shared=shared)
     await _turn(manager, trigger)
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
-    await manager._expire_idle(TIMEOUT)
-    assert KEY in manager._sessions
-    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
-    await manager._expire_idle(TIMEOUT)
-    assert KEY not in manager._sessions
+    assert await _left_after(manager, KEY, PERSON_HIBERNATE_AFTER_SECS)
     assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("trigger", [TRIGGER_USER, TRIGGER_APP, None])
+async def test_rf_row_36_an_apps_session_stays_for_an_hour(shared, trigger):
+    """The app is its session's user, whether its turns declare the app or nobody."""
+    key = "notes-app-1"
+    manager, expired = _manager(shared=shared)
+    await _turn(manager, trigger, key)
+    manager._sessions[key].provider.owning_app = "notes-app"
+    assert await _left_after(manager, key, PERSON_HIBERNATE_AFTER_SECS)
+    assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True])
+async def test_with_the_default_timeout_a_persons_chat_ends_as_on_main(shared):
+    """At the default idle timeout the end is the ordinary expiry, not a hibernation."""
+    manager, expired = _manager(shared=shared)
+    timeout = KiroCrewConfig().session.timeout_secs
+    await _turn(manager)
+    await _idle_for(manager, timeout - 30)
+    await manager._expire_idle(timeout)
+    assert KEY in manager._sessions
+    await _idle_for(manager, timeout + 30)
+    await manager._expire_idle(timeout)
+    assert KEY not in manager._sessions and expired == [KEY]
+    assert manager._cleanup.state.hibernated == {}
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trigger", "key", "own"),
+    [
+        (TRIGGER_CRON, KEY, AUTOMATED_HIBERNATE_AFTER_SECS),
+        (None, "subagent:kept-1", HIBERNATE_AFTER_SECS),
+    ],
+)
+@pytest.mark.parametrize("shared", [False, True])
+async def test_background_sessions_leave_sooner(trigger, key, own, shared):
+    """A worker's or a wake's session, and a sub-agent kept for ``spawn_continue`` (its
+    runs declare no trigger). On a shared process it costs megabytes and leaving costs a
+    close on the busy node thread, so there it stays until 30 idle minutes."""
+    manager, expired = _manager(shared=shared)
+    manager.mark_continuable("subagent:kept-1")
+    await _turn(manager, trigger, key)
+    assert await _left_after(manager, key, SHARED_HIBERNATE_AFTER_SECS if shared else own)
+    assert expired == []
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", [TRIGGER_USER, TRIGGER_CRON, None])
+@pytest.mark.parametrize(
+    "key", [*(f"{prefix}x-1" for prefix in _STATELESS_PREFIXES), CONSOLIDATE_KEY]
+)
+async def test_a_key_no_start_resumes_keeps_the_idle_timeout(key, trigger):
+    """A side chat, a reply thread, a cron run: the next start skips the resume, so an
+    early end would lose what the session was told. ``channel:`` keys are never swept."""
+    manager, expired = _manager()
+    await _turn(manager, trigger, key)
+    await _idle_for(manager, TIMEOUT - 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key in manager._sessions, f"{key} left before its idle timeout"
+    assert key not in manager._cleanup.state.hibernated
+    await _idle_for(manager, TIMEOUT + 60, key)
+    await manager._expire_idle(TIMEOUT)
+    if not key.startswith("channel:"):
+        assert key not in manager._sessions and expired == [key]
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_continuable_answer_keeps_the_session(monkeypatch):
+    manager, expired = _manager()
+    key = "subagent:kept-1"
+    await _turn(manager, None, key)
+
+    def unreadable(folded):
+        raise OSError(folded)
+
+    monkeypatch.setattr(manager, "_is_continuable_key", unreadable)
+    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60, key)
+    await manager._expire_idle(TIMEOUT)
+    assert key in manager._sessions and expired == []
     await manager.close_all()
 
 
@@ -167,7 +271,7 @@ async def test_a_session_with_background_work_is_never_hibernated():
     manager, expired = _manager()
     await _turn(manager)
     manager._sessions[KEY].provider.background_launch = lambda: (7200.0, "npm run dev")
-    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions, "hibernation ended a session that owns background work"
     assert KEY not in manager._cleanup.state.hibernated
@@ -187,7 +291,7 @@ async def test_a_session_with_an_armed_monitor_is_never_hibernated(monkeypatch):
     monkeypatch.setattr(autonudge, "get_instance", lambda: _Service())
     manager, expired = _manager()
     await _turn(manager)
-    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY in manager._sessions, "hibernation ended a session with an armed monitor"
     assert expired == []
@@ -206,7 +310,7 @@ def _choices(tmp_path, monkeypatch):
 
 
 async def _idle_past_hibernation(manager: SessionManager) -> None:
-    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
 
 
@@ -254,12 +358,12 @@ async def test_an_unreadable_choice_of_a_bound_session_keeps_it_resident(_choice
 @pytest.mark.asyncio
 async def test_a_local_session_beside_a_remote_one_still_hibernates(_choices):
     """Only the bound chat is held: a local chat on the same gateway, with Session
-    Environments on and another chat bound, leaves its process after five minutes."""
+    Environments on and another chat bound, still leaves its process."""
     _choices.set("dashboard:chat-remote", "rfbox")
     _choices.set(KEY, None)
     manager, expired = _manager()
     await _turn(manager)
-    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await _idle_for(manager, PERSON_HIBERNATE_AFTER_SECS + 60)
     await manager._expire_idle(TIMEOUT)
     assert KEY not in manager._sessions and expired == []
     assert KEY in manager._cleanup.state.hibernated

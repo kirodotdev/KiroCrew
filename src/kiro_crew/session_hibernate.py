@@ -2,8 +2,10 @@
 
 The idle sweep (``session_cleanup._expire_idle``) ends a resumable KAS session's
 resident copy once it has been idle past ``session_idle_clock.hibernate_limit``
-(1,800 s on a shared process; on a process of its own 300 s, or 60 s after a turn
-no person sent; never past the idle timeout already in force). The end is the ordinary
+(3,600 s for a person's or an app's session; for a background one 1,800 s on a shared
+process, and on a process of its own 60 s after an automated turn or 300 s for a kept
+sub-agent; never past the idle timeout already in force). A session no later start can
+resume (:func:`resumable`) keeps that timeout. The end is the ordinary
 ``reset``: on a shared process it evicts the session with ``session/close`` and
 returns its lease (the process dies with its last holder), on a process of its
 own it ends the process. The conversation stays on disk, and the next message
@@ -59,17 +61,36 @@ def workspace_hold(session_key: str) -> bool:
     return session_runs_remotely(session_key)
 
 
-def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
-    """Whether *session* holds live work that an early hibernation would end.
+def resumable(owner: Any, key: str, provider: Any) -> bool:
+    """Whether a later start loads the conversation of *key* back (``session/load``).
 
-    Three holds, all read synchronously: background work its harness launched (a
-    backgrounded command or Workflow, at any age: the hold window only bounds the
-    ordinary expiry), an armed monitor loop bound to its slot, and a remote
-    workspace it is bound to (:func:`workspace_hold`, asked last: the only one that
-    reads the disk). Such a session keeps the ordinary idle timeout and the hold,
-    exactly as without hibernation. A turn, and so an open approval, holds the
-    semaphore and is skipped before this is asked. An unreadable answer keeps the
-    session resident.
+    Never for an incognito or temporary session, which has nothing to load, nor for a
+    stateless key (a side chat, a reply thread, a cron run, a sub-agent run:
+    ``session_parts.policy``), whose next start skips the resume, unless the key is
+    continuable (a sub-agent kept for ``spawn_continue``). The same rule as the
+    allocator's own (``get_or_create``). Ending such a session early would lose what it
+    was told and what it read.
+    """
+    from kiro_crew.session import _stateless_keys
+    from kiro_crew.session_parts.policy import _STATELESS_PREFIXES
+
+    if getattr(provider, "memory_mode", None) != "persistent":
+        return False
+    stateless = key in _stateless_keys() or key.startswith(_STATELESS_PREFIXES)
+    return not stateless or owner._is_continuable_key(key) is True
+
+
+def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
+    """Whether something about *session* rules out an early hibernation.
+
+    All read synchronously: background work its harness launched (a backgrounded
+    command or Workflow, at any age: the hold window only bounds the ordinary
+    expiry), an armed monitor loop bound to its slot, and the session verdict
+    (``fabric_session_verdict.may_hibernate_early``) over :func:`resumable` and
+    :func:`workspace_hold`, asked last: the only one that reads the disk. Such a
+    session keeps the ordinary idle timeout and the hold, exactly as without
+    hibernation. A turn, and so an open approval, holds the semaphore and is skipped
+    before this is asked. An unreadable answer keeps the session resident.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
@@ -81,7 +102,13 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
             service = autonudge.get_instance()
             if service is not None and service.get_by_slot(binding) is not None:
                 return True
-        return workspace_hold(key)
+        from kiro_crew.fabric_session_verdict import SessionFacts, may_hibernate_early
+
+        facts = SessionFacts(
+            resumable=resumable(cleanup._owner, key, getattr(session, "provider", None)),
+            remote_workspace=workspace_hold(key),
+        )
+        return not may_hibernate_early(facts)
     except Exception:
         cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
         return True
@@ -99,7 +126,7 @@ def limit_for(
     """
     from kiro_crew.session_idle_clock import hibernate_limit, last_activity
 
-    limit = hibernate_limit(session, full_limit)
+    limit = hibernate_limit(session, full_limit, key=key)
     if limit >= full_limit:
         return limit
     if now is not None and now - last_activity(session, limit) <= limit:
