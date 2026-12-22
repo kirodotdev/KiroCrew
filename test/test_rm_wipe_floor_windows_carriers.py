@@ -32,7 +32,8 @@ _PS_PROGRAMS = (
     "pwsh",
     "pwsh.exe",
     "PowerShell",
-    r"C:\Program Files\PowerShell\7\pwsh.exe",
+    r'"C:\Program Files\PowerShell\7\pwsh.exe"',
+    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
 )
 _PS_SWITCHES = ("-c", "-co", "-com", "-command", "-Command", "-COMMAND", "-cOmMaNd")
 _CMD_SWITCHES = ("/c", "/C", "/k", "/K", "/r", "/R")
@@ -106,6 +107,43 @@ def test_a_carried_rm_wipe_is_refused_on_every_platform(command: str) -> None:
 )
 def test_a_carrier_that_wipes_nothing_stays_allowed(windows: None, command: str) -> None:
     assert _refusal_id(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'cmd /c"{_CMD_WIPE}"',  # the line glued to the switch
+        f"cmd /d /c {_CMD_WIPE}",
+        f'cmd /c "echo hi & {_CMD_WIPE}"',
+        f"bash -c 'cmd /c {_CMD_WIPE}'",
+        f'cmd /c pwsh -c "{_PS_WIPE}"',
+        f'sudo pwsh -c "{_PS_WIPE}"',
+        f'pwsh --command "{_PS_WIPE}"',
+        f'pwsh -CommandWithArgs "{_PS_WIPE}"',
+        f'pwsh -cwa "{_PS_WIPE}"',
+        f'pwsh -c "Get-Date; {_PS_WIPE}"',
+    ],
+)
+def test_a_carrier_nested_or_launched_gets_the_plain_refusal(windows: None, command: str) -> None:
+    assert _refusal_id(command) == _HOME
+
+
+def test_the_walk_without_carriers_stands_when_the_carrier_reading_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The carrier payloads only add: when reading them raises, the targets the walk
+    finds without them are still returned, so no refusal is lost to the extra reading."""
+    walk = rm_floor._walk_nested
+
+    def failing(command: str, carriers: bool) -> "set[str]":
+        if carriers:
+            raise RecursionError("too deep")
+        return walk(command, carriers)
+
+    monkeypatch.setattr(rm_floor, "_walk_nested", failing)
+    assert rm_floor._rm_wipe_targets_nested(f"{_RM_WIPE}; cmd /c echo hi") == {"home"}
+    with pytest.raises(RecursionError):
+        rm_floor._rm_wipe_targets_nested("cmd /c echo hi")
 
 
 def test_a_script_argument_after_a_command_switch_is_over_refused(windows: None) -> None:
