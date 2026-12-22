@@ -282,14 +282,25 @@ class TestItReachesOnlyItsChat:
         state = self._state()
         assert state.is_yolo_active()
         assert state.yolo_reaches(_slot(SESSION))
+        # A chat mirrored to a Slack thread is still the owner's.
+        assert state.yolo_reaches(_slot(SESSION, _slack_linked=True))
         assert not state.yolo_reaches(_slot(OTHER))
+
+    def test_a_mirrored_chats_own_yolo_shows_its_time_left(self, home: Path) -> None:
+        """It reaches the chat, so the chat's payload says it is on."""
+        from kiro_crew.dashboard.slot_projection import chat_yolo_remaining
+
+        _boot()
+        chat_yolo.set_available(True)
+        chat_yolo.arm(SESSION, "chat-1-a")
+        assert chat_yolo_remaining(_slot(SESSION, _slack_linked=True)) > 0
+        assert chat_yolo_remaining(_slot(SESSION, _origin="cron")) == 0
 
     @pytest.mark.parametrize(
         "flags",
         [
             {"_origin": "cron"},
             {"_app": "some-app"},
-            {"_slack_linked": True},
             {"linked_session_key": "slack:C1:123"},
             {"_turn_channel_origin": True},
         ],
@@ -300,16 +311,16 @@ class TestItReachesOnlyItsChat:
         chat_yolo.arm(SESSION, "chat-1-a")
         assert not self._state().yolo_reaches(_slot(SESSION, **flags))
 
-    def test_a_cron_delivery_into_the_chat_keeps_asking(self, home: Path) -> None:
+    def test_a_turn_that_does_not_follow_the_chats_mode_keeps_asking(self, home: Path) -> None:
         _boot()
         chat_yolo.set_available(True)
         chat_yolo.arm(SESSION, "chat-1-a")
         # A running turn the owner did not send and whose opener does not follow
-        # the chat's mode (a cron delivery): no reach.
+        # the chat's mode (a card's, an app's, a Shared Crew teammate's): no reach.
         slot = _slot(SESSION, running=True, _turn_owner_sent=False, _turn_mode_opener=False)
         assert not self._state().yolo_reaches(slot)
-        # A background turn that follows the chat's mode (a loop, a sub-agent
-        # completion) is reached.
+        # A turn that follows the chat's mode (a cron delivery, a conductor's send, a
+        # loop, a sub-agent completion) is reached.
         slot = _slot(SESSION, running=True, _turn_owner_sent=False, _turn_mode_opener=True)
         assert self._state().yolo_reaches(slot)
 
@@ -627,11 +638,16 @@ class TestAnEndReachesTheStoredPolicy:
         monkeypatch.setattr(chat_handlers, "sync_session_policies", synced.append)
         state = SimpleNamespace()
         slot = _slot(SESSION, running=True)
+        # A peer's text is the owner's crew at work, so the turn keeps its mode.
         deny_override.note_steer(slot, loop_wake=False, state=state)
+        assert getattr(slot, "_turn_foreign_steered", False) is False
+        assert synced == []
+        deny_override.note_steer(slot, loop_wake=False, state=state, outside_text=True)
         assert slot._turn_foreign_steered is True
         assert synced == [state]
-        # Another chat's steer with no YOLO of its own re-derives nothing.
-        deny_override.note_steer(_slot(OTHER, running=True), loop_wake=False, state=state)
+        # An app's steer into a chat with no YOLO of its own re-derives nothing.
+        other = _slot(OTHER, running=True)
+        deny_override.note_steer(other, loop_wake=False, state=state, outside_text=True)
         assert synced == [state]
 
     def test_a_mode_picked_for_every_chat_ends_every_chats_own(self, home: Path) -> None:
@@ -1888,12 +1904,11 @@ class TestARunningSubAgentFollowsItsChatsYolo:
             "kiro_crew.dashboard.child_deny_override.auto_rests_on_chat_yolo",
             lambda _root, state=None: True,
         )
-        previous = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
-        deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(follows)
-        try:
-            assert turn_session.parent_auto_starts_spawn(MagicMock(), SESSION) is starts
-        finally:
-            deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(previous)
+        # The run's own flag, whatever the task that starts it was asked for: the pump
+        # starts a queued member outside its spawn's context.
+        with deny_override.spawn_mode(None, not follows):
+            started = turn_session.parent_auto_starts_spawn(MagicMock(), SESSION, "", follows)
+        assert started is starts
 
     def test_what_a_stored_auto_rests_on(self, home: Path) -> None:
         from kiro_crew.dashboard.child_deny_override import auto_rests_on_chat_yolo

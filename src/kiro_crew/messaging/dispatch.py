@@ -1327,7 +1327,8 @@ class ChannelTurns:
                     approval_mode=approval_mode,
                     decider=decider,
                     # The process-wide YOLO grant channels honour (``PROCESS_GRANT``).
-                    # A monitor wake has nobody watching: it runs as before, audited.
+                    # A monitor wake has nobody to ask: its cloud commands run audited,
+                    # and YOLO still lifts a held limit (``person_holds.yolo_answers``).
                     soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     deny_all_tools=deny_all_tools,

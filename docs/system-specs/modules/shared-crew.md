@@ -869,8 +869,10 @@ confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
 slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
-answer given only on the owner's turn, no "Always allow" on a confirm card, no
+that is not the owner's and does not follow the chat's mode
+(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
+YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
+YOLO, no "Always allow" on a confirm card, no
 Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only

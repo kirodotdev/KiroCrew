@@ -15,11 +15,16 @@ always-on floor, a governance pin, a self-guard rule (self-protection or
 credential exfiltration) and a companion overlay pattern refuse in every mode
 whatever a stop would say. Naming one answers 409, and Set all rules skips it.
 
+A rule held for a person (``deny_scope.held_for_a_person``) sits at YOLO while it is
+on, and any other rule at Trust or lower: naming a held rule with another stop than
+``off`` or ``yolo`` answers 409 ``held_rule``, a YOLO pick for any other rule reads
+back as Trust, and the snapshot names each row's bounds as ``scope_min`` and
+``scope_max``.
+
 An organisation's policy minimum (``deny_scope.policy_min_stop``, the policy's
 ``deny_rule_min_stop``) holds a rule that is on at that stop or higher:
 naming a rule with a lower stop other than ``off`` answers 409
-``policy_min_stop``, Set all rules raises each rule to its minimum, and the
-snapshot names each row's minimum as ``scope_min``.
+``policy_min_stop``, and Set all rules raises each rule to its minimum.
 The write takes the same lock, endorsement and pending-edit refusal as every
 other denied-commands write (``security._apply_mutation``).
 """
@@ -48,11 +53,12 @@ def _key_is_fixed(key: str, overlay: set[str]) -> bool:
 
 
 def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) -> None:
-    """Add ``scope``, ``scope_fixed`` and ``scope_min`` to each snapshot row, in place.
+    """Add ``scope``, ``scope_fixed`` and the scope bounds to each snapshot row, in place.
 
     ``scope`` is ``off`` for a rule that is off, ``yolo`` (every mode) for a rule
-    with no stop that is on, else the rule's stop. ``scope_min`` is the lowest
-    stop the policy lets the rule sit at while on (``normal`` with no minimum).
+    with no stop that is on, else the rule's stop. ``scope_min`` is the lowest stop
+    the rule can sit at while on (``normal`` with no minimum; ``scope_held`` says it is
+    held for a person, not by the policy) and ``scope_max`` the highest.
     Synchronous: it reads the companion overlay.
     """
     from kiro_crew.security import edition_denied_rules, pinned_builtin_command_ids_for_snapshot
@@ -73,9 +79,18 @@ def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) 
             row["pattern"], pinned
         )
     for row in (*builtins, *user_added):
-        row["scope_min"] = deny_scope.policy_min_stop(row["id"])
+        held = _row_is_held(row)
+        minimum = deny_scope.policy_min_stop(row["id"])
+        row["scope_held"] = held
+        row["scope_min"] = deny_scope.DEFAULT_STOP_HELD if held else minimum
+        row["scope_max"] = deny_scope.higher(row["scope_min"], deny_scope.DEFAULT_STOP_ORDINARY)
         row["scope"] = _shown_stop(row, row["enabled"], state, edition)
     _add_set_all_preview(builtins, user_added, state, edition)
+
+
+def _row_is_held(row: dict) -> bool:
+    """Whether the row's rule is held for a person (a custom rule by its pattern)."""
+    return deny_scope.held_for_a_person(row["pattern"] or row["id"])
 
 
 def _shown_stop(row: dict, enabled: bool, state: dict, edition: Any) -> str:
@@ -212,6 +227,14 @@ async def api_denied_commands_scope(request: web.Request) -> web.Response:
             kind, row = rows[rid]
             if row["scope_fixed"]:
                 return _bad(request, op, "scope_fixed", f"rule {rid} has no scope stop", 409)
+            if _row_is_held(row) and stop not in (deny_scope.STOP_OFF, deny_scope.STOP_YOLO):
+                return _bad(
+                    request,
+                    op,
+                    "held_rule",
+                    f"rule {rid} asks on every call in every mode; it can only be turned off",
+                    409,
+                )
             floor = deny_scope.policy_min_stop(rid)
             if stop != deny_scope.STOP_OFF and deny_scope.higher(stop, floor) != stop:
                 return _bad(

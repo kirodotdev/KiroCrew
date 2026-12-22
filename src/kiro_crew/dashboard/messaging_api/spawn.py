@@ -623,12 +623,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     # attempt to the spawn. Used below only when the body names that same session.
     caller_session = request.headers.get("X-Session-Key", "")
     arrived_under = _session_turn_holding(request, state, caller_session or None)
-    # Whether the issuing turn's deny refusals follow its chat's mode, read here for
-    # the same reason, and only for an internal caller presenting its own session
-    # (``deny_override.spawned_child_follows_chat_mode``): a header alone proves nothing.
-    arrived_follows = request.get("internal_auth") is True and (
-        deny_override.spawned_child_follows_chat_mode(state, caller_session)
-    )
+    # Whether the issuing turn follows its chat's mode, read here for the same reason.
+    arrived_follows = deny_override.asking_turn_follows(request, state)
     try:
         body = await request.json()
     except Exception:
@@ -990,12 +986,8 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    # The run task this spawn creates copies it (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``).
-    _follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.set(
-        arrived_follows and bool(parent_session) and parent_session == caller_session
-    )
-    _state = deny_override.SPAWN_DASHBOARD_STATE.set(state)
-    with admitted_scope(child_admission), deny_override.spawn_follows_reset(_follows, _state):
+    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
+    with admitted_scope(child_admission), deny_override.spawn_mode(state, _follows):
         info = await _spawn_on_loop(
             state,
             task,
@@ -1291,14 +1283,19 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
 
     ``agent_id`` is the conversation id (the first keep=True run's id). Mints
     a NEW run on the same underlying session (resumed via session/load), so
-    the follow-up executes with the conversation's accumulated context.
+    the follow-up executes with the conversation's accumulated context. It follows its
+    chat's mode when the turn that asks does, whichever turn started the conversation.
     """
+    from kiro_crew.dashboard import deny_override
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
+    state: DashboardState = request.app["state"]
+    caller_session = request.headers.get("X-Session-Key", "")
+    # Read before the handler awaits anything, as the spawn route reads it.
+    arrived_follows = deny_override.asking_turn_follows(request, state)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
     if owner_denied is not None:
         return owner_denied
-    state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response(
             {"error": "subagents not available", "code": "subagents_unavailable"},
@@ -1363,7 +1360,8 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # kept conversation's first run resolved (the prelude's own inheritance
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
-    with admitted_scope(child_admission):
+    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
+    with admitted_scope(child_admission), deny_override.spawn_mode(state, _follows):
         info = await _continue_on_loop(
             state,
             conv_id,

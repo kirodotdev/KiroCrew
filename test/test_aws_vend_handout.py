@@ -555,6 +555,25 @@ async def test_a_yes_covers_the_identity_and_not_the_profile_name(fake_aws, audi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["yolo", "trust"])
+async def test_a_hand_out_a_mode_confirmed_names_that_mode(fake_aws, audit, mode):
+    """Each hand-out resting on a mode's yes says so; a person's later yes ends that."""
+    owner = Owner("s1")
+    state.register_bearer(BEARER, owner, "/made-up/config")
+    state.note_session(owner, "s1")
+    state.confirm(KEY, "s1", mode)
+
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    first = audit.log_api_access.call_args.kwargs["resources"]
+    state.confirm(KEY, "s2")
+    assert (await handout.hand_out(BEARER, "", HERE))["ok"] is True
+    second = audit.log_api_access.call_args.kwargs["resources"]
+
+    assert first.endswith(f" confirmed_in=s1 confirmed_by={mode}")
+    assert second.endswith(" confirmed_in=s2")
+
+
+@pytest.mark.asyncio
 async def test_a_yes_in_one_chat_serves_another_chats_process(fake_aws, audit):
     """A chat nobody was asked in is handed the identity, and its record names the yes."""
     first, second = Owner("session-a"), Owner("session-b")

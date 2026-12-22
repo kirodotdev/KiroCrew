@@ -382,7 +382,12 @@ async def deliver_to_session(
         state,
         slot,
         text,
-        session_deliver.peer(steer=False, untrusted=untrusted, start_only=admit is not None),
+        session_deliver.peer(
+            steer=False,
+            untrusted=untrusted,
+            start_only=admit is not None,
+            listed_sender=not untrusted,
+        ),
     )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False

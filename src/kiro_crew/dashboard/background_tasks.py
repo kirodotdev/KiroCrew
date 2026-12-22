@@ -1117,8 +1117,8 @@ def _is_mark(mark: Any) -> TypeGuard[tuple[str, tuple[int, int]]]:
 def slot_asks_nobody(slot: Any) -> bool:
     """:func:`wake_asks_nobody` for *slot*'s current or last turn, read from the slot alone.
 
-    For the checks that see no turn (a card or ask that would open, a deny-rule
-    waiver, Trust reads and Approve for me): a Bot slot whose turn is a job's wake
+    For the checks that see no turn (a card or ask that would open, Trust reads and
+    Approve for me): a Bot slot whose turn is a job's wake
     (``_turn_kas_wake_sid``) or a typed turn that read one. Trust and YOLO do not read
     it (:func:`wake_takes_no_grant`). Never raises.
     """
@@ -1139,13 +1139,30 @@ def wake_waits(state: Any, slot: Any) -> bool:
     asks nobody (:func:`wake_has_no_asker`).
 
     The turn that reads it asks nobody (:func:`note_typed_turn`), so an ask that
-    reaches the gateway before that turn marks it is treated the same. Only a KAS
-    session that started with jobs on has job wakes: another backend's pending
-    agent turn is not one. Never raises.
+    reaches the gateway before that turn marks it is treated the same. Never raises.
     """
     try:
-        if not wake_has_no_asker(slot):
-            return False
+        return wake_has_no_asker(slot) and _wake_pending(state, slot)
+    except Exception:  # noqa: BLE001 -- unknown: treated as waiting, which asks nobody
+        return True
+
+
+def takes_no_grant_now(state: Any, slot: Any) -> bool:
+    """:func:`running_wake_takes_no_grant`, or a job's wake that takes none waits unread on
+    *slot*'s live session: a call that reaches the gateway before its turn marks the slot
+    is that wake's. Never raises."""
+    if running_wake_takes_no_grant(slot):
+        return True
+    return wake_withholds_grants(slot) and _wake_pending(state, slot)
+
+
+def _wake_pending(state: Any, slot: Any) -> bool:
+    """Whether *slot*'s live session holds a job's wake its turn has not read yet.
+
+    Only a KAS session that started with jobs on has job wakes: another backend's
+    pending agent turn is not one. Unknown reads as yes. Never raises.
+    """
+    try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
         provider = state.sessions.get_provider(effective_session_key(slot))
@@ -1280,33 +1297,6 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
         )
     except Exception:  # noqa: BLE001 -- the chat row already says it
         logger.debug("wake decline not posted to the linked thread", exc_info=True)
-
-
-def wake_follows_chat_mode(slot: Any) -> bool:
-    """Whether a turn KAS started for a background job follows the chat's mode for a deny rule.
-
-    Read for the deny-rule override only (``turn_entry``'s ``_turn_mode_opener``): its
-    Trust and YOLO answer follow :func:`wake_takes_no_grant` instead. The turn reads that
-    job's output, which no person saw.
-
-    The rule a chat's other background turns follow
-    (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
-    in the chat and no teammate can reach it (the Shared Crew preview is off). Never
-    in a Bot's chat (:func:`is_bot_slot`). Fails closed.
-
-    "Nobody but the owner" is read from ``_wake_foreign_wrote``, which its writers set
-    wherever they set ``_others_wrote`` except for a live send from the chat's
-    verified creator (:func:`creator_vouches`). The deny-rule readers of
-    ``_others_wrote`` do not change.
-    """
-    if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
-        return False
-    try:
-        from kiro_crew.shared_crew.preview import preview_enabled
-
-        return preview_enabled() is False
-    except Exception:  # noqa: BLE001 -- unreadable: the card asks
-        return False
 
 
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
@@ -1515,7 +1505,6 @@ __all__ = [
     "running_wake_takes_no_grant",
     "wake_withholds_grants",
     "wake_takes_no_grant",
-    "wake_follows_chat_mode",
     "creator_vouches",
     "watch",
     "timed_grant_on",

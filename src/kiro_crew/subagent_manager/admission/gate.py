@@ -1789,7 +1789,7 @@ class _GateMixin(ManagerComponent):
         info._raw_task = task  # unredacted prompt for kiro-cli execution
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
-        info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
+        info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
         # ``POST /api/spawn`` named (``carry_spawn_attempt``), before the pending
@@ -1845,7 +1845,7 @@ class _GateMixin(ManagerComponent):
         from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
 
         parent_trusted = parent_auto_starts_spawn(
-            self._manager, parent_session_key, info.root_session_key
+            self._manager, parent_session_key, info.root_session_key, info._deny_follows_chat_mode
         )
 
         # Shared Crew: each run's runtime starts in its initiator's containment slice.

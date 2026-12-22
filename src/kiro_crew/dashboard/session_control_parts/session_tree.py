@@ -421,9 +421,8 @@ async def fork_session(
         # its first turn on the conducting kit (``crewmate_approval``).
         seeded_from_profile = thread_fork_conducts(caller_key, source_execution)
         posture["profile_seeded"] = seeded_from_profile
-        # A card-scoped trust ("Trust this crew member") covers the caller and the
-        # subagents it spawns, not a fork, so a fork does not inherit it
-        # (``trust_carries``).
+        # Any trust the caller holds, a card-scoped one ("Trust this crew member")
+        # included (``trust_carries``).
         posture["trust"] = not seeded_from_profile and trust_carries(live_caller)
         posture["trust_reads"] = not seeded_from_profile and bool(
             getattr(live_caller, "_trust_reads", False)

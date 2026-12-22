@@ -18,11 +18,11 @@ from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
     is_kas_wake_slot,
-    wake_follows_chat_mode,
+    wake_withholds_grants,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
-from kiro_crew.dashboard.deny_override import note_turn_opener
+from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -399,8 +399,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
         slot._turn_job_wake = bool(_kas_wake_turn)
-        if turn._card_origin:
-            # A job this turn starts runs work a card or an untrusted sender asked for.
+        if turn._card_origin or _crew_log_actor == "app":
+            # A job this turn starts runs work a card, an untrusted sender or an app asked for.
             slot._wake_card_wrote = True
         note_turn_opener(
             slot,
@@ -408,10 +408,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             slot._turn_owner_sent,
             background=_kas_wake_turn,
             creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+            outside_text=opener_is_outside(turn),
         )
-        if _kas_wake_turn and not wake_follows_chat_mode(slot):
-            # A job's wake follows the chat's mode only where its approvals do (never
-            # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
+        if _kas_wake_turn and wake_withholds_grants(slot):
+            # A job's wake follows the chat's mode where it takes the chat's grants.
             slot._turn_mode_opener = False
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.

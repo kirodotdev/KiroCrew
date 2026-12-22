@@ -134,13 +134,31 @@ def test_the_ceiling_is_the_launching_sessions_posture_now(setup):
     assert child._trust is False
 
 
-def test_a_card_scoped_launcher_trust_sets_no_ceiling_above_normal(setup):
-    # A Crew Mode card trust covers the launcher's own tools and does not carry to
-    # what it starts (``approval_posture.trust_carries``), so it lets a workflow
-    # hold no session above ``normal``.
+def test_a_card_scoped_launcher_trust_is_a_trust_ceiling(setup):
+    # A Crew Mode card trust carries to what the launcher starts, as any Trust does
+    # (``approval_posture.trust_carries``), so its workflow keeps a child on Trust.
     state, launcher, port = setup
     launcher._trust = True
     launcher._trust_card_scoped = True
+    child = _open_child(state, launcher, port)
+    assert child._trust is True and child._trust_card_scoped is False
+    out = asyncio.run(
+        port.set_session_mode(
+            run_id="wf_1", caller_session_key=_key(launcher), slot=child.key, mode="trust"
+        )
+    )
+    assert out == {"ok": True, "mode": "trust", "slot": child.key, "unchanged": True}
+    assert child._trust is True
+
+
+def test_a_launcher_trust_that_does_not_carry_sets_no_ceiling_above_normal(setup):
+    # A job's wake that takes no grant lends its Trust to nothing it starts
+    # (``approval_posture.trust_carries``), so it lets a workflow hold no session
+    # above ``normal``.
+    state, launcher, port = setup
+    launcher._trust = True
+    launcher._turn_admission_reserved = True  # its turn runs
+    launcher._turn_job_wake = launcher._wake_card_wrote = True
     child = _open_child(state, launcher, port)
     assert child._trust is False  # create_session does not pass it on either
     child._trust_reads = True  # a person's own choice on the child

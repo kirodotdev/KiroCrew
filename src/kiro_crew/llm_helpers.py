@@ -178,8 +178,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
+        _answering_mode,
         _approval_expired,
         _body_field_link_origin,
+        _gateway_yolo_reaches,
         _orphan_reject_done,
         _orphan_rejects,
         _ReadsAwareGate,

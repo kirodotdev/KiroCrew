@@ -593,6 +593,9 @@ class SlotProjection:
                     pending_approval_info["soft_confirm_why"] = redact(
                         str(meta.get("soft_confirm_why") or "")
                     )
+                if meta.get("session_allow"):
+                    # A yes covers its kind for the session (``session_approvals``).
+                    pending_approval_info["session_allow"] = redact(str(meta["session_allow"]))
                 if any(str(k).startswith("deny_override_") for k in meta):
                     # A deny-rule override: its own decisions, which only its own
                     # card in the session's chat sends.
@@ -623,6 +626,8 @@ class SlotProjection:
                 pending_approval_info["soft_confirm_why"] = str(
                     record.get("soft_confirm_why") or ""
                 )
+            if record.get("session_allow"):
+                pending_approval_info["session_allow"] = str(record["session_allow"])
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
@@ -889,10 +894,10 @@ def chat_yolo_remaining(slot: Any) -> int:
     """Seconds left on *slot*'s own YOLO where it reaches the chat; 0 when it does not."""
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-    from kiro_crew.dashboard.deny_override import slot_is_owners
+    from kiro_crew.dashboard.deny_override import slot_takes_chat_mode
 
     try:
-        if not slot_is_owners(slot):
+        if not slot_takes_chat_mode(slot):
             return 0
         return chat_yolo.remaining_secs(effective_session_key(slot))
     except Exception:

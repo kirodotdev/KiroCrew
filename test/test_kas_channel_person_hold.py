@@ -215,6 +215,24 @@ class TestTurnDriverHoldsForAPerson:
         assert provider.approved == []
         assert provider.rejected == ["rq1"]
 
+    @pytest.mark.parametrize("takes_grants", [True, False], ids=["owner", "another-sender"])
+    def test_yolo_lifts_a_held_bot_limit_only_where_the_turn_takes_the_owners_grants(
+        self, monkeypatch, takes_grants
+    ):
+        """A sender who is not the channel's owner gets no ``auto_approve_session``, so the
+        owner's live YOLO leaves a Bot's held limit to a person on their turn, under a
+        channel's ``auto`` mode too."""
+        from kiro_crew import mate_held_rules
+
+        monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"])
+        grants = {"auto_approve_session": lambda: True} if takes_grants else {}
+        provider, _ = _drive(
+            _ordinary(), approval_mode=APPROVAL_AUTO, soft_confirm_yolo=lambda: True, **grants
+        )
+        assert (provider.approved, provider.rejected) == (
+            (["rq1"], []) if takes_grants else ([], ["rq1"])
+        )
+
 
 # ── slack.gateway: background approvals (cron, subagent, autonudge, task) ──
 

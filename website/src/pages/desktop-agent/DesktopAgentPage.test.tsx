@@ -1026,6 +1026,24 @@ describe('desktop agent panel: approvals', () => {
   })
 
   it.each([
+    ['session', 'Allow commands like this for this session', 'deny_override_session'],
+    ['once', 'Allow once', 'deny_override_once'],
+  ])('an override card with one answer (%s) is one button, with no menu', async (only, label, action) => {
+    fx.approval = { ...PENDING, approvalDenyRule: 'chmod', approvalDenyFamily: 'permissions', approvalDenyCommand: 'chmod 777 x', approvalDenyOnly: only }
+    mount(state('running'))
+    await screen.findByTestId('desktop-agent-approval')
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    expect(fx.handleApprovalAction).toHaveBeenCalledExactlyOnceWith(action)
+  })
+
+  it('an ordinary card names what a yes covers for the rest of the session', async () => {
+    fx.approval = { ...PENDING, approvalSessionAllow: 'aws ec2' }
+    mount(state('running'))
+    expect(await screen.findByTestId('desktop-agent-allow')).toHaveTextContent('Allow aws ec2 for this session')
+  })
+
+  it.each([
     ['the panel\'s Stop', () => fireEvent.click(screen.getByTestId('desktop-agent-stop'))],
     ['a stop the shell sent', () => shellStop()],
   ])('from %s on, the card sends no decision, though the stop is still on its way', async (_, pressStop) => {

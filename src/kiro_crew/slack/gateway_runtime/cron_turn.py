@@ -115,6 +115,10 @@ async def _cron_run_single(
     # resubmit risks duplicate side effects (in-stream transient
     # errors are stream_and_collect's own retry's job).
     _prompt_dispatched = False
+    # How the browser tool's own card reads this run's mode, once the turn starts.
+    from kiro_crew.cron_service import run_mode
+
+    _noted_mode: Callable[[], str] | None = None
     # Tell the reaper which key to target if this run hangs.
     if self.cron_svc is not None:
         self.cron_svc.register_active_session_key(job.id, session_key)
@@ -517,6 +521,12 @@ async def _cron_run_single(
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
+
+        def _run_mode_now() -> str:
+            # Read from the scheduler's current record of the job, so a switch off Trust
+            # asks at the next call.
+            return _fire_mode(current_job(self.cron_svc, job))
+
         _turn_kwargs: dict[str, Any] = dict(
             job_name=job.name,
             directive_refusals=_directive_refusals,
@@ -552,9 +562,7 @@ async def _cron_run_single(
                             + f": {job.name}",
                             on_host_decision=cancelled_wait_raises,
                         ),
-                        # Read from the scheduler's current record of the job,
-                        # so a switch off Trust asks at the next call.
-                        holds=lambda: _fire_mode(current_job(self.cron_svc, job)) == "auto",
+                        holds=lambda: _run_mode_now() == "auto",
                     )
                     if _single_mode == "auto"
                     else self._interactive_approval(
@@ -593,6 +601,9 @@ async def _cron_run_single(
         # none either, as the turns their ends start run after the prompt, outside it.
         if job.persistent_session and not job.hide_in_chat and not _jobs_on:
             _live_run = crew_api_chat_stream.open_run(self.dashboard_state, session_key)
+        # The browser tool's own card asks this run's mode.
+        run_mode.begin(session_key, _run_mode_now)
+        _noted_mode = _run_mode_now
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
@@ -1101,6 +1112,8 @@ async def _cron_run_single(
         # (deadline, cancel, failure) still tells the owner what was refused.
         from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
 
+        if _noted_mode is not None:
+            run_mode.end(session_key, _noted_mode)
         _cron_deny_allow.end_run(job.id)
         _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises

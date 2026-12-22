@@ -332,6 +332,16 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
   })
 
+  it('names what a yes covers for the rest of the session', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ session_allow: 'aws ec2' })],
+    })
+    mount()
+    hover('gate')
+    expect(await screen.findByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+  })
+
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
     const { ApiError } = await vi.importActual<typeof import('../../api/client')>('../../api/client')
     api.decideApproval.mockRejectedValue(new ApiError(404, 'not pending'))

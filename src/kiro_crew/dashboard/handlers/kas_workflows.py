@@ -337,20 +337,20 @@ def _mark_running_turn(slot: Any, message: str) -> None:
     starts when channel content started the run or its origin was not kept. Read
     before the router drops the message's token.
 
-    A channel run's end also sets ``_others_wrote`` when no turn task runs: a
-    chat that Pause all holds or a send has reserved is idle on Kiro Agent's
-    side, so Kiro Agent's own turn reads the end in its session.
+    A job started from here on may run work the channel asked for, so the chat is also
+    marked as one whose job wakes take no Trust or YOLO
+    (``background_tasks.wake_withholds_grants``), turn task or none: a chat that Pause
+    all holds or a send has reserved is idle on Kiro Agent's side, whose own turn reads
+    the end in its session.
     """
     from kiro_crew.kas_workflows import router as router_mod
 
     router = getattr(router_mod, "_ROUTER", None)
     if router is None or not router.observe_from_channel(message):
         return
-    # Channel content reached the chat, as other work does (``deny_override``),
-    # so its sub-agents and later background turns get no YOLO answer after this.
     from kiro_crew.dashboard.deny_override import mark_wake_foreign
 
-    slot._others_wrote = True
+    slot._others_wrote = slot._wake_card_wrote = True
     mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True

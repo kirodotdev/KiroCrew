@@ -220,7 +220,8 @@ async def test_B_trust_this_worker_trusts_the_worker_not_its_conductor(state):
 
 
 @pytest.mark.asyncio
-async def test_F1_card_trust_does_not_pass_to_the_sessions_the_worker_creates(state):
+async def test_F1_card_trust_passes_to_the_sessions_the_worker_creates(state):
+    from kiro_crew.dashboard.approval_inheritance import inherit_posture
     from kiro_crew.dashboard.approval_posture import trust_carries
 
     worker, _fut, _mid = _crew(state)
@@ -231,8 +232,13 @@ async def test_F1_card_trust_does_not_pass_to_the_sessions_the_worker_creates(st
         )
         assert resp.status == 200, await resp.text()
     assert worker._trust is True and worker._trust_card_scoped is True
-    # A session this worker creates later is born asking.
-    assert trust_carries(worker) is False
+    # A session this worker creates later is born trusted, by its creator and not the owner.
+    assert trust_carries(worker) is True
+    child = state.get_or_create_slot("child", origin=SlotOrigin.USER)
+    assert child._trust is False
+    inherit_posture(child, worker)
+    assert child._trust is True and child._trust_owner_set is False
+    assert child._trust_card_scoped is False
 
 
 @pytest.mark.asyncio

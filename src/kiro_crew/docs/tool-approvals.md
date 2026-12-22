@@ -98,11 +98,16 @@ a shell rule is your decision to make.
   event log (`mcp_auto_approve_withheld`); nothing in the chat says so, and the
   tool keeps asking.
 - **Trust mode** stops most prompts in the chat, not one tool's. Use it only
-  when that is what you want. Some still wait for you: the card before an
-  irreversible cloud command, the denied-command rules the maintainer holds,
-  the override card for a sub-agent's call or a background turn, an MCP
-  question that asks you to type or pick something, and a sign-in link; see
-  [Security model](security-model.md#denied-command-rules) and
+  when that is what you want. It still asks once for a cloud command that cannot be
+  undone, a command that one of your denied-command rules refuses, and a call under a
+  limit your Bot asks you about first. Your yes covers that kind of call until the
+  chat ends or Kiro Crew restarts, and the card's button says so: **Allow aws ec2 for this
+  session**, **Allow commands like this for this session** or **Allow for this
+  session**. A few rules held for you (wiping a disk or a home folder, a push that can
+  reach a protected branch, a reverse shell) ask on every call, on YOLO too, with
+  **Allow once** only. An MCP question that asks you to type or pick something and a
+  sign-in link also wait for you. See
+  [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask) and
   [Blocked commands](blocked-commands.md). Avoid it in Codex chats: a command
   that runs there can read every file Codex reads, including Codex's sign-in
   file `~/.codex/auth.json`, and Trust mode lets every such command run without asking you.

@@ -94,6 +94,9 @@ class Origin:
     #: the steer it makes, in memory, so the wake mark can tell the chat's verified
     #: creator (``background_tasks.creator_vouches``); never a queue entry.
     caller_key: str = ""
+    #: The text is a chat app sender's whose live message takes the chat's tool grants
+    #: and nothing more (``channel_host.deliver``): its turn answers no override card.
+    listed_sender: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -111,6 +114,7 @@ def peer(
     untrusted: bool = False,
     start_only: bool = False,
     caller_key: str = "",
+    listed_sender: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -123,6 +127,7 @@ def peer(
     *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
+    *listed_sender* marks a channel server's proven-live sender (:attr:`Origin.listed_sender`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -135,6 +140,7 @@ def peer(
         untrusted=untrusted,
         start_only=start_only,
         caller_key=caller_key,
+        listed_sender=listed_sender,
     )
 
 
@@ -528,6 +534,7 @@ async def _deliver_peer(
         return NOT_DELIVERED
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
@@ -542,6 +549,7 @@ async def _deliver_peer(
                 prompt,
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
+                _outside_text=origin.listed_sender,
             )
 
     if origin.start_only:
@@ -562,6 +570,7 @@ async def _deliver_peer(
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
                 **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
+                **({OUTSIDE_TEXT_META_KEY: True} if origin.listed_sender else {}),
             },
             relay_meta=relay_meta,
             author=author,

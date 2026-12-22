@@ -7,8 +7,8 @@ trusted for reading, clicking, typing and uploading: that "act" grant covers
 ``upload`` on its host (:func:`site_grant_host`). A later ruling ("YOLO和trust情况下
 browser 用JS不需要approval") lifts the card from ``js`` when that "act" grant covers
 the current tab's host, and the latest ("remove any approval when session is in trust
-or yolo for browser use") lifts it from all four when the chat trusts all tools or
-YOLO reaches it (:func:`trusts_all_tools`). The default spec grants the
+or yolo for browser use") lifts it from all four in every kind of session Trust or a
+live YOLO answers for (:func:`trusts_all_tools`). The default spec grants the
 whole ``@kirocrew-core`` server in ``allowedTools``, so the host never raises a
 permission request for a ``browser`` call and no approval surface sees it. This
 check runs in the op route instead (:func:`kiro_crew.dashboard.handlers.browser_ops.run_browser_op`),
@@ -20,8 +20,9 @@ which every call reaches:
   ``trust_scope_changed`` off that host, and an upload refuses files under the
   strict sandbox's hidden folders. A "read" grant and an app's slot never cover
   either;
-* any of the four on a person's dashboard slot that trusts all tools, or that a live
-  YOLO reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fences
+* any of the four runs without a card where Trust or a live YOLO answers for the
+  caller's session: a person's dashboard slot, a sub-agent run or a workflow's step
+  under the chat or job that started it, a cron run (:func:`trusts_all_tools`); the own-tab fences
   still hold ``js`` and ``cdp`` to the caller's tabs, the navigate gate still holds
   ``http_get``, and an ``upload`` still sends nothing the strict sandbox hides from
   the agent (that file goes on the card, ``needs_card``);
@@ -44,9 +45,9 @@ which every call reaches:
   (``workflow-<run>`` on its closed chat's ``dashboard:<chat>`` key) are named
   apart from the key folded by ``dashboard_slot_key``, so this lookup finds no
   slot for either and both are refused on purpose: whether a result tab may
-  raise this approval card is the owner's decision. A sub-agent run's refusal (a
-  ``subagent:`` key) says no mode lifts it and to report the step to whoever
-  started the run (:data:`RUN_TEXT`);
+  raise this approval card is the owner's decision. The refusal of a sub-agent run
+  (a ``subagent:`` key) names the two modes that would run the step there and says
+  to report it to whoever started the run (:data:`RUN_TEXT`);
 * the card shows the whole call (the script and the tab it runs in, the DevTools
   method and its params, the address with its query and headers, or the files), redacted as every question card is,
   so a call too long to show is refused rather than cut.
@@ -100,11 +101,26 @@ NOBODY_TEXT = (
     "typing and uploading), and this session has no dashboard window that can show one, "
     "so the step was not run"
 )
-#: ``needs_person`` for a sub-agent run (a ``subagent:`` key): no chat's mode reaches it here.
+#: ``needs_person`` for a sub-agent run (a ``subagent:`` key), which has nobody to show a
+#: card to: neither mode answers for it, or its upload names a file the sandbox hides.
 RUN_TEXT = (
-    "a sub-agent run cannot run js, cdp, http_get or upload, whatever mode the chat that "
-    "started the work is in, so the step was not run; do not try it again: report the "
-    "step and why you need it to whoever started this run"
+    "a sub-agent run has nobody to show a card to, so it runs js, cdp, http_get and upload "
+    "only while the chat or job that started it is on Trust or YOLO, and never an upload "
+    "from a folder the sandbox hides; the step was not run. Do not try it again: report "
+    "the step and why you need it to whoever started this run"
+)
+#: ``needs_person`` for a scheduled job's run (a ``cron:`` key), which has no window to show
+#: a card on, on neither mode.
+CRON_TEXT = (
+    "js, cdp, http_get and upload ask the user on a card, and a scheduled job's run has no "
+    "dashboard window that can show one, so the step was not run; they run without a card "
+    "while the job's Approval is Trust or YOLO is on"
+)
+#: ``needs_person`` for such a run's upload of a file in a folder the sandbox hides.
+CRON_HIDDEN_TEXT = (
+    "this upload includes a file in a folder the sandbox hides from the agent, which only a "
+    "person can send from a card, and a scheduled job's run has no dashboard window that can "
+    "show one, so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
 #: ``typed_answer``'s error: the person typed words on the card instead of a choice.
@@ -494,6 +510,8 @@ async def open_card(
     # result tab may raise this approval card is the owner's decision.
     slot_key = dashboard_slot_key(session_key) if session_key.startswith("dashboard:") else ""
     if not slot_key or not isinstance(slots, dict) or slot_key not in slots:
+        if session_key.startswith("cron:"):
+            return harness_ops.refusal("needs_person", CRON_HIDDEN_TEXT if hidden else CRON_TEXT)
         return harness_ops.refusal("needs_person", RUN_TEXT if run else NOBODY_TEXT)
     if _crew_worker_refusal(state, slot_key, session_key) is not None:
         return harness_ops.refusal(
@@ -578,14 +596,14 @@ def arrived_asking_nobody(request: Any) -> bool:
 
 def note_arrival(state: Any, session_key: str, request: Any) -> None:
     """Mark *request* with :func:`asks_nobody`, and whether its turn is a job's wake that
-    takes no grant (``background_tasks.running_wake_takes_no_grant``), as they read on
-    arrival. Never raises."""
+    takes no grant, one still waiting to attach included
+    (``background_tasks.takes_no_grant_now``), as they read on arrival. Never raises."""
     try:
         request[WAKE_AT_ARRIVAL] = asks_nobody(state, session_key)
-        from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+        from kiro_crew.dashboard.background_tasks import takes_no_grant_now
 
         slot = _person_slot(state, session_key)
-        request[WAKE_NO_GRANT_AT_ARRIVAL] = slot is not None and running_wake_takes_no_grant(slot)
+        request[WAKE_NO_GRANT_AT_ARRIVAL] = slot is not None and takes_no_grant_now(state, slot)
     except Exception:  # noqa: BLE001 -- an in-gateway caller: no Bot slot to read
         pass
 
@@ -617,16 +635,29 @@ def _card_turn(session_key: str, slot: Any, request: Any) -> bool:
 
 
 def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None) -> bool:
-    """Whether this call runs with no card: its slot trusts all tools, or YOLO reaches it.
+    """Whether this call runs with no card: Trust or a live YOLO answers for its session.
 
-    Read through the same two checks the permission path decides by
-    (``tool_approval._slot_is_trusted``, ``is_yolo_active`` with ``yolo_reaches``), so
-    the card lifts exactly where the chat's other tool calls run unasked. Only a
-    person's dashboard slot, and never in a Dashboard card's turn: an app's slot and a
-    card's turn keep the card.
+    Read as the permission path decides, in every kind of session, so the card lifts
+    exactly where the session's other tool calls run unasked: a person's chat
+    (``tool_approval._slot_is_trusted``, ``yolo_reaches``), a sub-agent under one
+    (``deny_override.run_mode``), a cron run or a sub-agent under it (the job's mode,
+    or the gateway's YOLO), whoever made the job, and a workflow's step (the mode of the
+    chat that started the workflow run, ``workflow_step_mode``). Never in a Dashboard
+    card's turn, on an app's slot or for a run either started, which keep the card.
     """
     if op not in OPS:
         return False
+    if session_key.startswith("subagent:"):
+        return _run_trusts(state, session_key)
+    if session_key.startswith("cron:"):
+        from kiro_crew.cron_service import run_mode
+
+        return _gateway_yolo(state) or run_mode.trusts(session_key)
+    from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+    launch = step_launch(session_key, state)
+    if launch is not None:
+        return bool(launch.mode()) if launch.from_chat else _gateway_yolo(state)
     slot = _person_slot(state, session_key)
     if slot is None or _arrived_taking_no_grant(request):
         return False
@@ -638,6 +669,26 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
         callable(yolo) and yolo() and callable(reaches) and reaches(slot)
     )
     return trusted and not _card_turn(session_key, slot, request)
+
+
+def _gateway_yolo(state: Any) -> bool:
+    """Whether a live gateway YOLO reaches a run no chat stands behind."""
+    return bool(state.is_yolo_active() and state.yolo_reaches(None))
+
+
+def _run_trusts(state: Any, session_key: str) -> bool:
+    """Whether Trust or YOLO answers for the sub-agent run on *session_key*."""
+    from kiro_crew.dashboard.deny_override import live_run_on, mode_root, run_mode
+
+    run = live_run_on(state, session_key)
+    if run is None:
+        return _gateway_yolo(state)
+    root = mode_root(run, state)
+    inherits = False
+    if not root.startswith("dashboard:"):
+        sessions = getattr(state, "sessions", None)
+        inherits = sessions is not None and sessions.get_approval_policy(root) == "auto"
+    return bool(run_mode(root, run, inherits_auto=inherits, state=state))
 
 
 def site_grant_host(
@@ -699,6 +750,8 @@ async def gate(
 
 __all__ = [
     "ALLOW",
+    "CRON_HIDDEN_TEXT",
+    "CRON_TEXT",
     "DENY",
     "OPS",
     "approved_trust_host",

@@ -44,6 +44,7 @@ import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
 import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
 import { pickRecap } from '../../types/sessionSummary'
+import { sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 
 /** The pointer must rest this long on a row before the card opens. */
 export const OPEN_DELAY_MS = 350
@@ -402,6 +403,7 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
   const box = 'rounded-lg bg-bg-hover px-2 py-[7px] text-[12px] leading-[16px]'
   if (ask.kind === 'approval') {
     const tool = showInvisible(ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool'))
+    const covers = sessionAllowLabel(ask.sessionAllow)
     const done = outcome && outcome !== 'pending' && outcome !== 'error' ? outcome
       : ask.resolved ? (ask.resolved === 'stale' ? 'expired' : ask.resolved.startsWith('approved') ? 'elsewhere_approved' : 'elsewhere_denied') : undefined
     return (
@@ -425,8 +427,8 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
                 aria-label={t('pages.chatSidebar.needsMeCard.deny_aria', { tool })}
                 onClick={() => onDecide(ask, false)}>{t('pages.chatSidebar.needsMeCard.deny')}</Btn>
               <Btn type="button" disabled={outcome === 'pending'} className="px-2.5 py-0.5 text-[11px] font-semibold bg-ok text-ok-fg border-ok hover:bg-ok hover:brightness-110"
-                aria-label={t('pages.chatSidebar.needsMeCard.approve_aria', { tool })}
-                onClick={() => onDecide(ask, true)}><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approve')}</Btn>
+                aria-label={covers || t('pages.chatSidebar.needsMeCard.approve_aria', { tool })}
+                onClick={() => onDecide(ask, true)}><Check size={12} aria-hidden />{covers || t('pages.chatSidebar.needsMeCard.approve')}</Btn>
             </>
           )}
           {!done && (!ask.requestMid || !decidable) && <span className="text-[11px] text-muted">{t(decidable ? 'pages.chatSidebar.needsMeCard.answer_in_session' : 'pages.chatSidebar.needsMeCard.decide_on_conductor')}</span>}

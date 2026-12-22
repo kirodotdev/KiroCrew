@@ -1136,7 +1136,7 @@ async def chat_yolo_pick(
 
     swept: set[str] = set()
     for s in sharing:
-        # Only a turn the chat's YOLO reaches: a cron delivery's or a teammate's
+        # Only a turn the chat's YOLO reaches: a teammate's, an app's or a card's
         # turn keeps its card, as a live chat YOLO would still draw it.
         if not chat_yolo_reaches(s):
             continue
@@ -1165,8 +1165,8 @@ def _runs_under_follow_chat_mode(state: Any, session: str) -> bool:
 
     A run follows it when the turn its spawn tree started from did
     (``SubagentInfo._deny_follows_chat_mode``, set from
-    ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``): never a cron delivery's, a
-    teammate's or a channel's turn, whatever the chat runs now. A run whose chain
+    ``deny_override.SPAWN_FOLLOWS_CHAT_MODE``): never a teammate's, an app's, a card's
+    or a channel's turn, whatever the chat runs now. A run whose chain
     up to a chat cannot be read counts as one that does not. No run list: False.
     """
     agents = getattr(getattr(state, "subagents", None), "_agents", None)
@@ -1199,8 +1199,9 @@ def sweep_subagent_approvals(
     by :func:`sweep_yolo_override_cards`), not a card only a person may answer
     (``person_only``), and nothing but a sub-agent's card of this chat whose
     running turn the chat's YOLO reaches (``effective_mode.chat_yolo_reaches``:
-    never a cron delivery's or a teammate's turn).
+    never a teammate's, an app's or a card's turn).
     """
+    from kiro_crew.dashboard.approval_posture import note_mode_answer
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
     from kiro_crew.dashboard.interaction_coordinator import is_override_record
     from kiro_crew.sel import sel
@@ -1220,6 +1221,7 @@ def sweep_subagent_approvals(
         owner = state._slots.get(str(record.get("slot") or ""))
         if owner is None or _session_of(owner) != session or not chat_yolo_reaches(owner):
             continue
+        note_mode_answer(state, aid, "yolo")
         state.resolve_approval(aid, True)
         answered += 1
         try:

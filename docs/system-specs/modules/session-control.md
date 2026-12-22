@@ -1423,7 +1423,7 @@ the sid is written to the transcript, which an agent's file tools can edit, so a
 metadata edit cannot forge the gateway-authored lineage the fenced crew log
 records (see `crew-log-emitter.md`).
 
-**Approval posture** — the caller's `_trust` and `_trust_reads` transfer, so a
+**Approval posture** — the caller's `_trust` (a Crew Mode card trust included) and `_trust_reads` transfer, so a
 trusted operator's dispatched worker does not stall on a prompt nobody is
 watching. This is the posture `parent_trusted` already gives a `spawn_run`
 subagent, which reads the parent's stored `"auto"` policy, so the same delegation

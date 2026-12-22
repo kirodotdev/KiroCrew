@@ -158,8 +158,10 @@ async def _step_refusal(
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
             return f"identity: {why}", False, None
+    waivers = await _yolo_waivers(self, owner[0])
+    mode = _answering_mode(self, owner[0])
     try:
-        reason = await asyncio.to_thread(self._input_screen, event, params)
+        reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
         reason = "the tool-input screen could not run"
@@ -184,6 +186,8 @@ async def _step_refusal(
             chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
+            **({"mode": mode} if mode else {}),
+            **waivers,
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
@@ -207,11 +211,7 @@ async def _recheck_refusal(
         return "identity: the step's identity was not kept", False
     command = approval.raw_command
     if command is not None:
-        try:
-            reason = await asyncio.to_thread(self._screen, command)
-        except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
-            logger.warning("workflow step screen failed; rejecting", exc_info=True)
-            reason = "the deny-rule screen could not run"
+        reason = await _command_refusal(self, approval.workflow_id, command)
         if reason:
             return f"deny rule: {reason}", False
     refusal, held, _event = await self._step_refusal(
@@ -299,6 +299,49 @@ async def _audit_person_answer(
         logger.warning("workflow step rejection not logged", exc_info=True)
 
 
+async def _command_refusal(self: KasWorkflowRouter, workflow_id: str, command: str) -> str | None:
+    """Why the operator's deny rules refuse *command*, past those the chat's YOLO passes.
+
+    A screen that cannot run refuses.
+    """
+    try:
+        waivers = await _yolo_waivers(self, workflow_id)
+        return await asyncio.to_thread(self._screen, command, **waivers)
+    except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
+        logger.warning("workflow step screen failed; rejecting", exc_info=True)
+        return "the deny-rule screen could not run"
+
+
+async def _yolo_waivers(self: KasWorkflowRouter, workflow_id: str) -> dict[str, frozenset[str]]:
+    """``{"waived": ...}``, the deny rules a live YOLO on the owning chat passes, else ``{}``."""
+    if _answering_mode(self, workflow_id) != "yolo":
+        return {}
+    from kiro_crew.dashboard.deny_override import yolo_waiver_keys
+
+    keys = await asyncio.to_thread(yolo_waiver_keys)
+    return {"waived": keys} if keys else {}
+
+
+def _answering_mode(self: KasWorkflowRouter, workflow_id: str) -> str:
+    """The owning chat's mode as it answers what holds *workflow_id*'s steps now:
+    ``"yolo"``, ``"trust"`` or ``""``.
+
+    It answers a first AWS use and a held Bot limit, and YOLO passes the deny rules
+    too. An app's chat answers none of them, and nor does any chat for a run channel
+    content started (:func:`_from_channel`), as on the turn that reads that run's end.
+    """
+    slot_key = self.slot_of(workflow_id) or ""
+    reader = self._slot_mode.get(slot_key)
+    chat = _chat_identity(self, slot_key)
+    if reader is None or chat is None or chat[1] or _from_channel(self, workflow_id):
+        return ""
+    try:
+        mode, reason = reader(False)
+    except Exception:  # noqa: BLE001 -- an unreadable mode answers nothing
+        return ""
+    return "" if mode != "trust" else "yolo" if reason == "yolo" else "trust"
+
+
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
     """The owning chat's approval mode now for *workflow_id*'s steps, or None when unreadable."""
     slot_key = self.slot_of(workflow_id)
@@ -317,8 +360,9 @@ def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
     A run gets an origin only when this router sees it start: the launch route's
     own start, or its first notification (:func:`_note_first_sight`). A run it
     first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
-    record of this gateway names, counts as channel content's, the side that
-    keeps the ``--approval yolo`` grant from its steps.
+    record of this gateway names, counts as channel content's, the side that keeps
+    the ``--approval yolo`` grant, and a mode's answer to a deny rule, a held Bot
+    limit or a first AWS use, from its steps.
     """
     return self._run_from_channel.get(workflow_id, True)
 

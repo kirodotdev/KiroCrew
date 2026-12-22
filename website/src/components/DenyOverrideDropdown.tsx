@@ -4,6 +4,7 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuItem
 } from './ui/dropdown-menu'
 
+import { Btn } from './ui'
 import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { showInvisible } from '../utils/invisibleText'
 import { i18nT } from '../i18n/t'
@@ -94,11 +95,17 @@ export function DenyOverrideWarning({ rule, family, detail, command }: { rule: s
 /** The two decisions an override card sends; only the owner's dashboard may. */
 export type DenyOverrideAction = 'deny_override_once' | 'deny_override_session'
 
+/** The one scope a card offers when the server takes no other. */
+export type DenyOverrideOnly = 'once' | 'session'
+
 interface DenyOverrideDropdownProps {
   disabled?: boolean
   className?: string
   /** The rule's family slug; picks what the "Allow for this session" row names. */
   family?: string
+  /** Set when the server takes one answer only: under Trust a yes covers this kind
+   *  of command for the session, and a rule held for a person covers one call. */
+  only?: DenyOverrideOnly
   onAction: (action: DenyOverrideAction) => void
   /** The refused call as the card shows it: its command and the rest of its
    *  input. Either row runs it. The command is also in the warning under the
@@ -122,13 +129,21 @@ interface DenyOverrideDropdownProps {
  * the override one deliberate step away: the person opens the menu and picks
  * a scope, rather than meeting a primary button that runs a refused command.
  *
- * Allow once is first because it is the narrower grant.
+ * Allow once is first because it is the narrower grant. A card the server takes one
+ * answer for (*only*) has nothing to choose, so it is a plain button.
  */
-export default function DenyOverrideDropdown({ disabled, className, family, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
+export default function DenyOverrideDropdown({ disabled, className, family, only, onAction, pendingCall, modal }: DenyOverrideDropdownProps) {
   const [open, setOpen] = useState(false)
   // The refused command alone is in the warning under the buttons, which this
   // menu never covers; anything more, or a call with no command, is printed here.
   const showCall = !!pendingCall && (!!pendingCall.input || (!pendingCall.command && !!pendingCall.tool?.name))
+
+  if (only) return (
+    <Btn type="button" disabled={disabled} className={`text-left ${className ?? ''}`} data-testid={`deny-override-${only}`} onClick={() => onAction(only === 'once' ? 'deny_override_once' : 'deny_override_session')}>
+      <ShieldAlert size={12} className="shrink-0 text-warn" />
+      {only === 'once' ? i18nT('components.chatInput.allow_once') : i18nT('components.denyOverride.allow_kind_session')}
+    </Btn>
+  )
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} modal={modal}>

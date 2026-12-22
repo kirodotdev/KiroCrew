@@ -26,6 +26,7 @@ import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterEr
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
+import { sessionAllowLabel } from '../chat-input/sessionAllow'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -680,7 +681,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   .filter(a => typeof a?.id === 'string' && typeof a?.label === 'string' && typeof a?.url === 'string')
                   .map(a => ({ ...a, label: noteActionLabel(n, a), safeUrl: safeInternalUrl(a.url) }))
                   .filter(a => a.safeUrl)
-                const approveLabel = i18nT('components.notifications.notificationFeed.approve')
+                const approveLabel = sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationFeed.approve')
                 const rejectLabel = i18nT('components.notifications.notificationFeed.reject')
                 // A settled row (retired, or decided with a failed DELETE) has
                 // no Approve/Reject to retry with, so a retryable failure from

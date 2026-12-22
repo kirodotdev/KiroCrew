@@ -186,18 +186,21 @@ def approval_policy_of(manager: Any, key: str) -> str:
     return "auto" if revoked is not None and not revoked() else ""
 
 
-def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
-    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+def parent_auto_starts_spawn(
+    manager: Any, parent_key: str, root_key: str = "", follows: bool | None = False
+) -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn with no prompt.
 
     Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
     rests on the chat's own YOLO alone for a spawn a turn that does not follow the
-    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    chat's mode asked for (*follows* is ``SubagentInfo._deny_follows_chat_mode``;
+    ``child_deny_override.spawn_not_reached_by_chat_yolo``).
     """
     if not parent_key or approval_policy_of(manager, parent_key) != "auto":
         return False
     from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
 
-    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key, follows=follows is True)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -240,7 +243,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     parent has ``auto``, and under no session when it does not, since a parent's Trust
     can live on its tab without reaching this policy. Records on *info* the lineage the
     grant's per-request re-check reads (``()`` for a fallback or a grant of the spawn's or
-    the operator's own, ``None`` with no ``"auto"``); a stored ``"auto"`` without one is
+    the operator's own, ``None`` with no ``"auto"``), and the parent's own where such a
+    grant stands beside it (``_parent_auto_lineage``); a stored ``"auto"`` without one is
     not inherited."""
     _sa = _facade()
     sessions = self._manager._sessions
@@ -270,6 +274,7 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
             parent_policy = ""
         else:
             lineage = (*(founder_lineage or ()), *lineage)
+    info._parent_auto_lineage = (lineage or ()) if parent_policy == "auto" else ()
     # Explicit approval_mode from spawn caller (e.g. Mochi bg agent)
     # A spawn's own or the config's ``auto`` is a session Trust: a policy that denies
     # ``trust`` refuses both, and the child asks instead.

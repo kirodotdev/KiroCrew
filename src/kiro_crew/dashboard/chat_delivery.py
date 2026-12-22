@@ -43,7 +43,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import note_steer
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, note_steer
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
     PUT_BACK_KEY,
@@ -795,11 +795,11 @@ async def steer_into_running_turn(
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
     if not owner_origin:
-        # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
-        # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
+        # Not the owner's: no crew-scoped read; an app's or another person's ends the chat's mode.
         slot._turn_owner_sent = False
         vouched = creator_vouches(state, slot, sender_key)
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state, creator_sent=vouched)
+        loop, out = nudge_meta is not None, bool(app_actor or user_origin)
+        note_steer(slot, loop_wake=loop, state=state, creator_sent=vouched, outside_text=out)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -1561,13 +1561,13 @@ def queue_for_next_turn(
     if composer_send:
         meta[COMPOSER_SEND_META] = True
     if author:
-        # *author* is the server-derived Shared Crew author of a person's send
-        # (``attribution.author_meta``). The drain unions it onto the row and
-        # charges the drained turn to that person.
+        # The server-derived author of a person's send (``attribution.author_meta``): the
+        # drain unions it onto the row and charges the turn to that person.
         meta["author"] = dict(author)
+        if directive_user_origin and not directive_owner_origin:
+            meta[OUTSIDE_TEXT_META_KEY] = True
     if banner:
-        # Already bounded and redacted by the caller (``normalize_banner``).
-        meta[CHAT_BANNER_META_KEY] = banner
+        meta[CHAT_BANNER_META_KEY] = banner  # bounded and redacted by ``normalize_banner``
     if knowledge:
         meta.update(knowledge)
     if pastes:

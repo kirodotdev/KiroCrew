@@ -111,13 +111,16 @@ def _bot_slot(**extra):
     return SimpleNamespace(key="member-alice", linked_session_key="", mode="member", **extra)
 
 
-def test_a_wake_in_a_bots_chat_follows_no_chat_mode_for_a_deny_rule(monkeypatch):
+def test_a_wake_in_a_bots_chat_follows_the_chats_mode_for_a_deny_rule(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
+    from kiro_crew.dashboard import deny_override
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    plain = SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=False)
-    assert dash_bt.wake_follows_chat_mode(plain) is True
-    assert dash_bt.wake_follows_chat_mode(_bot_slot(_others_wrote=False)) is False
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="")
+    for slot in (plain, _bot_slot()):
+        deny_override.note_turn_opener(slot, "agent", False, background=True)
+        assert deny_override.turn_follows_chat_mode(slot) is True
+        assert dash_bt.wake_withholds_grants(slot) is False
 
 
 def test_only_a_wake_turn_in_a_bots_chat_asks_nobody():
@@ -225,7 +228,7 @@ async def test_a_card_in_a_bots_wake_turn_is_declined_and_both_chats_are_told(
 ):
     state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
     _kas_jobs_session(monkeypatch)
-    # What a deny-rule override in this turn reads (``deny_override.turn_follows_chat_mode``).
+    # Whether this turn follows the chat's mode (``deny_override.turn_follows_chat_mode``).
     mode_opener: list[bool] = []
     client.stream_unsolicited = MagicMock(
         side_effect=lambda *a, **kw: _async_events(
@@ -263,8 +266,8 @@ async def test_a_card_in_a_bots_wake_turn_is_declined_and_both_chats_are_told(
 
     # Nothing was ever pending for a person to answer, and nothing was approved.
     assert clicked == []
-    # No YOLO or Trust answers a deny-rule override here either.
-    assert mode_opener and not any(mode_opener)
+    # The turn follows the chat's mode, and Normal answers no card of it.
+    assert mode_opener and all(mode_opener)
     # No slots update ever showed the chat as needing an approval.
     assert waiting_on_push and not any(waiting_on_push)
     client.approve_tool.assert_not_called()
@@ -458,21 +461,25 @@ def test_a_wake_that_ended_before_a_typed_turn_is_not_its_to_read(monkeypatch, p
         bt.STORE.forget(sid)
 
 
-def test_a_session_deny_override_waives_nothing_in_a_turn_that_asks_nobody(monkeypatch):
-    # The owner's session override of a deny rule is a grant: a Bot's job turn, or
-    # a typed turn that reads one, gets the (declined) override card instead.
+def test_a_session_deny_override_covers_a_turn_that_asks_nobody(monkeypatch):
+    # The owner said yes to the rule for this session, so a Bot's job turn, or a typed
+    # turn that reads one, needs no card for it, as the chat's other turns do not.
     from kiro_crew.dashboard import deny_override
+    from kiro_crew.security import deny_scope
 
     monkeypatch.setattr(deny_override, "slot_may_override", lambda _slot, _event: True)
+    held = sorted(deny_scope.HELD_FOR_A_PERSON_RULE_IDS)[0]
     slot = _make_slot("member-alice")
-    slot._deny_waivers = {"rule-key"}
-    slot._turn_kas_wake_sid = ""
-    assert deny_override.slot_deny_waivers(slot, object()) == frozenset({"rule-key"})
-    slot._turn_kas_wake_sid = "sid-bot"
-    assert deny_override.slot_deny_waivers(slot, object()) == frozenset()
-    slot._turn_kas_wake_sid = ""
-    slot._kas_typed_mark = ("", (-1, 0))  # a typed turn that read a wake
-    assert deny_override.slot_deny_waivers(slot, object()) == frozenset()
+    slot._deny_waivers = {"rule-key", held}
+    no_mark, read_a_wake = None, ("", (-1, 0))
+    for wake_sid, typed_mark in (("", no_mark), ("sid-bot", no_mark), ("", read_a_wake)):
+        slot._turn_kas_wake_sid, slot._kas_typed_mark = wake_sid, typed_mark
+        assert dash_bt.slot_asks_nobody(slot) is bool(wake_sid or typed_mark)
+        assert deny_override.slot_deny_waivers(slot, object()) == frozenset({"rule-key", held})
+        # Under Trust or YOLO a rule held for a person is never remembered.
+        for grant in ("trust", "yolo"):
+            waived = deny_override.slot_deny_waivers(slot, object(), grant=grant)
+            assert waived == frozenset({"rule-key"})
 
 
 def test_a_wake_notice_says_nothing_about_how_the_job_ended():
@@ -509,31 +516,38 @@ async def test_a_typed_turn_that_reads_a_queued_wake_asks_nobody(tmp_path, monke
     ]
 
 
-def test_no_grant_answers_an_override_or_confirm_ask_in_a_bots_wake(monkeypatch):
-    # YOLO would answer a deny-rule override card or a confirm-only ask on the
-    # owner's own turn (grant_answers); a turn that asks nobody gets neither.
-    from kiro_crew.dashboard import grant_answers
-
-    monkeypatch.setattr(grant_answers, "slot_is_owners", lambda _slot: True)
-    monkeypatch.setattr(grant_answers, "turn_follows_chat_mode", lambda _slot: True)
-    monkeypatch.setattr(grant_answers, "turn_is_owners", lambda _slot: True)
-    state = SimpleNamespace(is_yolo_active=lambda: True, yolo_reaches=lambda *_a, **_k: True)
-    typed = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
-    wake = SimpleNamespace(_kas_wake=True, _kas_wake_mark=None)
-    slot = _bot_slot()
-    assert grant_answers.grant_answering(state, slot, typed, chat_mode=True) == "yolo"
-    assert grant_answers.grant_answering(state, slot, wake, chat_mode=True) == ""
-    assert grant_answers.override_answered_by(state, slot, wake, "rule-key", object()) == ""
-    # A rule whose scope stops at Normal: the chat's YOLO answers its card on the owner's
-    # turn, never on one that asks nobody (``deny_rule_mode``).
+@pytest.mark.parametrize("mode", ["trust", "yolo"])
+def test_a_mode_answers_an_override_and_a_confirm_ask_in_a_bots_wake(monkeypatch, mode):
+    # A deny-rule override card and a confirm-only ask get in a Bot's wake the answer
+    # they get on its typed turn (``grant_answers``).
+    from kiro_crew.dashboard import effective_mode, grant_answers
     from kiro_crew.security import deny_scope
 
-    monkeypatch.setattr(grant_answers, "_chat_mode", lambda *_a: grant_answers.ANSWERED_BY_YOLO)
-    normal = deny_scope.STOP_NORMAL
-    assert grant_answers.deny_rule_mode(state, slot, typed) == grant_answers.ANSWERED_BY_YOLO
-    assert grant_answers.deny_rule_mode(state, slot, wake) == normal
-    assert grant_answers.override_answered_by(state, slot, typed, "k", object(), stop=normal)
-    assert grant_answers.override_answered_by(state, slot, wake, "k", object(), stop=normal) == ""
+    yolo = mode == "yolo"
+    state = SimpleNamespace(is_yolo_active=lambda: yolo, yolo_reaches=lambda *_a, **_k: yolo)
+    monkeypatch.setattr(
+        effective_mode, "effective_chat_mode", lambda *_a: effective_mode.EffectiveMode(mode)
+    )
+    typed = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+    wake = SimpleNamespace(_kas_wake=True, _kas_wake_mark=None)
+    slot = _bot_slot(_turn_mode_opener=True, _trust=not yolo)
+
+    def answered(turn, stop):
+        return grant_answers.override_answered_by(state, slot, turn, "k", object(), stop=stop)
+
+    for turn in (typed, wake):
+        assert grant_answers.grant_answering(state, slot, turn) == mode
+        assert grant_answers.deny_rule_mode(state, slot, turn) == mode
+        # A rule's scope stop decides: a mode above it answers, one at it shows the card.
+        assert answered(turn, deny_scope.STOP_NORMAL) == mode
+        assert answered(turn, deny_scope.STOP_TRUST) == (mode if yolo else "")
+        assert answered(turn, deny_scope.STOP_YOLO) == ""
+    # A chat a card's turn ran in: its job's wake takes neither, and its typed turn both.
+    slot._wake_card_wrote = True
+    assert grant_answers.grant_answering(state, slot, typed) == mode
+    assert grant_answers.grant_answering(state, slot, wake) == ""
+    assert grant_answers.deny_rule_mode(state, slot, wake) == deny_scope.STOP_NORMAL
+    assert answered(wake, deny_scope.STOP_NORMAL) == ""
 
 
 @pytest.mark.asyncio
@@ -603,21 +617,22 @@ def test_a_bots_wake_lends_its_grant_to_its_sub_agents_calls(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_yolo_lifts_no_soft_confirm_in_a_bots_wake(tmp_path, monkeypatch, _jobs_on):
-    # Under YOLO an irreversible command skips its soft confirm on the owner's turn;
-    # in a Bot's wake the confirm stays, so the call reaches the card and is declined.
+@pytest.mark.parametrize("yolo", [True, False], ids=["yolo", "normal"])
+async def test_yolo_lifts_the_soft_confirm_in_a_bots_wake(tmp_path, monkeypatch, _jobs_on, yolo):
+    # An irreversible cloud command skips its soft confirm under YOLO in a Bot's wake as
+    # on any other turn; with no mode the confirm stays, so its card is declined.
     from kiro_crew import person_ask
 
     state, client, slot = _bot_thread(tmp_path, ToolHookResult.auto_approve())
     _kas_jobs_session(monkeypatch)
-    state.is_yolo_active = lambda: True
-    state.yolo_reaches = lambda *_a, **_k: True
+    state.is_yolo_active = lambda: yolo
+    state.yolo_reaches = lambda *_a, **_k: yolo
     asked: list[bool] = []
     real = person_ask.needs_person
 
-    async def _needs_person(event, *, soft_confirm):
+    async def _needs_person(event, *, soft_confirm, allowed):
         asked.append(soft_confirm)
-        return await real(event, soft_confirm=soft_confirm)
+        return await real(event, soft_confirm=soft_confirm, allowed=allowed)
 
     monkeypatch.setattr(person_ask, "needs_person", _needs_person)
     client.stream_unsolicited = MagicMock(
@@ -628,7 +643,7 @@ async def test_yolo_lifts_no_soft_confirm_in_a_bots_wake(tmp_path, monkeypatch, 
     with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
         await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
 
-    assert asked == [True]
+    assert asked == [not yolo]
 
 
 @pytest.mark.asyncio
@@ -677,14 +692,14 @@ async def test_trust_reads_approves_nothing_in_a_bots_wake(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_trust_reads_still_reaches_a_plain_chats_job_wake(tmp_path, monkeypatch, _jobs_on):
-    # Only a Bot's wake asks nobody: a plain chat's wake that does not follow the
-    # chat's mode drops Trust and YOLO, as on main, and keeps Trust reads.
+    # Only a Bot's wake asks nobody: a plain chat's wake that takes no Trust or YOLO, a
+    # card's turn having run in the chat, keeps Trust reads.
     from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST
 
-    monkeypatch.setattr(dash_bt, "wake_follows_chat_mode", lambda _slot: False)
     monkeypatch.setattr(dash_bt, "is_kas_wake_slot", lambda *_a: True, raising=False)
     state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
     plain = _make_slot("chat-1")
+    plain._wake_card_wrote = True
     state._slots = {"chat-1": plain}
     plain._trust_reads = True
     _kas_jobs_session(monkeypatch)
@@ -728,7 +743,7 @@ def test_trust_and_yolo_reach_a_bots_job_turn_from_the_slot_alone(monkeypatch):
 
     bot_wake = slot_of("member-alice", "sid-bot")
     assert chat_runner._slot_is_trusted(bot_wake) is True
-    monkeypatch.setattr(dashboard_services, "safety_override", lambda: _GatewayYolo())
+    monkeypatch.setattr("kiro_crew.dashboard.state.safety_override", lambda: _GatewayYolo())
     assert dashboard_services.yolo_reaches(SimpleNamespace(), bot_wake) is True
     assert dash_bt.slot_asks_nobody(bot_wake) is True
     bot_wake._turn_admission_reserved = False
@@ -876,7 +891,7 @@ async def test_a_bots_wake_keeps_its_browser_grant_and_gets_no_quick_ask(monkeyp
     )
     assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
     # A job's wake waits on the session for this turn to read it: nothing marks the
-    # turn yet, and its standing Trust and YOLO must not let the call run.
+    # turn yet, and its Trust and YOLO cover the call as they will in the wake.
     pending["wake"] = True
     assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
     assert browser_card_ask.asks_nobody(state, _THREAD) is True
@@ -1052,20 +1067,22 @@ def test_a_typed_turns_wake_mark_lives_on_its_slot(monkeypatch):
 def test_an_override_eligible_refusal_in_a_bots_wake_keeps_its_declined_card(monkeypatch):
     from kiro_crew.dashboard import deny_override
 
-    # A Bot's job turn follows no chat mode, so the mode check alone refuses the offer.
-    monkeypatch.setattr(deny_override, "slot_may_override", lambda *_a: False)
-    monkeypatch.setattr(deny_override, "slot_is_owners", lambda _slot: True)
     monkeypatch.setattr(deny_override, "deny_override_enabled", lambda: True)
     monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda *_a: "rule-r1")
     event = SimpleNamespace(is_shell=True, tool_input=json.dumps({"command": "rm -rf /opt/build"}))
     verdict = SimpleNamespace(tier="deny-rules", reason="blocked by rule R1")
-    wake = _bot_slot(_turn_kas_wake_sid="sid-bot")
+    turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+    wake = _bot_slot(_turn_kas_wake_sid="sid-bot", _turn_mode_opener=True)
     # Its card is offered so it is born declined with the no-asker notice ...
     assert deny_override.override_offer_key(verdict, wake, event) == "rule-r1"
-    turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
     assert dash_bt.wake_asks_nobody(turn, wake) is True
-    # ... and a Bot's typed turn is refused as before, with no card.
-    assert deny_override.override_offer_key(verdict, _bot_slot(), event) is None
+    # ... a Bot's typed turn gets the same card, which its person may answer ...
+    typed = _bot_slot(_turn_mode_opener=True)
+    assert deny_override.override_offer_key(verdict, typed, event) == "rule-r1"
+    assert dash_bt.wake_asks_nobody(turn, typed) is False
+    # ... and a turn that follows no chat mode (a card's, an app's) is refused with none.
+    outside = _bot_slot(_turn_kas_wake_sid="sid-bot", _turn_mode_opener=False)
+    assert deny_override.override_offer_key(verdict, outside, event) is None
 
 
 def test_a_typed_turn_with_no_wake_still_asks_when_its_job_record_is_dropped(monkeypatch):

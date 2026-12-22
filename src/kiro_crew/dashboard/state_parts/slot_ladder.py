@@ -444,24 +444,24 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
-    # Whether text neither the owner's nor a loop wake's was steered into the turn
-    # this slot runs (`steer_into_running_turn`): its deny-rule refusals then stop
+    # Whether an app's text, or under the Shared Crew preview a teammate's, was
+    # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
     # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
     # beside `_turn_channel_narrowed`.
     self._turn_foreign_steered = False
-    # Whether the running turn's opener lets its deny-rule refusals follow the
-    # chat's mode (`deny_override.turn_opens_in_chat_mode`); set at the turn's
-    # start, cleared with `_turn_owner_sent` at every exit.
+    # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
+    # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
+    # turn's start, cleared with `_turn_owner_sent` at every exit.
     self._turn_mode_opener = False
-    # Whether a turn neither the owner's nor a background one ran here (a teammate's,
-    # a cron's, an app's, a peer chat's), or such text was steered in, since the slot
-    # was made: the chat's background turns then keep today's deny-rule refusal
-    # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
+    # Whether a turn that did not follow the chat's mode ran here, or such text was
+    # steered in, since the slot was made. Read only under the Shared Crew preview,
+    # where a teammate may stand behind it (`deny_override.others_may_steer`). In
+    # memory only; a restored slot starts True.
     self._others_wrote = False
-    # The same mark with one exception, read only by a job's wake
-    # (`background_tasks.wake_follows_chat_mode`): a live send or steer from the
-    # chat's verified creator (`background_tasks.creator_vouches`) leaves it clean.
-    # Set wherever `_others_wrote` is set otherwise. In memory only, as that is.
+    # Whether anyone but the owner and the chat's verified creator
+    # (`background_tasks.creator_vouches`) wrote here: read only by a job's wake
+    # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In
+    # memory only, as `_others_wrote` is.
     self._wake_foreign_wrote = False
     # True only from a restore (`metadata_codec`) until a writer marks the chat
     # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
@@ -491,8 +491,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # `grant_answers.grant_answering` and `yolo_would_answer`, and by the YOLO
     # sweep's override check (`slot_approval`), so the turn keeps that grant
     # away as the run's own steps do, and neither YOLO nor the owner's Trust
-    # answers a deny-rules override or a confirm-only ask on it. Both writers
-    # also set `_others_wrote`, so the chat's sub-agents lose their YOLO pass.
+    # answers a deny-rules override or a confirm-only ask on it, nor passes one for a
+    # sub-agent it spawns (`deny_override.spawned_child_follows_chat_mode`).
     # Cleared beside `_turn_channel_narrowed`.
     self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard

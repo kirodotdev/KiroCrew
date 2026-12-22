@@ -2,7 +2,8 @@
 
 A ``spawn_run`` / ``spawn_sub_agents`` child follows the mode of the chat its spawn
 tree started from (``deny_override.spawned_child_deny_pass``). Under a live YOLO an
-unlocked deny rule is passed with no card. Under Normal or Trust the chat shows the
+unlocked deny rule is passed with no card, and so is one of a kind the owner already
+said yes to in the chat (``session_approvals``). Otherwise the chat shows the
 override card it shows for its own calls (Allow once, Allow for this session,
 Reject) as a coordinator approval: the same rule checks, the same card fields, and
 the same owner-only click (``live_turn._refuse_override_answer``). That click, or
@@ -13,10 +14,12 @@ again by the gate and the transport floor with that rule and the chat's session
 overrides waived, and writes its audit row as the person's or YOLO's
 (``tool_permission._deny_rule_pass``).
 
-"Allow for this session" adds the key to the chat's ``_deny_waivers``, the set the
-chat's own override card writes, only after the second judgement allowed the
-call (``Ask.deny_commit``). Later calls in that chat and its sub-agents carry the
-key from the gate's first judgement on (:func:`spawned_child_session_waivers`),
+"Allow for this session" adds the key to the chat's ``_deny_waivers``, and under Trust
+what the yes covers to its session approvals (the rule's kind, and each cloud service
+the command runs a dangerous operation of), the sets the chat's own override card
+writes, only after the second judgement allowed the call, or named another rule whose
+own card is then drawn (``Ask.deny_commit``). Later calls in that chat and its sub-agents
+carry the key from the gate's first judgement on (:func:`spawned_child_session_waivers`),
 so they meet no card and go on through the run's own ladder, as the chat's own
 calls do, until the chat ends or the gateway restarts.
 """
@@ -30,17 +33,22 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
     DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
+    chat_mode_now,
     deny_override_enabled,
     live_dashboard_state,
+    others_may_steer,
     override_card_stop,
-    slot_is_owners,
+    root_chat,
+    run_takes_mode,
+    slot_takes_chat_mode,
     unlocked_deny_key,
 )
-from kiro_crew.security import deny_scope
+from kiro_crew.security import deny_scope, soft_confirm
 from kiro_crew.security.deny_waiver import deny_key_description
 from kiro_crew.trust_patterns import extract_bash_command
 
@@ -49,26 +57,6 @@ logger = logging.getLogger(__name__)
 #: The card field that carries the rule's scope stop into the coordinator record
 #: (``deny_override_*`` fields are copied there), read when YOLO is turned on.
 DENY_OVERRIDE_STOP_KEY = "deny_override_stop"
-
-
-def _root_chat(root_session_key: str, state: Any = None) -> tuple[Any, Any]:
-    """``(state, slot)`` of the dashboard chat *root_session_key* names, or ``(None, None)``.
-
-    The slot must be one a person created and drives from the dashboard, where no
-    other work has run (``_others_wrote``): that work may be what steers the run.
-    """
-    if not root_session_key.startswith("dashboard:"):
-        return None, None
-    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-
-    state = live_dashboard_state(state)
-    get_slot = getattr(state, "get_slot", None)
-    slot = get_slot(dashboard_slot_key(root_session_key)) if callable(get_slot) else None
-    if state is None or slot is None or not slot_is_owners(slot):
-        return None, None
-    if getattr(slot, "_others_wrote", False) is True:
-        return None, None
-    return state, slot
 
 
 def auto_rests_on_chat_yolo(root_session_key: str, *, state: Any = None) -> bool:
@@ -107,33 +95,31 @@ def auto_rests_on_chat_yolo(root_session_key: str, *, state: Any = None) -> bool
         return True
 
 
-def spawn_not_reached_by_chat_yolo(root_session_key: str) -> bool:
-    """Whether a spawn asked for now must not start unasked on chat *root_session_key*'s "auto".
+def spawn_not_reached_by_chat_yolo(root_session_key: str, *, follows: bool) -> bool:
+    """Whether a spawn must not start unasked on chat *root_session_key*'s "auto".
 
     True when that "auto" rests on the chat's own YOLO alone
     (:func:`auto_rests_on_chat_yolo`) and the spawn came from a turn that does not
-    follow the chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``: a channel's,
-    a teammate's or a cron's): that spawn asks, as the run's own calls would.
+    follow the chat's mode (*follows*: never a channel's, a teammate's or a cron's): that
+    spawn asks, as the run's own calls would.
     """
-    from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
-
-    return not SPAWN_FOLLOWS_CHAT_MODE.get() and auto_rests_on_chat_yolo(root_session_key)
+    return not follows and auto_rests_on_chat_yolo(root_session_key)
 
 
 def spawned_child_chat_yolo(root_session_key: str, info: Any, *, state: Any = None) -> bool:
     """Whether the own YOLO of the chat a spawned run's tree started from reaches it now.
 
     Asked per request, so a YOLO turned on after the run started reaches its next
-    call and one turned off stops it. The run follows its chat's mode
-    (``info._deny_follows_chat_mode``: never a run a cron's, a teammate's or a
+    call and one turned off stops it. A mode may answer for the run
+    (``deny_override.run_takes_mode``: never one a cron's, a teammate's or a
     channel's turn started), the root is a dashboard chat a person drives with no
-    other work in it (:func:`_root_chat`), and that chat's YOLO reaches its slot
+    other work in it (:func:`deny_override.root_chat`), and that chat's YOLO reaches its slot
     (``effective_mode.chat_yolo_reaches``). An unknown root, or any error: False.
     """
     try:
-        if getattr(info, "_deny_follows_chat_mode", False) is not True:
+        if not run_takes_mode(root_session_key, info):
             return False
-        _, slot = _root_chat(root_session_key, state)
+        _, slot = root_chat(root_session_key, state)
         if slot is None:
             return False
         from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
@@ -150,6 +136,19 @@ def _offered_key(tier: str, reason: str) -> str | None:
     if key is None or not deny_override_enabled():
         return None
     return key
+
+
+async def _kinds_covered(slot: Any, event: Any, key: str) -> tuple[str, ...]:
+    """What one yes under Trust to the refused *key* covers for *slot*'s session.
+
+    The rule's kind and, because the one card asks for both, each cloud service *event*
+    runs a dangerous operation of. ``()`` for a rule held for a person.
+    """
+    kind = session_approvals.deny_kind(key)
+    if not kind:
+        return ()
+    services = await soft_confirm.held_services(event, session_approvals.cloud_services(slot))
+    return (kind, *(session_approvals.cloud_kind(service) for service in services))
 
 
 async def spawned_child_override(
@@ -172,14 +171,19 @@ async def spawned_child_override(
     judgement allowed the call, reads the chat again and only then keeps a
     session scope.
     """
-    state, slot = _root_chat(root_session_key, state)
+    state, slot = root_chat(root_session_key, state)
     if slot is None:
         return frozenset()
     key = await asyncio.to_thread(_offered_key, tier, reason)
     if key is None:
         return frozenset()
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
-    scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop)
+    mode = chat_mode_now(state, slot)
+    kinds = await _kinds_covered(slot, ask.event, key) if mode == "trust" else ()
+    scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop, mode=mode)
+    if scope == "session" and mode and deny_scope.held_for_a_person(key):
+        # A rule held for a person is never kept while a mode is on.
+        scope = "once"
     if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
         # Rejected, expired, or the switch went off while the card showed.
         return frozenset()
@@ -189,14 +193,21 @@ async def spawned_child_override(
 
     def _commit() -> bool:
         # The chat ended or other work reached it since: the allow grants nothing.
-        if _root_chat(root_session_key, state)[1] is not slot:
+        if root_chat(root_session_key, state)[1] is not slot:
             return False
         if scope == "session":
             slot._deny_waivers.add(key)
+            session_approvals.remember(slot, kinds)
         return True
 
-    ask.deny_waived_by_person = by == "person"
-    ask.deny_waiver_scope = scope
+    # An earlier card of the same command may have been answered already.
+    if by == "person":
+        ask.deny_waived_by_person = True
+    else:
+        ask.deny_answered_by.add(by)
+    if scope == "session":
+        ask.deny_kinds |= frozenset(kinds)
+        ask.deny_waiver_scope = scope
     ask.deny_commit = _commit
     return frozenset({key})
 
@@ -206,23 +217,25 @@ async def spawned_child_session_waivers(
 ) -> frozenset[str]:
     """The keys the chat a spawned run follows allows for this session, for *ask*.
 
-    The same conditions as the run's deny pass: the run follows its chat's mode
-    (``info._deny_follows_chat_mode``), the call is one an override may reach,
+    The same conditions as the run's deny pass: a mode may answer for the run
+    (``deny_override.run_takes_mode``), the call is one an override may reach,
     its client carries waivers to the transport floor, and the chat is one a
     person drives with no other work in it. Empty otherwise.
     """
     from kiro_crew.dashboard.deny_override import call_may_override, client_accepts_deny_waivers
 
-    if getattr(info, "_deny_follows_chat_mode", False) is not True:
+    if not run_takes_mode(root_session_key, info):
         return frozenset()
     if not call_may_override(ask.event):
         return frozenset()
     if not client_accepts_deny_waivers(getattr(ask.wire, "client", None)):
         return frozenset()
-    _, slot = _root_chat(root_session_key, state)
+    _state, slot = root_chat(root_session_key, state)
     waivers = (
         frozenset(getattr(slot, "_deny_waivers", ()) or ()) if slot is not None else frozenset()
     )
+    if slot is not None and chat_mode_now(_state, slot):
+        waivers = frozenset(k for k in waivers if not deny_scope.held_for_a_person(k))
     if not waivers or not await asyncio.to_thread(deny_override_enabled):
         return frozenset()
     return waivers
@@ -243,7 +256,7 @@ def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None 
     get_slot = getattr(state, "get_slot", None)
     key = str(record.get("slot") or "")
     slot = get_slot(key) if callable(get_slot) and key else None
-    if slot is None or not slot_is_owners(slot) or getattr(slot, "_others_wrote", False) is True:
+    if slot is None or not slot_takes_chat_mode(slot) or others_may_steer(slot):
         return False
     if not (state.is_yolo_active() and state.yolo_reaches(slot)):
         return False
@@ -299,9 +312,22 @@ def sweep_yolo_override_cards(
 
 
 async def _ask_owner(
-    state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any, stop: str
+    state: Any,
+    slot: Any,
+    ask: Any,
+    key: str,
+    reason: str,
+    watch: Any,
+    stop: str,
+    *,
+    mode: str = "",
 ) -> tuple[str, str]:
-    """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``."""
+    """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``.
+
+    With the chat on a *mode* a yes to a rule held for a person covers this one call, and
+    under Trust a yes to any other covers its kind for the session, as on the chat's own
+    card (``chat_turn.override_card._session_card_fields``).
+    """
     # Through the chat runner, the one importer of its owners (it serves their
     # names at run time); imported here for the cycle.
     _deny_override_card_meta = importlib.import_module(
@@ -317,6 +343,10 @@ async def _ask_owner(
     command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
+    if mode and deny_scope.held_for_a_person(key):
+        card[session_approvals.ONCE_ONLY_META_KEY] = "1"
+    elif mode == "trust":
+        card[session_approvals.SESSION_ONLY_META_KEY] = "1"
     # The rule's scope stop, read by :func:`yolo_would_pass`.
     card[DENY_OVERRIDE_STOP_KEY] = stop
     # The exact refusal key: the coordinator keeps it with the card's future in memory

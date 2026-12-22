@@ -1,0 +1,883 @@
+"""What Trust and YOLO answer: one test per row of the rule table, in every kind of chat.
+
+The table is a decision entry under ``docs/decisions/``:
+
+* an ordinary call, a browser script and a first AWS use ask nobody;
+* a denied command, a dangerous cloud command and a held Bot limit show one card a
+  session per kind under Trust, and none under YOLO;
+* a rule held for a person shows its card on every call under both.
+
+Each kind of session is opened with the arguments its production caller passes to
+``_run_chat``, and the turn is the real one with a scripted provider. The gate is the
+shipped deny rules alone, every one turned on, so a rule's key, family and scope stop are
+the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from aws_vend_fakes import (  # noqa: F401 - fixtures
+    event_from_wire,
+    fake_aws_fixture,
+    temp_data_home_fixture,
+)
+from chat_runner_coverage_helpers import _runner_state
+from dashboard_approval_helpers import (
+    _async_iter,
+    _complete_event,
+    _context_builder,
+    _drain,
+    _make_slot,
+    _patch_stats,
+)
+from denied_builtins_on import keystone_with_builtins_on
+from test_aws_vend_access_tool import ARGS, KEY
+from test_aws_vend_access_tool import _ask as _hand_to_transport
+from test_aws_vend_access_tool import _client as _transport
+from test_deny_session_override import _permission_rows, _scripted_gate, _shell_event
+from test_tool_permission import _low_fidelity_event
+
+from kiro_crew import mate_held_rules
+from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.aws_vend import access
+from kiro_crew.aws_vend import state as aws_state
+from kiro_crew.dashboard.chat import _run_chat
+from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+from kiro_crew.dashboard.deny_override import (
+    DENY_OVERRIDE_META_KEY,
+    DENY_OVERRIDE_ONCE,
+    DENY_OVERRIDE_SESSION,
+)
+from kiro_crew.dashboard.grant_answers import CARD_TURN_META_KEY
+from kiro_crew.dashboard.handlers import browser_card_ask
+from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+from kiro_crew.dashboard.session_approvals import (
+    CARD_META_KEY,
+    ONCE_ONLY_META_KEY,
+    SESSION_ONLY_META_KEY,
+    kinds_of,
+)
+from kiro_crew.hooks import ToolHookResult
+from kiro_crew.providers.base import (
+    EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    LLMEvent,
+)
+from kiro_crew.security import is_denied, soft_confirm
+from kiro_crew.testing.wait import async_wait_until, finished
+
+# ── The commands each row runs. Shell text for the matchers: nothing runs it. ──
+
+CHMOD, CHMOD_KEY = "chmod 777 ./made-up", "chmod 777.*"
+#: Another rule of the same family (``permissions``) as :data:`CHMOD`.
+CHMOD_ETC, CHMOD_ETC_KEY = "chmod 700 /etc/made-up", "chmod.*/etc/.*"
+#: A rule of another family (``cloud``).
+TEARDOWN, TEARDOWN_KEY = "terraform destroy", "terraform destroy.*"
+#: Rules held for a person: a disk wipe, a push to a protected branch, a reverse shell.
+MKFS, MKFS_KEY = "mkfs.ext4 /dev/made-up", "mkfs.*"
+PUSH_MAIN, PUSH_MAIN_KEY = "git " + "push origin main", "git-publish-push-protected-branch-name"
+DEV_TCP, DEV_TCP_KEY = "cat < /dev/tcp/192.0.2.1/9", ".*/dev/(tcp|udp)/.*"
+#: Two irreversible operations of one cloud service, and one of another.
+EC2_ONE = "aws ec2 terminate-instances --instance-ids i-made-up"
+EC2_TWO = "aws ec2 delete-volume --volume-id vol-made-up"
+S3_ONE = "aws s3 rb s3://made-up-bucket --force"
+
+_LIMIT_A, _LIMIT_B = "its rule to ask before a shell command", "its rule to ask before a build"
+
+
+# ── Kinds of session ──
+
+
+@dataclass(frozen=True)
+class Kind:
+    """A kind of chat, and the arguments its production caller opens a turn with."""
+
+    name: str
+    opener: Mapping[str, Any]
+    key: str = "chat-1"
+    #: Restored after a restart: who wrote before it is unknown, so it starts marked.
+    restored: bool = False
+    crewmate_worker: bool = False
+    slack_mirrored: bool = False
+
+    @property
+    def job_wake(self) -> bool:
+        return bool(self.opener.get("_agent_started"))
+
+
+#: The composer (``chat_api/chat_send.py``), for the machine's owner.
+_TYPED = {"_directive_user_origin": True, "_directive_owner_origin": True}
+#: A peer's ``session_send`` (``session_deliver._deliver_peer``): no origin of its own.
+_PEER = {"_sound_automation": True}
+#: A loop or nudge (``GatewayOrchestrator._fire_dashboard_nudge``), actor ``autonudge``.
+_LOOP = {"_directive_self_wake": True}
+#: Kiro Agent's own turn when a background job ends (``chat_turn/agent_started.py``).
+_JOB_WAKE = {
+    "_agent_started": True,
+    "_turn_actor": AGENT_STARTED_ACTOR,
+    "_synthetic_payload": True,
+}
+
+#: The owner types in a chat whose kind opens its turns another way.
+_AS_TYPED = {"_agent_started": False, "_turn_actor": "", "_synthetic_payload": False, **_TYPED}
+#: A sub-agent's request whose arguments its transport routed: judged like the agent's.
+_ROUTED = {"raw_params_trusted": True, "shell_classified": True}
+
+OWNER_CHAT = Kind("owner_chat", _TYPED)
+KINDS = (
+    OWNER_CHAT,
+    Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
+    Kind("conductor_worker_peer_send", {**_PEER, "_live_sender_key": "chat-9"}, key="chat-2"),
+    Kind("restored_chat_loop", _LOOP, restored=True),
+    Kind("bot_thread", _TYPED, key="member-alice"),
+    Kind(
+        "bot_worker",
+        {**_PEER, "_live_sender_key": "member-alice"},
+        key="chat-3",
+        crewmate_worker=True,
+    ),
+    Kind("job_wake", _JOB_WAKE, restored=True),
+    Kind("loop_nudge", _LOOP),
+    Kind("subagent_completion", {"_turn_actor": "subagent", "_synthetic_payload": True}),
+    Kind("cron_delivery", {"_turn_actor": "cron"}),
+)
+
+#: The mode of a chat on neither.
+NORMAL = "normal"
+
+every_kind = pytest.mark.parametrize("kind", KINDS, ids=lambda kind: kind.name)
+both_modes = pytest.mark.parametrize("mode", ["trust", "yolo"])
+
+
+# ── One chat, its mode and its turns ──
+
+
+def deny_rules_verdict(event: Any, deny_waivers: frozenset[str] = frozenset()) -> ToolHookResult:
+    """The shipped deny rules' verdict on *event*'s command, every rule turned on."""
+    return _judged(json.loads(event.tool_input or "{}").get("command", ""), deny_waivers)
+
+
+def _judged(command: str, waived: frozenset[str]) -> ToolHookResult:
+    reason = is_denied(command, waived=waived)
+    if reason is None:
+        return ToolHookResult.allow()
+    verdict = ToolHookResult.deny(reason)
+    verdict.tier = "deny-rules"
+    return verdict
+
+
+def _deny_rules_gate() -> MagicMock:
+    """A context builder whose gate is those rules alone."""
+    builder = _context_builder()
+    builder.hooks.on_tool_call.side_effect = lambda _title, **kw: _judged(
+        kw.get("command") or "", kw.get("deny_waivers", frozenset())
+    )
+    return builder
+
+
+def shell(number: int, command: str, **fields: Any) -> LLMEvent:
+    """The agent's shell call *number* of a turn: request ``req-<n>``, tool call ``call-<n>``."""
+    return _shell_event(
+        title=f"Running: {command}",
+        tool_input=json.dumps({"command": command}),
+        request_id=f"req-{number}",
+        tool_call_id=f"call-{number}",
+        **fields,
+    )
+
+
+def _edit(number: int) -> LLMEvent:
+    """An ordinary tool call: a file edit no rule names."""
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="fs_write",
+        tool_kind="edit",
+        request_id=f"req-{number}",
+        tool_call_id=f"call-{number}",
+    )
+
+
+@dataclass
+class Chat:
+    """One chat on a mode, and what its turns asked, approved and audited."""
+
+    kind: Kind
+    state: Any
+    client: Any
+    slot: Any
+    audit: list[dict[str, Any]] = field(default_factory=list)
+
+    async def turn(
+        self,
+        *script: LLMEvent | Callable[[], object],
+        answers: Mapping[str, str | tuple[str, ...]] | None = None,
+        **opener: Any,
+    ) -> None:
+        """Run one turn that streams *script*; a callable in it runs while the turn runs.
+
+        *answers* gives a request's answer, or a tuple of them for the cards it draws in
+        turn. Any other card is answered ``rejected``, so a card nobody expected ends the
+        turn and fails the test's own assertion.
+        """
+        events = [*script, LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done."), _complete_event()]
+
+        async def _stream(*_args: Any, **_kwargs: Any):
+            async for item in _async_iter(events):
+                if isinstance(item, LLMEvent):
+                    yield item
+                else:
+                    item()
+
+        self.client.stream = MagicMock(side_effect=_stream)
+        self.client.stream_unsolicited = MagicMock(side_effect=_stream)
+        given = {**dict.fromkeys(self._requests(script), ()), **(answers or {})}
+        people = [asyncio.create_task(self._answer(*card)) for card in given.items()]
+        arguments = {**self.kind.opener, **opener}
+        text = "" if arguments.get("_agent_started") else "hello"
+        try:
+            with _patch_stats():
+                self.slot.task = asyncio.ensure_future(
+                    _run_chat(self.state, self.slot, text, **arguments)
+                )
+                await finished(self.slot.task, "the chat turn completing")
+        finally:
+            for person in people:
+                await _drain(person)
+
+    @staticmethod
+    def _requests(script: tuple[Any, ...]) -> list[str]:
+        return [str(item.request_id) for item in script if isinstance(item, LLMEvent)]
+
+    async def _answer(self, request: str, answers: str | tuple[str, ...]) -> None:
+        """Answer each card *request* draws, until cancelled; one future per card."""
+        futures, settled = self.slot._approval_futures, None
+        given = (answers,) if isinstance(answers, str) else answers
+        for answer in itertools.chain(given, itertools.repeat("rejected")):
+            await async_wait_until(
+                lambda: futures.get(request) not in (None, settled),
+                describe=lambda: f"request {request!r} drew no further card",
+            )
+            settled = futures[request]
+            if not settled.done():
+                settled.set_result(answer)
+
+    @property
+    def drawn(self) -> list[dict[str, Any]]:
+        """Each card the chat drew, in order."""
+        return [json.loads(row["cls"]) for row in _permission_rows(self.slot)]
+
+    @property
+    def cards(self) -> dict[str, dict[str, Any]]:
+        """The last card of each request."""
+        return {card["request_id"]: card for card in self.drawn}
+
+    @property
+    def approvals(self) -> dict[str, frozenset[str]]:
+        """Each approved request, with the deny-rule keys the transport was told to waive."""
+        return {
+            str(call.args[0]): call.kwargs.get("deny_waivers", frozenset())
+            for call in self.client.approve_tool.await_args_list
+        }
+
+    @property
+    def approved(self) -> list[str]:
+        return list(self.approvals)
+
+
+@pytest.fixture
+def chat_of(tmp_path, monkeypatch):
+    """Build a :class:`Chat` of a kind on a mode; ``deny_rules=False`` for an open gate."""
+    from kiro_crew import members
+
+    monkeypatch.setattr("kiro_crew.security.pinned_builtin_command_ids_for_snapshot", lambda: set())
+    monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    monkeypatch.setattr(
+        "kiro_crew.security.deny_gate._emit_deny_exception_event", lambda *_a, **_k: True
+    )
+    keystone_with_builtins_on(monkeypatch)
+    soft_confirm.reset_cache()
+
+    def _build(kind: Kind, mode: str, *, deny_rules: bool = True) -> Chat:
+        builder = _deny_rules_gate() if deny_rules else _context_builder()
+        state, client = _runner_state(tmp_path, context_builder=builder)
+        client.agent_turn_pending = MagicMock(return_value=kind.job_wake)
+        client.client = None
+        for hook in ("note_user_message", "set_mcp_consent_hook", "set_mcp_report_changed_hook"):
+            setattr(client, hook, MagicMock())
+        slot = _make_slot(kind.key, trust=mode == "trust")
+        slot._others_wrote = slot._wake_foreign_wrote = kind.restored
+        slot._slack_linked = kind.slack_mirrored
+        state._slots[slot.key] = slot
+        if mode == "yolo":
+            state.enable_yolo()
+        if kind.crewmate_worker:
+            monkeypatch.setattr(
+                members, "is_crewmate_worker_session", lambda key: kind.key in str(key)
+            )
+        if kind.job_wake:
+            monkeypatch.setattr(bt, "provider_session", lambda _client: ("sid-1", bt.BACKEND_KAS))
+            monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+        chat = Chat(kind, state, client, slot)
+        log = MagicMock()
+        log.log_tool_invocation.side_effect = lambda **row: chat.audit.append(row)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_runner.sel", lambda: log)
+        return chat
+
+    yield _build
+    soft_confirm.reset_cache()
+
+
+# ── Row 1: an ordinary call, a browser script, a first AWS use ──
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, mode):
+    chat = chat_of(kind, mode)
+    session = effective_session_key(chat.slot)
+    browser: list[bool] = []
+    wakes: list[bool] = []
+
+    def _during_the_turn() -> None:
+        browser.extend(
+            browser_card_ask.trusts_all_tools(chat.state, session, op)
+            for op in sorted(browser_card_ask.OPS)
+        )
+        wakes.append(chat.slot._turn_job_wake)
+
+    await chat.turn(_edit(1), _during_the_turn)
+
+    assert chat.cards == {}
+    assert chat.approved == ["req-1"]
+    assert browser and all(browser)
+    # The gateway read the turn as a job's wake exactly where the kind is one.
+    assert wakes == [kind.job_wake]
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+@pytest.mark.skipif(os.name != "posix", reason="no masked child exists on Windows")
+async def test_a_first_aws_use_asks_nobody_and_confirms_this_chat_alone(
+    chat_of, tmp_path, monkeypatch, kind, mode
+):
+    """The card is not drawn, the audit row names the mode, and a chat on neither mode
+    still asks its own person for the same account and role."""
+    log = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: log)
+    chat = chat_of(kind, mode, deny_rules=False)
+    session = effective_session_key(chat.slot)
+    event, options = event_from_wire(with_options=True)
+
+    await chat.turn(event)
+
+    assert chat.cards == {}
+    assert chat.approved == [str(event.request_id)]
+    # The transport records that approval, and the tool's own answer spends it.
+    transport, _sent = _transport(tmp_path / "harness", session=session)
+    _hand_to_transport(transport, event, options)
+    assert await transport.approve_tool(42) is True
+    assert (await access.answer(session, ARGS))["ok"] is True
+    resources = log.log_api_access.call_args.kwargs["resources"]
+    assert resources.endswith(f" confirmed_by={mode}")
+    assert aws_state.confirmed_in(KEY, session) == session
+
+    chat.state.disable_yolo()
+    other = chat_of(Kind("another_chat", _TYPED, key="chat-8"), NORMAL, deny_rules=False)
+    again = event_from_wire(call_id="call-2")
+    await other.turn(again)
+
+    assert other.cards[str(again.request_id)]["aws_first_use"] == "1"
+    assert other.approved == []
+
+
+# ── Row 2: a dangerous cloud command ──
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_dangerous_cloud_command_asks_once_a_service_under_trust_only(chat_of, kind, mode):
+    chat = chat_of(kind, mode, deny_rules=False)
+
+    await chat.turn(
+        shell(1, EC2_ONE), shell(2, EC2_TWO), shell(3, S3_ONE), answers={"req-1": "approved"}
+    )
+
+    if mode == "yolo":
+        assert chat.cards == {}
+        assert chat.approved == ["req-1", "req-2", "req-3"]
+        return
+    assert {request: card[CARD_META_KEY] for request, card in chat.cards.items()} == {
+        "req-1": "aws ec2",
+        "req-3": "aws s3",
+    }
+    assert chat.approved == ["req-1", "req-2"]
+    assert kinds_of(chat.slot) == {"cloud:aws ec2"}
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_a_cloud_command_lasts_for_the_chats_later_turns(chat_of):
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    await chat.turn(shell(1, EC2_ONE), answers={"req-1": "approved"})
+    await chat.turn(shell(2, EC2_TWO))
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == ["req-1", "req-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_command_a_deny_rule_also_refuses_asks_one_question(chat_of):
+    """One card, whose yes covers the rule's family and the cloud service alike."""
+    chat = chat_of(OWNER_CHAT, "trust")
+    await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": DENY_OVERRIDE_SESSION})
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == ["req-1", "req-2"]
+
+
+# ── Row 3: a command an unlocked deny rule refuses ──
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_denied_command_asks_once_a_family_under_trust_only(chat_of, kind, mode):
+    """Under Trust the one yes is for the session, and covers another rule of the family."""
+    chat = chat_of(kind, mode)
+
+    await chat.turn(
+        shell(1, CHMOD),
+        shell(2, CHMOD_ETC),
+        shell(3, TEARDOWN),
+        answers={"req-1": DENY_OVERRIDE_SESSION},
+    )
+
+    if mode == "yolo":
+        assert chat.cards == {}
+        assert chat.approved == ["req-1", "req-2", "req-3"]
+        assert chat.approvals.get("req-3") == {TEARDOWN_KEY}
+        return
+    assert {request: card[DENY_OVERRIDE_META_KEY] for request, card in chat.cards.items()} == {
+        "req-1": CHMOD_KEY,
+        "req-3": TEARDOWN_KEY,
+    }
+    for card in chat.cards.values():
+        assert card[SESSION_ONLY_META_KEY] == "1"
+        assert ONCE_ONLY_META_KEY not in card
+    assert chat.approved == ["req-1", "req-2"]
+    assert CHMOD_ETC_KEY in chat.approvals["req-2"]
+    assert kinds_of(chat.slot) == {"deny:permissions"}
+
+
+@pytest.mark.asyncio
+async def test_a_stale_cards_allow_once_covers_that_one_call(chat_of):
+    chat = chat_of(OWNER_CHAT, "trust")
+    await chat.turn(shell(1, CHMOD), shell(2, CHMOD_ETC), answers={"req-1": DENY_OVERRIDE_ONCE})
+    assert list(chat.cards) == ["req-1", "req-2"]
+    assert chat.approved == ["req-1"]
+    assert kinds_of(chat.slot) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_yolo_passes_a_rule_the_file_holds_at_the_yolo_stop(chat_of, monkeypatch):
+    chat = chat_of(OWNER_CHAT, "yolo")
+    keystone_with_builtins_on(monkeypatch, scope={"local-destructive-chmod-777": "yolo"})
+    await chat.turn(shell(1, CHMOD))
+    assert chat.cards == {}
+    assert chat.approvals.get("req-1") == {CHMOD_KEY}
+
+
+@every_kind
+@pytest.mark.asyncio
+async def test_yolo_passes_every_rule_one_command_breaks(chat_of, kind):
+    chat = chat_of(kind, "yolo")
+    await chat.turn(shell(1, f"{CHMOD} && {TEARDOWN}"))
+    assert chat.cards == {}
+    assert chat.approvals.get("req-1") == {CHMOD_KEY, TEARDOWN_KEY}
+
+
+@pytest.mark.parametrize("held_first", [False, True], ids=["held_last", "held_first"])
+@pytest.mark.asyncio
+async def test_a_command_under_yolo_that_also_breaks_a_held_rule_asks_for_that_one(
+    chat_of, held_first
+):
+    """Whichever of the two rules the gate names first, the person is asked about the held
+    one alone, and their yes runs the command."""
+    chat = chat_of(OWNER_CHAT, "yolo")
+    keys = [MKFS_KEY, CHMOD_KEY] if held_first else [CHMOD_KEY, MKFS_KEY]
+    chat.state.context_builder = _scripted_gate(keys)
+    await chat.turn(shell(1, f"{CHMOD} && {MKFS}"), answers={"req-1": DENY_OVERRIDE_ONCE})
+    assert chat.cards["req-1"][DENY_OVERRIDE_META_KEY] == MKFS_KEY
+    assert chat.approvals.get("req-1") == {CHMOD_KEY, MKFS_KEY}
+
+
+@pytest.mark.parametrize(
+    ("keys", "kinds"),
+    [
+        ((CHMOD_KEY, TEARDOWN_KEY), {"deny:permissions", "deny:cloud"}),
+        ((MKFS_KEY, CHMOD_KEY), {"deny:permissions"}),
+    ],
+    ids=["two_families", "held_and_unlocked"],
+)
+@pytest.mark.asyncio
+async def test_a_command_under_trust_asks_for_each_rule_that_needs_its_own_yes(
+    chat_of, keys, kinds
+):
+    chat = chat_of(OWNER_CHAT, "trust")
+    chat.state.context_builder = _scripted_gate(list(keys))
+    twice = (DENY_OVERRIDE_SESSION, DENY_OVERRIDE_SESSION)
+    await chat.turn(shell(1, "a && b"), answers={"req-1": twice})
+    assert [card[DENY_OVERRIDE_META_KEY] for card in chat.drawn] == list(keys)
+    assert chat.approvals.get("req-1") == set(keys)
+    assert kinds_of(chat.slot) == kinds
+
+
+# ── Row 4: a held Bot limit ──
+
+
+def _hold_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A moved Bot's record: its shell limit covers ``ls`` and ``cat``, another ``make``."""
+
+    def _held_for(event: Any, **_where: Any) -> list[str]:
+        command = json.loads(event.tool_input or "{}").get("command", "")
+        return [_LIMIT_B if command.startswith("make") else _LIMIT_A]
+
+    monkeypatch.setattr(mate_held_rules, "held_for", _held_for)
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
+    chat_of, monkeypatch, kind, mode
+):
+    _hold_limits(monkeypatch)
+    chat = chat_of(kind, mode, deny_rules=False)
+
+    await chat.turn(
+        shell(1, "ls"), shell(2, "cat notes"), shell(3, "make"), answers={"req-1": "approved"}
+    )
+
+    if mode == "yolo":
+        assert chat.cards == {}
+        assert chat.approved == ["req-1", "req-2", "req-3"]
+        return
+    assert {request: card[CARD_META_KEY] for request, card in chat.cards.items()} == {
+        "req-1": "1",
+        "req-3": "1",
+    }
+    assert chat.approved == ["req-1", "req-2"]
+    assert kinds_of(chat.slot) == {f"limit:{_LIMIT_A}"}
+
+
+# ── Row 5: a rule held for a person ──
+
+
+async def _asks_on_every_call(chat: Chat, command: str, key: str) -> None:
+    """Two calls of *command*, each answered for the session: each asks, neither is kept."""
+    session = {f"req-{n}": DENY_OVERRIDE_SESSION for n in (1, 2)}
+    await chat.turn(shell(1, command), shell(2, command), answers=session)
+    assert list(chat.cards) == ["req-1", "req-2"]
+    for card in chat.cards.values():
+        assert card[DENY_OVERRIDE_META_KEY] == key
+        assert card[ONCE_ONLY_META_KEY] == "1"
+        assert SESSION_ONLY_META_KEY not in card
+    assert chat.approved == ["req-1", "req-2"]
+    assert chat.approvals.get("req-2") == {key}
+    assert chat.slot._deny_waivers == set()
+    assert kinds_of(chat.slot) == frozenset()
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_rule_held_for_a_person_asks_on_every_call(chat_of, kind, mode):
+    await _asks_on_every_call(chat_of(kind, mode), MKFS, MKFS_KEY)
+
+
+@pytest.mark.parametrize(
+    ("command", "key"),
+    [(PUSH_MAIN, PUSH_MAIN_KEY), (DEV_TCP, DEV_TCP_KEY)],
+    ids=["protected_push", "reverse_shell"],
+)
+@both_modes
+@pytest.mark.asyncio
+async def test_a_protected_push_and_a_reverse_shell_are_held_too(chat_of, mode, command, key):
+    await _asks_on_every_call(chat_of(OWNER_CHAT, mode), command, key)
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_held_rule_allowed_for_the_session_in_normal_asks_again_under_a_mode(chat_of, mode):
+    chat = chat_of(OWNER_CHAT, NORMAL)
+    await chat.turn(shell(1, MKFS), answers={"req-1": DENY_OVERRIDE_SESSION})
+    assert chat.slot._deny_waivers == {MKFS_KEY}
+    if mode == "yolo":
+        chat.state.enable_yolo()
+    chat.slot._trust = mode == "trust"
+    await chat.turn(shell(2, MKFS))
+    assert list(chat.cards) == ["req-1", "req-2"]
+
+
+# ── A Bot's job wake: a card no mode answered has nobody to answer it ──
+
+BOT_JOB_WAKE = Kind("bot_job_wake", _JOB_WAKE, key="member-alice", restored=True)
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_of, mode):
+    chat = chat_of(BOT_JOB_WAKE, mode)
+    await chat.turn(_edit(1), shell(2, CHMOD))
+    if mode == "yolo":
+        assert chat.cards == {}
+        assert chat.approved == ["req-1", "req-2"]
+        return
+    assert chat.approved == ["req-1"]
+    assert chat.cards["req-2"]["resolved"] == "rejected"
+    # The owner answers the same kind on a turn they typed: the next wake runs it.
+    chat.client.agent_turn_pending.return_value = False
+    await chat.turn(shell(3, CHMOD), answers={"req-3": DENY_OVERRIDE_SESSION}, **_AS_TYPED)
+    chat.client.agent_turn_pending.return_value = True
+    await chat.turn(shell(4, CHMOD_ETC))
+    assert chat.approved == ["req-1", "req-3", "req-4"]
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, mode):
+    chat = chat_of(BOT_JOB_WAKE, mode)
+    await chat.turn(shell(1, MKFS))
+    assert chat.cards["req-1"]["resolved"] == "rejected"
+    assert chat.approved == []
+
+
+# ── Row 7: the turns no mode answers for ──
+
+
+def _a_card_reply(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A Dashboard card's reply, an app's turn or an untrusted channel sender's."""
+    return {"_card_origin": True}
+
+
+def _an_apps_chat(chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    chat.slot._app = "made-up-app"
+    return {"_turn_actor": "app"}
+
+
+def _a_listed_sender(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A channel server's proven-live sender: the chat's tool grants, and nothing more."""
+    return {**_PEER, "_outside_text": True}
+
+
+def _a_teammate(_chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: True)
+    return {"_directive_user_origin": True}
+
+
+def _a_channel_message(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    return {"_directive_channel_origin": True}
+
+
+def _a_channel_runs_end(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The owner typed the turn, and a workflow run a channel started ends into it."""
+    router = SimpleNamespace(observe_from_channel=lambda _message: True)
+    monkeypatch.setattr("kiro_crew.kas_workflows.router._ROUTER", router)
+    return _TYPED
+
+
+async def _outside_turn(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: Any, *script: Any):
+    opener = case(chat, monkeypatch)
+    before = []
+    if case is _a_channel_runs_end:
+        before = [lambda: observe_turn_starter(chat.state)(chat.slot.key, "run ended")]
+    await chat.turn(*before, *script, **opener)
+
+
+def _cases(*cases: Callable[..., Any]) -> Any:
+    return pytest.mark.parametrize("case", cases, ids=lambda case: case.__name__.strip("_"))
+
+
+#: A chat whose kind adds nothing: the case itself names who opened the turn.
+_PLAIN = Kind("chat", {})
+
+
+@_cases(_a_card_reply, _an_apps_chat, _a_listed_sender, _a_teammate, _a_channel_message)
+@both_modes
+@pytest.mark.asyncio
+async def test_a_denied_command_on_an_outside_turn_keeps_its_flat_refusal(
+    chat_of, monkeypatch, case, mode
+):
+    chat = chat_of(_PLAIN, mode)
+    chat.slot._session_approvals = {"deny:permissions"}
+    await _outside_turn(chat, monkeypatch, case, shell(1, CHMOD))
+    assert chat.cards == {}
+    assert chat.approved == []
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_denied_command_on_a_turn_reading_a_channel_runs_end_asks(
+    chat_of, monkeypatch, mode
+):
+    """The owner's own turn still gets the card; neither the mode nor an earlier yes
+    answers it, because channel text may have asked for the call."""
+    chat = chat_of(_PLAIN, mode)
+    chat.slot._session_approvals = {"deny:permissions"}
+    await _outside_turn(chat, monkeypatch, _a_channel_runs_end, shell(1, CHMOD))
+    assert chat.slot._wake_card_wrote is True
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_card_replys_ordinary_call_still_asks(chat_of, monkeypatch, mode):
+    chat = chat_of(_PLAIN, mode)
+    await _outside_turn(chat, monkeypatch, _a_card_reply, _edit(1))
+    assert chat.cards["req-1"][CARD_TURN_META_KEY] == "1"
+    assert chat.approved == []
+
+
+every_outside_turn = _cases(
+    _a_card_reply,
+    _an_apps_chat,
+    _a_listed_sender,
+    _a_teammate,
+    _a_channel_message,
+    _a_channel_runs_end,
+)
+
+
+@every_outside_turn
+@both_modes
+@pytest.mark.asyncio
+async def test_a_held_bot_limit_on_an_outside_turn_asks_whatever_the_mode(
+    chat_of, monkeypatch, case, mode
+):
+    _hold_limits(monkeypatch)
+    chat = chat_of(_PLAIN, mode, deny_rules=False)
+    await _outside_turn(chat, monkeypatch, case, shell(1, "ls"))
+    assert list(chat.cards) == ["req-1"]
+    assert CARD_META_KEY not in chat.cards["req-1"]
+    assert chat.approved == []
+
+
+@pytest.mark.parametrize("command", ["ls", EC2_ONE], ids=["held_limit", "cloud_command"])
+@_cases(_a_card_reply, _a_listed_sender, _a_teammate, _a_channel_message, _a_channel_runs_end)
+@pytest.mark.asyncio
+async def test_the_owners_earlier_yes_answers_nothing_on_an_outside_turn(
+    chat_of, monkeypatch, case, command
+):
+    """Under Trust the call asks again, and the card says no yes to it lasts."""
+    monkeypatch.setattr(
+        mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT_A] if command == "ls" else []
+    )
+    chat = chat_of(_PLAIN, "trust", deny_rules=False)
+    chat.slot._session_approvals = {f"limit:{_LIMIT_A}", "cloud:aws ec2"}
+    await _outside_turn(chat, monkeypatch, case, shell(1, command))
+    assert list(chat.cards) == ["req-1"]
+    assert CARD_META_KEY not in chat.cards["req-1"]
+    assert chat.approved == []
+
+
+@every_outside_turn
+@both_modes
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+@pytest.mark.skipif(os.name != "posix", reason="no masked child exists on Windows")
+async def test_a_first_aws_use_on_an_outside_turn_asks_whatever_the_mode(
+    chat_of, monkeypatch, case, mode
+):
+    chat = chat_of(_PLAIN, mode, deny_rules=False)
+    event = event_from_wire()
+    await _outside_turn(chat, monkeypatch, case, event)
+    assert [card.get("aws_first_use") for card in chat.cards.values()] == ["1"]
+    assert chat.approved == []
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_governance_pinned_rule_refuses_with_no_card(chat_of, monkeypatch, kind, mode):
+    chat = chat_of(kind, mode)
+    monkeypatch.setattr(
+        "kiro_crew.security.pinned_builtin_command_ids_for_snapshot",
+        lambda: {"local-destructive-chmod-777"},
+    )
+    chat.slot._session_approvals = {"deny:permissions"}
+    await chat.turn(shell(1, CHMOD))
+    assert chat.cards == {}
+    assert chat.approved == []
+
+
+# ── Row 8: a sub-agent's call in the chat's own turn ──
+
+
+def _confirm_ask(tool_call_id: str) -> LLMEvent:
+    """The MCP server's own "approve?" for that call: a form that asks for no value."""
+    return LLMEvent(
+        kind=EVENT_ELICITATION_REQUEST,
+        request_id="ask-1",
+        tool_call_id=tool_call_id,
+        elicitation={"mode": "form", "message": "Share the page?", "fields": []},
+    )
+
+
+def _elicitations(chat: Chat) -> list[str]:
+    """How each confirm-only ask was answered: ``accept``, ``decline`` or ``cancel``."""
+    return [call.args[1] for call in chat.client.answer_elicitation.await_args_list]
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agents_confirm_only_ask_is_accepted_for_a_call_the_mode_approved(
+    chat_of, kind, mode
+):
+    chat = chat_of(kind, mode)
+    await chat.turn(shell(1, "ls", sub_session_id="child-1", **_ROUTED), _confirm_ask("call-1"))
+    assert chat.approved == ["req-1"]
+    assert _elicitations(chat) == ["accept"]
+
+
+@_cases(_a_listed_sender, _a_teammate, _a_channel_message, _a_channel_runs_end)
+@both_modes
+@pytest.mark.asyncio
+async def test_a_confirm_only_ask_on_an_outside_turn_waits_for_a_person(
+    chat_of, monkeypatch, case, mode
+):
+    chat = chat_of(_PLAIN, mode)
+    await _outside_turn(chat, monkeypatch, case, shell(1, "ls"), _confirm_ask("call-1"))
+    assert chat.approved == ["req-1"]
+    assert _elicitations(chat) == ["decline"]
+
+
+@every_kind
+@both_modes
+@pytest.mark.asyncio
+async def test_a_child_request_with_no_context_is_approved_and_marked_in_the_audit(
+    chat_of, kind, mode
+):
+    """The mode reads nothing of the request, so a sub-agent's call whose arguments never
+    arrived runs too; its row says what the approval could not see."""
+    chat = chat_of(kind, mode)
+    await chat.turn(_low_fidelity_event(identity_verified=False))
+    assert chat.cards == {}
+    assert chat.approved == ["req-1"]
+    (row,) = [row for row in chat.audit if row["outcome"] == "auto_approved"]
+    assert row["metadata"] == {"reason": mode, "unverified_child": "1"}

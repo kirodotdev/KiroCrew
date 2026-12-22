@@ -12,7 +12,9 @@ Four tables, each bounded:
 * **confirms**: the identities a person confirmed, each with the session the
   yes was given in. A confirm covers every chat of this gateway. It is matched
   on the account and role a request resolves to, never on a profile name or a
-  session, and nothing ends it before the gateway stops.
+  session, and nothing ends it before the gateway stops. An identity YOLO or Trust
+  answered for is kept apart (**mode confirms**), with that mode's name: it covers
+  only the session the mode answered in, so a chat on neither still asks a person.
 
 Nothing here holds a credential.
 """
@@ -71,6 +73,8 @@ class Ask:
     expires_at: float = 0.0
     #: ``False`` when the host is not served (``resolve.host_is_served``).
     served: bool = True
+    #: The approval mode that answered it with no card (``yolo``, ``trust``), else ``""``.
+    by: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,8 @@ class Approval:
     owner: "weakref.ReferenceType[Any] | None"
     token: str
     expires_at: float
+    #: The approval mode that gave it (``Ask.by``), ``""`` for a person's.
+    by: str = ""
 
 
 _lock = threading.Lock()
@@ -91,6 +97,8 @@ _asks: dict[str, Ask] = {}
 _approvals: list[Approval] = []
 #: Each confirmed identity, and the session a person confirmed it in.
 _confirms: dict[IdentityKey, str] = {}
+#: ``(identity, session)`` a mode answered for -> the mode.
+_mode_confirms: dict[tuple[IdentityKey, str], str] = {}
 
 
 def reset() -> None:
@@ -100,6 +108,7 @@ def reset() -> None:
         _asks.clear()
         _approvals.clear()
         _confirms.clear()
+        _mode_confirms.clear()
 
 
 def _digest(value: str) -> bytes:
@@ -260,6 +269,14 @@ def note_ask(tool_call_id: str, ask: Ask) -> Ask:
         return _asks[tool_call_id]
 
 
+def note_answered_by(tool_call_id: str, mode: str) -> None:
+    """Record that approval *mode* answers this call's ask, so its confirm is the mode's."""
+    with _lock:
+        ask = _asks.get(tool_call_id or "")
+        if ask is not None:
+            _asks[tool_call_id] = replace(ask, by=mode)
+
+
 def ask_for(tool_call_id: str) -> Ask | None:
     with _lock:
         ask = _asks.get(tool_call_id or "")
@@ -319,6 +336,7 @@ def note_approval(session_key: str, gate_event: Any, owner: Any = None) -> str:
             _ref(owner),
             secrets.token_urlsafe(16),
             now + APPROVAL_TTL_SECS,
+            ask.by,
         )
         _approvals.append(approval)
         return approval.token
@@ -369,25 +387,48 @@ def take_approval(session_key: str, args: Any) -> Approval | None:
 # --- confirms ----------------------------------------------------------------
 
 
-def confirm(key: IdentityKey, session_key: str) -> str:
+def confirm(key: IdentityKey, session_key: str, by: str = "") -> str:
     """Record a yes for *key*, given in *session_key*; the session of an earlier yes, or ``""``.
 
     The first yes for an identity is a person's, on the card that showed it. It
-    stays the one on record: a later call rides on it and adds nothing.
+    stays the one on record: a later call rides on it and adds nothing. One an
+    approval mode gave (*by*) is recorded for that session alone.
     """
     with _lock:
         earlier = _confirms.get(key, "")
-        if not earlier:
+        if by and not earlier:
+            if len(_mode_confirms) >= _MAX_CONFIRMS:
+                _mode_confirms.pop(next(iter(_mode_confirms)))
+            _mode_confirms[(key, session_key)] = by
+        elif not earlier:
             if len(_confirms) >= _MAX_CONFIRMS:
                 _confirms.pop(next(iter(_confirms)))
             _confirms[key] = session_key
         return earlier
 
 
-def confirmed_in(key: IdentityKey | None) -> str:
-    """The session a person confirmed *key* in, or ``""`` when nobody confirmed it."""
+def confirmed_in(key: IdentityKey | None, session_key: str = "") -> str:
+    """The session *key* was confirmed in, or ``""`` when it is not confirmed.
+
+    A person's yes counts for every caller. One an approval mode gave counts only for
+    the *session_key* it was given in.
+    """
     with _lock:
-        return _confirms.get(key, "") if key is not None else ""
+        if key is None:
+            return ""
+        by_mode = session_key if (key, session_key) in _mode_confirms else ""
+        return _confirms.get(key, "") or by_mode
+
+
+def confirmed_by(key: IdentityKey | None, session_key: str) -> str:
+    """The mode (``yolo``, ``trust``) whose yes *session_key*'s hand-outs of *key* rest on.
+
+    ``""`` when a person confirmed *key*, in any session, or when nobody did.
+    """
+    with _lock:
+        if key is None or key in _confirms:
+            return ""
+        return _mode_confirms.get((key, session_key), "")
 
 
 def chat_shared(host: Any) -> bool:

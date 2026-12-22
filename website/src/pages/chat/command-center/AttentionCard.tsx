@@ -28,6 +28,7 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
+import { sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
   slot: string
@@ -321,7 +322,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>
           <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>
           <div className="flex gap-2">
-            <Btn primary className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{t('commandCenter.approve')}</Btn>
+            <Btn primary className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

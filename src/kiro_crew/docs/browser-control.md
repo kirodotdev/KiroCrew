@@ -182,7 +182,8 @@ for this chat: read, click, type, upload and run scripts" on the upload card
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
-`~/.kube`) still asks. The field must be shown and enabled, and each
+`~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
+refused. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
@@ -221,11 +222,14 @@ Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
-without asking. All three run without a card when you trust all tools or YOLO
-is on. A sub-agent run (started with `spawn_run`, `spawn_sub_agents` or by an
-app) can never run `js`, `cdp`, `http_get` or `upload`, whatever mode the chat
-that started it is in: the step is refused, and the run is told not to retry it
-and to report it to whoever started the run. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+without asking. All three, and `upload`, run without a card when you trust all tools or
+YOLO is on, in every kind of session: your chat, a conductor's worker, a Bot, a turn
+that a finished background job starts, a sub-agent run, a workflow's step, and a scheduled job.
+A sub-agent run or a workflow's step follows the chat or job that started it, and a scheduled job follows its
+own approval mode, or YOLO for the whole gateway, whoever made the job. With neither mode on, those two have
+nobody to show a card to, so the step is refused, and a sub-agent run is told to report
+it to whoever started it. A sub-agent run that an app started itself never runs these four steps. Outside
+Trust and YOLO, `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. A `js` card

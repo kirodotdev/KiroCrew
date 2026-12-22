@@ -11,9 +11,11 @@ it speaks about, and:
 
 - on KAS, an ``ask`` rule for that capability is carried in its place, so KAS
   sends every such call to Crew instead of answering it from ``allowedTools``;
-- Crew's own approval gates never approve such a call without a person
-  (:func:`held_for`): an ``auto`` cron, Trust, YOLO, a trusted pattern or a hook
-  grant sends it to the approval card instead, and a surface with no card refuses it;
+- Crew's own approval gates never approve such a call on their own
+  (:func:`held_for`): an ``auto`` cron, Trust, a trusted pattern or a hook grant sends
+  it to the approval card instead, and a surface with no card refuses it. A live YOLO
+  answers it like a denied command, and under Trust one yes to a limit in a chat covers
+  that limit for the session (``dashboard.session_approvals``);
 - under a held ``subagent`` limit, Crew's own spawn admission starts none of the
   Bot's sub-agents on its own either (:func:`held_spawn_limits`).
 
@@ -1103,8 +1105,18 @@ def owe_held_notice(name: str, held: list[dict[str, str]], *, kiro_cli: bool = F
 _NOTICE_TEXT_CAP = 300
 
 
-def card_notice(held: list[str]) -> str:
+def past_yolo(held: list[str]) -> list[str]:
+    """The held limits *held* a live YOLO that reaches the call leaves to a person: only a
+    sub-agent start's backend guard, which is no limit of the Bot."""
+    from kiro_crew.subagent_backend_guards import BackendGuardHold
+
+    return [limit for limit in held if isinstance(limit, BackendGuardHold)]
+
+
+def card_notice(held: list[str], *, session: bool = False) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
+
+    *session* says a yes covers them for the rest of the session.
 
     It names the limits, so a person under Trust can tell why this call asks, and
     the list that holds them: the "Asks you first" section of the Bot's Profile
@@ -1118,6 +1130,9 @@ def card_notice(held: list[str]) -> str:
     notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
         f"asks you each time ({quoted})."
+        if not session
+        else "Auto-approve not applied: this bot kept a limit from its old settings that "
+        f"asks you first ({quoted}). Allowing it covers this limit for the rest of this session."
     )
     if quoted == UNREADABLE:
         return notice

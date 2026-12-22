@@ -72,6 +72,12 @@ describe('task dashboard input routing', () => {
     expect(await screen.findByText('Your response was recorded.')).toBeInTheDocument()
   })
 
+  it('does not say Approve once when a yes covers the session', () => {
+    renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, session_allow: 'aws ec2' } }} title="Worker" />)
+    expect(screen.getByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve once' })).toBeNull()
+  })
+
   it.each([true, false])('rejects only this request without changing permission mode (native=%s)', async (native) => {
     const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, native }} title="Worker" />)

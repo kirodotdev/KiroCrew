@@ -19,6 +19,7 @@ import { truncateCommandLabel } from '../../utils/trustPatterns'
 import { permissionRowTarget } from '../../types/approvalTarget'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
+import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
@@ -321,6 +322,12 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** The refused command itself, redacted as the label is, shown on the card so
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
+  /** The one answer the server takes for this override: its kind for the rest of the
+   *  session (Trust), or this one call (a rule held for a person). Empty offers both. */
+  const approvalDenyOnly: DenyOverrideOnly | undefined = approvalMeta?.deny_override_session_only === '1' ? 'session'
+    : approvalMeta?.deny_override_once_only === '1' ? 'once' : undefined
+  /** What a yes on this card covers for the rest of the session (see `allowLabel`). */
+  const approvalSessionAllow = typeof approvalMeta?.session_allow === 'string' ? approvalMeta.session_allow : ''
   /** Set on a soft-confirm card (`security.soft_confirm`): the catalog row this
    *  cloud command that cannot be undone was held under, and its one-line reason.
    *  `approvalSoftConfirmAlways` is the server's word that this chat is the
@@ -513,7 +520,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // standing was recorded. A timed grant's time is the client's estimate
       // from the click: the server's deadline starts on receipt, so the grant
       // never ends before the time shown here.
-      const receipt = withReceipt ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      // A yes the server keeps for the session is not "Allowed once"; its button said so.
+      const receipt = withReceipt && !(approvalSessionAllow && effective === 'approved') ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
       // Not shown when the composer has moved to another session since the
       // click: the line would sit over a session it says nothing about.
       const answered = approvalKey
@@ -638,7 +646,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       if (decision !== 'approved' && decision !== 'rejected_once') effective = 'rejected'
       api.decideApproval(approvalTarget, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -684,7 +692,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,

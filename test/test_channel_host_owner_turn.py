@@ -182,14 +182,25 @@ def _cards(slot: Any) -> list[dict[str, Any]]:
     return [m for m in slot.messages if m.get("role") == "permission"]
 
 
+def _script_turns(client: Any, events: list[Any], *, turns: int) -> None:
+    """Each of the next *turns* turns streams *events*; a later one completes at once."""
+    left = [turns]
+
+    async def _stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        left[0] -= 1
+        for event in events if left[0] >= 0 else [_complete()]:
+            yield event
+
+    client.stream = _stream
+
+
 def _granting(state: Any, grant: str, monkeypatch: pytest.MonkeyPatch | None = None) -> Any:
     """A Bot chat under *grant*: the chat's own Trust, or the dashboard's YOLO."""
     slot = _slot()
     slot._empty_response_retries = 2
     if grant == "trust":
         slot._trust = True
-        # Picked by the owner in the chat's own mode picker: the one Trust that
-        # answers an override card on a turn the owner sent.
+        # Picked by the owner in the chat's own mode picker.
         slot._trust_owner_set = True
     else:
         assert monkeypatch is not None
@@ -293,16 +304,15 @@ async def test_the_trust_a_bot_with_no_mode_set_opens_in_counts_for_a_listed_sen
 async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str, sender: str
 ) -> None:
-    """The turn takes plain tool approval from the chat's grant, nothing more: the
-    answers kept for a turn the owner sent from the dashboard (a deny-rule override
-    card, a confirm-only ask) are not given on it, the owner's own Slack message
-    included."""
+    """The turn takes plain tool approval from the chat's grant, nothing more: it does
+    not follow the chat's mode, so the mode answers no deny-rule override card and no
+    confirm-only ask on it, the owner's own Slack message included."""
     from kiro_crew.dashboard import deny_override, grant_answers
 
     state, client = _runner_state(tmp_path)
     slot = _granting(state, grant, monkeypatch)
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
-    seen: list[tuple[bool, bool, str, str]] = []
+    seen: list[tuple[bool, bool, str, str, str]] = []
 
     async def approved(_request_id: str) -> None:
         # Read while the Slack turn runs, at the call its grant approves.
@@ -313,8 +323,11 @@ async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_car
             (
                 deny_override.turn_is_owners(slot),
                 deny_override.turn_follows_chat_mode(slot),
+                # What answers the current request, and an ask tied to none.
                 grant_answers.grant_answering(state, slot, turn),
-                grant_answers.grant_answering(state, slot, turn, chat_mode=True),
+                grant_answers.grant_answering(state, slot, turn, per_request=False),
+                # The mode a deny rule's scope stop is read against.
+                grant_answers.deny_rule_mode(state, slot, turn),
             )
         )
 
@@ -324,7 +337,42 @@ async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_car
         assert await host_deliver(_message(sender)) is True
         await _turn_ended(slot)
 
-    assert seen == [(False, False, "", "")]
+    assert seen == [(False, False, "", "", "normal")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+async def test_a_listed_sender_s_message_behind_waiting_work_gets_no_more_than_a_direct_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    """An idle chat whose queue already holds work queues the message behind it. The
+    turn its drain starts is still the sender's: plain tool approval, no chat mode."""
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    state._slots[slot.key] = slot
+    slot.queue_append("an older message", directive_user_origin=True, directive_owner_origin=True)
+    _script_turns(client, [_permission(tool_input=_LS), _complete()], turns=2)
+    follows: list[tuple[str, bool]] = []
+
+    async def approved(_request_id: str) -> None:
+        newest = [m for m in slot.messages if m.get("role") == "user"][-1]["content"]
+        follows.append((str(newest), deny_override.turn_follows_chat_mode(slot)))
+
+    client.approve_tool.side_effect = approved
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(OTHER)) is True
+        await async_wait_until(
+            lambda: len(follows) == 2 and not slot.running and not slot._queue,
+            describe=lambda: f"follows={follows} running={slot.running} queue={slot._queue}",
+        )
+
+    assert follows[0] == ("an older message", True)
+    text, follows_mode = follows[1]
+    assert text.startswith("[Channel message, allowed sender]")
+    assert follows_mode is False
 
 
 #: The same listed sender's message, not proven live.

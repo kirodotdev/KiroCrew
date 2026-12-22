@@ -177,24 +177,41 @@ def _interactive_approval(
                 on_host_decision(request_id, cause)
             return approved
 
+        def _by_mode(mode: str) -> bool:
+            person_ask.answered_by_mode(event, mode)
+            return _by_host(True)
+
+        def _by_person(approved: bool) -> bool:
+            if approved and _kinds and _mode_slot is not None:
+                session_approvals.remember(_mode_slot, _kinds)
+            by = ""
+            if approved and _mode_answers:
+                # Drawn while no mode answered it, so a mode turned on since did, not a
+                # person: the sweep of every waiting card says which, and a YOLO is live.
+                by = take_mode_answer(self.dashboard_state, approval_id)
+                if not by and (safety_override().is_active() or _chat_yolo()):
+                    by = ANSWERED_BY_YOLO
+            person_ask.answered_by_mode(event, by)
+            return approved
+
         # Low-fidelity CHILD request: the structured security context is
         # absent, so every field a content-matching shortcut below would
         # judge (title, read-only classification, trust patterns) is
         # agent-authored. Unless its canonical MCP identity is verified
-        # (``_child_grant_eligible`` below), such a request may ONLY be
-        # approved by the human prompt at the end of this callback —
-        # every non-human auto-approve shortcut (auto_approve_sources,
-        # --approval yolo/reads, YOLO override, slot trust) is skipped
-        # for it. Strict ``is True``: real events
+        # (``_child_grant_eligible`` below), only a mode that reads none of
+        # them (``--approval yolo``, a live YOLO, slot trust, for a call the
+        # mode may answer: ``_follows``) or the human
+        # prompt at the end of this callback may approve such a request:
+        # auto_approve_sources, an app's expiring grant, an app turn's ``auto``
+        # and ``--approval reads`` are skipped for it. Strict ``is True``: real events
         # (AcpEvent) return a genuine bool; anything else (e.g. a mock
         # or a foreign event type) must not accidentally enter the
         # restricted path on a truthy non-bool.
         _child_lf = getattr(event, "child_low_fidelity", False) is True
         # Hoisted grant-eligibility — see
         # AcpEvent.child_unconditional_grant_eligible for which shortcuts
-        # below may honor it (per-source auto-approve, --approval yolo,
-        # the YOLO override, slot trust) and which must not (the 'reads'
-        # mode MATCHES the agent-authored title). The outer
+        # below read it (per-source auto-approve, an app turn's ``auto``, the
+        # 'reads' mode, which MATCHES the agent-authored title). The outer
         # ``not _child_lf`` short-circuit keeps a foreign event type or
         # mock — which never entered the restricted path via the strict
         # ``_child_lf`` probe — eligible without consulting an attribute
@@ -206,25 +223,32 @@ def _interactive_approval(
         )
         # A call under a moved Bot's limit its worker could not carry exactly
         # (``mate_held_rules``): marked by the unattended gate, or found here for
-        # the parent session (a sub-agent of the Bot's worker). No shortcut below
-        # approves it; only the person's prompt at the end can.
+        # the parent session (a sub-agent of the Bot's worker). Of the shortcuts below
+        # only YOLO approves it; else the person's prompt at the end can.
         from kiro_crew import mate_held_rules, person_ask
+        from kiro_crew.dashboard import session_approvals
+        from kiro_crew.dashboard.approval_posture import take_mode_answer
+        from kiro_crew.dashboard.deny_override import RUN_TAKES_MODE, root_chat
+        from kiro_crew.dashboard.grant_answers import (
+            ANSWERED_BY_TRUST,
+            ANSWERED_BY_YOLO,
+            on_trust,
+        )
+        from kiro_crew.dashboard.workflow_step_mode import step_launch
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 
-        # The limits it is held under, without a plan approval's own phrase: the
-        # request itself names a plan below (``_person_term``), where every rule
-        # still holds it and an approval mode answers it alone. When only guard
-        # holds are marked, the Bot's own are read too, so the audit row below
+        # The limits it is held under, without the phrases a mode answers (a plan
+        # approval's, a first AWS use's) or a person's yes below covers (a dangerous
+        # cloud command's): the request itself names those (``_person_term``). When only
+        # guard holds are marked, the Bot's own are read too, so the audit row below
         # can tell the two apart.
-        _held_limits = person_ask.held_past_trust(mate_held_rules.current_held())
+        _held_limits = person_ask.only_limits(mate_held_rules.current_held())
         if all(isinstance(limit, BackendGuardHold) for limit in _held_limits):
             _held_limits += await asyncio.to_thread(
                 mate_held_rules.held_for, event, session_key=parent_session_key
             )
-        _held_call = bool(_held_limits)
-        # A call only a person may approve (``person_ask``: an LTS organisation's
-        # ``ask`` on a KAS web call, the AWS access tool, a Kiro Agent plan handoff):
-        # only the person's prompt may answer it, as for a held Bot limit.
+        # A call no rule may approve (``person_ask``: an LTS organisation's
+        # ``ask`` on a KAS web call, the AWS access tool, a Kiro Agent plan handoff).
         # A cloud command that cannot be undone asks too, but not under YOLO and not
         # for a background source (cron, task runner, app, loop) or a sub-agent whose
         # parent is not a dashboard chat, which run it as before and leave an audit
@@ -245,35 +269,93 @@ def _interactive_approval(
         _channel_yolo = not _unattended and chat_yolo.slack_channel_live(
             self.sessions, parent_session_key
         )
-        _soft = not (
-            _unattended
-            or safety_override().is_active()
+        # Whether a mode, or an earlier yes in the chat, may answer what it answers in the
+        # owner's own sessions: not for an app's turn, nor for a sub-agent whose
+        # spawn tree started from a turn outside the chat's mode or from an app
+        # (``deny_override.run_takes_mode``). Such a call keeps those asks, and takes the
+        # gateway's YOLO and the slot's Trust as an ordinary request alone.
+        _follows = source != "app" and (source != "subagent" or RUN_TAKES_MODE.get())
+        # The chat whose person answers for this call: its own YOLO reaches its
+        # sub-agents, and its session keeps what the person said yes to.
+        _mode_slot = _launch = None
+        if _follows and self.dashboard_state is not None:
+            if source == "subagent":
+                # Under a workflow's step: the chat that started the workflow run.
+                _launch = step_launch(_root_key, self.dashboard_state)
+                _mode_root = _root_key if _launch is None else _launch.session_key
+                _mode_slot = root_chat(_mode_root, self.dashboard_state)[1]
+            elif _root_key.startswith("dashboard:"):
+                _mode_slot = (self.dashboard_state._slots or {}).get(dashboard_slot_key(_root_key))
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        def _chat_yolo() -> bool:
+            return not is_background and _mode_slot is not None and chat_yolo_reaches(_mode_slot)
+
+        _yolo_live = (
+            safety_override().is_active()
             or _channel_yolo
             or self._approval_mode == "yolo"
+            or _chat_yolo()
         )
-        _person_term = await person_ask.needs_person(event, soft_confirm=_soft)
+        if _yolo_live and _follows:
+            _held_limits = mate_held_rules.past_yolo(_held_limits)
+        elif _mode_slot is not None:
+            _held_limits = [
+                limit
+                for limit in _held_limits
+                if isinstance(limit, BackendGuardHold)
+                or not session_approvals.covers(_mode_slot, session_approvals.limit_kind(limit))
+            ]
+        _held_call = bool(_held_limits)
+        _allowed = session_approvals.cloud_services(_mode_slot)
+        _person_term = await person_ask.needs_person(
+            event, soft_confirm=not (_unattended or _yolo_live), allowed=_allowed
+        )
         if _unattended:
             from kiro_crew.security import soft_confirm as _soft_confirm
 
             await _soft_confirm.audit_unattended(
                 event, session_key=parent_session_key, agent=source, surface=source or "background"
             )
-        # A plan handoff alone is held from every rule (a source's auto-approve,
-        # ``reads``) and answered by every approval mode (an app turn's ``auto``,
-        # ``--approval yolo``, the YOLO override, the parent chat's Trust), and its
-        # waiting card is not person-only, so a Trust or YOLO switch answers it
-        # (``person_ask.held_past_trust``).
-        _plan_only = _person_term == person_ask.PLAN_TERM and not _held_call
-        # Passed only when set, so every other request is made exactly as before.
-        _person_only: dict[str, Any] = (
-            {
-                "person_only": True,
-                **person_ask.aws_card_mark(_person_term),
-                **await person_ask.soft_card_mark(_person_term, event),
-            }
-            if _person_term and _person_term != person_ask.PLAN_TERM
-            else {}
+        # A plan handoff alone, and where a mode may answer a first AWS use alone, are held
+        # from every rule (a source's auto-approve, ``reads``) and answered by every approval
+        # mode (an app turn's ``auto``, ``--approval yolo``, the YOLO override, the parent
+        # chat's Trust), and their waiting card is not person-only, so a Trust or YOLO switch
+        # answers it (``person_ask.held_past_trust``).
+        _mode_answers = (
+            not _held_call
+            and bool(_person_term)
+            and not person_ask.term_past_mode(_person_term, "trust" if _follows else "")
         )
+        # Passed only when set, so every other request is made exactly as before.
+        _person_only: dict[str, Any] = {
+            **({"person_only": True} if _person_term and not _mode_answers else {}),
+            **person_ask.aws_card_mark(_person_term),
+            **await person_ask.soft_card_mark(_person_term, event, _allowed),
+        }
+        # Under the chat's Trust a yes to a held limit or a dangerous cloud command
+        # covers its kind for the chat's session, as on the chat's own card.
+        _kinds: list[str] = []
+        if (
+            _mode_slot is not None
+            and not is_background
+            and on_trust(_mode_slot)
+            and _slot_is_trusted(_mode_slot)
+        ):
+            from kiro_crew.security import soft_confirm as _soft_confirm
+
+            _services: tuple[str, ...] = ()
+            if _person_term == _soft_confirm.TERM:
+                _services = await _soft_confirm.held_services(event, _allowed)
+            if _person_term in ("", _soft_confirm.TERM):
+                _kinds = [session_approvals.cloud_kind(service) for service in _services]
+                _kinds += [
+                    session_approvals.limit_kind(limit)
+                    for limit in _held_limits
+                    if not isinstance(limit, BackendGuardHold)
+                ]
+            if _kinds:
+                _person_only.update(person_only=True, session_allow=", ".join(_services) or "1")
         from kiro_crew.subagent_backend_guards import guard_hold_in
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a
@@ -281,8 +363,17 @@ def _interactive_approval(
         _guard_held = guard_hold_in(mate_held_rules.current_held()) is not None
         if _guard_held:
             _person_only.setdefault("person_only", True)
+        # What an app's expiring grant (``_trust_scope``) may answer: an ordinary call or a
+        # plan handoff, for a request its own context or a verified identity vouches for.
+        _vouched = _child_grant_eligible
+        _scope_answers = (
+            _vouched and not _held_call and not person_ask.term_past_mode(_person_term, "")
+        )
         _held_call = _held_call or bool(_person_term)
-        _trust_grant_eligible = _child_grant_eligible and (_plan_only or not _held_call)
+        # Trust and YOLO read nothing of the request, so they answer a low-fidelity
+        # child's too, where a mode may answer; an app turn's ``auto`` does not.
+        _mode_eligible = (_mode_answers or not _held_call) and (_follows or _vouched)
+        _trust_grant_eligible = _child_grant_eligible and _mode_eligible
         if _held_call:
             _child_grant_eligible = False
         # A tool request's id is the backend's JSON-RPC id, counted per connection,
@@ -363,8 +454,27 @@ def _interactive_approval(
                 or approval_slot
             )
 
-        # Per-source auto-approve (e.g. cron, taskrunner, subagent)
-        if source in self._cfg.hooks.get("auto_approve_sources", []) and not _held_call:
+        # The slot whose Trust answers for the call: the parent's, from the authoritative
+        # parent session key or an explicit slot_resolver -- never from a guess. The same
+        # verdict the slot's own tool approvals take: the human's session flag OR a live
+        # SafetyOverride scoped grant, re-checked here per request and never renewed.
+        _ps = (
+            (self.dashboard_state._slots or {}).get(approval_slot)
+            if self.dashboard_state and approval_slot
+            else None
+        )
+        if _launch is not None:
+            _ps = _mode_slot
+        _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
+        _ps_answers = _ps_trusted and (_mode_eligible if on_trust(_ps) else _scope_answers)
+
+        # Per-source auto-approve (e.g. cron, taskrunner, subagent). A request it cannot
+        # vouch for goes on to the mode below when one answers it.
+        if (
+            source in self._cfg.hooks.get("auto_approve_sources", [])
+            and not _held_call
+            and (_child_grant_eligible or not (_ps_answers or (_yolo_live and _mode_eligible)))
+        ):
             if not _child_grant_eligible:
                 # The operator explicitly configured this source to run
                 # UNATTENDED — nobody is watching the interactive window,
@@ -401,12 +511,12 @@ def _interactive_approval(
         # CLI --approval flag override (composable test mode).
         # 'yolo' auto-approves all; 'reads' auto-approves read-only tools;
         # 'interactive' falls through to the standard flow.
-        # 'yolo' is an UNCONDITIONAL grant (consumes no event data) so a
-        # verified-identity child qualifies; 'reads' classifies the
+        # 'yolo' is an UNCONDITIONAL grant (consumes no event data) so any
+        # child qualifies; 'reads' classifies the
         # agent-authored TITLE, so it requires the composite fidelity.
-        # 'yolo' answers a plan handoff alone; 'reads' does not
-        # (``_child_grant_eligible`` is False for any held call).
-        if (self._approval_mode == "yolo" and _trust_grant_eligible) or (
+        # 'yolo' answers a plan handoff alone and a first AWS use alone; 'reads'
+        # does not (``_child_grant_eligible`` is False for any held call).
+        if (self._approval_mode == "yolo" and _mode_eligible) or (
             self._approval_mode == "reads" and _child_grant_eligible
         ):
             # A shell command is a 'reads' grant only when the read-only
@@ -479,16 +589,15 @@ def _interactive_approval(
                     logger.warning(
                         "SEL audit failed for cli --approval auto-approve", exc_info=True
                     )
-                return _by_host(True)
+                return _by_mode(ANSWERED_BY_YOLO if self._approval_mode == "yolo" else "")
 
-        # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if (safety_override().is_active() or _channel_yolo) and _trust_grant_eligible:
-            return _by_host(True)
+        # Every YOLO source: the gateway's grant, a Slack channel's own, and the own YOLO
+        # of the dashboard chat this call's spawn tree started from.
+        if _yolo_live and _mode_eligible:
+            return _by_mode(ANSWERED_BY_YOLO)
 
         if self.dashboard_state:
-            # Check if the parent slot is trusted (not all slots).
-            # The parent comes from the authoritative parent session key or
-            # an explicit slot_resolver -- never from a guess. When a
+            # Check if the parent slot is trusted (not all slots). When a
             # slot_resolver exists but returns falsy we do NOT fall back to
             # the all-slots rule: if the explicit resolver cannot find the
             # parent, widening trust scope would be unsound.
@@ -507,37 +616,27 @@ def _interactive_approval(
             _safe_title = redact(event.title)
 
             _parent_slot_key = approval_slot or None
+            if _launch is not None:
+                _parent_slot_key = getattr(_ps, "key", None)
 
             if _parent_slot_key:
-                _ps = (self.dashboard_state._slots or {}).get(_parent_slot_key)
-                # The same verdict the slot's own tool approvals take: the
-                # human's session flag OR a live SafetyOverride scoped grant,
-                # re-checked here per request and never renewed from here.
-                _ps_trusted = bool(_ps) and _slot_is_trusted(_ps)
                 _ps_via_scope = _ps_trusted and _auto_approve_reason(_ps, False) == "trust_scope"
                 # A Crew Mode card trust ("Trust this worker") is a slot trust
                 # here like any other (``_slot_is_trusted``): it covers the
                 # worker's spawn_run and its subagents' tools.
-                if _ps_trusted and _held_call and not _trust_grant_eligible:
-                    # Slot IS trusted; a limit the Bot's move could not apply, or
-                    # a backend guard hold, blocks the auto-approve, so the audit
+                if _ps_trusted and not _ps_answers:
+                    # Slot IS trusted; a limit the Bot's move could not apply, a
+                    # dangerous cloud command, a first AWS use, a backend guard hold or a
+                    # request nothing vouches for blocks the auto-approve, so the audit
                     # names which.
-                    _sel_log(
-                        caller=f"slot:{_parent_slot_key}",
-                        operation=(
-                            f"{source}.{person_ask.held_audit_reason(_person_term, _held_limits)}"
-                        ),
-                        outcome="not_auto_approved",
-                        resources=_safe_title,
+                    _why = (
+                        person_ask.held_audit_reason(_person_term, _held_limits)
+                        if _held_call
+                        else "scoped_trust_blocked_low_fidelity_child"
                     )
-                elif _ps_trusted and not _trust_grant_eligible:
-                    # Slot IS trusted; the fidelity gate is what blocks
-                    # the auto-approve. A distinct audit reason — an
-                    # auditor reading "not_trusted" for a trusted slot
-                    # would reconstruct the wrong cause.
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
-                        operation=f"{source}.scoped_trust_blocked_low_fidelity_child",
+                        operation=f"{source}.{_why}",
                         outcome="not_auto_approved",
                         resources=_safe_title,
                     )
@@ -548,7 +647,7 @@ def _interactive_approval(
                         outcome="ok",
                         resources=f"scope:{getattr(_ps, '_trust_scope', '')} {_safe_title}",
                     )
-                    return _by_host(True)
+                    return _by_mode(ANSWERED_BY_TRUST)
                 elif _ps_trusted:
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
@@ -556,7 +655,7 @@ def _interactive_approval(
                         outcome="ok",
                         resources=_safe_title,
                     )
-                    return _by_host(True)
+                    return _by_mode(ANSWERED_BY_TRUST)
                 elif _ps:
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
@@ -777,7 +876,7 @@ def _interactive_approval(
 
                     note_approval_expired()
                     return _by_host(False, DENY_CAUSE_APPROVAL_TIMEOUT)
-                return outcome == "approved"
+                return _by_person(outcome == "approved")
             except Exception:
                 logger.debug("Slack approval failed, falling back to dashboard", exc_info=True)
 
@@ -791,21 +890,23 @@ def _interactive_approval(
             # nowhere else.
             if raise_when_unreachable and not self._dashboard_client_attached():
                 raise SpawnApprovalUnreachable("no dashboard client is connected")
-            return await self.dashboard_state.request_approval(
-                approval_id,
-                source,
-                event.title,
-                tool_input=event.tool_input,
-                tool_purpose=event.tool_purpose,
-                slot=prompt_slot,
-                is_background=is_background,
-                requester=requester,
-                **_person_only,
-                on_host_decision=(
-                    None
-                    if on_host_decision is None
-                    else lambda cause: on_host_decision(request_id, cause)
-                ),
+            return _by_person(
+                await self.dashboard_state.request_approval(
+                    approval_id,
+                    source,
+                    event.title,
+                    tool_input=event.tool_input,
+                    tool_purpose=event.tool_purpose,
+                    slot=prompt_slot,
+                    is_background=is_background,
+                    requester=requester,
+                    **_person_only,
+                    on_host_decision=(
+                        None
+                        if on_host_decision is None
+                        else lambda cause: on_host_decision(request_id, cause)
+                    ),
+                )
             )
         if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)

@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
@@ -532,6 +533,9 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # takes the mark the hand-off's queued entry carries: the text is the
             # sender's words, never a dashboard command to run on drain.
             _meta[COMMANDS_OFF_META_KEY] = True
+        if _origin and not _owner:
+            # Another dashboard user's words take no chat mode as their own turn either.
+            _meta[OUTSIDE_TEXT_META_KEY] = True
         _maybe_delivered: set[str] = getattr(slot, "_steer_possibly_delivered", set())
         # An RPC still in flight counts too: its frame may already be in the
         # pipe, and its verdict lands after this entry may have drained.

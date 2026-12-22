@@ -40,6 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { allowLabel } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
 import { useSlotActivity } from './useSlotActivity'
@@ -426,7 +427,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
           <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><ApprovalInputText text={approval.tool_input} /></pre>
         </CuedScrollBox>
       )}
-      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} />}
+      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} />}
       {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />
@@ -435,7 +436,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
         {approvable && (
           <Btn primary={!softConfirm} className="min-h-11" disabled={busy || !target} onClick={() => { void decide('approve') }} data-testid="bot-session-wake-approve">
             {softConfirm && <CheckCircle size={12} className="shrink-0" />}
-            {softConfirm ? t('components.chatInput.allow_once') : t('components.crewMode.approval_approve')}
+            {softConfirm || approval.session_allow ? allowLabel(approval.session_allow) : t('components.crewMode.approval_approve')}
           </Btn>
         )}
         {/* Reject answers this one call: a batch's rejection would refuse the calls

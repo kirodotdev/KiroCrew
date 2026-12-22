@@ -32,11 +32,11 @@ from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.fixture(autouse=True)
-def _jobs_session(monkeypatch):
+def _jobs_session(_floor_monkeypatch):
     """Agent-started turns on, and every provider a KAS session that started with jobs."""
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "provider_session", lambda _client: ("sid-1", bt.BACKEND_KAS))
-    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    _floor_monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+    _floor_monkeypatch.setattr(bt, "provider_session", lambda _client: ("sid-1", bt.BACKEND_KAS))
+    _floor_monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
 
 
 def _preview(monkeypatch, on: bool) -> None:
@@ -241,7 +241,7 @@ def test_every_reader_of_the_slot_withholds_a_withheld_wakes_grants(monkeypatch)
     from kiro_crew.dashboard.state_parts import dashboard_services
 
     _preview(monkeypatch, False)
-    monkeypatch.setattr(dashboard_services, "safety_override", lambda: _GatewayYolo())
+    monkeypatch.setattr("kiro_crew.dashboard.state.safety_override", lambda: _GatewayYolo())
     withheld = _running_wake(_wake_card_wrote=True)
     assert _slot_is_trusted(withheld) is False
     assert _slot_is_trusted(withheld, granted=True) is True

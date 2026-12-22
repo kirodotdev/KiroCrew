@@ -1334,6 +1334,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             from kiro_crew.dashboard.chat_utils import COMPOSER_SEND_META
 
             _hold_meta[COMPOSER_SEND_META] = True
+        if _person_send and not _host_owner_sent:
+            from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+            _hold_meta[OUTSIDE_TEXT_META_KEY] = True
         qid = slot.queue_append(
             message,
             meta=_hold_meta,
@@ -1786,6 +1790,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # The owner mark rides this dispatch's own call, so a turn that never
         # starts takes it with it (``turn_entry``).
         _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
+        # Another dashboard user's words take no chat mode (``deny_override``).
+        _turn_kwargs["_outside_text"] = _person_send and not _host_owner_sent
         if card_origin:
             # A card's words come from a page, not from the person's keyboard, so they
             # do not carry the authority a typed turn has over session directives,

@@ -27,9 +27,24 @@ chat on completion, so you do not have to poll it yourself.
 A workflow's agent steps run with automatic approval in every approval mode,
 Normal and Reads included. The deny rules, any governance policy, the step
 agent's own guards and the OS sandbox still apply to each call a step makes,
-and a call only a person may approve, such as the first use of an AWS account
-and role, is refused, since a step has nobody to ask. A cloud command that
-cannot be undone runs without asking and is recorded in the security log
+and a call that needs a person's yes, such as the first use of an AWS account
+and role, is refused unless your chat's mode answers it, since a step has nobody
+to ask. The steps of a run your chat started follow that chat's mode, as its
+sub-agents do ([What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)):
+
+- **YOLO**, for that chat or the whole gateway, lets through the first use of an
+  AWS account and role, a call under a limit your Bot asks you about first, and a
+  command that a denied-command rule you turned on refuses.
+- **Trust** lets through the first use of an AWS account and role. A denied command
+  or a call under such a limit passes only when you already allowed that kind in that
+  chat; if not, the call is refused and the step goes on without it.
+- A rule held for you always refuses in a step.
+
+A run that a teammate's or a messaging channel's turn started follows neither mode,
+and nor does a chat's run that you start again after Kiro Crew restarts. A run that no chat
+started, such as a scheduled job's or one from **Customize → Workflows**, takes YOLO
+only when it is on for the whole gateway. In every mode a cloud
+command that cannot be undone runs without asking and is recorded in the security log
 ([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
 On the Kiro CLI and KAS, a chat on the default agent starts a workflow
 without asking too: `workflow_run` is one of Kiro Crew's own pre-approved

@@ -157,6 +157,23 @@ describe('ChatInput security-rule override card', () => {
     expect(session.textContent).toBe(label)
   })
 
+  it('under Trust offers one button that allows this kind for the session, with no menu', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_session_only: '1' })) })
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    expect(screen.queryByTestId('deny-override-once')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Allow commands like this for this session' }))
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledExactlyOnceWith('slot-1', 'deny_override_session', expect.objectContaining({ origin: 'native', request_mid: 'mid-1' })))
+  })
+
+  it('offers Allow once alone for a rule held for a person', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithOverrideCard({ deny_override_once_only: '1' })) })
+    expect(screen.queryByTestId('deny-override-trigger')).toBeNull()
+    expect(screen.queryByTestId('deny-override-session')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledExactlyOnceWith('slot-1', 'deny_override_once', expect.objectContaining({ origin: 'native', request_mid: 'mid-1' })))
+  })
+
   it('names every family the warning line knows on the session row too', async () => {
     const { denyOverrideFamilyLine, denyOverrideSessionLabel } = await import('../components/DenyOverrideDropdown')
     const families = ['git_publish', 'self_protection', 'sandbox_escape', 'credentials', 'file_upload', 'remote_control',

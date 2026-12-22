@@ -63,6 +63,15 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.getAllByTestId('crew-approval-card')).toHaveLength(1)
   })
 
+  it.each([false, true])('names what a yes covers for the rest of the session (compact=%s)', async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { session_allow: 'aws ec2' })
+    await renderCards([{ key: 'root', crew_mode_root: true }, row], compact)
+    expect(screen.getByRole('button', { name: 'Allow aws ec2 for this session' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
   it("keeps each card's task line from the last read when a re-read fails, and says the read failed", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'root', crew_mode_root: true }, waiting('w1')] } } as never)

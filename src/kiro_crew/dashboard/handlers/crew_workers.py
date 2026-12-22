@@ -1397,6 +1397,7 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     message = body.get("message") if isinstance(body, dict) else None
     if not isinstance(message, str) or not message.strip():
         return _bad("message_empty", "message is empty")
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
     from kiro_crew.shared_crew.attribution import author_meta
     from kiro_crew.shared_crew.identity import actor_of
@@ -1429,7 +1430,13 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     delivered = await _deliver_as_person(
-        state, slot, message, root=root, worker=worker, author=author_meta(actor_of(request))
+        state,
+        slot,
+        message,
+        root=root,
+        worker=worker,
+        author=author_meta(actor_of(request)),
+        owner=is_host_owner_dashboard_request(request),
     )
     queue_id = delivered.pop("queue_id", "")
     if delivered.pop("requeued", False):
@@ -1588,13 +1595,15 @@ async def _deliver_as_person(
     root: str = "",
     worker: str = "",
     author: dict | None = None,
+    owner: bool = False,
 ) -> dict[str, Any]:
     """Steer *message* into *slot*'s running turn, else queue it; the composer's helpers.
 
     ``user_origin=True`` and ``directive_user_origin=True`` are what the composer
     passes for its own human: this text is *author*'s (the owner or a teammate the
     route's gate admits), typed into the side panel's view of the worker, and its row,
-    ``steer_push`` frame and queue entry name them as a composer send's do. The
+    ``steer_push`` frame and queue entry name them as a composer send's do. *owner* says
+    the machine owner typed it, as the composer does for its own send. The
     containment stamp is taken before any await, so the drain re-checks its audience.
     """
     from kiro_crew.dashboard.chat_delivery import (
@@ -1620,6 +1629,7 @@ async def _deliver_as_person(
             slot,
             message,
             user_origin=True,
+            owner_origin=owner,
             admission=containment_meta(state, slot),
             author=author,
         )
@@ -1643,7 +1653,13 @@ async def _deliver_as_person(
                 "requeued": True,
             }
     queue_id = queue_for_next_turn(
-        state, slot, message, directive_user_origin=True, composer_send=True, author=author
+        state,
+        slot,
+        message,
+        directive_user_origin=True,
+        directive_owner_origin=owner,
+        composer_send=True,
+        author=author,
     )
     started = False
     if not slot.running:

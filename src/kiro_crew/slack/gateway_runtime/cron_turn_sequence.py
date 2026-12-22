@@ -143,6 +143,18 @@ async def _cron_run_sequence(
     _seq_released_key: str | None = None
     # The deny-rule refusals this run has not told the owner about yet.
     _deny_hits: list[tuple[str, str, bool]] = []
+    # The steps' session keys whose mode the browser tool's own card can ask.
+    from kiro_crew.cron_service import run_mode as _run_mode
+
+    _mode_keys: set[str] = set()
+
+    def _run_mode_now() -> str:
+        # The scheduler's current record of the job, so a switch off Trust asks at the
+        # next call.
+        return effective_job_approval_mode(
+            getattr(current_job(self.cron_svc, job), "approval_mode", "")
+        )
+
     try:
         # Resolve once per fire so the pre-loop comparison and dispatch
         # use one runtime identity. Keep a list parallel to ``agents``:
@@ -521,6 +533,9 @@ async def _cron_run_sequence(
                     _turn_t0 = time.monotonic()
                     _seq_dispatched = True
                     _seq_directives: set[str] = set()
+                    # The browser tool's own card asks this step's mode.
+                    _run_mode.begin(agent_session_key, _run_mode_now)
+                    _mode_keys.add(agent_session_key)
                     result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
                         client,
                         full_message,
@@ -557,14 +572,7 @@ async def _cron_run_sequence(
                                         requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
                                         on_host_decision=cancelled_wait_raises,
                                     ),
-                                    # The scheduler's current record of the job, so
-                                    # a switch off Trust asks at the next call.
-                                    holds=lambda: effective_job_approval_mode(
-                                        getattr(
-                                            current_job(self.cron_svc, job), "approval_mode", ""
-                                        )
-                                    )
-                                    == "auto",
+                                    holds=lambda: _run_mode_now() == "auto",
                                 )
                                 if effective_job_approval_mode(job.approval_mode) == "auto"
                                 else self._interactive_approval(
@@ -1002,6 +1010,8 @@ async def _cron_run_sequence(
         # (deadline, cancel, failure) still tells the owner what was refused.
         from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
 
+        for _mode_key in _mode_keys:
+            _run_mode.end(_mode_key, _run_mode_now)
         _cron_deny_allow.end_run(job.id)
         _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         # As the single-agent finally does: a step's backoff released its session for a

@@ -1,13 +1,13 @@
-"""A deny-rule override a live YOLO or the chat's "Trust all tools" answers, with no card.
+"""A deny-rule override a mode, or an earlier yes in the session, answers with no card.
 
 The turn's grant stands in for the owner's Allow once click
 (``grant_answers.override_answered_by`` decides that it may): the call is judged
 again with only the offered rule's key waived, PreToolUse hooks run, the transport
 floor judges it once more with the same key, and each waiver writes its
 ``deny_exception`` audit event or refuses. No card is drawn and nothing waits, so
-a long unattended run goes on; the transcript says the rule stepped aside and the
-SEL row names the grant that answered. Every call is answered again on its own:
-no waiver is kept for the session, so turning the grant off ends it at once.
+a long unattended run goes on; the transcript says the rule stepped aside (once, for a
+kind the owner allowed for the session) and the SEL row names what answered. Every call
+is answered again on its own: a mode keeps no waiver, so turning it off ends it at once.
 """
 
 from __future__ import annotations
@@ -15,8 +15,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool
+from kiro_crew.dashboard.deny_override import (
+    DenyOverrideOffer,
+    override_offer_scoped,
+    slot_takes_chat_mode,
+)
+from kiro_crew.dashboard.grant_answers import ANSWERED_BY_SESSION, override_answered_by
+from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.security.deny_waiver import deny_key_description
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.dashboard.chat_runner import (
         _validate_tool_name,
         sel,
@@ -25,28 +35,83 @@ if TYPE_CHECKING:
         _redact_display_text,
         _reject_invalid_tool,
     )
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _audit_approve_refused,
+    from kiro_crew.dashboard.chat_turn.override_card import (
+        _note_deny_kind,
         _note_override_used,
         _override_waivers,
+    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import (
+        _audit_approve_refused,
+        _no_override_offer,
         _pre_tool_hooks_refused,
         _refuse_overridden_call,
         _rejudge_overridden_call,
     )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.deny_override import DenyOverrideOffer
+    from kiro_crew.hooks import ToolHookResult
+
+
+#: How many rules one call may be passed over before its refusal stands.
+_MAX_RULES_PASSED = 8
+
+
+async def _judge_past_rules(
+    turn: _ChatTurn, event: Any, offer: DenyOverrideOffer, answers: Callable[[str, str], str]
+) -> tuple[ToolHookResult | None, DenyOverrideOffer | None]:
+    """Judge *event* with *offer*'s rule waived, and with each further rule *answers* allows.
+
+    A command can break several rules, and the gate names one at a time. *answers* is
+    asked with each next rule's key and scope stop; what it says is ``""`` for a rule
+    that needs its own yes. ``(None, None)`` when the call now passes, else the refusal
+    left, with the offer for the rule it names when that rule may be overridden at all.
+    Each rule passed is waived for this request alone (``turn._session_deny_waivers``).
+    """
+    for _ in range(_MAX_RULES_PASSED):
+        denied = await _rejudge_overridden_call(turn, event, offer)
+        if denied is None:
+            turn._session_deny_waivers = _override_waivers(turn, offer)
+            return None, None
+        found = await run_in_tool_gate_pool(
+            override_offer_scoped, denied, turn.slot, event, on_queue_timeout=_no_override_offer
+        )
+        if found is None or found[0] in _override_waivers(turn, offer):
+            return denied, None
+        key, stop = found
+        turn._session_deny_waivers = _override_waivers(turn, offer)
+        offer = DenyOverrideOffer(
+            key=key,
+            reason=_redact_display_text((denied.reason or "blocked").strip()),
+            detail=deny_key_description(key),
+            stop=stop,
+        )
+        if not answers(key, stop):
+            return denied, offer
+    return denied, None
 
 
 async def _answer_override_by_grant(
     turn: _ChatTurn, event: Any, offer: DenyOverrideOffer, answered_by: str
-) -> Literal[_Flow.CONTINUE]:
-    """Allow *event* once with *offer*'s rule waived, as *answered_by* (``yolo``/``trust``)."""
+) -> Literal[_Flow.CONTINUE] | None:
+    """Allow *event* once with *offer*'s rule waived, as *answered_by* (a mode, or ``session``).
+
+    ``None`` when the command also breaks a rule neither answers: that rule's card is
+    drawn, with the ones already passed waived for the call.
+    """
     offer.scope = "once"
     turn._deny_override = None
-    still_denied = await _rejudge_overridden_call(turn, event, offer)
-    if still_denied is not None:
-        await _refuse_overridden_call(turn, event, still_denied, why="deny_override_still_denied")
+
+    def _answers(key: str, stop: str) -> str:
+        return override_answered_by(turn.state, turn.slot, turn, key, event, stop=stop)
+
+    denied, left = await _judge_past_rules(turn, event, offer, _answers)
+    if left is not None and slot_takes_chat_mode(turn.slot):
+        turn._deny_override = left
+        _note_deny_kind(turn, left.key)
+        return None
+    if denied is not None:
+        reason = (denied.reason or "blocked").strip()
+        await _refuse_overridden_call(turn, event, reason, why="deny_override_still_denied")
         return _Flow.CONTINUE
     try:
         validated_tool = _validate_tool_name(
@@ -74,7 +139,8 @@ async def _answer_override_by_grant(
         return _Flow.CONTINUE
     _wt_note_approved(turn, event)
     # Written only once the transport took the approval: a call ran with a rule aside.
-    _note_override_used(turn.slot, offer)
+    if answered_by != ANSWERED_BY_SESSION:
+        _note_override_used(turn.slot, offer)
     # Already redacted for the transcript and the SEL row alike.
     title = _broadcast_auto_tool(turn.state, turn.slot, event)
     sel().log_tool_invocation(

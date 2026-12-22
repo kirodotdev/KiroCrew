@@ -65,7 +65,7 @@ nobody claimed.
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, `bind_waiting_sinks` and `existing_router` from `acp.workflow_sink`, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `kiro_meta` and seven `UPDATE_*` kinds). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
-| `src/kiro_crew/person_ask.py` | The calls only a person may approve; a plan handoff is one of its four sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package that a plan reaches, and the one every approval mode answers (`held_past_trust`). |
+| `src/kiro_crew/person_ask.py` | The calls no rule may approve on its own; a plan handoff is one of its four sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package that a plan reaches, and, with a first use of the AWS access tool, one every approval mode answers (`held_past_trust`). |
 
 ## Wire and mirror
 
@@ -231,22 +231,26 @@ Every run has a visible parent, the chat it belongs to:
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
   grant. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
-  turn's model starts, `grant_answers.grant_answering`, `yolo_would_answer` and
+  turn's model starts, `grant_answers` (`grant_answering`, `override_answered_by`,
+  `yolo_would_answer`), `deny_override.spawned_child_follows_chat_mode` and
   the YOLO sweep's override check (`slot_approval._sweep_pending_approvals`)
   read that mark: on that
-  turn neither a live YOLO nor the owner's "Trust all tools" answers a deny-rules
-  override or a confirm-only MCP ask, which wait for the owner's click. Setting
-  the mark also sets the chat's `_others_wrote`, so its sub-agents get no YOLO
-  pass of a deny rule (`deny_override`). Nothing
+  turn neither a live YOLO nor the chat's Trust answers a deny-rules
+  override or a confirm-only MCP ask, which wait for the owner's click, and a
+  sub-agent it spawns or steers follows no mode past a deny rule; one an earlier turn
+  spawned keeps its pass. Setting the mark also sets the chat's `_wake_card_wrote`, so
+  the wakes of its background jobs take neither mode from then on
+  (`background_tasks.wake_withholds_grants`), and `_others_wrote`, read only under the
+  Shared Crew preview. Nothing
   else about the turn changes (a quiet end, a directive's producer, the guide
   routes, the offer of the deny-rules override and approve-for-me's owner check
   read the channel marks of a channel message or steer only). The turn's start and end
   clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
-  running turn the same mark, and sets `_others_wrote`, before the token is
+  running turn the same marks before the token is
   dropped. A chat that Pause all holds or a send has reserved, with no turn
-  running, gets `_others_wrote` too, since Kiro Agent's own turn reads the end
+  running, gets the two chat marks too, since Kiro Agent's own turn reads the end
   in its session. A run a dashboard turn
   or the launch route started leaves the turn as it was. A
   first claim of a session whose process
@@ -282,7 +286,8 @@ The router answers a claimed step request in this order:
 3. A request on a step no mirrored run owns is rejected.
 4. A command the request names (`policy.resolve_step_command`) is screened by
    `policy.deny_reason`: the effective deny set (Settings > Security opt-outs
-   honoured, governance pins re-added), the sensitive-path check and the
+   honoured, governance pins re-added, the rules a live YOLO that answers the step
+   passes left out: `deny_override.yolo_waiver_keys`, step 6), the sensitive-path check and the
    exfiltration audit, as the cron `command` field is screened. A match is
    rejected and never shown as a card.
 5. A request with no option is rejected. A question on KAS's legacy permission
@@ -325,9 +330,13 @@ The router answers a claimed step request in this order:
    turn named (`note_chat_session`); before any turn named one, only the Hooks
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
-   person, and so does a call only a person may approve (`person_ask`, as the chat
-   turn asks it: an organization's `ask` on a Kiro Agent web term, a first use of the
-   AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   person unless the chat's YOLO answers it, and so does a call no rule may approve
+   (`person_ask`, as the chat turn asks it: an organization's `ask` on a Kiro Agent web
+   term, and in a chat on neither Trust nor YOLO a first use of the AWS access tool). An
+   app's chat has no mode here, and nor has any chat for a run channel content started
+   or one with no kept origin (step 8; `router_gate._answering_mode`): its steps meet
+   every deny rule, held rule and first AWS use, and step 8 still decides an ordinary
+   call. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
    per step and 512 step sessions) allows it once.
@@ -402,8 +411,8 @@ sees it. A chat's own calls have the same limit.
 #### The step gate's inputs
 
 The chat turn judges a call with two `HookManager.on_tool_call` calls on
-`run_in_tool_gate_pool` (the first judgement, and the second one of a deny a person
-overrode) and one `mate_held_rules.held_for` call, all in
+`run_in_tool_gate_pool` (the first judgement, and the second one of an overridden
+deny, once per rule passed) and one `mate_held_rules.held_for` call, all in
 `dashboard/chat_turn/tool_approval.py`. Each input they pass, and what
 `policy.step_gate` passes for it:
 
@@ -414,9 +423,9 @@ overrode) and one `mate_held_rules.held_for` call, all in
 | The agent file's limits only Kiro Crew's gate applies (`spec_shell_allowlist`, `spec_shell_readonly`, `spec_write_allowlist`, `spec_write_cwd`, `spec_unjudged_denies`, `spec_parent_limits`, `spec_denied_grant`) and the agent's grants | stamped by the chat's session handle on every request of its agent (`_build_permission_event`) | the same stamps by the handle's own stamping functions (`session_handle_permissions.stamp_session_agent_rules`), from the chat's session the router holds (`note_chat_session`'s provider), on a copy of the step's event before each judgement, so a re-check reads the session as it is then (`kas_step_identity.with_chat_session_rules`); the grants are inert, since the step gate acts on a deny only. With no chat session recorded nothing is stamped, as the step's hooks then read none |
 | `agent`, `app` | the chat's agent alias and app (`slot.agent`, `slot._app`) | the same, from the reader the chat's turn gave `note_chat_session`; then, only when a profile is bound to the step's agent itself, that agent with no app |
 | `resolved_agent`, `trust_reads`, `pre_tool_hooks_fire` | the agent that served the turn, the chat's Reads mode, true | none: each only lets the gate grant (the owner app of a first-party MCP grant, the read-only tier, a grant a hook held) and never refuses; a step is auto-approved only by the router's own Trust and Trust reads rungs |
-| `deny_waivers` | the keys of a deny a person overrode | none: a step is never offered that override |
+| `deny_waivers` | the keys a person overrode for the session, then those an override passes | the keys the chat's live YOLO passes, else none, and none for a run channel content started: a step is never offered the override card |
 | `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
-| `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
+| `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds, unless the chat's YOLO answers it, which it never does for a run channel content started |
 | `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
 | The tool-name check (`chat_utils._validate_tool_name`) | on the gate's path before a person is asked, on every approving rung and on a person's allow | the same function in the input screen (`policy.step_input_denial`), at admission and before the mode sweep's or a person's allow |
 | The PreToolUse hooks | the chat agent's spec hooks, the Hooks page's hooks and the user's `~/.kiro/hooks` files, once | the step agent's spec hooks and, when the step runs another agent, the chat agent's in the same fire; the Hooks page's hooks, the user's files and a hook both agent files name once (step 6) |
@@ -1077,15 +1086,17 @@ in the shutdown's teardown.
 ## Plan handoffs on every approval path
 
 A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) is one
-of the calls only a person may approve on every path a plan reaches that decides a
+of the calls no rule may approve on every path a plan reaches that decides a
 permission request outside a dashboard chat's turn and a step's gate. `person_ask.py` names
 those calls from four sources asked together: an organisation's `ask` on a web call
 (`web_ask_rule`, [governance.md](governance.md)), the AWS access tool's first use
 (`aws_vend.hold`), a cloud command that cannot be undone (`security.soft_confirm`)
 and a plan handoff (`person_ask.PLAN_TERM`, `person_ask.PLAN_HELD_PHRASE`). The
 approval paths that ask `person_ask.needs_person` or `person_ask.held_phrases` hold
-a plan the way they hold the others, with one exception: every approval mode
-answers a plan handoff exactly as it answers any other request in the same state,
+a plan the way they hold the others, with one exception, which a first use of the AWS
+access tool shares (but for a channel sender's own Trust, which answers a plan and
+confirms no AWS account): every approval mode
+answers it exactly as it answers any other request in the same state,
 as on the chat path (`person_ask.held_past_trust`). The approval modes are a YOLO,
 an `auto` or `trust` mode, a Trust of a session, thread, conversation, slot or
 channel whoever set it, and a Trust or YOLO switch's sweep of waiting requests;
@@ -1106,13 +1117,14 @@ phrase (`held_past_trust`), so the approval modes it applies answer a plan held 
 nothing else as well: the Slack gateway's background approver, which a Slack
 AutoNudge turn continuing a dashboard chat reaches, under a live YOLO,
 `--approval yolo`, `auto` or the parent chat's Trust; and a cron job's `auto`
-(`cron_service.fields.auto_job_approver`). A Bot limit, a backend guard hold or
-another person-only phrase held beside the plan still leaves it to a person there.
+(`cron_service.fields.auto_job_approver`). A Bot limit YOLO does not answer, a backend
+guard hold or a web `ask` held beside the plan still leaves it to a person there.
 A sub-agent's pass of an unlocked deny rule (`tool_permission._deny_rule_pass`) also
 reads the held limits and the request's phrases past the plan phrase, so a plan held
 for nothing else gets the pass an ordinary request gets: a live YOLO passes it, and
-otherwise the owner's deny-rule override prompt asks. With anything else held, the
-deny rule still refuses the call, and nobody is asked.
+otherwise the owner's deny-rule override prompt asks. With anything else held (a Bot
+limit that neither YOLO nor an earlier yes answers, a web `ask`), the deny rule still
+refuses the call, and nobody is asked.
 Which channels can ask a person is in
 [messaging.md](messaging.md). The dashboard chat turn ("The dashboard", above)
 asks `person_ask.needs_person` for the other sources and does not read its plan

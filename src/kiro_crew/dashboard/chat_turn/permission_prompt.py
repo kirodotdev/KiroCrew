@@ -17,8 +17,14 @@ from kiro_crew.dashboard.deny_override import (
     deny_override_enabled,
     hold_exact_key,
     override_decision,
+    slot_takes_chat_mode,
 )
-from kiro_crew.dashboard.grant_answers import swept_by_yolo
+from kiro_crew.dashboard.grant_answers import (
+    ANSWERED_BY_SESSION,
+    answered_by_a_mode,
+    override_answered_by,
+    swept_by_yolo,
+)
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
     slack_reply_client,
@@ -89,16 +95,22 @@ if TYPE_CHECKING:
         _reject_invalid_tool,
         _steer_policy_notice,
     )
+    from kiro_crew.dashboard.chat_turn.grant_override import _judge_past_rules
+    from kiro_crew.dashboard.chat_turn.override_card import (
+        _deny_override_card_meta,
+        _keep_session_answer,
+        _note_deny_kind,
+        _note_override_used,
+        _override_waivers,
+        _session_card_fields,
+        _session_card_lead,
+    )
     from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
-        _deny_override_card_meta,
         _deny_waiver_kwargs,
-        _note_override_used,
-        _override_waivers,
         _pre_tool_hooks_should_block,
         _refuse_overridden_call,
-        _rejudge_overridden_call,
     )
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -112,6 +124,9 @@ async def _on_permission_prompt(
     """Put a permission request to the user: the approval card, the wait and what the answer does."""
     _batch_cascade_steered = turn._batch_cascade_steered
     _child_lf_warning = turn._child_lf_warning
+    # What a Slack copy of the card says before the title: a yes that covers more than
+    # this call says so there too.
+    _slack_lead = f"{_child_lf_warning}{_session_card_lead(turn)}"
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
     _declined_grant_notices = turn._declined_grant_notices
@@ -419,17 +434,25 @@ async def _on_permission_prompt(
             # label is, so the person reads what an allow would run.
             perm_meta["deny_override_command"] = _safe_full
     from kiro_crew import person_ask
+    from kiro_crew.dashboard.session_approvals import cloud_services, deny_kind
 
+    # How long a yes lasts, where the mode in force decides it.
+    perm_meta.update(_session_card_fields(turn, _override_offer))
+    # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
+    person_ask.answered_by_mode(event, "")
     if getattr(turn, "_web_ask", ""):
-        # A call only a person may approve: a later trust grant's sweep of pending
-        # cards does not answer it, and a first-use AWS card offers no standing grant.
+        # A call no rule may approve: a later grant's sweep of pending cards answers it
+        # only where the mode would have drawn no card (the marks below), and a
+        # first-use AWS card offers no standing grant.
         perm_meta[person_ask.CARD_META_KEY] = "1"
         person_ask.strip_standing_grants(turn._web_ask, perm_meta)
         perm_meta.update(person_ask.aws_card_mark(turn._web_ask))
         if _override_offer is None:
             # A deny-rule override card keeps its own actions: a soft-confirm allow
             # would be read as a refusal there (``deny_override.override_decision``).
-            perm_meta.update(await person_ask.soft_card_mark(turn._web_ask, event))
+            perm_meta.update(
+                await person_ask.soft_card_mark(turn._web_ask, event, cloud_services(slot))
+            )
         from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
 
         if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
@@ -437,7 +460,7 @@ async def _on_permission_prompt(
             perm_meta["soft_confirm_always"] = "1"
             from kiro_crew.security import soft_confirm as _soft_confirm
 
-            _tiers = await _soft_confirm.tier_labels(event)
+            _tiers = await _soft_confirm.tier_labels(event, cloud_services(slot))
             if _tiers.pop("soft_confirm", "") != perm_meta["soft_confirm"]:
                 # The owner's choices moved between the two reads: no tier names
                 # a row other than the one this card holds.
@@ -460,13 +483,13 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
-    if ("soft_confirm" in perm_meta or _override_offer is not None) and (
-        grant_answers.yolo_would_answer(
-            slot, turn, event, override_card=_override_offer is not None
-        )
+    if (turn._no_auto_approve or _override_offer is not None) and (
+        grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):
         # A card a live YOLO would not have drawn: turning YOLO on answers it.
         perm_meta[grant_answers.YOLO_ANSWERS_META_KEY] = "1"
+    if _override_offer is None and grant_answers.trust_would_answer(slot, turn):
+        perm_meta[grant_answers.TRUST_ANSWERS_META_KEY] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     from kiro_crew.computer_use.desktop_agent import approval_declined
@@ -631,7 +654,7 @@ async def _on_permission_prompt(
                 _approval_thread,
                 event.request_id,
                 session_key,
-                (f"{_child_lf_warning}{event.title}" if _child_lf_warning else event.title),
+                (f"{_slack_lead}{event.title}" if _slack_lead else event.title),
                 event.tool_input or "",
                 # The identity as the event carries it: the Slack card names the
                 # server only when the flag proves the pair.
@@ -719,7 +742,7 @@ async def _on_permission_prompt(
             session_key,
             event.request_id,
             # The same title the linked card carries, warning included.
-            (f"{_child_lf_warning}{event.title}" if _child_lf_warning else event.title),
+            (f"{_slack_lead}{event.title}" if _slack_lead else event.title),
             event.tool_input or "",
             fut,
             perm_meta=perm_meta,
@@ -807,10 +830,10 @@ async def _on_permission_prompt(
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
     # does not reach this chat, or skipped this call); not when policy does not
-    # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
-    # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
-    # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
+    # permit YOLO, which then cannot be turned on; not when YOLO draws this card too (a
+    # card's turn, an organisation's web ``ask``, a rule held for a person).
     from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.security.deny_scope import STOP_YOLO, applies_in
 
     _yolo_covers = not (
         # A chat's own YOLO counts only when it is this chat's.
@@ -819,8 +842,10 @@ async def _on_permission_prompt(
             and (chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or state.yolo_reaches(slot))
         )
         or not yolo_policy_permits()
-        or turn._no_auto_approve
-        or not event.child_unconditional_grant_eligible
+        or not grant_answers.yolo_would_answer(
+            slot, turn, override_card=_override_offer is not None
+        )
+        or (_override_offer is not None and applies_in(_override_offer.stop, STOP_YOLO))
     )
     _unattended_wait = slot.unattended
     _approval_card: str | None = None
@@ -972,6 +997,8 @@ async def _on_permission_prompt(
         # Turning YOLO on answered this card (``grant_answers``): no person did,
         # so the approval below pins nothing and is audited as YOLO's.
         _swept_by_yolo = swept_by_yolo(permission_row)
+        # Turning a mode on, or a card's own Trust press, answered it: not this card's yes.
+        _swept_by_mode = _swept_by_yolo or answered_by_a_mode(permission_row)
         if _override_offer is not None:
             # Only the owner's own override click approves this card; every
             # other answer, a trust sweep's "approved" included, refuses.
@@ -1169,20 +1196,43 @@ async def _on_permission_prompt(
         outcome = "approved"
     if outcome == "approved" and _override_offer is not None:
         # The click lets the named rule step aside, not the whole gate: judge the
-        # call again with its key waived, so any other rule still refuses.
-        _still_denied = await _rejudge_overridden_call(turn, event, _override_offer)
+        # call again with its key waived, so any other rule still refuses, but one of a
+        # kind this yes covers for the session, or one the chat's mode answers.
+        _covered = turn._session_kinds if _override_offer.scope == "session" else ()
+        _still_denied, _next_offer = await _judge_past_rules(
+            turn,
+            event,
+            _override_offer,
+            lambda key, stop: (
+                ANSWERED_BY_SESSION
+                if deny_kind(key) in _covered
+                else override_answered_by(state, slot, turn, key, event, stop=stop)
+            ),
+        )
+        if _next_offer is not None and turn._grant and slot_takes_chat_mode(slot):
+            # The command also breaks a rule that needs its own yes: under a mode this one
+            # is kept, and that rule's card is drawn with the ones passed waived for the call.
+            if not _swept_by_mode:
+                _keep_session_answer(turn, _override_offer)
+            turn._deny_override = _next_offer
+            turn._session_kinds = ()
+            _note_deny_kind(turn, _next_offer.key)
+            return await _on_permission_prompt(turn, event)
         if _still_denied is not None:
             # Nothing is kept: a session override is stored only for a call the
             # second judgement allowed, so a refused call leaves no waiver behind.
             await _refuse_overridden_call(
-                turn, event, _still_denied, why="deny_override_still_denied"
+                turn,
+                event,
+                (_still_denied.reason or "blocked").strip(),
+                why="deny_override_still_denied",
             )
             return _Flow.CONTINUE
-        if _override_offer.scope == "session":
-            # Kept on the slot only now, after the second judgement allowed the
-            # call it was granted for (the owner's ruling); a later hook or
-            # transport refusal of this call does not take the scope back.
-            slot._deny_waivers.add(_override_offer.key)
+    if outcome == "approved" and not _swept_by_mode:
+        # Kept on the slot only now, after an override's second judgement allowed the
+        # call it was granted for (the owner's ruling); a later hook or transport
+        # refusal of this call does not take the scope back.
+        _keep_session_answer(turn, _override_offer)
     if outcome == "approved":
         try:
             validated_tool = _validate_tool_name(

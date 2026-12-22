@@ -2,7 +2,7 @@
 
 An owner's Trust, Trust reads and Approve for me on a chat (``_ChatSlot._trust`` /
 ``._trust_reads`` / ``approve_for_me.approve_for_me_keys``), whether a Trust is the
-owner's own (``_trust_owner_set``, which lets it answer override cards), and whether
+owner's own (``_trust_owner_set``, who set it: every Trust answers alike), and whether
 the chat's mode is its own pick rather than the All chats default
 (``_mode_own_pick``, recorded for a Normal pick too) stay on across every exit the
 user did not choose: the in-place re-exec behind the
@@ -135,7 +135,7 @@ class HeldMode:
     owner's own and comes back after an exit the user did not choose. *wake_clean*
     says nobody but the owner and the chat's verified creator wrote in it
     (``_wake_foreign_wrote`` False), so its job wakes take its kept mode again
-    (``background_tasks.wake_follows_chat_mode``).
+    (``background_tasks.wake_withholds_grants``).
     """
 
     key: str
@@ -311,8 +311,8 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             writer.gen += 1
             held = list(_held_or_pending(state, writer))
             now = {(h.key, h.mode) for h in held}
-            # Losing the owner's marker narrows too: a kept owner Trust answers
-            # cards a Trust someone else set does not.
+            # Losing the owner's marker counts as a narrowing too, so the record never
+            # brings back as the owner's own a Trust that someone else has set since.
             owned = {(h.key, h.mode) for h in held if h.owner_set}
             # Only an entry a boot would give back (``keep``) can bring a mode back
             # after a crash; dropping a report-only one takes nothing away, so the
@@ -938,8 +938,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     for other in sharing:
         other._mode_own_pick = entry.own_pick
         if entry.mode == "trust":
-            # The owner's own Trust stays theirs: a kept one answers the same
-            # override cards it answered before the exit. Set before ``_trust``,
+            # The owner's own Trust stays on record as theirs. Set before ``_trust``,
             # whose change reports the chat: reported without its marker, an owner's
             # kept Trust would read as narrowed and the whole record would go.
             other._trust_owner_set = entry.owner_set

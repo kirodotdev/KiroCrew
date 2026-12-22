@@ -740,11 +740,7 @@ class KasWorkflowRouter:
         resolved = policy.resolve_step_command(params)
         command = resolved.text
         if command is not None:
-            try:
-                reason = await asyncio.to_thread(self._screen, command)
-            except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
-                logger.warning("workflow step screen failed; rejecting", exc_info=True)
-                reason = "the deny-rule screen could not run"
+            reason = await _r_gate._command_refusal(self, owner[0], command)
             if reason:
                 logger.warning(
                     "workflow step command refused by deny rules (run %s, step %s)",

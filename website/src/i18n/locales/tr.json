@@ -2140,11 +2140,11 @@
       "trust_desc": "Bu sohbet ve başlattığı oturumlar sormadan komut çalıştırabilir ve dosya düzenleyebilir. Bir araç veya güvenlik kuralı onayınızı gerektirdiğinde yine de sorarlar.",
       "trust_label": "Güven",
       "trust_scope_tooltip": "Bu sohbet için bir uygulama yetkisiyle güvenilir kılındı; süresi kendiliğinden dolar. Hemen sonlandırmak için bu menüden Normal seçeneğini belirleyin; siz o uygulamada kapatana kadar uygulama bu yetkiyi yeniden verebilir.",
-      "yolo_desc": "Bu sohbette, açtığınız engelleme kuralları dahil her şeyi kart göstermeden onaylar.",
+      "yolo_desc": "Bu sohbette, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar.",
       "yolo_expiration_timed": "{{duration}} sonra kendiliğinden kapanır, ardından yeniden sorar.",
       "yolo_expiration_until_shutdown": "{{productName}} durdurulana kadar açık kalır — süreli sona erme yok. Yeniden başlatma bunu korur.",
       "yolo_label": "YOLO",
-      "yolo_unlocked_deny_rules": "Yalnızca iki şey hâlâ reddeder: YOLO kademesine ayarladığınız kurallar ve kesin sınırlar (/ veya ana klasörünüzü silmek ve {{productName}} öz koruması).",
+      "yolo_unlocked_deny_rules": "Bir komutu hâlâ yalnızca iki şey durdurur: açtığınız “YOLO'da bile sorar” işaretli kurallar ve kesin sınırlar (/ veya ana klasörünüzü silmek ve {{productName}} öz koruması).",
       "all_chats_pill": "Tüm sohbetlere uygula",
       "all_chats_reach_note": "“Tüm sohbetlere uygula” her açık sohbeti o moda alır, elle ayarladıkların dahil, ve yeni sohbetler o modda başlar. Kapatınca açık sohbetler mevcut modlarında kalır.",
       "all_chats_pill_on": "Tüm sohbetler açık",
@@ -2166,7 +2166,7 @@
       "mode_not_saved": "Mod kaydedilemedi, bu yüzden değişmedi. Tekrar deneyin.",
       "pick_superseded": "Bu sohbetteki daha yeni bir mod seçimi bunun yerini aldı.",
       "yolo_confirm_title": "YOLO açılsın mı?",
-      "yolo_approves_everything": "YOLO, açtığınız engelleme kuralları dahil her şeyi kart göstermeden onaylar."
+      "yolo_approves_everything": "YOLO, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar."
     },
     "approvalSubagent": {
       "asked_by": "Soran alt ajan: {{name}}",
@@ -3323,6 +3323,8 @@
       "agent_default_source": "config.json içinde ajan başına ayarlanır (agents.{{agent}}.autocompact_pct). Kaydırıcıyı hareket ettirmek, bu oturum için bu değeri geçersiz kılar.",
       "agent_inherited_default": "Bu oturum varsayılan ajanı ({{name}}) izliyor. Kendi ajanı olmadığından, varsayılan değişirse o da değişir. Bir ajan sabitlemek için tıklayın.",
       "allow_once": "Bir kez izin ver",
+      "allow_session": "Bu oturum için izin ver",
+      "allow_command_session": "Bu oturum için {{command}} komutlarına izin ver",
       "alt_action_hint_queues": "{{chord}} bunun yerine bu mesajı kuyruğa alır",
       "alt_action_hint_steers": "{{chord}} bunun yerine bu mesajla yönlendirir",
       "appSpotLabel": "{{app}} denetimleri",
@@ -4231,6 +4233,7 @@
     },
     "denyOverride": {
       "allow_once": "Bir kez izin ver — bu komutu bir defa çalıştır",
+      "allow_kind_session": "Bu oturumda bu tür komutlara izin ver",
       "command_label": "Seçiminizi bekleyen komut",
       "details": "Teknik ayrıntılar",
       "family": {
@@ -7802,6 +7805,7 @@
       "always_failed": "Bu izin kaydedilemedi. Hiçbir şey onaylanmadı.",
       "always_hint": "Bir izni daha sonra Ayarlar'dan kaldırabilirsiniz.",
       "high_risk": "Yüksek risk: bu bulut komutu geri alınamaz. Bir kez izin ver seçeneği yalnızca bu çağrının çalışmasına izin verir.",
+      "high_risk_session": "Yüksek risk: bu bulut komutu geri alınamaz.",
       "manage_link": "Hangi bulut komutlarının önce soracağını Ayarlar'da seçin",
       "always_exact": "Şimdi çalıştır, sonra bu komutun tam haline her zaman izin ver",
       "always_root": "Şimdi çalıştır, sonra bu komuta her bağımsız değişkenle her zaman izin ver",
@@ -8700,7 +8704,7 @@
       "unreadable_folders": "Okunamayan klasörler: {{paths}}"
     },
     "yoloMigrationNotice": {
-      "message": "Eski YOLO'nuz artık tüm sohbetlerde Güven oldu ve 6 saatlik zamanlayıcısı yok. Güven; tutulan kurallar, buluttaki silmeler, alt ajan kartları ve açtığınız engelleme kuralları için hâlâ sorar. Yeni YOLO, Ayarlar > Güvenlik'te bulunur ve her şeyi onaylar.",
+      "message": "Eski YOLO'nuz artık tüm sohbetlerde Güven oldu ve 6 saatlik zamanlayıcısı yok. Güven, buluttaki silmeler ve engelleme kurallarının çoğu için oturum başına bir kez sorar. Yeni YOLO, Ayarlar > Güvenlik'te bulunur ve yalnızca birkaç engelleme kuralı için sorar.",
       "message_normal": "YOLO, Ayarlar > Güvenlik bölümüne taşındı ve orada kapalı. Kuruluşunuzun politikası Güven'e izin vermiyor, bu yüzden sohbetleriniz Normal'de kalır ve her araçtan önce sorar.",
       "dismiss_failed": "Bu bildirimi kapattığınız kaydedilemedi, bu yüzden yeniden görünebilir."
     },
@@ -15878,7 +15882,7 @@
       "held_limits_confirm_title": "Bu sınırlar için sormak bırakılsın mı?",
       "held_limits_heading": "Önce size sorar",
       "held_limits_kiro_cli": "Kiro CLI üzerinde çalıştığı için kendi klasöründeki dosyaları yine size sormadan okur.",
-      "held_limits_lead": "Bu sınırlar, {{productName}} bu Bot'u yeni biçime taşıdığında ayarlarında bulunuyordu ve orada yazıldığı şekliyle uygulanamıyor. Bunun yerine, normalde kendi başına ilerleyeceği durumlarda bile bu sınırların kapsadığı her işlemden önce size sorar.",
+      "held_limits_lead": "Bu sınırlar, {{productName}} bu Bot'u yeni biçime taşıdığında ayarlarında bulunuyordu ve orada yazıldığı şekliyle uygulanamıyor. Bunun yerine, bu sınırların kapsadığı her işlemden önce size sorar: Güven modunda oturum başına bir kez, YOLO modunda hiçbir zaman.",
       "held_limits_load_failed": "Bu Bot'un önce size sorduğu şeyler yüklenemedi.",
       "held_limits_mode_after": "Bundan sonra: {{mode}}",
       "held_limits_release": "Bunlar için sormayı bırak",
@@ -20776,7 +20780,7 @@
           "all_off_title": "Geri alınamayan tüm bulut komutları kapatılsın mı?",
           "all_title": "Tüm komutlar",
           "cancel": "İptal",
-          "desc": "Normal ve Güven modlarında {{productName}}, geri alınamayan bir bulut CLI komutu çalışmadan önce bir kez sorar. YOLO asla sormaz. Zamanlanmış görevler, görev çalıştırıcı ve iş akışları bunları sormadan çalıştırır ve her birini günlüğe kaydeder.",
+          "desc": "Normal modda {{productName}}, geri alınamayan her bulut CLI komutundan önce sorar. Güven modunda tek bir evet, o hizmeti (örneğin aws ec2) oturum boyunca kapsar. YOLO, zamanlanmış görevler, görev çalıştırıcı ve iş akışları asla sormaz.",
           "load_failed": "Liste yüklenemedi.",
           "more_verbs": "+{{number}} tane daha",
           "off_title": "Sizin kapattıklarınız",

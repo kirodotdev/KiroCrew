@@ -79,7 +79,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
-from kiro_crew.messaging.person_holds import asks_person, held_for_person, hook_approves
+from kiro_crew.messaging.person_holds import asks_person, held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
@@ -1470,17 +1470,13 @@ class TurnDriver:
                     )
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_past_trust, held_phrases, soft_card_line
+                from kiro_crew.messaging.person_holds import auto_reason, holds_on
+                from kiro_crew.person_ask import soft_card_line
 
-                # A held Bot limit (``mate_held_rules``), or a call only a person
-                # may approve (``person_ask``): only a person
-                # approves it; with no decider ``_approve`` refuses it.
-                _held = list(
-                    await asyncio.to_thread(
-                        held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
-                    )
-                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                # A held Bot limit (``mate_held_rules``), or a call no rule may approve
+                # (``person_ask``): a person or a mode answers it (``person_holds``);
+                # with neither ``_approve`` refuses it.
+                _held = await holds_on(self, event)
                 if not self._soft_confirm_asks():
                     from kiro_crew.security import soft_confirm
 
@@ -1560,15 +1556,7 @@ class TurnDriver:
                 # no buttons, no decider wait.
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
-                _auto_reason = ""
-                if held_past_trust(_held):
-                    pass
-                elif hook_approves(self.auto_approve_tool, event, _held):
-                    _auto_reason = "hook_auto_approve"
-                elif self.auto_approve_session is not None and self.auto_approve_session():
-                    _auto_reason = "session_trust"
-                elif self.auto_approve_sender is not None and self.auto_approve_sender(event):
-                    _auto_reason = "sender_trust"
+                _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
@@ -1960,11 +1948,11 @@ class TurnDriver:
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
-            return True
+            return mode_approves(self, event)
         # A session mode the ``permission_mode`` policy denies falls through to the
         # interactive ladder below rather than auto-approving.
         elif self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
-            return True
+            return mode_approves(self, event)
         elif self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
             return bool(getattr(event, "tool_kind", "") == "read")
         # interactive: deny-by-default unless a decider approves.

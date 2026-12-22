@@ -9,6 +9,7 @@ user's turn.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -459,6 +460,25 @@ async def test_native_ladder_answers_a_grantees_plan_approval_as_their_other_cal
 
 
 @pytest.mark.asyncio
+async def test_a_grant_of_their_own_confirms_no_aws_account_on_the_native_ladder(monkeypatch):
+    """A shared user's own thread Trust hands out none of the owner's AWS credentials: the
+    first use of an account and role still asks. It answers a call nothing holds."""
+    from kiro_crew.aws_vend import hold
+
+    sessions = Sessions()
+    _grant(sessions)
+    monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=hold.TERM))
+    client, prompt = await _native_call(monkeypatch, FRIEND, sessions)
+    client.approve_tool.assert_not_awaited()
+    prompt.assert_awaited_once()
+
+    monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=""))
+    client, prompt = await _native_call(monkeypatch, FRIEND, sessions)
+    client.approve_tool.assert_awaited_once_with("r1")
+    prompt.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)
 async def test_native_ladder_asks_for_a_helper_agents_call_in_the_grantees_turn(monkeypatch, marks):
     sessions = Sessions()
@@ -576,6 +596,25 @@ def test_transport_driver_runs_only_the_grantees_own_turn(monkeypatch, sender, r
     session_trust.drop_trusted_senders(key)
     session_trust.add_trusted_session(key)
     assert predicate() is (sender == OWNER)
+
+
+@pytest.mark.parametrize("source", ["gateway", "channel"])
+def test_transport_driver_reads_every_yolo_slack_honours_as_the_sessions_grant(monkeypatch, source):
+    """Slack's own YOLO and the channel's answer through one rung, read per request, so the
+    driver names YOLO as what confirmed an AWS account (``person_holds.auto_reason``)."""
+    from kiro_crew.messaging import person_holds
+    from kiro_crew.slack import transport_dispatch
+
+    live = {"gateway": False, "channel": False}
+    monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: live["gateway"])
+    monkeypatch.setattr(transport_dispatch.channel_yolo, "live", lambda _c: live["channel"])
+    rungs, _key = _transport_rungs(monkeypatch, OWNER, Sessions())
+    driver = SimpleNamespace(**rungs)
+    assert rungs["auto_approve_session"]() is False
+    assert person_holds.yolo_answers(driver) is False
+    live[source] = True
+    assert rungs["auto_approve_session"]() is True
+    assert person_holds.yolo_answers(driver) is True
 
 
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)

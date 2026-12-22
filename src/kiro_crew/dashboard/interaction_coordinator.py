@@ -162,6 +162,7 @@ class ApprovalCoordinator:
         aws_first_use: str = "",
         soft_confirm: str = "",
         soft_confirm_why: str = "",
+        session_allow: str = "",
         deny_override: dict[str, str] | None = None,
         requester: str = "",
     ) -> bool:
@@ -173,7 +174,8 @@ class ApprovalCoordinator:
         a request a trust grant's sweep must leave open (``person_ask``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
         *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
-        and its reason (``person_ask.soft_card_mark``). *deny_override* makes the
+        and its reason (``person_ask.soft_card_mark``); *session_allow* says a yes covers
+        its kind for the chat's session (``session_approvals``). *deny_override* makes the
         card a deny-rule override card: its display fields (``deny_override_*``,
         already redacted) go on the record, only :meth:`resolve_state_override`
         can allow it, and on an allow the answer's scope (``"once"`` /
@@ -211,6 +213,8 @@ class ApprovalCoordinator:
         if soft_confirm:
             record["soft_confirm"] = soft_confirm
             record["soft_confirm_why"] = soft_confirm_why
+        if session_allow:
+            record["session_allow"] = session_allow
         if deny_override is not None:
             from kiro_crew.dashboard.deny_override import hold_exact_key
 

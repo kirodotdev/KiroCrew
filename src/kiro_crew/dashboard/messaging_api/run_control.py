@@ -403,6 +403,12 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
 
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
+    followup_follows = deny_override.asked_work_follows(
+        request,
+        state,
+        run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
+    )
     try:
         body = await request.json()
     except Exception:
@@ -422,7 +428,8 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=400,
         )
     if mode == "follow_up":
-        ok, detail = await state.subagents.follow_up_run(agent_id, message)
+        with deny_override.spawn_mode(state, followup_follows):
+            ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
         if not keeps_following:
             deny_override.stop_following_chat_mode(state, agent_id)
@@ -793,9 +800,14 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     terminal card stays for history); a failed follow-up is sent again as a
     follow-up of the conversation it ran in. Batch identity is NOT carried over:
     the retry is a standalone spawn, so a wave's digest accounting (already
-    completed) is never reopened.
+    completed) is never reopened. The replacement follows its chat's mode when the
+    failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
+    from kiro_crew.dashboard import deny_override
+
     state: DashboardState = request.app["state"]
+    # Read before the handler awaits anything, as the spawn route reads it.
+    keeps_following = deny_override.steer_keeps_following(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     agent_id = request.match_info["agent_id"]
@@ -869,7 +881,9 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
-        return await _retry_failed_run(state, agent_id, old, admission=child_admission)
+        follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
+        with deny_override.spawn_mode(state, follows):
+            return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A
         # landed start was settled with its id, and a spawn that raised with

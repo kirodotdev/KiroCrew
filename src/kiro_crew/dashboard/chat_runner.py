@@ -209,6 +209,7 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.host_refusals import _fold_host_refusals
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_identity_reader,
     _kas_step_mode_reader,
@@ -343,7 +344,6 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
-    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
     _persistable_session_policy,
@@ -1159,6 +1159,9 @@ async def _run_chat(
     # a queued, recovered or restored turn never carries it. Read once at the turn's
     # start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
+    # The owner's crew did not write the text: the turn takes no chat mode
+    # (``deny_override.opener_is_outside``).
+    _outside_text: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1221,6 +1224,7 @@ async def _run_chat(
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         _live_sender_key=_live_sender_key,
+        _outside_text=_outside_text,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,

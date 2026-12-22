@@ -74,6 +74,15 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
   })
 
+  it.each(['panel', 'mac'] as const)('names what a yes covers for the rest of the session (%s)', async (variant) => {
+    renderFeed([mkN({ ...approval, session_allow: 'aws ec2' })], variant)
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Allow aws ec2 for this session' }))
+    })
+    expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
+  })
+
   it('one-click reject resolves via the approvals endpoint', async () => {
     renderFeed([approval])
     await act(async () => {

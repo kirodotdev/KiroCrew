@@ -138,6 +138,7 @@ class _ChatSlot:
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
+        "_session_approvals",
         "_titled",
         "_title_origin",
         "_title_epoch",
@@ -680,6 +681,7 @@ class _ChatSlot:
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
+    _session_approvals: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
     _on_message: Callable[[str, dict], None] | None

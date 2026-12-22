@@ -127,6 +127,25 @@ describe('ChatInput approval flow', () => {
     await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
   })
 
+  it('names the service a yes covers for the session, and leaves no "Allowed once" receipt', async () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: 'aws ec2' }) })
+    const allow = screen.getByTestId('soft-confirm-allow-once')
+    expect(allow).toHaveTextContent('Allow aws ec2 for this session')
+    expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/)))
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
+    expect(document.body.textContent).not.toContain('Allowed once')
+  })
+
+  it('an ordinary card whose yes covers its kind says so on its primary button', () => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { session_allow: '1' })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByRole('button', { name: 'Allow for this session' })).toHaveAttribute('data-approval-primary')
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
   it('an Always allow tier on a soft-confirm card approves the call with no "Allowed once" receipt', async () => {
     // The tier saved a standing allow (or turned the rule off) before the call
     // was approved, so a line saying it asks again next time would be false.

@@ -2,14 +2,14 @@
 
 The order is the safety argument. The bearer names a live spawn; the process that
 asks must run under that spawn's own process; the host setup is read, with no
-cache, and the account and role it resolves to now must be one a person
-confirmed since the gateway started, in any chat; only then is the credential
-read. A yes covers the identity the person was shown, not a profile name: a
-profile that resolves to another identity is refused, not followed.
+cache, and the account and role it resolves to now must be one confirmed since the
+gateway started, by a person in any chat or by this session's own Trust or YOLO;
+only then is the credential read. A yes covers the identity it was given for, not a
+profile name: a profile that resolves to another identity is refused, not followed.
 
-Every request leaves one record with the session, the identity, the profile and
-the session the person's yes was given in. The credential is never in it, in a
-log line or in a refusal.
+Every request leaves one record with the session, the identity, the profile, the
+session the yes was given in and, when a mode gave it, that mode. The credential is
+never in it, in a log line or in a refusal.
 """
 
 from __future__ import annotations
@@ -61,9 +61,10 @@ def _refuse(caller: str, resources: str, reason: str, code: str) -> dict[str, An
 def ask_first_line(profile: str) -> str:
     """The refusal for an identity nobody confirmed. It names the tool to call."""
     return (
-        f"No person has confirmed the AWS account and role that {profile_label(profile)} "
-        f"resolves to now. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} first; a person "
-        "confirms the account and role, and then this command works."
+        f"Nobody has confirmed the AWS account and role that {profile_label(profile)} "
+        f"resolves to now for this chat. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} "
+        "first; a person, or this chat's Trust or YOLO, confirms the account and role, "
+        "and then this command works."
     )
 
 
@@ -136,13 +137,15 @@ async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str,
     if state.chat_shared(host):
         return _refuse(caller, f"profile={profile or '-'}", SHARED_PROCESS, "shared_process")
     key = (await resolve.identity(profile)).key
-    confirmed_in = state.confirmed_in(key)
+    confirmed_in = state.confirmed_in(key, caller)
     if key is None or not confirmed_in:
-        # Not followed, and not named: no person confirmed what this resolves to now.
+        # Not followed, and not named: nothing confirmed what this resolves to now.
         return _refuse(
             caller, f"profile={profile or '-'}", ask_first_line(profile), "not_confirmed"
         )
     resources = f"{identity_resources(key, profile)} confirmed_in={confirmed_in}"
+    if mode := state.confirmed_by(key, caller):
+        resources += f" confirmed_by={mode}"
     try:
         granted = await resolve.credentials(profile)
     except resolve.Refused as exc:

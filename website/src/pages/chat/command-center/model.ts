@@ -73,6 +73,8 @@ export interface PendingApproval {
   /** Set on a sub-agent's deny-rule override card, which only the session's own
    *  override choices answer (a plain approve is refused). */
   deny_override_rule?: string
+  /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
+  session_allow?: string
 }
 export interface AttentionItem {
   id: string

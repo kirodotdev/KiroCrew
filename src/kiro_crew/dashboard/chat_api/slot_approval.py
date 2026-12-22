@@ -819,6 +819,7 @@ async def apply_approval_mode(
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
             # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.approval_posture import note_mode_answer
             from kiro_crew.dashboard.child_deny_override import sweep_yolo_override_cards
             from kiro_crew.dashboard.interaction_coordinator import is_override_record
 
@@ -840,6 +841,7 @@ async def apply_approval_mode(
                     # grant is not a person's answer to it.
                     continue
                 if not fut.done():
+                    note_mode_answer(state, aid, mode)
                     state.resolve_approval(aid, True)
                     try:
                         sel().log_api_access(
@@ -861,6 +863,7 @@ async def apply_approval_mode(
                             # not a trust grant's to answer.
                             continue
                         if fut and not fut.done():
+                            agent._approval_answered_by = mode
                             fut.set_result("approved")
                             try:
                                 sel().log_api_access(
@@ -1006,16 +1009,18 @@ def _sweep_pending_approvals(
         # reader awaits first), once per such slot on every all-slots grant.
         return
     from kiro_crew import web_ask_rule
+    from kiro_crew.aws_vend.state import note_answered_by
     from kiro_crew.dashboard.deny_override import (
         DENY_OVERRIDE_KEY_SHOWN_AS,
         DENY_OVERRIDE_META_KEY,
         DENY_OVERRIDE_ONCE,
         override_card_stop,
-        slot_is_owners,
-        turn_is_owners,
+        slot_takes_chat_mode,
+        turn_follows_chat_mode,
     )
     from kiro_crew.dashboard.grant_answers import (
         CARD_TURN_META_KEY,
+        TRUST_ANSWERS_META_KEY,
         YOLO_ANSWERS_META_KEY,
         note_yolo_swept,
     )
@@ -1032,12 +1037,12 @@ def _sweep_pending_approvals(
             and aid not in _elicitations
             and _get_pattern_from_pending(slot, aid, YOLO_ANSWERS_META_KEY)
         ):
-            # A soft-confirm or override card YOLO would not have drawn: answered
-            # as YOLO would have, an override card by Allow once (re-judged), and
-            # only while the turn is still the owner's (``grant_answering``).
+            # A card YOLO would not have drawn: answered as YOLO would have, an
+            # override card by Allow once (re-judged), and only while the turn still
+            # follows the chat's mode (``grant_answering``).
             if _is_deny_override_card(slot, aid) and not (
-                slot_is_owners(slot)
-                and turn_is_owners(slot)
+                slot_takes_chat_mode(slot)
+                and turn_follows_chat_mode(slot)
                 and getattr(slot, "_turn_run_from_channel", False) is not True
             ):
                 continue
@@ -1061,20 +1066,29 @@ def _sweep_pending_approvals(
             _swept = True
             answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
         elif (
+            mode == "trust"
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, TRUST_ANSWERS_META_KEY)
+        ):
+            # A first use of an AWS identity, which Trust answers with no card.
+            pass
+        elif (
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
             or _get_pattern_from_pending(slot, aid, CARD_TURN_META_KEY)
         ):
-            # A server's own question to the person, a security-rule override,
-            # a web call the organisation asks a person about (``web_ask_rule``),
-            # or a call of a turn that takes no auto-approval (a Dashboard card's
-            # turn): a trust tier is not an answer to any of them, and the card
-            # stays open.
+            # A server's own question to the person, a security-rule override, a call
+            # Trust asks about (a dangerous cloud command), a web call the
+            # organisation asks a person about (``web_ask_rule``), or a call of a turn
+            # that takes no auto-approval (a Dashboard card's turn): a trust tier is
+            # not an answer to any of them, and the card stays open.
             continue
         if not fut.done():
             # Read while still pending: names the row the frame settles.
             _mid = slot.approval_instance(aid) or ""
+            if _get_pattern_from_pending(slot, aid, "aws_first_use"):
+                note_answered_by(_get_pattern_from_pending(slot, aid, "tool_call_id"), mode)
             fut.set_result(answer)
             if _swept:
                 # No person clicked: the card's path pins nothing and audits YOLO.
@@ -1656,9 +1670,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             owner._trust_owner_set = card_owner_set
             # A person chose this slot's mode: its creator's changes stop reaching it.
             owner._posture_inherited = False
-            # A conductor card's "Trust this worker" trusts that worker and the
-            # subagents it spawns, not the sessions it creates; a trust pressed in
-            # the slot's own pane keeps the usual inheritance to those too.
+            # A conductor card's "Trust this worker" is marked: it is not kept across a
+            # restart as a mode the owner picked in the slot's own pane is.
             owner._trust_card_scoped = bool(delegated)
             state.sessions.set_approval_policy(
                 effective_session_key(owner), "auto" if trust_reaches_subagents(owner) else ""

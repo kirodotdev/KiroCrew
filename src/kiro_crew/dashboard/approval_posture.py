@@ -1,4 +1,10 @@
-"""The two decisions on whether a slot's trust passes to what it starts."""
+"""Whether a slot's trust passes to what it starts, and which waiting cards a mode answered.
+
+Turning a mode on for every chat also answers the cards the gateway's coordinator holds
+(``slot_approval.apply_approval_mode``). :func:`note_mode_answer` says so for a card whose
+answer is recorded by who gave it, and :func:`take_mode_answer` is read by the approver
+that waits on it, which otherwise could not tell the mode's yes from a person's.
+"""
 
 from __future__ import annotations
 
@@ -60,14 +66,28 @@ def session_trust_writes_auto(state: Any, session: str) -> bool:
     )
 
 
+def note_mode_answer(state: Any, approval_id: str, mode: str) -> None:
+    """Record that turning *mode* on, not a person, answers the card *approval_id*.
+
+    Only for a first-use AWS card, the one whose record names who said yes; call it before
+    the card is resolved. In memory, and gone once :func:`take_mode_answer` reads it.
+    """
+    record = state._pending_approvals.get(approval_id) or {}
+    if record.get("aws_first_use"):
+        state.__dict__.setdefault("_mode_answers", {})[approval_id] = mode
+
+
+def take_mode_answer(state: Any, approval_id: str) -> str:
+    """The mode :func:`note_mode_answer` recorded for *approval_id*, once, else ``""``."""
+    answers = state.__dict__.get("_mode_answers") if state is not None else None
+    return answers.pop(approval_id, "") if answers else ""
+
+
 def trust_carries(slot: Any) -> bool:
     """Whether *slot*'s ``_trust`` passes to the new sessions, forks and workflows it starts.
 
-    It does for a trust a person set on the slot itself. It does not for a Crew Mode
-    card trust (``_trust_card_scoped``): that covers the crew member and the subagents
-    it spawns (:func:`trust_reaches_subagents`), not other sessions it opens, which
-    are born asking on the conductor's card. Every creator posture goes through this.
+    Any ``_trust`` does, a Crew Mode card trust ("Trust this crew member",
+    ``_trust_card_scoped``) included: a crew member the owner trusts starts trusted
+    workers, as a conductor on Trust does. Every creator posture goes through this.
     """
-    return trust_reaches_subagents(slot) and (
-        getattr(slot, "_trust_card_scoped", False) is not True
-    )
+    return trust_reaches_subagents(slot)

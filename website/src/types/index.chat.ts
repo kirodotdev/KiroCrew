@@ -939,6 +939,8 @@ export interface Notification {
   /** A sub-agent's deny-rule override card: only the session's own override
    *  choices answer it, so the note offers no Approve or Reject. Client-made. */
   deny_override?: boolean
+  /** What approving covers for the rest of the session (`sessionAllowLabel`). Client-made. */
+  session_allow?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -1022,6 +1024,9 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** Set when a yes covers more than this call: the CLI and service it covers for the
+   *  session (`aws ec2`), or "1" for a kind with no short name. */
+  session_allow?: string
 }
 
 export interface SubagentInfo {

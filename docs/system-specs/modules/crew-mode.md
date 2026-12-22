@@ -7221,10 +7221,12 @@ Kiro CLI agent does, so its notice says that when it holds a read limit
 row
 this move gives a `member_id` has its held restrictions recorded under that id.
 Crew's
-approval gates then never approve a call it covers without a person
-(`mate_held_rules.held_for`): the dashboard decision treats it like a card's turn
-(no hook auto-approve, trusted pattern, trust-reads, session trust, scoped grant or
-YOLO; the card shows), and the unattended path (`llm_helpers_parts.tool_approval`)
+approval gates then never approve a call it covers without a person, except under a
+live YOLO, which answers it as it answers any other call (`mate_held_rules.held_for`,
+`past_yolo`): the dashboard decision treats it like a card's turn
+(no hook auto-approve, trusted pattern, trust-reads, session trust or scoped grant;
+the card shows, and under Trust its yes covers that limit for the rest of the session,
+in the chat and its sub-agents, `dashboard/session_approvals.py`), and the unattended path (`llm_helpers_parts.tool_approval`)
 skips the hook auto-approve rung, asks the caller's approver inside `held_call` (an
 `auto` cron's `auto_job_approver` then falls back to its card) and refuses when the
 surface has no approver, a READ_ONLY turn (a Side Chat) included. The other approval ladders do the same: the native Slack
@@ -7232,12 +7234,13 @@ ladder (`slack/handler_runtime/permission_ladder.py`), the channel transports'
 `messaging.driver.TurnDriver` (which asks its decider inside `held_call`), agent channels (`channel.py`), the shared ladder
 `tool_permission.settle` (sub-agents, the task runner) and the background approver
 (`slack/gateway_runtime/turn_approvals._interactive_approval`) skip every
-auto-approve rung for a held call and ask a person, or refuse with no one to ask.
+auto-approve rung but YOLO for a held call and ask a person, or refuse with no one to ask.
 A held `subagent` limit also makes Crew's own spawns ask, at spawn admission: every
 spawn admitted there whose parent is the Bot's session (`spawn_run`, `spawn_sub_agents`,
-`spawn_continue`, `/api/spawn`; the Bot found as the tool gates find it) skips YOLO,
+`spawn_continue`, `/api/spawn`; the Bot found as the tool gates find it) skips the gate's own YOLO,
 `approval_mode="auto"`, Trust and `hooks.auto_approve_subagent_spawn`, and its approval
-prompt is a held call, so only a person answers it (`mate_held_rules.held_spawn_limits`;
+prompt is a held call, so only a person, or for the Bot's own limit a live YOLO with no
+card shown, answers it (`mate_held_rules.held_spawn_limits`;
 [subagent](subagent.md), Spawn flow). A
 call is placed under a capability by the tool the harness stamped on it
 (`toolName`, KAS's `toolId`, claude's built-in; a qualified id such as

@@ -1,0 +1,666 @@
+"""What Trust and YOLO answer for a sub-agent and for a cron run: the rule table's other half.
+
+``test_trust_yolo_rule_table.py`` holds the table and the chats. Here a spawned sub-agent
+is judged by the run's real permission ladder (``RunEventCoordinator._permission_policy``)
+with the gateway's real approver behind it, under a chat and under a cron job; and a cron
+job fires through the gateway's real callback with a scripted provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aws_vend_fakes import (  # noqa: F401 - fixtures
+    event_from_wire,
+    fake_aws_fixture,
+    temp_data_home_fixture,
+)
+from dashboard_approval_helpers import _make_slot, _make_state
+from denied_builtins_on import keystone_with_builtins_on, manager_with_builtins_on
+from slack_gateway_cron_exec_coverage_helpers import (
+    _cron_message_cb,
+    _job,
+    _make_orchestrator,
+    _message_arm_sessions,
+)
+from test_aws_vend_access_tool import ARGS
+from test_aws_vend_access_tool import _ask as _hand_to_transport
+from test_aws_vend_access_tool import _client as _transport
+from test_deny_session_override import _scripted_gate
+from test_slack_approval_requester import _gateway
+from test_tool_permission import RecordingWire, _low_fidelity_event
+from test_trust_yolo_rule_table import (
+    CHMOD,
+    CHMOD_ETC,
+    CHMOD_KEY,
+    DEV_TCP,
+    EC2_ONE,
+    EC2_TWO,
+    MKFS,
+    MKFS_KEY,
+    S3_ONE,
+    TEARDOWN,
+    TEARDOWN_KEY,
+    deny_rules_verdict,
+    shell,
+)
+
+from kiro_crew import mate_held_rules
+from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
+from kiro_crew.aws_vend import access
+from kiro_crew.dashboard import cron_deny_allow
+from kiro_crew.dashboard.deny_override import (
+    DENY_OVERRIDE_META_KEY,
+    DENY_OVERRIDE_ONCE,
+    DENY_OVERRIDE_SESSION,
+)
+from kiro_crew.dashboard.handlers import browser_card_ask
+from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
+from kiro_crew.dashboard.session_approvals import (
+    CARD_META_KEY,
+    ONCE_ONLY_META_KEY,
+    SESSION_ONLY_META_KEY,
+    kinds_of,
+)
+from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
+from kiro_crew.dashboard.workflow_step_mode import RunLaunch
+from kiro_crew.hooks import HookManager, ToolHookResult
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.safety_override import safety_override
+from kiro_crew.security import soft_confirm
+from kiro_crew.slack import gateway as gw
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.tool_permission import Ask, Settled, settle
+
+pytestmark = pytest.mark.usefixtures(
+    "close_subagent_managers", "healthy_host_memory", "ample_host_free_memory"
+)
+
+CHAT, CRON = "dashboard:chat-1", "cron:job-1"
+#: A step of the workflow run ``run-1``.
+STEP = "wf:run-1:0"
+_LIMIT = "its rule to ask before a shell command"
+#: A child's request whose arguments its transport routed: judged like the agent's own.
+_ROUTED = {"raw_params_trusted": True, "shell_classified": True}
+
+both_modes = pytest.mark.parametrize("mode", ["trust", "yolo"])
+posix_only = pytest.mark.skipif(os.name != "posix", reason="no masked child exists on Windows")
+
+
+@pytest.fixture(autouse=True)
+def _an_owner_alone(_floor_monkeypatch):
+    """No teammate, no policy, every built-in deny rule on, and waivers that audit."""
+    _floor_monkeypatch.setattr(
+        "kiro_crew.security.pinned_builtin_command_ids_for_snapshot", lambda: set()
+    )
+    _floor_monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+    _floor_monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.security.deny_gate._emit_deny_exception_event", lambda *_a, **_k: True
+    )
+    keystone_with_builtins_on(_floor_monkeypatch)
+    soft_confirm.reset_cache()
+    yield
+    soft_confirm.reset_cache()
+
+
+# ── A spawned sub-agent ──
+
+
+class _Wire(RecordingWire):
+    """A wire whose client takes deny waivers, as every shipped transport's does."""
+
+    class client:  # noqa: N801 -- read as an attribute, never made
+        @staticmethod
+        async def approve_tool(request_id: str, deny_waivers: frozenset[str] = frozenset()) -> bool:
+            raise AssertionError("the ladder answers on the wire")
+
+
+@dataclass
+class Run:
+    """One sub-agent run, and the cards its chat (or the approvals page) showed for it."""
+
+    state: Any
+    policy: Any
+    info: SubagentInfo
+    slot: Any = None
+    log: list[Any] = field(default_factory=list)
+    cards: list[dict[str, Any]] = field(default_factory=list)
+    #: The deny-rule keys the last call's approval carried to the transport.
+    waived: frozenset[str] = frozenset()
+
+    async def call(self, event: LLMEvent, answer: str = "rejected") -> Settled:
+        """Settle *event*; each card it shows is recorded and answered with *answer*."""
+        ask = Ask(event, _Wire(self.log), f"subagent:{self.info.id}")
+        task = asyncio.ensure_future(settle(ask, self.policy))
+        pending = self.state._pending_approvals
+        answered: set[str] = set()
+        while not task.done():
+            await async_wait_until(
+                lambda: task.done() or bool(pending.keys() - answered),
+                describe=lambda: f"{event.title!r} neither settled nor asked",
+            )
+            for approval in pending.keys() - answered:
+                answered.add(approval)
+                self.cards.append(dict(pending[approval]))
+                if not ApprovalCoordinator.resolve_state_override(self.state, approval, answer):
+                    self.state.resolve_state_approval(approval, answer == "approved")
+        settled = await await_until(task, what="the call being settled")
+        self.waived = ask.deny_waivers
+        return settled
+
+
+@pytest.fixture
+def run_under(tmp_path, monkeypatch):
+    """Build a :class:`Run` under a chat or a cron job on a mode.
+
+    With *in_step*, a step of a workflow run that *root* started spawned it.
+    """
+
+    def _build(
+        root: str,
+        mode: str,
+        *,
+        follows: bool = True,
+        gate: Callable[..., Any] = deny_rules_verdict,
+        in_step: bool = False,
+    ) -> Run:
+        state, _client = _make_state(tmp_path)
+        slot = None
+        if root == CHAT:
+            slot = state._slots["chat-1"] = _make_slot("chat-1", trust=mode == "trust")
+        if mode == "yolo":
+            state.enable_yolo()
+        gateway = _gateway()
+        gateway.slack, gateway.dashboard_state, gateway.sessions = None, state, state.sessions
+        state.sessions.get_approval_policy = MagicMock(
+            return_value="auto" if mode == "trust" else ""
+        )
+        manager = SubagentManager(
+            sessions=state.sessions,
+            ctx_builder=None,
+            on_tool_approval=gateway._interactive_approval("subagent"),
+        )
+        manager.spawn_dashboard_state = state
+        parent = STEP if in_step else root
+        info = SubagentInfo(id="a1", task="t", parent_session_key=parent)
+        info._deny_follows_chat_mode = follows
+        # What the parent session stores for its sub-agents while it is on Trust; a
+        # workflow's step stores nothing.
+        inherited = "auto" if mode == "trust" and not in_step else ""
+        port = WorkflowSessionPort(state)
+        port.launches.bind("run-1", RunLaunch(state, root, follows), AsyncMock())
+        state.workflow_service = SimpleNamespace(_session_port=port)
+        info._approval_lineage = ((root, 0),) if inherited else None
+        manager._agents["a1"] = info
+        state.subagents = manager
+        log: list[Any] = []
+        sel = MagicMock()
+        sel.log_tool_invocation.side_effect = lambda **row: log.append(("row", row))
+        policy = manager._run_events._permission_policy(
+            info,
+            spec=TurnSpecHooks([], None, False, False),
+            parent_policy=inherited,
+            ask_key=parent,
+            consult=gate,
+            sel=lambda: sel,
+            log=logging.getLogger("kiro_crew.subagent"),
+        )
+        monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
+        return Run(state, policy, info, slot, log)
+
+    return _build
+
+
+@pytest.mark.parametrize("root", [CHAT, CRON])
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agents_ordinary_call_and_browser_script_ask_nobody(run_under, root, mode):
+    run = run_under(root, mode)
+    settled = await run.call(shell(1, "ls", **_ROUTED))
+    assert settled.approved and run.cards == []
+    for op in sorted(browser_card_ask.OPS):
+        assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", op) is True
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agent_of_a_workflows_step_follows_the_chat_that_started_the_run(
+    run_under, mode
+):
+    run = run_under(CHAT, mode, in_step=True)
+    assert (await run.call(shell(1, "ls", **_ROUTED))).approved and run.cards == []
+    for key in ("subagent:a1", STEP):
+        assert browser_card_ask.trusts_all_tools(run.state, key, "js") is True
+    denied = await run.call(shell(2, CHMOD, **_ROUTED), DENY_OVERRIDE_SESSION)
+    again = await run.call(shell(3, CHMOD_ETC, **_ROUTED))
+    assert denied.approved and again.approved
+    assert len(run.cards) == (1 if mode == "trust" else 0)
+
+
+@pytest.mark.parametrize(
+    "root, mode, follows",
+    [(CHAT, "normal", True), (CHAT, "trust", False), (CHAT, "yolo", False), (CRON, "normal", True)],
+)
+@pytest.mark.asyncio
+async def test_no_mode_answers_for_a_step_or_its_sub_agent_where_none_answers_the_starter(
+    run_under, root, mode, follows
+):
+    run = run_under(root, mode, follows=follows, in_step=True)
+    for key in ("subagent:a1", STEP):
+        assert browser_card_ask.trusts_all_tools(run.state, key, "js") is False
+    denied = await run.call(shell(1, CHMOD, **_ROUTED))
+    assert not denied.approved
+
+
+@pytest.mark.asyncio
+async def test_yolo_reaches_a_step_of_a_scheduled_jobs_workflow_and_its_sub_agent(run_under):
+    run = run_under(CRON, "yolo", in_step=True)
+    for key in ("subagent:a1", STEP):
+        assert browser_card_ask.trusts_all_tools(run.state, key, "js") is True
+    assert (await run.call(shell(1, CHMOD, **_ROUTED))).approved and run.cards == []
+
+
+@pytest.mark.asyncio
+async def test_no_mode_answers_for_a_sub_agent_of_a_workflow_run_this_process_does_not_know(
+    run_under,
+):
+    run = run_under(CHAT, "yolo", in_step=True)
+    run.info.parent_session_key = "wf:run-0:0"
+    for key in ("subagent:a1", "wf:run-0:0"):
+        assert browser_card_ask.trusts_all_tools(run.state, key, "js") is False
+
+
+@pytest.mark.parametrize("root", [CHAT, CRON])
+@pytest.mark.asyncio
+async def test_a_sub_agents_browser_script_asks_on_neither_mode(run_under, root):
+    run = run_under(root, "normal")
+    assert browser_card_ask.trusts_all_tools(run.state, "subagent:a1", "js") is False
+
+
+@pytest.mark.parametrize("root", [CHAT, CRON])
+@both_modes
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+async def test_a_sub_agents_first_aws_use_asks_nobody(run_under, tmp_path, monkeypatch, root, mode):
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    run = run_under(root, mode)
+    event, options = event_from_wire(with_options=True)
+    settled = await run.call(event)
+    assert settled.approved and run.cards == []
+    transport, _sent = _transport(tmp_path / "harness", session="subagent:a1")
+    _hand_to_transport(transport, event, options)
+    assert await transport.approve_tool(42) is True
+    assert (await access.answer("subagent:a1", ARGS))["ok"] is True
+    resources = audit.log_api_access.call_args.kwargs["resources"]
+    assert resources.endswith(f" confirmed_by={mode}")
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agents_dangerous_cloud_command_asks_once_a_service_under_trust_only(
+    run_under, mode
+):
+    run = run_under(CHAT, mode, gate=lambda _event: ToolHookResult.allow())
+    settled = [
+        await run.call(shell(1, EC2_ONE, **_ROUTED), "approved"),
+        await run.call(shell(2, EC2_TWO, **_ROUTED)),
+        await run.call(shell(3, S3_ONE, **_ROUTED)),
+    ]
+    if mode == "yolo":
+        assert run.cards == []
+        assert all(one.approved for one in settled)
+        return
+    assert [card[CARD_META_KEY] for card in run.cards] == ["aws ec2", "aws s3"]
+    assert [one.approved for one in settled] == [True, True, False]
+    assert kinds_of(run.slot) == {"cloud:aws ec2"}
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agents_denied_command_asks_once_a_family_under_trust_only(run_under, mode):
+    run = run_under(CHAT, mode)
+    settled = [
+        await run.call(shell(1, CHMOD, **_ROUTED), DENY_OVERRIDE_SESSION),
+        await run.call(shell(2, CHMOD_ETC, **_ROUTED)),
+        await run.call(shell(3, TEARDOWN, **_ROUTED)),
+    ]
+    if mode == "yolo":
+        assert run.cards == []
+        assert all(one.approved for one in settled)
+        assert run.waived == {TEARDOWN_KEY}
+        return
+    assert [card[DENY_OVERRIDE_META_KEY] for card in run.cards] == [CHMOD_KEY, TEARDOWN_KEY]
+    assert all(card[SESSION_ONLY_META_KEY] == "1" for card in run.cards)
+    assert [one.approved for one in settled] == [True, True, False]
+    assert kinds_of(run.slot) == {"deny:permissions"}
+
+
+@pytest.mark.parametrize("root", [CHAT, CRON])
+@pytest.mark.asyncio
+async def test_yolo_passes_every_rule_a_sub_agents_command_breaks(run_under, root):
+    run = run_under(root, "yolo")
+    settled = await run.call(shell(1, f"{CHMOD} && {TEARDOWN}", **_ROUTED))
+    assert settled.approved and run.cards == []
+    assert run.waived == {CHMOD_KEY, TEARDOWN_KEY}
+
+
+@pytest.mark.parametrize("held_first", [False, True], ids=["held_last", "held_first"])
+@pytest.mark.asyncio
+async def test_a_sub_agents_command_that_also_breaks_a_held_rule_asks_for_that_one(
+    run_under, held_first
+):
+    """Under YOLO the owner is asked about the held rule alone, whichever the gate names
+    first, and their yes runs the command."""
+    keys = [MKFS_KEY, CHMOD_KEY] if held_first else [CHMOD_KEY, MKFS_KEY]
+    hooks = _scripted_gate(keys).hooks
+    run = run_under(CHAT, "yolo", gate=lambda event, **kw: hooks.on_tool_call(event.title, **kw))
+    settled = await run.call(shell(1, f"{CHMOD} && {MKFS}", **_ROUTED), DENY_OVERRIDE_ONCE)
+    assert [card[DENY_OVERRIDE_META_KEY] for card in run.cards] == [MKFS_KEY]
+    assert settled.approved
+    assert run.waived == {CHMOD_KEY, MKFS_KEY}
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agents_command_under_trust_asks_for_each_rule_that_needs_its_own_yes(
+    run_under,
+):
+    keys = [CHMOD_KEY, TEARDOWN_KEY]
+    hooks = _scripted_gate(keys).hooks
+    run = run_under(CHAT, "trust", gate=lambda event, **kw: hooks.on_tool_call(event.title, **kw))
+    settled = await run.call(shell(1, f"{CHMOD} && {TEARDOWN}", **_ROUTED), DENY_OVERRIDE_SESSION)
+    assert [card[DENY_OVERRIDE_META_KEY] for card in run.cards] == keys
+    assert settled.approved
+    assert kinds_of(run.slot) == {"deny:permissions", "deny:cloud"}
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_sub_agents_held_bot_limit_asks_once_under_trust_only(run_under, monkeypatch, mode):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    run = run_under(CHAT, mode)
+    settled = [
+        await run.call(shell(1, "ls", **_ROUTED), "approved"),
+        await run.call(shell(2, "cat notes", **_ROUTED)),
+    ]
+    assert [one.approved for one in settled] == [True, True]
+    if mode == "yolo":
+        assert run.cards == []
+        return
+    (card,) = run.cards
+    assert card[CARD_META_KEY] == "1"
+    assert kinds_of(run.slot) == {f"limit:{_LIMIT}"}
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_rule_held_for_a_person_asks_on_every_call_of_a_sub_agent(run_under, mode):
+    run = run_under(CHAT, mode)
+    for number in (1, 2):
+        settled = await run.call(shell(number, MKFS, **_ROUTED), DENY_OVERRIDE_SESSION)
+        assert settled.approved
+    assert [card[DENY_OVERRIDE_META_KEY] for card in run.cards] == [MKFS_KEY, MKFS_KEY]
+    assert all(card[ONCE_ONLY_META_KEY] == "1" for card in run.cards)
+    assert run.slot._deny_waivers == set()
+    assert kinds_of(run.slot) == frozenset()
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_run_an_outside_turn_spawned_gets_no_answer_to_a_denied_command(run_under, mode):
+    """A card's, an app's, a channel's or a teammate's turn started it, so neither the
+    chat's mode nor what its owner allowed for the session reaches it."""
+    run = run_under(CHAT, mode, follows=False)
+    run.slot._session_approvals = {"deny:permissions"}
+    settled = await run.call(shell(1, CHMOD, **_ROUTED))
+    assert not settled.approved and settled.rung == "hook_deny"
+    assert run.cards == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "held"),
+    [
+        ("trust", "limit"),
+        ("yolo", "limit"),
+        ("trust", "cloud"),
+        pytest.param("trust", "aws", marks=posix_only),
+        pytest.param("yolo", "aws", marks=posix_only),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+async def test_a_run_an_outside_turn_spawned_still_asks_for_a_held_call(
+    run_under, monkeypatch, mode, held
+):
+    """The same run's held Bot limit, dangerous cloud command (which YOLO alone runs) and
+    first AWS use ask, whatever the chat's mode or its owner's earlier yes."""
+    limits = [_LIMIT] if held == "limit" else []
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: limits)
+    event = event_from_wire() if held == "aws" else None
+    command = EC2_ONE if held == "cloud" else "ls"
+    run = run_under(CHAT, mode, follows=False, gate=lambda _event: ToolHookResult.allow())
+    run.slot._session_approvals = {f"limit:{_LIMIT}", "cloud:aws ec2"}
+    settled = await run.call(event or shell(1, command, **_ROUTED))
+    assert len(run.cards) == 1
+    assert not settled.approved
+
+
+@pytest.mark.parametrize("root", [CHAT, CRON])
+@both_modes
+@pytest.mark.asyncio
+async def test_a_child_request_with_no_context_is_approved_under_both(run_under, root, mode):
+    run = run_under(root, mode)
+    settled = await run.call(_low_fidelity_event(identity_verified=False))
+    assert settled.approved and run.cards == []
+
+
+# ── A sub-agent under a cron job: nobody can answer ──
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_denied_command_under_a_cron_job_passes_under_yolo_only(run_under, mode):
+    run = run_under(CRON, mode)
+    settled = await run.call(shell(1, CHMOD, **_ROUTED))
+    assert settled.approved is (mode == "yolo")
+    assert run.cards == []
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_held_rule_under_a_cron_job_is_refused(run_under, mode):
+    run = run_under(CRON, mode)
+    settled = await run.call(shell(1, MKFS, **_ROUTED))
+    assert settled.rung == "hook_deny" and run.cards == []
+
+
+# ── A cron run ──
+
+_REAL_TURN = gw._cron_stream_with_posttoken_resume
+
+
+class _Provider:
+    """A scripted cron provider: *script* events, and callables run while the run goes."""
+
+    supports_steer = False
+
+    def __init__(self, script: tuple[LLMEvent | Callable[[], object], ...]) -> None:
+        self._script = script
+        self.approved: dict[str, frozenset[str]] = {}
+        self.rejected: list[str] = []
+
+    async def approve_tool(
+        self, request_id: Any, deny_waivers: frozenset[str] = frozenset()
+    ) -> bool:
+        self.approved[str(request_id)] = deny_waivers
+        return True
+
+    async def reject_tool(self, request_id: Any, **_reason: Any) -> None:
+        self.rejected.append(str(request_id))
+
+    async def stream(self, _message: str, **_kw: Any):
+        for item in self._script:
+            if isinstance(item, LLMEvent):
+                yield item
+            else:
+                item()
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done")
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@dataclass
+class Fired:
+    """What one cron run approved, refused and told its owner."""
+
+    provider: _Provider
+    notes: list[Any]
+
+
+@pytest.fixture
+def fire():
+    """Fire a job on a mode through the gateway's own cron callback.
+
+    ``steps`` makes it an agent sequence; ``sessions`` collects each session it claims.
+    """
+
+    async def _fire(
+        mode: str,
+        *script: LLMEvent | Callable[[], object],
+        deny_rules: bool = True,
+        steps: tuple[str, ...] = (),
+        sessions: list[str] | None = None,
+    ) -> Fired:
+        claimed = sessions if sessions is not None else []
+        provider = _Provider(script)
+
+        async def _claim(session_key: str, **_how: Any) -> tuple[_Provider, bool, bool]:
+            claimed.append(session_key)
+            return provider, True, False
+
+        orch = _make_orchestrator()
+        orch.sessions = _message_arm_sessions()
+        orch.sessions.get_or_create = AsyncMock(side_effect=_claim)
+        notes: list[Any] = []
+        orch.dashboard_state = MagicMock(_slots={}, conversation_log=None)
+        orch.dashboard_state.get_slot = MagicMock(return_value=None)
+        orch.dashboard_state.notification_bus.push = notes.append
+        orch.dashboard_state.request_approval = AsyncMock(return_value=False)
+        if mode == "yolo":
+            safety_override().activate("dashboard")
+        job = _job(
+            id="job-1", approval_mode="auto" if mode == "trust" else "", agent_sequence=list(steps)
+        )
+        async with _cron_message_cb(orch) as on_job:
+            orch.ctx_builder.hooks = manager_with_builtins_on() if deny_rules else HookManager()
+            orch.cron_svc.get_job = {job.id: job}.get
+            with patch.object(gw, "_cron_stream_with_posttoken_resume", _REAL_TURN):
+                await finished(on_job(job), "the cron run ending")
+        for telling in list(cron_deny_allow._TELLING):
+            await await_until(telling, what="the owner being told")
+        assert orch.dashboard_state.request_approval.await_count == 0, "a cron run asked"
+        return Fired(provider, notes)
+
+    return _fire
+
+
+def _cron_shell(number: int, command: str) -> LLMEvent:
+    """The job's own shell call, with the arguments its transport delivered."""
+    return shell(number, command, raw_tool_params={"command": command}, **_ROUTED)
+
+
+@pytest.mark.parametrize("steps", [(), ("kirocrew", "kirocrew-lite")], ids=["single", "sequence"])
+@both_modes
+@pytest.mark.asyncio
+async def test_a_cron_runs_ordinary_call_and_browser_script_ask_nobody(fire, tmp_path, mode, steps):
+    state, _client = _make_state(tmp_path)
+    during: list[bool] = []
+    sessions: list[str] = []
+
+    def _browser_card() -> None:
+        during.extend(
+            browser_card_ask.trusts_all_tools(state, sessions[-1], op)
+            for op in sorted(browser_card_ask.OPS)
+        )
+
+    fired = await fire(mode, _cron_shell(1, "ls"), _browser_card, steps=steps, sessions=sessions)
+
+    assert list(fired.provider.approved) == ["req-1"]
+    assert len(during) == len(browser_card_ask.OPS) * max(1, len(steps)) and all(during)
+    # The run is over: a job's Trust answers for nothing after it.
+    for session in sessions:
+        after = browser_card_ask.trusts_all_tools(state, session, "js")
+        assert after is (mode == "yolo")
+
+
+@both_modes
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("temp_data_home", "fake_aws")
+async def test_a_cron_runs_first_aws_use_asks_nobody(fire, tmp_path, monkeypatch, mode):
+    audit = MagicMock()
+    event, options = event_from_wire(with_options=True)
+    fired = await fire(mode, event)
+    assert list(fired.provider.approved) == [str(event.request_id)]
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    transport, _sent = _transport(tmp_path / "harness", session=CRON)
+    _hand_to_transport(transport, event, options)
+    assert await transport.approve_tool(42) is True
+    assert (await access.answer(CRON, ARGS))["ok"] is True
+    resources = audit.log_api_access.call_args.kwargs["resources"]
+    assert resources.endswith(f" confirmed_by={mode}")
+
+
+@pytest.mark.asyncio
+async def test_a_cron_run_under_yolo_is_not_refused_on_an_unlocked_rule(fire):
+    fired = await fire("yolo", _cron_shell(1, CHMOD), _cron_shell(2, f"{CHMOD} && {TEARDOWN}"))
+    assert list(fired.provider.approved) == ["req-1", "req-2"]
+    assert {CHMOD_KEY, TEARDOWN_KEY} <= fired.provider.approved["req-2"]
+    assert fired.notes == []
+
+
+@pytest.mark.asyncio
+async def test_a_cron_run_under_trust_is_refused_on_an_unlocked_rule_and_its_owner_told(fire):
+    fired = await fire("trust", _cron_shell(1, CHMOD))
+    assert fired.provider.approved == {}
+    assert fired.provider.rejected == ["req-1"]
+    assert fired.notes and all(CHMOD in note.body for note in fired.notes)
+
+
+@pytest.mark.parametrize("command", [MKFS, DEV_TCP], ids=["disk_wipe", "reverse_shell"])
+@both_modes
+@pytest.mark.asyncio
+async def test_a_cron_run_is_refused_on_a_held_rule(fire, mode, command):
+    fired = await fire(mode, _cron_shell(1, command), _cron_shell(2, f"{CHMOD} && {command}"))
+    assert fired.provider.approved == {}
+    assert fired.provider.rejected == ["req-1", "req-2"]
+    assert fired.notes
+
+
+@pytest.mark.asyncio
+async def test_a_cron_run_under_yolo_passes_a_held_bot_limit(fire, monkeypatch):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    fired = await fire("yolo", _cron_shell(1, "ls"))
+    assert list(fired.provider.approved) == ["req-1"]
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_cron_runs_dangerous_cloud_command_runs_with_an_audit_row(fire, monkeypatch, mode):
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    keystone_with_builtins_on(monkeypatch, enabled_ids=[])
+    fired = await fire(mode, _cron_shell(1, EC2_ONE), deny_rules=False)
+    assert list(fired.provider.approved) == ["req-1"]
+    outcomes = [row.kwargs["outcome"] for row in audit.log_tool_invocation.call_args_list]
+    assert outcomes.count(soft_confirm.UNATTENDED_OUTCOME) == 1

@@ -608,7 +608,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the turn reads the chat's mode at each tool call, as a turn the owner typed
   does. The turn takes plain tool approval from the grant and nothing more: a
   deny-rule override card, a confirm-only ask and Approve-for-me are not
-  answered on it, the owner's own Slack message included. The owner is told
+  answered on it, the owner's own Slack message included (`Origin.listed_sender`,
+  the turn's `_outside_text`, which a queued delivery and a retry keep:
+  `deny_override.note_turn_opener` records such a turn as one that does not follow
+  the chat's mode). The owner is told
   where the mode is set: for a Bot with a channel connection, the Permissions
   page of its Settings says that the listed senders get the Bot's permission too
   (`pages/members/CrewProfileSettings.tsx`).

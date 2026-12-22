@@ -2205,17 +2205,17 @@ one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
 `codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.15.0)
 so a change to either parser shows up as an event diff.
 
-**Only a live YOLO or "Trust all tools" answers an elicitation, and only a
+**Only a live YOLO or Trust answers an elicitation, and only a
 confirm-only one.** Hooks and every other grant answer Crew's OWN tool gate, never
 an elicitation. The dashboard runner accepts, with empty content and no card (`_accept_by_grant`: one transcript line names the grant and the server's question), a
 form with no fields (the server asking "approve?") that
 `dashboard/grant_answers.elicitation_answered_by` covers: its `tool_call_id` names a
-call of the agent's own that a live YOLO or Trust approved on this turn
-(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`,
-never for a call carrying `sub_session_id` or `native_child_call`, and only on a
-backend whose transport sets `child_calls_marked`), on a chat the owner drives from
-the dashboard, a turn the owner sent there, no card turn, and a live YOLO that
-reaches the chat or the chat's own Trust. The owner turned that grant on to stop
+call, the agent's own or a sub-agent's, that a live YOLO or Trust approved on this turn
+(`note_grant_approved_call`, at the trust/YOLO rung of `chat_turn/tool_approval.py`),
+the turn follows the chat's mode (`deny_override.turn_follows_chat_mode`: a conductor's
+send, a cron delivery, a loop or a job's wake as well as the owner's own; never one a
+Dashboard card, an app or a channel opened), and a live YOLO still reaches the chat or
+the chat is on Trust, whoever turned it on. The owner turned that mode on to stop
 being asked, and a confirm-only ask has nothing to fill in. A form that asks for
 values, a URL ask and KAS's `user_input` (always a field) wait for a person. The SEL
 row's `reason` names the grant that answered (`answered_by_` and then `yolo` or
@@ -5010,9 +5010,9 @@ with background jobs on read such a turn. Design record:
   `running_wake_takes_no_grant` for every check that reads the slot: Trust,
   `yolo_reaches`, the browser's script card, a workflow step's mode and what its
   sub-agents inherit). A chat's own YOLO reaches a wake as it reaches the chat's other
-  background turns (`turn_follows_chat_mode`). Asks that are not Trust or YOLO grants stay:
-  a `person_ask` call, keystone and ceiling refusals, and deny rules, whose override
-  follows the background-turn rule (`wake_follows_chat_mode`).
+  background turns (`turn_follows_chat_mode`). What each mode asks is the same table as
+  on any other turn ([security](security.md), "What Trust and YOLO ask, in every kind of
+  session"), deny-rule overrides included; keystone and ceiling refusals stay.
 - **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
   typed message names who may answer its turn's cards. A card that no grant answered
   in a turn KAS starts for a job in a Bot's chat, or in a typed turn whose stream reads
