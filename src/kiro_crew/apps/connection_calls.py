@@ -693,8 +693,9 @@ async def call_connection_tool(
         audit_connection_call(app, slug, tool, caller, "denied", refused.reason)
         failure = _redacted_error(refused.error, sent)
     except ConnectionCallError as exc:
-        # A timeout after the request went out may have run the tool at the vendor.
-        detail = f"{exc.code} (outcome unknown)" if exc.status == 504 else exc.code
+        # A timeout after the request went out may have run the tool at the vendor. With
+        # no token read yet, nothing went out.
+        detail = f"{exc.code} (outcome unknown)" if exc.status == 504 and sent else exc.code
         audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = _redacted_error(exc, sent)
     except asyncio.CancelledError:

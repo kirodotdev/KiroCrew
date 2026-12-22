@@ -81,16 +81,16 @@ def _reopen_sign_in_renewals():
 
     ``connections.renewal_tasks`` stops admitting them when a restart or an exit drains,
     and a test that drives either ends no process: left closed, every later renewal and
-    Disconnect on the worker would be refused. Reopened before and after, so a test that
+    Disconnect on the worker would be refused. Cleared before and after, so a test that
     never imported the module pays one dict lookup.
     """
     renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
     if renewals is not None:
-        renewals.reopen_renewals()
+        renewals._closed_by.clear()
     yield
     renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
     if renewals is not None:
-        renewals.reopen_renewals()
+        renewals._closed_by.clear()
 
 
 @per_test_guard

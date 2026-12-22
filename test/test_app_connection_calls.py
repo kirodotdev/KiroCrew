@@ -1130,7 +1130,7 @@ async def test_a_check_that_hangs_ends_at_the_calls_deadline(
     finally:
         release.set()
     assert (err.value.status, err.value.code) == (504, "connection_unreachable")
-    assert rows == [("error", "connection_unreachable (outcome unknown)")]
+    assert rows == [("error", "connection_unreachable")], "nothing was sent, so nothing ran"
     assert calls._in_flight == {} and not fake.called.is_set()
 
 

@@ -261,7 +261,7 @@ async def test_the_last_step_of_a_restart_waits_for_a_renewal(store, endpoint):
 
 @pytest.mark.asyncio
 async def test_the_exit_wait_is_bounded_and_free_when_nothing_runs(store, endpoint, caplog):
-    await finished(renewal_tasks.drain_renewals(600), "nothing runs, so nothing is waited for")
+    await finished(renewal_tasks.drain_renewals(600, by="restart"), "nothing to wait for")
     renewal_tasks.reopen_renewals()
     caller = asyncio.create_task(crew_oauth.access_grant(SLUG))
     await await_until(endpoint.asked)
@@ -301,6 +301,17 @@ async def test_a_renewal_queued_behind_the_one_a_restart_waits_for_is_refused(st
     assert [getattr(e, "code", None) for e in ended] == ["token_unreachable", "gateway_restarting"]
     assert crew_oauth.is_transient("gateway_restarting"), "chat is told to try again"
     assert endpoint.sent == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_an_exit_cut_short_does_not_open_admission_again(store, endpoint):
+    endpoint.answer.set()
+    await pre_exec_stops.drain_queued_writes()
+    await renewal_tasks.drain_renewals()  # the exit path's own drain
+    pre_exec_stops.restart_called_off()
+    with pytest.raises(CrewOAuthError) as err:
+        await crew_oauth.access_grant(SLUG)
+    assert err.value.code == "gateway_restarting" and endpoint.sent == []
 
 
 # --- how it ends -------------------------------------------------------------

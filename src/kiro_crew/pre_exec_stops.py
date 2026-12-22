@@ -159,7 +159,7 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
         try:
             from kiro_crew.connections.renewal_tasks import drain_renewals
 
-            await drain_renewals()
+            await drain_renewals(by="restart")
         except Exception:  # noqa: BLE001 - the exec or exit must still run
             logger.debug("the sign-in renewal drain failed before restart", exc_info=True)
     try:

@@ -4,7 +4,7 @@ A provider spends a single-use refresh token when it answers, so a renewal cut
 between that answer and the vault commit loses the sign-in. :func:`run_to_end` runs
 such work as its own task: a cancelled caller stops waiting, the work goes on.
 :func:`drain_renewals` is the bounded wait an exit makes for what is still running; it
-admits no new work first, and :func:`reopen_renewals` admits it again when the exit is
+admits no new work first, and :func:`reopen_renewals` admits it again when a restart is
 called off.
 """
 
@@ -25,8 +25,9 @@ RENEWAL_DRAIN_SECS = 9.0
 #: Strong references: the loop keeps only weak ones, and a caller may have left.
 _running: set[asyncio.Task[Any]] = set()
 
-#: Set once the process is about to end: work started now could be cut half way.
-_closed = False
+#: What is about to end the process, ``"restart"`` or ``"exit"``: work started while it
+#: holds either could be cut half way.
+_closed_by: set[str] = set()
 
 
 async def run_to_end(
@@ -37,7 +38,7 @@ async def run_to_end(
     *ended* is called once the task is over, however it ends. Once :func:`drain_renewals`
     closed admission the work does not start: ``gateway_restarting``, to be tried again.
     """
-    if _closed:
+    if _closed_by:
         from kiro_crew.connections.crew_oauth import CrewOAuthError  # circular import
 
         work.close()
@@ -58,14 +59,13 @@ async def run_to_end(
     return await asyncio.shield(task)
 
 
-async def drain_renewals(timeout: float = RENEWAL_DRAIN_SECS) -> None:
+async def drain_renewals(timeout: float = RENEWAL_DRAIN_SECS, *, by: str = "exit") -> None:
     """Admit no new work, then wait at most *timeout* s for what still runs.
 
     Closed before the look at what runs, also when nothing does, so no work starts
-    between that look and the end of the process.
+    between that look and the end of the process. *by* names what ends it.
     """
-    global _closed
-    _closed = True
+    _closed_by.add(by)
     if not _running:
         return
     _, late = await asyncio.wait(set(_running), timeout=max(0.0, timeout))
@@ -74,6 +74,8 @@ async def drain_renewals(timeout: float = RENEWAL_DRAIN_SECS) -> None:
 
 
 def reopen_renewals() -> None:
-    """Admit work again: the restart that drained was called off and the gateway serves on."""
-    global _closed
-    _closed = False
+    """Admit work again: the restart that drained was called off.
+
+    An exit that drained too keeps it closed: a restart it cut short ends here as well.
+    """
+    _closed_by.discard("restart")

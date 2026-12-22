@@ -19091,7 +19091,7 @@ runs in the gateway process (SEC-012), so `ctx.connection_call` is a convenience
 boundary: the boundary is the backend route. Every way out of a call writes exactly one SEL
 row (`connection_call`, `connection_calls.audit_connection_call`): `success`; `denied` for a
 refusal before the session; `error` with the code for a `ConnectionCallError`, a timeout
-marked "outcome unknown"; `cancelled`, "outcome unknown"; `error` with the type name for
+once the sign-in was read marked "outcome unknown"; `cancelled`, "outcome unknown"; `error` with the type name for
 anything else. A row that cannot be written is logged at error level. One log line per call
 names app, connection, tool, status, duration and byte counts; a refused caller, a body the
 route refuses (by its code, never the body) and a refused approval write `denied` rows, and a value that is not a valid name is recorded as
