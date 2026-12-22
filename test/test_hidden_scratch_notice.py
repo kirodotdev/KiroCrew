@@ -152,7 +152,9 @@ async def test_a_respawn_leaves_a_refused_cwd_by_the_floor_of_the_backend_it_spa
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path / "home")
     host = SimpleNamespace(_work_dir=inside, _spawn_work_dir=str(inside))
-    request = SimpleNamespace(scratch_label=_KEY, backend=backend)
+    request = SimpleNamespace(
+        scratch_label=_KEY, backend=backend, identity=SimpleNamespace(session_key=_KEY)
+    )
 
     async def hop(fn, *args):
         return fn(*args)

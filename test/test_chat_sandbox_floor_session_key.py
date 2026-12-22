@@ -16,6 +16,116 @@ from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 from kiro_crew.testing.wait import await_until
 
 
+def test_a_scratch_cwd_is_judged_by_its_chats_floor(tmp_path, monkeypatch):
+    from kiro_crew import agent_scratch, platform_compat, sandbox_tiers
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.session_allocation_parts.scratch_cwd import _stored_cwd_is_hidden_scratch
+
+    cfg = KiroCrewConfig()
+    cfg.agent.sandbox = "off"
+    cfg.agent.harness_sandbox = {}
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(sandbox_tiers, "_clamp_sandbox_mode", lambda mode: mode)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    root = tmp_path / "scratch"
+    cwd = root / "earlier"
+    cwd.mkdir(parents=True)
+    monkeypatch.setattr(agent_scratch, "scratch_root", lambda: root)
+    key = "dashboard:floor-cwd"
+    chat_sandbox_floor.note_floor(key, "strict")
+
+    assert _stored_cwd_is_hidden_scratch(str(cwd), None, key, None)
+    assert not _stored_cwd_is_hidden_scratch(str(cwd), root, key, None)
+    assert not _stored_cwd_is_hidden_scratch(str(cwd), None, "dashboard:other", None)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    assert not _stored_cwd_is_hidden_scratch(str(cwd), None, key, None)
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_scratch_cwd_uses_its_launch_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.launch import LaunchRequest
+    from kiro_crew.acp.launch_child_stop import _leave_a_refused_scratch_cwd
+    from kiro_crew.platform.interfaces import SpawnIdentity
+    from kiro_crew.session_allocation_parts import scratch_cwd
+
+    seen = []
+
+    def hidden(cwd, shared, session_key, backend):
+        seen.append(session_key)
+        return False
+
+    monkeypatch.setattr(scratch_cwd, "_stored_cwd_is_hidden_scratch", hidden)
+    key = "dashboard:floor-cwd"
+    request = LaunchRequest(
+        argv=[],
+        backend="kas",
+        sandbox_mode="strict",
+        extra_env={},
+        scratch_label="runtime",
+        env_before_scrub=AsyncMock(),
+        identity=SpawnIdentity(session_key=key),
+    )
+
+    async def hop(fn):
+        return fn()
+
+    await _leave_a_refused_scratch_cwd(
+        SimpleNamespace(_work_dir=tmp_path), request, tmp_path, hop, None
+    )
+    assert seen == [key]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+@pytest.mark.parametrize("shared", [False, True])
+async def test_a_floor_raised_during_context_stops_the_first_prompt(monkeypatch, shared):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from subagent_stop_reason_helpers import _manager, _mock_sessions, _single_turn
+
+    from kiro_crew.subagent_manager import turn_session
+
+    stream, sent = _single_turn("end_turn", chunks=("done",))
+    sessions = _mock_sessions(stream)
+    client = MagicMock(sandbox_mode="auto", session_id="child-session")
+    client.stream = MagicMock(side_effect=stream)
+    client.shutdown = AsyncMock()
+    client.context_usage_pct = lambda: 0.0
+    client._runtime = SimpleNamespace(sandbox_mode="auto") if shared else None
+    sessions._provider = client
+    sessions.session_keys.return_value = set()
+    manager = _manager(sessions)
+    chat = "dashboard:floor-context"
+
+    async def acquire(self, info, *args, **kwargs):
+        info._session_sharing = shared
+        info._shared_provider = client if shared else None
+        return client, True, False, False, shared
+
+    async def context(*args, **kwargs):
+        chat_sandbox_floor.note_floor(chat, "strict")
+        return ""
+
+    monkeypatch.setattr(turn_session, "acquire_session", acquire)
+    monkeypatch.setattr(turn_session, "prepare_child_context", context)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("do work", parent_session_key=chat)
+        assert info is not None
+        await await_until(manager._tasks[info.id], what="floor-aware run finishing")
+    assert sent == []
+    assert info.outcome == "failed"
+    assert "sandbox level was raised while the sub-agent was starting; start it again" in info.error
+    assert manager._running_count == 0
+    if shared:
+        client.shutdown.assert_awaited_once()
+    else:
+        sessions.release.assert_called_with(f"subagent:{info.id}", cleanup=False)
+
+
 async def _strict_record(state, key):
     await asyncio.to_thread(chat_sandbox_floor.save_floor, key, "strict")
 

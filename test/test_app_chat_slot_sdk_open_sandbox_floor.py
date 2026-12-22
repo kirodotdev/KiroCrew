@@ -285,7 +285,8 @@ async def test_delete_keeps_a_live_runtime_floor(tmp_path, monkeypatch):
         (True, "strict", True, "strict"),
         (True, "cc", True, "cc"),
         (False, "off", True, "off"),
-        (False, "strict", True, ""),
+        (False, "strict", True, "strict"),
+        (True, "", True, ""),
         (True, "strict", False, ""),
         (False, "", False, ""),
     ],
@@ -520,18 +521,21 @@ async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path
 
 
 @pytest.mark.parametrize(
-    "wrapped,before,after,expected",
+    "wrapped,before,after,reported",
     [
         (True, "strict", "strict", "strict"),
-        (False, "strict", "strict", ""),
+        (False, "strict", "strict", None),
         (False, "off", "off", "off"),
         (True, "auto", "auto", "standard"),
         (True, "auto", "standard", "standard"),
-        (True, "standard", "strict", ""),
-        (True, "strict", "standard", ""),
+        (True, "standard", "strict", "cc"),
+        (True, "strict", "standard", "strict"),
+        (True, "standard", "standard", "strict"),
+        (True, "strict", "strict", None),
+        (False, "off", "off", None),
     ],
 )
-def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, before, after, expected):
+def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, before, after, reported):
     import dataclasses
 
     from test_acp_launch_goldens import (
@@ -552,6 +556,7 @@ def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, befor
     state = _state(tmp_path, monkeypatch)
     state.get_or_create_slot(name=KEY, app=APP)
     _launch_env(monkeypatch)
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
     host: Any = Host(tmp_path)
     state.sessions.get_provider.return_value = host
     tools = _launch_tools(
@@ -559,8 +564,11 @@ def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, befor
     )
 
     async def wrap(argv, **kwargs):
+        if reported is not None:
+            kwargs["applied_tier_out"].append(reported)
         return (["sandbox", *argv] if wrapped else list(argv)), None
 
+    expected = reported or ""
     tiers = iter((before, after))
     tools = dataclasses.replace(
         tools, wrap_argv_async=wrap, effective_sandbox_tier=lambda mode: next(tiers)
@@ -577,3 +585,47 @@ def test_status_reads_the_real_launch_tail(tmp_path, monkeypatch, wrapped, befor
     assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == expected
     host._process.returncode = 0
     assert (ChatSlotSDK(APP).status(state, KEY) or {})["sandbox_level"] == ""
+
+
+def test_an_off_wrap_reports_off(monkeypatch):
+    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+    monkeypatch.setattr(sandbox, "_warn_mode_off_unconfined", lambda *args: None)
+    applied: list[str] = []
+    assert sandbox.wrap_argv(["true"], mode="off", applied_tier_out=applied) == (["true"], None)
+    assert applied == ["off"]
+
+
+@pytest.mark.parametrize(
+    "mode,expected", [("auto", "standard"), ("cc", "cc"), ("strict", "strict")]
+)
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_namespace_wrap_reports_its_built_tier(
+    tmp_path, monkeypatch, mode, expected, private, asynchronous
+):
+    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+    monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: None)
+    monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+    monkeypatch.setattr(sandbox, "_warn_aliased_strict_leaves", lambda: None)
+    monkeypatch.setattr(sandbox, "enterprise_policy_cache_view", lambda *args: ())
+    monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "namespace")
+    monkeypatch.setattr(sandbox, "_launcher_script_of", lambda argv: "plan")
+    built = []
+
+    def namespace(argv, level, **kwargs):
+        built.append(level)
+        return ["launcher", *argv]
+
+    monkeypatch.setattr(sandbox, "namespace_argv", namespace)
+    applied: list[str] = []
+    options: dict[str, Any] = dict(mode=mode, is_kiro_cli=False, applied_tier_out=applied)
+    if private:
+        options["extra_private_dirs"] = (str(tmp_path),)
+    result = (
+        asyncio.run(sandbox.wrap_argv_async(["true"], **options))
+        if asynchronous
+        else sandbox.wrap_argv(["true"], **options)
+    )
+    assert result == (["launcher", "true"], "plan")
+    assert built == [expected]
+    assert applied == [expected]

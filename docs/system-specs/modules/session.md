@@ -1014,7 +1014,8 @@ slot, `_hidden_scratch_notice_shown`), and the turn describes the folder the ses
 runs in (`chat_turn.turn_spec_hooks._fallback_turn_project`).
 With `agent.sandbox` off after the governance floor nothing is hidden and the cwd is
 kept, unless the `agent.harness_sandbox` floor of the backend the provider factory selects
-for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
+for that session or the chat's own floor raises its tier (a floored session starts sandboxed,
+so the cwd is judged masked);
 it is kept on native Windows, where a Kiro spawn is delegated to Kiro's own
 sandbox and no scratch-root mask is applied
 (`session_allocation_parts/scratch_cwd._stored_cwd_is_hidden_scratch`). A scratch

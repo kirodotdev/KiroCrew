@@ -574,6 +574,7 @@ def wrap_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
+    applied_tier_out: list[str] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -600,6 +601,8 @@ def wrap_argv(
             this wrap applies is appended to it: *forward_ssh_auth_sock*
             re-judged on the tier after the governance floor clamp, so it can
             only turn True into False.
+        applied_tier_out: Append the tier a Crew wrap builds, or "off";
+            other paths leave it unchanged.
         extra_hidden_dirs: Additional absolute directory trees to deny.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
@@ -751,10 +754,18 @@ def wrap_argv(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
             if unset_args:
-                return [_pinned_env_bin(), *unset_args, *argv], None
-            return list(argv), None
+                off_argv = [_pinned_env_bin(), *unset_args, *argv]
+                if applied_tier_out is not None:
+                    applied_tier_out.append("off")
+                return off_argv, None
+            off_argv = list(argv)
+            if applied_tier_out is not None:
+                applied_tier_out.append("off")
+            return off_argv, None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
+        if applied_tier_out is not None:
+            applied_tier_out.append("off")
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -966,7 +977,7 @@ def wrap_argv(
             # macOS keeps the outer seatbelt. Windows falls through to its
             # no-backend policy and fail-closes unless explicitly opted in.
             if sys.platform == "darwin":
-                return sandbox_exec_argv(
+                built = sandbox_exec_argv(
                     argv,
                     sandbox_level,
                     strip_python_env=strip_python_env,
@@ -981,6 +992,9 @@ def wrap_argv(
                     extra_expose_files=extra_expose_files,
                     project_folder=project_folder,
                 )
+                if applied_tier_out is not None:
+                    applied_tier_out.append(sandbox_level)
+                return built
         else:
             delegated = _delegate_to_kiro_internal_sandbox(
                 argv,
@@ -994,13 +1008,16 @@ def wrap_argv(
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
                 # refused, Kiro Crew's own seatbelt remains the safe owner.
-                return sandbox_exec_argv(
+                built = sandbox_exec_argv(
                     argv,
                     sandbox_level,
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     project_folder=project_folder,
                 )
+                if applied_tier_out is not None:
+                    applied_tier_out.append(sandbox_level)
+                return built
 
     backend = detect_backend(config_mode=mode)
 
@@ -1063,7 +1080,10 @@ def wrap_argv(
         # ``1 + len(flags)``, NOT a hardcoded 1: the interpreter flags sit between
         # the executable and the script, so hardcoding leaks the tempfile (and
         # hands the caller a flag to unlink) the moment that list changes.
-        return wrapped, _launcher_script_of(wrapped)
+        cleanup = _launcher_script_of(wrapped)
+        if applied_tier_out is not None:
+            applied_tier_out.append(sandbox_level)
+        return wrapped, cleanup
     if backend == "sandbox-exec":
         if (
             extra_hidden_dirs
@@ -1075,7 +1095,7 @@ def wrap_argv(
             or extra_expose_files
             or project_folder
         ):
-            return sandbox_exec_argv(
+            built = sandbox_exec_argv(
                 argv,
                 sandbox_level,
                 strip_python_env=strip_python_env,
@@ -1090,12 +1110,18 @@ def wrap_argv(
                 extra_expose_files=extra_expose_files,
                 project_folder=project_folder,
             )
-        return sandbox_exec_argv(
+            if applied_tier_out is not None:
+                applied_tier_out.append(sandbox_level)
+            return built
+        built = sandbox_exec_argv(
             argv,
             sandbox_level,
             strip_python_env=strip_python_env,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
         )
+        if applied_tier_out is not None:
+            applied_tier_out.append(sandbox_level)
+        return built
 
     if backend == "none":
         # Reaching here while the kernel says this process IS sandboxed means the

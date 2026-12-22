@@ -1818,6 +1818,36 @@ async def test_strict_tier_reads_anonymously_and_refuses_pushes(monkeypatch, tie
         await await_until(serve, what="gateway channel closed")
 
 
+def test_a_channels_login_policy_follows_its_live_chat_floor():
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.chat_sandbox_floor import inherit_floor, note_floor
+
+    chat, other, child = "dashboard:floor-git", "dashboard:other-git", "subagent:floor-git"
+    source = AsyncMock(return_value=HEADER)
+    lends = True
+    channels = [
+        GitProxyChannel(
+            object(),
+            key,
+            agent="researcher",
+            logins_lent=lambda: lends,
+            credential_source=source,
+            http_session=object(),
+        )
+        for key in (chat, other, child)
+    ]
+    inherit_floor(child, chat)
+    assert all(channel._logins_lent() for channel in channels)
+    note_floor(chat, "strict")
+    assert not channels[0]._logins_lent()
+    assert channels[1]._logins_lent()
+    assert not channels[2]._logins_lent()
+    lends = False
+    assert not channels[1]._logins_lent()
+    source.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_strict_tier_names_itself_when_a_private_read_needs_a_login(monkeypatch):
     upstream = HttpBackendUpstream(Path("/nonexistent"), status=401)

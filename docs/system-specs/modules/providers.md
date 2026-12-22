@@ -281,7 +281,9 @@ hides those logins from local agents, the proxy lends none
 `KiroCrewConfig.load()`, with the governance floor applied, read per request; an unreadable tier counts as strict, and so does a
 load that `KiroCrewConfig.load()` marked degraded -- an unparseable
 `config.json` or `config.local.json`, or a degraded `agent` section -- because
-that load stands field defaults in rather than raising). Under `strict` the
+that load stands field defaults in rather than raising). The channel also withholds
+logins when its session's live chat floor is `strict`, including a sub-agent's inherited
+floor, checked without IO whenever the stored lending policy is called. Under `strict` the
 guest routes nothing here (the published list is empty); a request that still
 arrives, from a list published before the tier changed, is read upstream
 anonymously, a private read's 401 reaching git as a 403 naming the strict tier,

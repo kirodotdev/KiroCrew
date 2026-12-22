@@ -53,7 +53,6 @@ from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_sp
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.chat_sandbox_floor import tier_name
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
     KIROCREW_SPAWNED_ENV,
@@ -1673,6 +1672,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
+    applied: list[str] = []
     argv, host._sandbox_cleanup = await request.wrap_child(
         tools.wrap_argv_async,
         argv,
@@ -1680,6 +1680,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         strip_python_env=True,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         forward_ssh_auth_sock_out=forward_applied,
+        applied_tier_out=applied,
         # Credential homes the standard tier exposes for kiro-cli's sake and that
         # an enforced host has no claim on. Empty for every harness this core does
         # not enforce, so their spawn arguments are unchanged.
@@ -1715,10 +1716,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
-    # Status cannot claim a measured tier when the floor moves during the wrap.
-    host._applied_sandbox_tier = (
-        tier_name(tier_before) if tier_name(tier_before) == tier_name(tier_after) else ""
-    )
+    host._applied_sandbox_tier = applied[-1] if applied else ""
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The verdict this child's environment is built with -- the wrap's own, so a

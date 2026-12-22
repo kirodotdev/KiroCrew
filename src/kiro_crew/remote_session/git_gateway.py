@@ -19,8 +19,9 @@ session's authenticated ``wire`` link to :class:`GitProxyChannel` here, which:
 4. takes the credential from that host's sources on this machine at that
    moment (``gh``, ``glab``, ``az``, or git's own credential helper), adds it to
    the upstream request only, and streams the response back. Under the
-   ``strict`` agent sandbox tier it lends none: reads go upstream anonymously
-   and pushes are refused (:func:`gateway_logins_lent`).
+   ``strict`` agent sandbox tier or chat floor it lends none: reads go upstream
+   anonymously and pushes are refused (the gateway policy and the channel's live
+   floor check).
 
 A credential lives only in this process's memory, briefly cached, and is never
 logged, framed or written anywhere. Push authentication failures include a
@@ -1080,7 +1081,9 @@ class GitProxyChannel:
         self._egress_permitted = egress_permitted or functools.partial(
             _egress_permitted, app=self.app
         )
-        self._logins_lent = logins_lent
+        from kiro_crew.chat_sandbox_floor import floor_for
+
+        self._logins_lent = lambda: floor_for(self.session_key) != "strict" and logins_lent()
         #: Request ids forwarded anonymously because the strict tier lends nothing.
         self._withheld: set[int] = set()
         self._http = http_session

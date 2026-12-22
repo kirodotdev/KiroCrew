@@ -6462,7 +6462,9 @@ Decision + lifecycle:
   raises for nested runs. A shared session below the floor is shut down and created
   again. A dedicated start, including a shared-start fallback, releases and reclaims
   its session so the allocator replaces the looser process. The replacement repeats
-  the MCP wait and floor check.
+  the MCP wait and floor check. Immediately before its first prompt, the run checks
+  again without an intervening await and fails with a restart message if the floor rose
+  during context or hook preparation; later prompts on that session continue unchanged.
   `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered

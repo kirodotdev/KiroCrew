@@ -387,8 +387,9 @@ class ChatSlotSDK:
         and whether a retry carrying a turn's consumption callbacks is queued, never the
         entry or a callback. Seam level 105 adds ``sandbox_floor``, the floor :meth:`open`
         requested (``""`` for none), and ``sandbox_level``, the live process's
-        recorded tier: ``"off"`` for an off launch, ``""`` when not known or not running
-        (``chat_sandbox_floor.slot_sandbox_status``). Answers without blocking.
+        wrap-reported tier: ``"off"`` for an off exit, ``""`` when not running or the
+        wrap reports no tier (including a native Windows credential-mask launch).
+        See ``chat_sandbox_floor.slot_sandbox_status``. Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
