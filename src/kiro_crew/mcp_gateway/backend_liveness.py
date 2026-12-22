@@ -14,7 +14,7 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 ``_lease_replacement_subscribes``, ``_pending_requests``, ``_stderr_task``,
 ``_stdout_task``, ``_warned_slow_ids``, ``quarantined``.
 
-Instance fields read: ``_inbox_lock``, ``_init_done_event``,
+Instance fields read: ``_apps_tasks``, ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
 ``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
 """
