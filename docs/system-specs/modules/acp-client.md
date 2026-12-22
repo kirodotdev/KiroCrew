@@ -3754,7 +3754,7 @@ unanswered for one recheck window, does not keep the server running. It keeps at
 (the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
 catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
 On Windows each run of the server lives in a job object of its own
-(`kas_mcp_lazy._WindowsJob`, kill on close, its struct a pinned copy of
+(`kas_mcp_lazy_windows_job._WindowsJob`, kill on close, its struct a pinned copy of
 `platform_compat_native`'s): the server is created suspended, put in the job and then
 resumed, so nothing it starts is outside. A stop ends the job, a grandchild whose own
 parent has gone included, and the kernel ends it when the launcher ends, however that
