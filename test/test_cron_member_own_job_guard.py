@@ -35,7 +35,8 @@ _JOBS = {
 
 
 def _crons(get_job_async: AsyncMock) -> SimpleNamespace:
-    history = SimpleNamespace(get_job_history=AsyncMock(return_value=([], 0)))
+    rows = AsyncMock(return_value=([], 0))
+    history = SimpleNamespace(get_job_history=rows, job_ids_with_files=list)
     return SimpleNamespace(
         get_job=_JOBS.get,
         get_job_async=get_job_async,

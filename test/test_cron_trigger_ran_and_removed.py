@@ -62,6 +62,7 @@ async def test_traversal_shaped_id_keeps_the_plain_not_found(tmp_path: Path) -> 
     app["state"] = SimpleNamespace(
         crons=SimpleNamespace(
             get_job_async=_no_job,
+            list_jobs=lambda **_kw: [],
             get_history=lambda: history,
             raise_if_store_unreadable=lambda: None,
         )

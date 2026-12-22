@@ -671,15 +671,13 @@ class CronHistoryStore:
             raise ValueError(f"Path traversal blocked: {job_id!r}")
         return path
 
-    def shares_job_file(self, job_id: str, others: Collection[str]) -> bool:
-        """Whether *job_id*'s history file is one of *others*' on this disk (a missing one is not)."""
-        for other in others:
-            try:
-                if os.path.samefile(self._job_path(job_id), self._job_path(other)):
-                    return True
-            except (OSError, ValueError):
-                continue
-        return False
+    def job_ids_with_files(self) -> list[str]:
+        """The job ids a run-history file is named for, from a plain folder listing (no file opened)."""
+        try:
+            names = os.listdir(self._dir)
+        except FileNotFoundError:  # any other listing failure raises: no twin goes unseen
+            return []
+        return [name[: -len(".jsonl")] for name in names if name.endswith(".jsonl")]
 
     def _lock_path(self) -> Path:
         return self._dir / ".history.lock"

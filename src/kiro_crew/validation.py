@@ -358,6 +358,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_NAME_RE,
         _MODEL_SEGMENT,
         _QUALIFIED_MODEL_MAX_CHARS,
+        _REMOVE_JOB_ID_RE,
         AGENT_NAME_HINT,
         ALLOWED_HOOK_EVENTS,
         ALLOWED_LESSON_APPLIES,

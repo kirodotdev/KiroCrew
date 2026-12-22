@@ -20,6 +20,7 @@ from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, Valid
 from kiro_crew.validation_parts.input_bounds import (
     _JOB_ID_RE,
     _MODEL_NAME_RE,
+    _REMOVE_JOB_ID_RE,
     CHANNEL_ID_RE,
     CHANNEL_MAX_LEN,
     MAX_CRON_MESSAGE,
@@ -138,7 +139,7 @@ CRON_LIST_SCHEMA = ToolSchema(
 CRON_REMOVE_SCHEMA = ToolSchema(
     tool_name="cron_remove",
     fields=[
-        FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, max_len=16, pattern=_REMOVE_JOB_ID_RE),
     ],
 )
 
