@@ -2660,7 +2660,14 @@ or never came on a turn that ran that long (`slow_first_visible`), its longest m
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
-reasons and records the idle duration, without changing its `end_turn` stop reason. A
+reasons and records the idle duration, without changing its `end_turn` stop reason.
+A turn streamed inside `turn_anomalies.nobody_waits()`, in the task that entered it,
+never gets `slow_first_visible`, because no person waits on its reply; every other
+reason still applies to it. `background_turn` enters it around its caller's block
+(memory consolidation, its judges, channel chat titles). A background one-liner
+(`run_bg_oneliner`: dashboard chat titles, session summaries) does not, since a person
+can wait on one (a session summary they asked for), so it keeps the reason. The mark is
+read once as the turn's stream opens. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
 event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
 does not), notice counts, the stop reason and the exception class
