@@ -21134,7 +21134,7 @@
         "memory_snapshot_choose": "Выбрать снимок памяти (необязательно)",
         "memory_snapshot_source": "Использовать последний снимок памяти из",
         "memory_snapshot_none": "Запустить без снимка",
-        "memory_snapshot_unavailable": "Не удалось получить список снимков памяти этой учётной записи Kiro. Вы можете запустить Crew без снимка.",
+        "memory_snapshot_unavailable": "Не удалось получить список снимков памяти этой учётной записи Kiro. Можно запустить Crew без снимка.",
         "add_choice_setup": "Настроить новую Crew",
         "add_choice_setup_desc": "Запусти облачную Crew в своём аккаунте AWS. Сначала проверяется доступ к AWS.",
         "add_choice_connect": "Подключить свою машину",

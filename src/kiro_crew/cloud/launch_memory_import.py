@@ -37,6 +37,14 @@ receipt=$(printf '%s' {selection} | timeout -k 10s 12m runuser -u ec2-user -- en
 [ "$receipt" = {_DONE} ]
 systemctl start kirocrew.service >/dev/null
 trap - EXIT
+port=$(systemctl show -p Environment --value kirocrew.service | tr ' ' '\\n' | sed -n 's/^KIROCREW_PORT=//p')
+[[ "$port" =~ ^[1-9][0-9]{{0,4}}$ ]] && [ "$port" -le 65535 ] || exit 1
+ready=0
+for attempt in {{1..30}}; do
+    if curl --noproxy '*' -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then ready=1; break; fi
+    sleep 1
+done
+[ "$ready" = 1 ]
 systemctl is-active --quiet kirocrew.service
 printf '%s\\n' {_DONE}"""
     try:

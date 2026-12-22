@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
+import ErrorNotice from '../../components/ErrorNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, Card } from '../../components/ui'
 import { fmtRelative } from '../../i18n/format'
@@ -32,6 +33,11 @@ export function useLaunchMemorySource(available: boolean) {
         <Btn type="button" onClick={() => setChoice('')}>{t('pages.settings.remoteCrewPanel.memory_snapshot_choose')}</Btn>
       ) : sources.isPending ? (
         <p role="status">{t('components.onboardingFlow.load_memory_looking')}</p>
+      ) : sources.isError || ['cloud_unavailable', 'unavailable'].includes(sources.data?.reason ?? '') ? (
+        <ErrorNotice
+          message={t('pages.settings.remoteCrewPanel.memory_snapshot_unavailable')}
+          actions={<Btn type="button" onClick={() => void sources.refetch()}>{t('components.onboardingFlow.load_memory_retry')}</Btn>}
+        />
       ) : instances.length ? (
         <div className="flex flex-col gap-1 text-sm">
           {t('pages.settings.remoteCrewPanel.memory_snapshot_source')}
@@ -49,7 +55,7 @@ export function useLaunchMemorySource(available: boolean) {
         </div>
       ) : (
         <div role="status">
-          {sources.data?.reason === 'no_instances' && !sources.isError
+          {sources.data?.reason === 'no_instances'
             ? t('components.onboardingFlow.load_memory_reason_no_instances')
             : t('pages.settings.remoteCrewPanel.memory_snapshot_unavailable')}
           <Btn type="button" onClick={() => void sources.refetch()}>{t('components.onboardingFlow.load_memory_retry')}</Btn>

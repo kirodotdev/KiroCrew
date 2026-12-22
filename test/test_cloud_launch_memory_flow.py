@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state
+from test_cloud_handlers import FakeEngine, FakeHandle, _body, _req, _state, pin_posix_host
 
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.dashboard import handlers_cloud as hc
@@ -30,6 +30,7 @@ DEST = "i-0abc123456789def0"
     ],
 )
 async def test_creation_request(tmp_path, monkeypatch, mode):
+    pin_posix_host(monkeypatch)
     events = []
 
     async def authorize(source):
@@ -82,6 +83,8 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
             response.status
             == {"skip": 400, "malformed": 400, "internal": 403, "foreign": 409}[mode]
         )
+        if mode in ("skip", "malformed"):
+            assert _body(response)["code"] == "invalid_memory_source"
         assert events == ([("authorize", SOURCE)] if mode == "foreign" else [])
         assert not state.cloud_launch_store.list()
         return
@@ -94,6 +97,8 @@ async def test_creation_request(tmp_path, monkeypatch, mode):
     )
     assert job.memory_selection is None  # not replayable from disk
     if mode == "empty":
+        if mode in ("skip", "malformed"):
+            assert _body(response)["code"] == "invalid_memory_source"
         assert events == [("provision", job.tag), ("signin", DEST)]
         assert job.status == lj.DONE and job.import_step is None
         return

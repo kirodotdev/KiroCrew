@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.atomic_write import rename_with_retry, replace_with_retry
 from kiro_crew.memory_cloud_sync import (
     cloud,
     instance,
@@ -22,6 +23,7 @@ from kiro_crew.memory_cloud_sync import (
     restore,
 )
 from kiro_crew.platform import boot_platform
+from kiro_crew.platform_compat import effective_uid
 
 
 def _selection() -> tuple[str, str]:
@@ -30,7 +32,7 @@ def _selection() -> tuple[str, str]:
     fd = sys.stdin.fileno()
     info = os.fstat(fd)
     if not (
-        os.geteuid() != 0
+        effective_uid() not in (None, 0)
         and info.st_uid == 0
         and stat.S_ISFIFO(info.st_mode)
         and os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:[")
@@ -52,11 +54,11 @@ def _discard(path: Path) -> None:
 def _install_stores(home: Path, restored: Path) -> None:
     for suffix in ("-wal", "-shm", "-journal"):
         (home / ("memory.db" + suffix)).unlink(missing_ok=True)
-    (restored / "memory.db").replace(home / "memory.db")
+    replace_with_retry(restored / "memory.db", home / "memory.db")
     for leaf in ("workspace/memory", "memory_stores"):
         _discard(home / leaf)
         if (restored / leaf).exists():
-            (restored / leaf).rename(home / leaf)
+            rename_with_retry(restored / leaf, home / leaf)
 
 
 def _clear_indexes(home: Path) -> None:
@@ -74,7 +76,7 @@ def _clear_indexes(home: Path) -> None:
 
 def _replace_sync(home: Path, restored: Path) -> None:
     _discard(home / "memory_cloud_sync")
-    (restored / "memory_cloud_sync").rename(home / "memory_cloud_sync")
+    rename_with_retry(restored / "memory_cloud_sync", home / "memory_cloud_sync")
 
 
 def _write_config(home: Path, base: dict, roster: dict) -> None:

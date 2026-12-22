@@ -500,3 +500,20 @@ async def test_refuse_incomplete_or_unbounded_listing(bff, monkeypatch, bad):
     with pytest.raises(cloud.CloudError) as err:
         await _memory(origin).list_changes("v1")
     assert err.value.kind == cloud.KIND_UNAVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_oversized_change_page_reduces_limit_without_skipping(bff, monkeypatch):
+    fake, origin = bff
+    monkeypatch.setattr(kiro_calls, "MAX_RESPONSE_BYTES", 400)
+    rid = "crew-" + "a" * 40 + "-0"
+    fake.replies = [
+        (200, {"to": "v2", "changes": [], "nextToken": "unread"}),
+        (200, {"to": "v2", "changes": [{"content": "x" * 401}]}),
+        (200, {"to": "v2", "changes": [{"memoryId": rid, "type": "REMOVE"}]}),
+    ]
+    listing = await _memory(origin).list_changes("v1")
+    assert listing.removed == (rid,) and listing.cursor == "v2"
+    before, after = [call["input"] for call in fake.seen[1:]]
+    assert after == {**before, "maxResults": before["maxResults"] // 2}
+    assert after["from"] == "v1" and after["nextToken"] == "unread"

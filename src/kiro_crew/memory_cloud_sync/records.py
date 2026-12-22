@@ -265,6 +265,10 @@ def put_input(
         payload["scopes"] = list(item.scopes)
     if item.created_at is not None and item.created_at > 0:
         payload["createdAt"] = int(item.created_at * 1000)
+    if kind is kinds.FACT and item.meta.get("crew.value_json") == "1":
+        from kiro_crew.memory_cloud_sync.restore_stores import validate_structured_fact
+
+        validate_structured_fact(payload)
     return payload
 
 

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { registerRemoteProvisionerRenderer } from '../components/remoteProvisionerRenderers'
 import { api } from '../api/client'
@@ -35,7 +35,7 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
     vi.mocked(api.cloudProvisioners).mockResolvedValueOnce({ provisioners: [{ id: 'test-provider', kind: 'test-memory-launch', label: 'Test provider', steps: [], posix_only: false }] })
   }
   if (mode === 'empty') vi.mocked(api.memoryCloudRestoreInstances).mockResolvedValue({ ...catalog, instances: [], reason: 'no_instances' })
-  if (mode === 'failure') vi.mocked(api.memoryCloudRestoreInstances).mockRejectedValue(new Error('offline'))
+  if (mode === 'failure') vi.mocked(api.memoryCloudRestoreInstances).mockRejectedValueOnce(new Error('offline'))
   const u = userEvent.setup()
   renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' }))
@@ -46,7 +46,13 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
   } else if (mode !== 'skip') {
     await u.click(await screen.findByRole('button', { name: /Choose a memory snapshot/ }))
     expect(api.memoryCloudRestoreInstances).toHaveBeenCalledWith()
-    if (mode === 'failure') await screen.findByText(/Couldn’t list memory snapshots/)
+    if (mode === 'failure') {
+      const message = await screen.findByText(/Couldn’t list memory snapshots/)
+      const notice = message.closest<HTMLElement>('[role="alert"]')
+      expect(notice).not.toBeNull()
+      await u.click(within(notice!).getByRole('button', { name: 'Try again' }))
+      await screen.findByRole('combobox', { name: /latest memory snapshot/ })
+    }
     else if (mode === 'empty') await screen.findByText(/No other Crew instance has synced/)
     else {
       const picker = await screen.findByRole('combobox', { name: /latest memory snapshot/ })

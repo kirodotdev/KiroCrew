@@ -13,21 +13,18 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any, NoReturn
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.memory_cloud_sync import kinds
 from kiro_crew.memory_cloud_sync.launch_sources import LoadRefused
+from kiro_crew.platform_compat import effective_uid
 
 RECEIPT = "launch-import.json"
 _MAX_DB_BYTES = 32 << 20
 _MAX_CONFIG_BYTES = 8 << 20
 
 
-def _euid() -> int:
-    # getattr: os.geteuid is absent on Windows; -1 owns no file, so the check refuses there.
-    return getattr(os, "geteuid", lambda: -1)()
-
-
 def _regular(st: os.stat_result) -> bool:
-    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == _euid()
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == effective_uid()
 
 
 def _stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -66,8 +63,6 @@ def _entries(path: Path) -> set[str]:
 
 def _read(path: Path, limit: int) -> tuple[bytes, int] | None:
     """No link at any component; never block opening a FIFO or read a device."""
-    from kiro_crew.bounded_read import bounded_read
-
     try:
         with _directory(path.parent) as directory:
             st = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
@@ -329,7 +324,7 @@ def _store_copy(scratch: Path, path: Path, reference: tuple, *, backup: bool = F
             data = item[0]
             if backup and path.suffix == ".gz":
                 with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
-                    data = compressed.read(_MAX_DB_BYTES + 1)
+                    data = bounded_read(compressed, _MAX_DB_BYTES + 1)
                     if len(data) > _MAX_DB_BYTES:
                         _refuse()
             target.with_name(target.name + suffix).write_bytes(data)

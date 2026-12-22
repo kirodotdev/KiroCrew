@@ -377,6 +377,16 @@ def _decode(row: dict) -> tuple[str, str, _Record]:
     return label, key, record
 
 
+def validate_structured_fact(payload: dict) -> None:
+    """Check the scrubbed projection using the same decoder as an active snapshot row."""
+    row = {k: payload[k] for k in ("content", "metadata", "memoryType", "title") if k in payload}
+    row.update(status="active", scopes=payload.get("scopes", []))
+    try:
+        _decode(row)
+    except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
+        raise records.Unsendable("unrestorable") from None
+
+
 def _create_global(db: sqlite3.Connection) -> None:
     # Use the native migration ladder without VectorMemoryStore.init(), which
     # consults (and can create) the process-wide data home and takes live locks.

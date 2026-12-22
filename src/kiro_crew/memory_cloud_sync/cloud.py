@@ -247,6 +247,10 @@ class UploadSession:
 
 def _kind_of(exc: Exception) -> str:
     """What a failed call means for the pass. Anything unrecognised is ``unavailable``."""
+    from kiro_crew.apps.kiro_calls import ReplyTooLarge
+
+    if isinstance(exc, ReplyTooLarge):
+        return "reply_too_large"
     code = getattr(exc, "code", "")
     if code in _SIGN_IN_CODES:
         return KIND_SIGN_IN
@@ -343,14 +347,23 @@ class CloudMemory:
         removed: list[str] = []
         token: str | None = None
         target: str | None = None
+        size = LIST_PAGE_SIZE
         for _page in range(MAX_LIST_PAGES):
-            payload: dict[str, Any] = {"namespace": self.namespace, "maxResults": LIST_PAGE_SIZE}
+            payload: dict[str, Any] = {"namespace": self.namespace, "maxResults": size}
             if cursor:
                 payload["from"] = cursor
             if token:
                 payload["nextToken"] = token
             try:
-                answer = await self._send("ListMemoryChanges", payload)
+                while True:
+                    try:
+                        answer = await self._send("ListMemoryChanges", payload)
+                        break
+                    except CloudError as exc:
+                        if exc.kind != "reply_too_large" or size <= 1:
+                            raise
+                        size = max(1, size // 2)
+                        payload["maxResults"] = size
             except CloudError as exc:
                 if exc.kind == KIND_NOT_FOUND and not cursor and token is None:
                     # The cloud makes a namespace's first version with its first write.
@@ -362,7 +375,7 @@ class CloudMemory:
             to = answer.get("to")
             if (
                 not isinstance(listed, list)
-                or len(listed) > LIST_PAGE_SIZE
+                or len(listed) > size
                 or len(written) + len(removed) + len(listed) > MAX_LIST_IDS
                 or not isinstance(to, str)
                 or not to

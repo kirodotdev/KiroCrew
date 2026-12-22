@@ -828,6 +828,7 @@ def build_deploy_argv(
     source_key: str = "",
     ami_id: str = "",
     extra_packages: str = "",
+    defer_first_crewmate: bool = False,
     ssm_kms_key_arn: str = "",
     extra_managed_policy_arns: tuple[str, ...] = (),
     dashboard_wheel_url: str = "",
@@ -860,6 +861,8 @@ def build_deploy_argv(
         f"PermissionsBoundaryArn={permissions_boundary_arn}",
     ]
     # Prefer the S3 source (private-repo safe); else pass git repo/ref fallback.
+    if defer_first_crewmate:
+        overrides.append("ImportMemoryRoster=true")
     if source_bucket:
         overrides.append(f"SourceBucket={source_bucket}")
         overrides.append(f"SourceKey={source_key}")
@@ -942,6 +945,7 @@ def deploy(
     proc_sink: Optional[Any] = None,
     ami_id: str = "",
     extra_packages: str = "",
+    defer_first_crewmate: bool = False,
     ssm_kms_key_arn: str = "",
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
@@ -1047,6 +1051,7 @@ def deploy(
             source_key=f"{tag}/kirocrew-src.tar.gz" if ship_source else "",
             ami_id=ami_id,
             extra_packages=extra_packages,
+            defer_first_crewmate=defer_first_crewmate,
             ssm_kms_key_arn=ssm_kms_key_arn,
             extra_managed_policy_arns=tuple(host_policy.managed_policy_arns("<account>")),
         )
@@ -1140,6 +1145,7 @@ def deploy(
             source_key=source_key,
             ami_id=ami_id,
             extra_packages=extra_packages,
+            defer_first_crewmate=defer_first_crewmate,
             ssm_kms_key_arn=ssm_kms_key_arn,
             extra_managed_policy_arns=extra_managed_policy_arns,
             dashboard_wheel_url=dashboard_wheel_url,
