@@ -49,7 +49,9 @@ export function DefaultModelDecisionNote({
       data-testid="default-model-decision-note"
     >
       {message}
-      {chosen && <>{message && ' '}{i18nT('pages.settings.chatPanel.default_model_decision_inactive')}</>}
+      {chosen && <>{message && ' '}{unavailable === 'policy'
+        ? i18nT('pages.settings.chatPanel.default_model_decision_inactive_policy')
+        : i18nT('pages.settings.chatPanel.default_model_decision_inactive')}</>}
       {unavailable !== 'policy' && (
         <>
           {chosen && ' '}
