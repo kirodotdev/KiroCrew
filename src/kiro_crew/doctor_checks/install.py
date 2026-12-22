@@ -969,37 +969,45 @@ def _doctor_tls_trust(issues: list[str]) -> None:
 
 
 _FILE_SYSTEM_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+#: ``winreg.REG_DWORD``, the one type Windows reads ``LongPathsEnabled`` as.
+_REG_DWORD = 4
 _LONG_PATHS_COMMAND = (
     r"New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
     " -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force"
 )
 
 
-def _long_paths_value() -> object | None:
+def _long_paths_value() -> tuple[object, int] | None:
+    """``LongPathsEnabled`` and its registry type, or None when it cannot be read."""
     try:
         import winreg as _winreg
 
         winreg: Any = _winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _FILE_SYSTEM_KEY) as key:
-            value, _kind = winreg.QueryValueEx(key, "LongPathsEnabled")
+            value, kind = winreg.QueryValueEx(key, "LongPathsEnabled")
     except FileNotFoundError:
-        return 0
+        return 0, _REG_DWORD
     except (ImportError, OSError):
         return None
-    return value
+    return value, kind
 
 
 def _doctor_long_paths() -> None:
     if not cli_doctor.platform_compat.IS_WINDOWS:
         return
-    value = _long_paths_value()
-    if value is None:
+    read = _long_paths_value()
+    if read is None:
         print("  long paths:  ⚠  could not read LongPathsEnabled")
         return
-    if value == 1 and isinstance(value, int):
+    value, kind = read
+    if kind == _REG_DWORD and value == 1 and isinstance(value, int):
         print("  long paths:  ✅ on (LongPathsEnabled = 1)")
         return
-    shown = value if isinstance(value, int) else render._safe_display(value)
+    if isinstance(value, int):
+        # A QWORD reads back as the same int; Windows still treats it as off.
+        shown = f"{value}" if kind == _REG_DWORD else f"{value}, not a DWORD"
+    else:
+        shown = render._safe_display(value)
     print(f"  long paths:  ⚠  off (LongPathsEnabled = {shown})")
     render._print_wrapped(
         "A file whose full path passes 259 characters can fail to open or show as "
