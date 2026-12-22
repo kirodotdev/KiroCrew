@@ -443,7 +443,7 @@ namespace-distinct from every other server's tools.
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
-| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
+| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config), `inline` (bool, no default) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
 | `computer_drag` | `app`, `from_x`, `from_y`, `to_x`, `to_y` | `mouse_button`, `click_method`, `steps` (1..512, d=1), `path` (`straight`\|`curved`, d=straight) | mutate, pointer |
 | `computer_type_text` | `app`, `text` (≤10000), `element_index` | — | mutate, keyboard, text_entry |
@@ -594,6 +594,23 @@ producer is the browser `screenshot` op with `inline: true`), so "tree-first,
 relay the screenshot as a path" holds for every computer-use result. An error is the literal string
 `"Error: …"`; `mcp_shared.call_tool_with_logging` classifies that prefix as SEL
 `outcome="failed"`, so the prefix is load-bearing.
+
+**`inline` on `computer_get_state`** (`computer_use/inline_image.py`). `inline: true`
+asks for the screenshot as an image beside its path, and no call gets one:
+`inline_image.decide` withholds every image, and `inline_image.attach` can only append
+``Warning: `inline` left out: <reason>`` to the text the call returns with
+`screenshot: true`. The argument takes a screenshot the way `screenshot: true` does,
+whatever `attach_screenshot` says, and `screenshot: false` beside it is refused as
+contradictory at the chokepoint's shape step (`ERR_INLINE_WITHOUT_SCREENSHOT`), before
+anything is read from the window. The decision is the last step of the dispatch, in
+band, and reads the snapshot the text was rendered from (`tools._observe`). Its reason
+is `floor` when that snapshot holds no image bytes (a secure field, a truncated walk, a
+failed spool write, or a desktop agent session whose screenshot switch is off),
+otherwise `session`: nothing the gateway verified about the calling session reaches
+the decision, so its warning says no image is attached in this release. A call without `inline: true` returns the reply it returns without the
+argument. The advertised argument text says no image is attached in this release, so
+a model leaves it out. The conditions an image is attached under are section 5.3 of the
+[inline screenshots RFC](../../request-for-change/rfc-computer-use-inline-screenshots.md).
 
 Rendered body:
 
@@ -1140,6 +1157,8 @@ order still matters:
    sensitive text.
 7. **Driver and egress** — perform the operation, re-snapshot after mutations, apply
    the observation shim, and redact model-facing text.
+8. **The inline image** — for `computer_get_state` with `inline: true` only, once the
+   text is final (`inline_image.decide` and `attach`; see "Result shape").
 
 `gate.require_computer_use` keeps the same signature at step 4, but it now only
 **audits**: there is no governance decision left to make.
@@ -9981,6 +10000,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
+| `computer_use/inline_image.py` | The decision on a `computer_get_state` call with `inline: true`: every image is withheld, with the reason and the warning line the reply carries |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |

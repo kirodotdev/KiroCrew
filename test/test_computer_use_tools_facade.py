@@ -94,6 +94,8 @@ _MOVED_SHAPE = frozenset(
         "_with_notes",
     }
 )
+#: Argument names the owner gained after the split, for ``computer_get_state``'s ``inline``.
+_ADDED_ARGS = frozenset({"ARG_INLINE", "_asks_inline"})
 #: Shaping names the owner gained after the split.
 _ADDED_SHAPE = frozenset({"_shape_snapshot"})
 #: Names ``tools`` imported only for the shaping code; the facade still answers them.
@@ -112,7 +114,7 @@ def test_all_is_the_list_it_was_before_the_split() -> None:
     assert tools.__all__ == ["dispatch", "dispatch_tool", "refuse_while_stopping"]
 
 
-@pytest.mark.parametrize("name", sorted(_MOVED | _IMPORTED_FOR_MOVED_CODE))
+@pytest.mark.parametrize("name", sorted(_MOVED | _ADDED_ARGS | _IMPORTED_FOR_MOVED_CODE))
 def test_every_moved_name_resolves_on_the_facade_as_the_owners_object(name: str) -> None:
     assert getattr(tools, name) is getattr(tools_args, name)
 
@@ -135,13 +137,14 @@ def _defined(path: Path) -> set[str]:
 
 
 def test_the_owner_defines_exactly_the_moved_names() -> None:
-    assert _defined(Path(tools_args.__file__)) == _MOVED
+    assert _defined(Path(tools_args.__file__)) == _MOVED | _ADDED_ARGS
     assert _defined(Path(tools_shape.__file__)) == _MOVED_SHAPE | _ADDED_SHAPE
 
 
 def test_the_facade_defines_none_of_them_again() -> None:
     """A second definition would be a second object, which the mirror refuses to serve."""
-    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE | _ADDED_SHAPE) == set()
+    added = _ADDED_ARGS | _ADDED_SHAPE
+    assert _defined(Path(tools.__file__)) & (_MOVED | _MOVED_SHAPE | added) == set()
 
 
 def test_a_patch_through_the_facade_reaches_the_shaping_code(

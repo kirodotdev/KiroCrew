@@ -1050,12 +1050,13 @@ def test_no_result_ever_carries_an_image_content_block(
 
     ``validation.build_tool_response`` is the transport's single exit and adds an image
     block only to a ``TextWithImage`` answer, which no computer-use handler returns, so a
-    screenshot can only travel as a path.
+    screenshot can only travel as a path, also for a call that sets ``inline: true``.
     """
     from kiro_crew.validation import build_tool_response
 
     _enable(keystone)
-    outputs = [_get_state(), _dispatch(TOOL_LIST_APPS), _dispatch(TOOL_END_TURN)]
+    inline = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, inline=True)
+    outputs = [_get_state(), inline, _dispatch(TOOL_LIST_APPS), _dispatch(TOOL_END_TURN)]
     for text in outputs:
         response = build_tool_response(text)
         assert [block["type"] for block in response["content"]] == ["text"]

@@ -420,6 +420,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "setting; may be refused by policy."
                         ),
                     },
+                    "inline": {
+                        "type": "boolean",
+                        "description": (
+                            "Reserved: asks for the screenshot itself as an image "
+                            "beside its path. No image is attached in this release "
+                            "(a later one attaches it on macOS only), so leave it "
+                            "out: true takes a screenshot and the reply ends with a "
+                            "warning saying why the image was left out. Do not "
+                            "combine with screenshot: false."
+                        ),
+                    },
                 },
                 "required": ["app"],
             },

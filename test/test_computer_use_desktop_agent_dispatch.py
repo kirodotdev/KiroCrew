@@ -49,6 +49,7 @@ from kiro_crew.computer_use.desktop_agent.hold import (
     RUN_RUNNING,
     Hold,
 )
+from kiro_crew.computer_use.inline_image import INLINE_WITHHELD_WARNING, WITHHELD_REASONS
 from kiro_crew.computer_use.types import (
     OBS_SCREENSHOT,
     OBS_SUPPRESSED_DESKTOP_NOTE,
@@ -190,6 +191,17 @@ def test_a_desktop_session_gets_no_image_and_no_file(fake, held) -> None:
     assert OBS_SUPPRESSED_DESKTOP_NOTE in text
     assert list(fake.shots.iterdir()) == []
     assert ".jpeg" not in text
+
+
+def test_a_desktop_sessions_inline_call_is_withheld_as_floor(fake, held) -> None:
+    """The switch withholds the capture, so ``inline: true`` has no image to decide on."""
+    reply = tools.dispatch_tool(
+        "computer_get_state", {**FILES, "inline": True}, session_key=DESK, attested=True
+    )
+    assert _calls(fake, "snapshot")[-1]["want_image"] is False
+    warning = INLINE_WITHHELD_WARNING.format(reason=WITHHELD_REASONS["floor"])
+    assert reply == f"{_get_state(DESK)}\n{warning}"
+    assert type(reply) is str
 
 
 def test_another_session_still_gets_its_screenshot(fake, held) -> None:
