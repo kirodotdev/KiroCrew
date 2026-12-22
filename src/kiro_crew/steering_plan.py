@@ -21,7 +21,10 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
    does a Claude Code session that loads the project's memory files when its
    ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
-   there the load and the list leave it out.
+   there the load and the list leave it out. A steering file a live Claude Code
+   session loads itself from the user's own config directory
+   (:func:`claude_user_memory_files`) is ``harness`` for any agent, a member's
+   chat included: Crew leaves its own copy out.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -88,6 +91,8 @@ _CLAUDE_IMPORT_TARGETS: Final = 500
 #: An ``@path`` token at a line start or after whitespace; ``\ `` escapes a space.
 #: A backtick-quoted `` `@path` `` is not one: a backtick precedes its ``@``.
 _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
+#: A whole line that is one ``@path`` import, with no escaped space.
+_CLAUDE_LONE_IMPORT: Final = re.compile(r"@[^\s\\`]+")
 #: A run of backticks: an inline code span opens with one and closes at the next run
 #: of the same length.
 _BACKTICK_RUN: Final = re.compile(r"`+")
@@ -191,6 +196,7 @@ def tree_verdict(
     declared: Collection[Path] | None = None,
     loaded: str | None = None,
     linked: bool = False,
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> tuple[str, str]:
     """``(reaches, reason)`` for one global or project steering document.
 
@@ -199,9 +205,13 @@ def tree_verdict(
     the chat's agent. *loaded* is the document's state in Crew's steering load
     (:data:`LOADER_KEPT`, :data:`LOADER_WITHHELD`, or ``None`` when that load does
     not pick it up), and *linked* whether the listing found it through a link.
+    *harness_loaded* are resolved files this session's Claude Code loads itself
+    (``claude_loaded_user_files``), whoever the chat's agent is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    if target is not None and target in harness_loaded:
+        return REACHES_HARNESS, REASON_HARNESS_NATIVE
     if is_member:
         return REACHES_BRIEFING, REASON_MEMBER_BRIEFING
     if native_steering:
@@ -359,6 +369,119 @@ def _walk_claude_imports(
     return reached_all
 
 
+def _claude_whole_text(path: Path) -> tuple[Path, str] | None:
+    """``(resolved path, text)`` of a user memory file Claude Code loads whole, or ``None``.
+
+    ``None`` for a rule whose front matter names ``paths`` (Claude Code loads it only
+    beside a matching file), a file past the read cap, one the path gate refuses, and one
+    on a network path, whose link Claude Code does not follow.
+    """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
+    canonical = validate_file_path(_share_as_drive(str(path)), canonical_gate=True)
+    if not _claude_import_admitted(canonical):
+        return None
+    plain = Path(strip_extended_length_prefix(canonical))
+    if plain.as_posix().startswith(("//", "/net/", "/Network/")):
+        return None
+    head = safe_read_prefix(canonical, _CLAUDE_MEMORY_READ_BYTES + 1)
+    if head is None or len(head) > _CLAUDE_MEMORY_READ_BYTES:
+        return None
+    text = head.decode("utf-8", errors="replace").removeprefix("\ufeff")
+    opened = text.lstrip()
+    if opened.startswith("---") and "paths" in opened[3:].partition("\n---")[0]:
+        return None
+    return plain, text
+
+
+def _standalone_claude_imports(holder: Path, text: str) -> Iterator[Path]:
+    """The ``@path`` imports in *text* that Claude Code is certain to expand.
+
+    Claude Code parses the file as markdown and expands no import inside code, a comment,
+    an HTML block, a link title or front matter. So an import counts only alone on its
+    line, unindented, with blank lines or other such imports around it, in a file with no
+    front matter and no line that opens with ``<``. Any other is skipped.
+    """
+    if "@" not in text:
+        return
+    lines = [
+        (line if role == FENCE_OUTSIDE else "```").rstrip() for line, role in iter_fence_lines(text)
+    ]
+    if text.lstrip().startswith("---") or any(line.lstrip().startswith("<") for line in lines):
+        return
+    block: list[str] = []
+    for line in [*lines, ""]:
+        if line:
+            block.append(line)
+            continue
+        if all(_CLAUDE_LONE_IMPORT.fullmatch(entry) for entry in block):
+            for entry in block:
+                name = entry[1:]
+                if name.startswith("~/"):
+                    yield Path.home() / name[2:]
+                elif os.path.isabs(name) or not holder.is_symlink():
+                    yield holder.parent / name
+        block = []
+
+
+def claude_user_memory_files(project: str | None) -> frozenset[Path]:
+    """Resolved files Claude Code is certain to load whole from the user's config directory.
+
+    ``CLAUDE.md`` and each ``rules/**/*.md`` there, links followed, and the files those
+    import directly (:func:`_standalone_claude_imports`). Empty when a settings file or
+    the environment can keep Claude Code from any of them. Read from disk on every call.
+    A file left out here is only sent twice; one wrongly listed would reach the chat never,
+    so every doubt leaves the file out.
+    """
+    from kiro_crew.agent_sdk.claude_user_memory import (
+        a_source_withholds_user_memory,
+        claude_config_dir,
+    )
+
+    try:
+        base = claude_config_dir()
+        if base is None or a_source_withholds_user_memory(project):
+            return frozenset()
+        names = [base / "CLAUDE.md"]
+        walked: set[str] = set()
+        for folder, subfolders, files in os.walk(base / "rules", followlinks=True):
+            real = os.path.realpath(folder)
+            # The bound keeps a link to a large tree from being walked whole.
+            if real in walked or max(len(walked), len(names)) >= _CLAUDE_IMPORT_TARGETS:
+                subfolders.clear()
+                continue
+            walked.add(real)
+            names += [Path(folder, name) for name in files if name.endswith(".md")]
+        found: set[Path] = set()
+        imports: list[Path] = []
+        for name in names[:_CLAUDE_IMPORT_TARGETS]:
+            whole = _claude_whole_text(name)
+            if whole is not None:
+                found.add(whole[0])
+                imports += _standalone_claude_imports(name, whole[1])
+        for target in imports[:_CLAUDE_IMPORT_TARGETS]:
+            whole = _claude_whole_text(target)
+            if whole is not None:
+                found.add(whole[0])
+        return frozenset(found)
+    except Exception as exc:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("claude user memory not read: %s", type(exc).__name__)
+        return frozenset()
+
+
+def claude_user_memory_stamps(project: str | None) -> dict[str, Path]:
+    """:func:`claude_user_memory_files`, each under a stamp of its path, size and
+    modification time, so a file that changes gets a new stamp."""
+    stamps: dict[str, Path] = {}
+    for path in claude_user_memory_files(project):
+        try:
+            state = path.stat()
+        except OSError:
+            continue
+        stamps[f"{state.st_mtime_ns}:{state.st_size}:{path}"] = path
+    return stamps
+
+
 def claude_memory_imports_agents_md(project: str | None) -> bool:
     """Whether the project's own Claude Code memory file brings ``<project>/AGENTS.md``.
 
@@ -481,6 +604,7 @@ def chat_steering_plan(
     loader_documents: Sequence[tuple[str, Path, bool]] = (),
     folder_resolved: Mapping[str, str] | None = None,
     steering_off: Collection[str] = frozenset(),
+    harness_loaded: Collection[Path] = frozenset(),
 ) -> list[dict[str, str]]:
     """One row per steering file this chat may receive.
 
@@ -493,6 +617,7 @@ def chat_steering_plan(
     Crew's steering load admits. *folder_resolved* maps a folder document's display
     path to its resolved path, and *steering_off* holds the resolved paths this chat
     switched off (:mod:`kiro_crew.steering_off`); the caller still lists those.
+    *harness_loaded* is :func:`tree_verdict`'s, empty for a chat with no live session.
     """
     from kiro_crew import context as ctx
 
@@ -510,9 +635,14 @@ def chat_steering_plan(
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
     switchable = via_seam and steering_off_honoured(provider_type)
-    # Files Claude Code reads by itself through a memory file that resolves to them:
-    # Crew's copy is then not the only one, so no switch is offered for them.
-    natively_read = _claude_memory_targets(project) if switchable else frozenset()
+    # Files Claude Code reads by itself through a memory file or a user rule that
+    # resolves to them: Crew's copy is then not the only one, so no switch is offered
+    # for them, before the chat's session starts too.
+    natively_read = (
+        _claude_memory_targets(project) | claude_user_memory_files(project)
+        if switchable
+        else frozenset()
+    )
     load = {resolved: kept for _display, resolved, kept in loader_documents} if via_seam else {}
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -555,6 +685,7 @@ def chat_steering_plan(
                 declared=declared,
                 loaded=loaded,
                 linked=bool(entry.get("linked")),
+                harness_loaded=harness_loaded,
             )
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:

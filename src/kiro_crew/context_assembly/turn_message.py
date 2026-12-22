@@ -340,6 +340,10 @@ def build_message(
     # Whether this session's harness loads the project's memory files: the steering
     # load then leaves out an AGENTS.md they import. No provider, no evidence.
     loads_project_memory = False
+    # The user's own memory files it loaded; a provider with no such record has none.
+    user_memory_loaded: frozenset[str] = getattr(
+        context_provider, "user_memory_loaded", frozenset()
+    )
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
         loads_project_memory = bool(context_provider.loads_project_memory)
@@ -478,6 +482,7 @@ def build_message(
             dispatch_mounted=member_dispatch_mounted,
             briefing_out=_briefing,
             loads_project_memory=loads_project_memory,
+            user_memory_loaded=user_memory_loaded,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -662,6 +667,7 @@ def build_message(
                 served_model=served_model,
                 native_documents=native_documents,
                 loads_project_memory=loads_project_memory,
+                user_memory_loaded=user_memory_loaded,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in

@@ -87,16 +87,19 @@ def _plan_blocking(
     binding_project: Any = _SAME_PROJECT,
     loads_project_memory: bool = False,
     local_memory_held: bool | None = None,
+    user_memory_loaded: frozenset[str] = frozenset(),
 ) -> list[dict[str, str]]:
     """The rows for one chat. *binding_project* is the project turn admission
     resolves the agent with when it differs from the one context is built for.
     *loads_project_memory* is the live provider's record that its harness loads the
     project's memory files (False with no live provider), read as the turn reads it,
-    and *local_memory_held* its record that the ``local`` source was left out."""
+    *local_memory_held* its record that the ``local`` source was left out, and
+    *user_memory_loaded* its record of the user's own memory files the harness loaded."""
     from pathlib import Path
 
     from kiro_crew import context as ctx
     from kiro_crew.context_assembly.agent_spec import (
+        claude_loaded_user_files,
         crew_loads_claude_local_memory,
         crew_loads_claude_memory,
         harness_reads_agents_md,
@@ -163,6 +166,9 @@ def _plan_blocking(
             folder_resolved[display] = _resolved_str(path)
             kept = is_member or f"# {scrub(path)}\n" in section
             (folder if kept else folder_cut).append(display)
+    harness_loaded = claude_loaded_user_files(
+        provider_type, project, user_memory_loaded=user_memory_loaded
+    )
     loader = [
         (_redact_meta(_display_path(path)), resolved, body is not None)
         for path, resolved, body in (
@@ -177,6 +183,7 @@ def _plan_blocking(
                 claude_local_memory=crew_loads_claude_local_memory(
                     provider_type, project, local_memory_held=local_memory_held
                 ),
+                harness_loaded=harness_loaded,
             )
             if ctx.acp_driver.crew_loads_spec_steering(provider_type)
             else ()
@@ -194,6 +201,7 @@ def _plan_blocking(
         project=project,
         agent=agent,
         is_member=is_member,
+        harness_loaded=harness_loaded,
     )
 
 
@@ -416,4 +424,5 @@ def _plan_for_provider(
         binding_project=project,
         loads_project_memory=loads_project_memory,
         local_memory_held=local_memory_held,
+        user_memory_loaded=getattr(context_provider, "user_memory_loaded", frozenset()),
     )

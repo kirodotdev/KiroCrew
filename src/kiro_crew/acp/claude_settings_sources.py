@@ -387,6 +387,69 @@ def a_source_keeps_commands_in_its_sandbox(
     )
 
 
+#: Set to a true value, each keeps Claude Code from loading any memory file. An empty value
+#: does not; every other value counts here, since a doubt keeps Crew's own copy.
+_NO_MEMORY_ENV = ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_SIMPLE")
+
+
+def _withholds_user_memory(path: Path, *, follow_links: bool = True) -> bool:
+    """Whether the settings file at *path* can keep Claude Code from a user memory file.
+
+    It can with ``claudeMdExcludes``, an ``env`` setting one of :data:`_NO_MEMORY_ENV`, or the
+    ``managed-only`` project-instructions value. A file that exists and cannot be read as
+    an object counts too: Crew then sends its own copy.
+    """
+    try:
+        raw = read_claude_settings_bytes(path, follow_links=follow_links)
+    except FileNotFoundError:
+        return False
+    if raw is None:
+        return True
+    try:
+        encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
+        data = loads_user_jsonc(raw.decode(encoding))
+    except (ValueError, RecursionError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    env = data.get("env")
+    return (
+        bool(data.get("claudeMdExcludes"))
+        or (isinstance(env, dict) and any(env.get(name) for name in _NO_MEMORY_ENV))
+        or "managed-only" in str(data.get("pluginConfigs"))
+    )
+
+
+def a_source_withholds_user_memory(project: str | None) -> bool:
+    """Whether a session in *project* may not get all of the user's own memory files.
+
+    True when the environment the child gets (the gateway's, or ``agent.env``) sets one of
+    :data:`_NO_MEMORY_ENV`, or a settings file does what
+    :func:`_withholds_user_memory` looks for: the files :func:`_a_source_decides` reads,
+    the server-managed copy in the config directory, and the ``settings.local.json`` of a
+    folder above, which Claude Code reads at the repository's root (it reads no
+    ``settings.json`` there).
+
+    shortcut: settings an organization delivers through a macOS profile or the Windows
+    registry are not read; read them when a report shows one that excludes a rule.
+    """
+    from kiro_crew.acp.agent_env import agent_env_overlay
+
+    overlay = agent_env_overlay()
+    if any(os.environ.get(name) or overlay.get(name) for name in _NO_MEMORY_ENV):
+        return True
+    config_dir = claude_config_dir()
+    if config_dir is not None and _withholds_user_memory(config_dir / "remote-settings.json"):
+        return True
+    work_dir = Path(project).expanduser() if project else None
+    if work_dir is not None and any(
+        _withholds_user_memory(folder / ".claude" / "settings.local.json", follow_links=False)
+        for folder in work_dir.resolve().parents
+    ):
+        return True
+    return _a_source_decides(_withholds_user_memory, work_dir)
+
+
 def _a_source_decides(
     decides: Callable[..., bool],
     work_dir: Path | None,

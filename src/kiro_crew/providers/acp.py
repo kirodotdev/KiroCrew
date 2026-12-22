@@ -1176,6 +1176,14 @@ class AcpProvider(LLMProvider):
         return isinstance(client, AcpClient) and client.loads_project_memory
 
     @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            stamps = client._harness_state_text("user_memory_stamps")
+            return frozenset(stamps.split("\0")) if stamps else frozenset()
+        return client.user_memory_loaded if isinstance(client, AcpClient) else frozenset()
+
+    @property
     def local_memory_held(self) -> bool | None:
         client = self._client
         if isinstance(client, AcpSessionProvider):
