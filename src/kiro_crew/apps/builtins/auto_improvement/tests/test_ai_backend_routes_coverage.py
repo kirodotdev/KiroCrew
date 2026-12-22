@@ -53,6 +53,7 @@ from kiro_crew.apps.builtins.auto_improvement.backend import (
     sse,
     store,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 FP = "abc123"
 
@@ -822,23 +823,49 @@ class TestSessions:
 
         store.save_session("pr-o_r-1", {"title": "t"})
         real_read = store.read_json_for_rewrite
-        # Expiry raises BrokenBarrierError, so a lock that serializes the saves ends the wait
-        # at once for the reader that holds it; the bound only caps the unlocked case.
-        both_read = threading.Barrier(2, timeout=2)  # flake-ok: expiry is the passing case
+        real_write = store.write_json_atomic
+        first_read, other_moved = threading.Event(), threading.Event()
+        reads: list[int] = []
 
-        def _read_then_wait(path, default):
+        class _WatchedLock:
+            """The real lock, telling the test when a second save is stuck behind it."""
+
+            def __init__(self) -> None:
+                self._inner = threading.Lock()
+
+            def __enter__(self) -> None:
+                if self._inner.locked():
+                    other_moved.set()
+                self._inner.acquire()
+
+            def __exit__(self, *exc: object) -> None:
+                self._inner.release()
+
+        def _read(path, default):
             value = real_read(path, default)
-            try:
-                both_read.wait()  # both saves hold the same old record before either writes
-            except threading.BrokenBarrierError:
-                pass  # serialized saves: the second read waits for the first write
+            reads.append(1)
+            if len(reads) == 1:
+                first_read.set()
+                # Held until the other save either finishes writing (no lock: it read the
+                # same old record) or is seen blocked on the lock; no clock decides.
+                assert other_moved.wait(30)
             return value
 
-        monkeypatch.setattr(store, "read_json_for_rewrite", _read_then_wait)
-        await asyncio.gather(
-            asyncio.to_thread(store.save_session, "pr-o_r-1", {"slot_key": "s1"}),
-            asyncio.to_thread(store.save_session, "pr-o_r-1", {"status": "open"}),
+        def _write(path, data):
+            real_write(path, data)
+            other_moved.set()
+
+        monkeypatch.setattr(store, "_SESSION_LOCK", _WatchedLock(), raising=False)
+        monkeypatch.setattr(store, "read_json_for_rewrite", _read)
+        monkeypatch.setattr(store, "write_json_atomic", _write)
+        first = asyncio.create_task(
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"slot_key": "s1"})
         )
+        await async_wait_until(first_read.is_set)
+        second = asyncio.create_task(
+            asyncio.to_thread(store.save_session, "pr-o_r-1", {"status": "open"})
+        )
+        await asyncio.gather(first, second)
         monkeypatch.setattr(store, "read_json_for_rewrite", real_read)
         record = store.load_session("pr-o_r-1")
         assert record is not None
