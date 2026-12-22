@@ -394,8 +394,11 @@ class _Retry:
         if not report.failed:
             return
         if report.when not in _PHASES:
-            self.crashed = True
-            return
+            # BENCH ONLY: with $CI_SHARD_RETRY_CRASHED=1 a crashed worker's test
+            # (an out-of-memory kill) is retried like a plain failure.
+            if os.environ.get("CI_SHARD_RETRY_CRASHED") != "1":
+                self.crashed = True
+                return
         if not hasattr(report, "wasxfail"):
             self.failed_reports += 1
         self.failures.setdefault(report.nodeid, failure_summary(report))
