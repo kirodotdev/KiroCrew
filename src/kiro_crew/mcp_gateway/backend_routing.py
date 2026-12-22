@@ -906,11 +906,17 @@ async def _route_backend_message(
         # connection moves to a private one on its next request
         # (``daemon/connection.py``). (Well-behaved servers set
         # relatedRequestId -> Priority 1.)
-        refused = (
-            _server_request_refusal(self._open_server_requests, msg_id)
-            if target_stub is not None
-            else ""
-        )
+        refused = ""
+        if target_stub is not None:
+            async with self._inbox_lock:
+                attached = target_stub in self._stub_inboxes
+            # The owner may be the gateway's own request (an MCP App read) or a
+            # stub that left: no chat would see it, so it holds no slot.
+            refused = (
+                _server_request_refusal(self._open_server_requests, msg_id)
+                if attached
+                else "the request it belongs to has no chat attached"
+            )
         if refused:
             # Refused before any chat sees it, so no answer is lost to the bound.
             logger.warning("backend pid=%s server request refused: %s", self.pid, refused)

@@ -1157,6 +1157,7 @@ class TestBackendGoneHandling:
             "_lease_release_waiters",
             "_lease_replacement_subscribes",
             "settling",
+            "server_request",
         ],
     )
     async def test_an_unshareable_backend_is_left_between_calls(
@@ -1177,6 +1178,9 @@ class TestBackendGoneHandling:
         elif in_flight == "settling":
             # A response off the pending table, still being settled.
             backend._settling = 1
+        elif in_flight == "server_request":
+            # The server asked this chat a question: only this backend takes the answer.
+            backend._open_server_requests["gw-srv-q"] = (_STUB, 1)
         elif isinstance(in_flight, str):
             # A subscribe parked on a lease is answered only by this backend.
             getattr(backend, in_flight)["file:///a"] = [(_STUB, 9)]

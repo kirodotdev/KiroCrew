@@ -11,7 +11,8 @@ and an answer after the stub detached are dropped; an error answer passes once; 
 server's own id comes back with its JSON type; a server's cancel of its own request
 reaches the stub under the gateway id and closes it; a ``null`` id passes as before; a
 request past the open-request cap, or whose id is too long or not a string or number,
-is refused to the server and no open one is dropped.
+is refused to the server and no open one is dropped, as is one whose owner has no chat
+attached (an MCP App read).
 """
 
 from __future__ import annotations
@@ -214,3 +215,28 @@ async def test_an_id_at_the_length_bound_is_kept() -> None:
     seen = await _ask(backend, inbox, server_id, "elicitation/create")
     await backend.forward_from_stub("s1", {"jsonrpc": "2.0", "id": seen, "result": {}})
     assert _answers(backend) == [{"jsonrpc": "2.0", "id": server_id, "result": {}}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["__apps__", "gone-stub"])
+async def test_a_request_owned_by_no_attached_chat_is_refused_and_holds_no_slot(
+    owner: str,
+) -> None:
+    backend = _make_backend()
+    inbox = await backend.attach_stub("s1")
+    await backend.attach_stub("s2")
+    backend._pending_requests["gw-9"] = _PendingRequest(owner, 1, "resources/read")
+    await backend._route_backend_line(
+        _line(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "elicitation/create",
+                "params": {"_meta": {"relatedRequestId": "gw-9"}},
+            }
+        )
+    )
+    assert inbox.empty()
+    assert backend._open_server_requests == {}
+    (refusal,) = _answers(backend)
+    assert refusal["id"] == 4 and refusal["error"]["code"] == -32601
