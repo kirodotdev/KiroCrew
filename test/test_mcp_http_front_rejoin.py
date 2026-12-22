@@ -87,18 +87,18 @@ class _Daemon:
         held: list[asyncio.Task[None]] = []
         self.conns.append(conn)
         self.changed.set()
-        await reader.readline()
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.refuse:
-            writer.write(b'{"type":"refused","reason":"no"}\n')
-            await writer.drain()
-            return
-        writer.write(b'{"type":"registered"}\n')
-        await reader.readline()
-        writer.write(b'{"type":"ready"}\n')
-        await writer.drain()
         try:
+            await reader.readline()
+            if self.gate is not None:
+                await self.gate.wait()
+            if self.refuse:
+                writer.write(b'{"type":"refused","reason":"no"}\n')
+                await writer.drain()
+                return
+            writer.write(b'{"type":"registered"}\n')
+            await reader.readline()
+            writer.write(b'{"type":"ready"}\n')
+            await writer.drain()
             while line := await reader.readline():
                 msg = json.loads(line)
                 conn["msgs"].append(msg)
