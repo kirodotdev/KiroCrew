@@ -370,6 +370,36 @@ async def test_a_steer_waits_while_the_record_still_holds_the_chat_clean(
 
 
 @pytest.mark.asyncio
+async def test_a_workflow_run_of_unknown_origin_waits_while_the_record_holds_its_chat_clean(
+    home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard import kas_workflow_triggers
+    from kiro_crew.kas_workflows import router as router_mod
+
+    state = await _boot(home)
+    slot = state.get_slot(KEY)
+    slot._wake_foreign_wrote = False
+    state._flush_dirty_slots()
+    assert _entries(home)[KEY]["wake_clean"] is True
+    kas_workflow_triggers.install_kas_workflow_triggers(state)
+    try:
+        # The router asks this before it drives a run read back from Kiro Agent.
+        drive_ok = getattr(router_mod._HOOKS, "drive_ok", None)
+        assert drive_ok is not None
+        with monkeypatch.context() as m:
+            m.setattr(kept_grants, "remove_record", lambda *a, **k: False)
+            m.setattr(kept_grants, "commit_then_publish", lambda *a, **k: False)
+            # Its end would reach the chat with no turn of the gateway's to hold.
+            assert drive_ok(KEY) is False
+            assert slot._wake_foreign_wrote is True
+        assert drive_ok(KEY) is True
+        assert not _record(home).exists()
+    finally:
+        kas_workflow_triggers.uninstall_kas_workflow_triggers()
+        await _settle(state)
+
+
+@pytest.mark.asyncio
 async def test_a_turn_from_someone_else_does_not_run_while_the_record_holds_the_chat_clean(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

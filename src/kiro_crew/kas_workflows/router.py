@@ -1535,6 +1535,11 @@ class KasWorkflowRouter:
         """
         lines: list[str] = []
         ref = weakref.ref(runtime)
+        # A run read back from Kiro Agent counts as channel content's (_from_channel).
+        undriven = self._undriven_live(slot_key)
+        if any(_r_gate._from_channel(self, wid) for wid in undriven):
+            if not _r_gate._may_drive(self, slot_key):
+                return [_r_gate.DRIVE_REFUSED]
         for wid in self._undriven_live(slot_key):
             try:
                 loaded = await self._call(runtime, wire.METHOD_LOAD, {"workflowId": wid})

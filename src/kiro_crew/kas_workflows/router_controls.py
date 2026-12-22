@@ -380,6 +380,13 @@ async def _redrive(
     that answer, the resumed turn's own, finds them ended (``router_answers._settle_redrives``).
     A Stop marked meanwhile has a newer value and stays.
     """
+    workflow_id = wire.as_str(params.get("workflowId"))
+    if (
+        workflow_id
+        and _r_gate._from_channel(self, workflow_id)
+        and not _r_gate._may_drive(self, self.slot_of(workflow_id))
+    ):
+        raise KasWorkflowError(_r_gate.DRIVE_REFUSED)
     future: Any = None
 
     def hold(answer: asyncio.Future[dict[str, Any]]) -> None:

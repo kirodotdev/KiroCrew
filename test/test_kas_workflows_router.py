@@ -1063,6 +1063,43 @@ async def test_reattach_resumes_a_run_a_restart_interrupted(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_run_of_unknown_origin_is_not_driven_while_its_chat_cannot_be_marked(tmp_path):
+    from types import SimpleNamespace
+
+    from kiro_crew.kas_workflows import router_gate
+    from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
+
+    router, chat_rt, _sink = await _launched(tmp_path)
+    asked: list[str] = []
+    # The dashboard's hook (``kas_workflow_triggers._drive_ok``): the chat's record
+    # still holds it clean.
+    hooks = {name: None for name in ("notify", "retire", "append_marker", "changed")}
+    router.set_dashboard_hooks(
+        SimpleNamespace(
+            **hooks, transcript_changed=None, drive_ok=lambda key: asked.append(key) or False
+        )
+    )
+    # Read back after a restart: no record names its start, so its end is channel content's.
+    router._run_from_channel.pop("w1")
+    refused = ""
+    try:
+        await router.control("w1", "resume")
+    except KasWorkflowError as exc:
+        refused = str(exc)
+    assert "was not driven" in refused
+    assert wire.METHOD_RESUME not in [m for m, _ in chat_rt.calls]
+    chat_rt.alive = False
+    new_rt = FakeRuntime()
+    new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", STALE_RUNNING_PAUSE_REASON)
+    lines = await router.reattach("chat-1", new_rt, "acp-parent")
+    assert len(lines) == 1 and "was not driven" in lines[0]
+    assert new_rt.calls == [] and asked == ["chat-1", "chat-1"]
+    # A run this gateway saw launched from the dashboard is driven as before.
+    router_gate._note_run_origin(router, "w1", from_channel=False)
+    assert "resuming" in (await router.reattach("chat-1", new_rt, "acp-parent"))[0]
+
+
+@pytest.mark.asyncio
 async def test_reattach_leaves_a_deliberate_pause_paused(tmp_path):
     router, chat_rt, _sink = await _launched(tmp_path)
     chat_rt.alive = False

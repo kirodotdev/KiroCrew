@@ -323,6 +323,31 @@ def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
     return self._run_from_channel.get(workflow_id, True)
 
 
+#: Why a run of channel or unknown origin was not driven (:func:`_may_drive`).
+DRIVE_REFUSED = (
+    "Kiro Crew could not save that this chat may now take in content from a run "
+    "someone else may have started, so the run was not driven. Try again in a moment."
+)
+
+
+def _may_drive(self: KasWorkflowRouter, slot_key: str | None) -> bool:
+    """Whether a run of channel or unknown origin may run on under chat *slot_key*.
+
+    Its end reaches that chat, folded into a running turn by Kiro Agent itself, so
+    the dashboard marks the chat first and answers False while the kept chats
+    record still holds it clean (``DashboardHooks.drive_ok``). No hook or no chat
+    answers True; a hook that raises answers False.
+    """
+    hook = self._hooks.drive_ok
+    if hook is None or not slot_key:
+        return True
+    try:
+        return hook(slot_key) is True
+    except Exception:  # noqa: BLE001 -- refuse: the record may still hold the chat clean
+        logger.warning("KAS workflow drive check failed for %s", slot_key, exc_info=True)
+        return False
+
+
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
     """Keep whether channel content started *workflow_id*, for the run's whole life.
 

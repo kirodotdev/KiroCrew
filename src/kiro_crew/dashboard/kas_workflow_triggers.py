@@ -332,6 +332,28 @@ def _death_listener(
 _UNSUBSCRIBE: list[Callable[[], None]] = []
 
 
+def _drive_ok(state: Any) -> Callable[[str], bool]:
+    """``DashboardHooks.drive_ok``: before a run of channel or unknown origin runs on.
+
+    Its end reaches the chat with no turn of the gateway's to hold it, so the chat is
+    marked now, and the run waits while the kept chats record still holds the chat
+    clean (``chat_trust_restart.foreign_write_saved``). A chat that is not open
+    has no turn the end could join.
+    """
+
+    def drive_ok(slot_key: str) -> bool:
+        from kiro_crew.dashboard import chat_trust_restart
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return True
+        mark_wake_foreign(slot)
+        return chat_trust_restart.foreign_write_saved(state, slot)
+
+    return drive_ok
+
+
 def install_kas_workflow_triggers(state: Any) -> None:
     """Give the router *state*'s hooks, listen for Kiro Agent process crashes, hold busy chats.
 
@@ -342,7 +364,9 @@ def install_kas_workflow_triggers(state: Any) -> None:
     """
     from kiro_crew.kas_workflows.router import dashboard_hooks, install_dashboard_hooks
 
-    hooks = dataclasses.replace(dashboard_hooks(state), changed=revision_publisher(state))
+    hooks = dataclasses.replace(
+        dashboard_hooks(state), changed=revision_publisher(state), drive_ok=_drive_ok(state)
+    )
     install_dashboard_hooks(hooks)
     _unsubscribe_all()
     on_death, cancel_reconnect = _death_listener(state)
