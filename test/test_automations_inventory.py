@@ -396,6 +396,16 @@ def test_the_config_webhook_token_is_a_source_with_or_without_a_store(tmp_path) 
     assert with_store["total"] == 2
 
 
+def test_a_webhook_source_claims_no_last_run_from_its_auth_stamp(stores) -> None:
+    home, workspace, _ = stores
+    store = WebhookTokenStore(home)
+    (entry,) = store.list_entries()
+    store.stamp_used(entry["id"], when=time.time())
+    (row,) = _by_source(inv.collect(home, workspace))["webhook_source"]
+    # last_used_at is authentication, not a run that started work.
+    assert row["last_fire"] is None
+
+
 def test_a_policy_refused_webhook_source_reads_as_off(stores, monkeypatch) -> None:
     import kiro_crew.webhook_sources as sources
 

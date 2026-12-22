@@ -386,7 +386,10 @@ def _webhook_source_row(entry: dict, switch_on: bool, refusal: str) -> Automatio
         owner="owner",
         target=_text(public["agent"] or "caller's agent"),
         next_fire=None,
-        last_fire=_stamp(public["last_used_at"]),
+        # The token store records when a source last authenticated, not when it
+        # started work (a signed request with no message is refused after the
+        # stamp), so no last run is claimed.
+        last_fire=None,
         state=state,
         open="/webhooks",
     )
