@@ -68,8 +68,8 @@ from kiro_crew.messaging.display_safety import (
     TELEGRAM_FALLBACK_INLINE_CODE,
     TELEGRAM_FALLBACK_LINK,
     TELEGRAM_FALLBACK_LINK_TEXT,
-    outside_redaction_tags,
     redact_for_display,
+    redacted_without_markup,
     safe_split_offset,
     severs_a_credential,
     telegram_fallback_fence_text,
@@ -170,7 +170,8 @@ def _screen_shown_form(safe: str) -> str:
     through the screen and this scan, because rendering it again can pair its markup
     differently. That repeats until neither changes it, as far as
     ``DISPLAY_SETTLING_PASSES``; at that bound the markup outside the redaction tags is
-    removed, so a further render has nothing left to pair.
+    removed and the text is redacted once more (``redacted_without_markup``), so a
+    further render has nothing left to pair and stripping cannot join a key.
     """
     if "`" not in safe:
         return safe
@@ -181,7 +182,7 @@ def _screen_shown_form(safe: str) -> str:
         if redacted == shown:
             return current
         current = _display_safe(redacted)
-    return outside_redaction_tags(current, lambda part: re.sub(r"[*_`~\[\]()]", "", part))
+    return redacted_without_markup(current, _default_redactor)
 
 
 def md_to_telegram_html_safe(text: str) -> str:

@@ -158,3 +158,15 @@ def test_both_seal_paths_redact_a_key_the_html_would_show_whole() -> None:
     sealed = renderer._seam_safe(source)
     assert s not in sealed
     assert "[REDACTED" in sealed
+
+
+def test_the_settling_bound_redacts_again_after_it_strips_markup(monkeypatch) -> None:
+    from kiro_crew.telegram import renderer
+
+    monkeypatch.setattr(renderer, "DISPLAY_SETTLING_PASSES", 1)
+    a = github_classic()
+    key = f"M{synth(24)}.{synth(6)}.{synth(27)}"
+    fires = f"```\nx`y``` `{a[:12]}```{a[12:16]}```{a[16:20]}`{a[20:]}"
+    source = f"{fires}\nother {key[:10]}({key[10:]}"
+    assert _default_redactor(source) == source
+    assert key not in _on_screen(source)
