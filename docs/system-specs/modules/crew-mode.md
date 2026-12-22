@@ -82,7 +82,7 @@ which restates what a member's DM session carries in its context.
 | `src/kiro_crew/dashboard/agent_admin/` | Crew CRUD on `/api/agents` (`crew_records.py`, `crew_update.py`, `crew_removal.py`), the roster row serializer (`roster.py`), the Custom agents tab's detail, fork, publish and reset (`agent_detail.py`, `fork_publish.py`, `template_lineage.py`) and the default-agent write (`default_agent.py`) |
 | `src/kiro_crew/dashboard/handlers/agent_catalog.py` | Read-only `/api/agents/catalog` execution choices, with separate member and template namespaces, plus conductor mode's `crew_mode_agent` and `conductor_agents` |
 | `src/kiro_crew/crew_mode.py` | Conductor mode's facts: the configured conductor (`agent.crew_mode_agent`), the one conductor set (every conductor runs conductor mode, `conductor_agents`), the stamp that marks a chat as conductor mode, the known roots and the persisted lineage, which slot rows are conductor mode roots and which are their workers (`stamp_rows`), and the session list's view (`list_view`) |
-| `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
+| `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` + `dashboard/terminal_run_output.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread, and what a run printed, to that thread or as any other chat's next-turn context ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
 | `src/kiro_crew/dashboard/handlers/crew_workers.py` | A conductor mode root's or a Bot thread's worker list (`GET /api/chat/slots/{slot}/crew-workers`), its timeline (`GET .../crew-timeline`) and the person's steer into one worker (`POST .../crew-workers/{worker}/steer`), owner only. The steer names its sender (the request's server-derived author; the owner gate admits a Shared Crew teammate too) on its row, its `steer_push` frame and its queue entry, which the drained row and `queue_pop` frame read, as a send from the worker's own composer does |
 | `src/kiro_crew/dashboard/handlers/crew_worker_status.py` | A worker's status in that list (approval, question card, running turn, idle, closed) and its side panel group, from real signals only |
 | `src/kiro_crew/crew_timeline.py` | The timeline's lanes, bars, marks, hand-offs and header, derived from recorded transcript rows only, and the named gaps it does not draw; a lane's credits are the per-turn usage store's for its slot since its first loaded row (`add_billed_credits`), so a turn that ended with no reply still counts |
@@ -6842,14 +6842,70 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   Bot hear it once at its next turn through `[CHANGE CARD RESULTS]`. The other
   kinds' Decline and Undo get the note like every other kind.
 - **Run in terminal.** The dashboard host reports what became of a Run in terminal
-  click originating in its own main transcript, excluding SideChat, worker/crew
-  windows, reply threads and app embeds (`POST /api/chat/slots/{slot}/terminal-run`,
+  click originating in a transcript of its own slot: its main transcript, or a
+  chat pane showing that slot (a worker opened from a Bot's Sessions pane), each
+  of which names its slot as the command's origin (`RunInTerminalOriginSlot`); a
+  SideChat, another slot's window, a reply thread or an app embed is not reported
+  (`POST /api/chat/slots/{slot}/terminal-run`,
   `handlers/mate_terminal_run.py`, owner-only, app tokens refused): ran in a new tab,
   copied instead, or failed and why. The line names the run-it-yourself card or code
   block and fences the command, scrubbed and cut to 1,000 characters, between
   `<<<command` / `>>>end of command` as data (`terminal_line`).
-- **Only the owning thread.** The card's recorded `slot_key`, or the route's slot,
-  must be a Bot's own pinned thread (`is_crewmate_thread`); a card or a command
+- **What the run printed.** A run that names its new tab (`session_id`; the host's
+  Run in terminal and the message box's `!` command, source `composer`) is watched
+  by `dashboard/terminal_run_output.py` instead of being told at once. The tab
+  marks where the command starts (`_TerminalSession.run_output_from`, the output
+  offset at its first submitted line) and where a second submitted line cuts it
+  short (`run_output_next`, set at the first typed key after the command, before
+  its echo is recorded, and reported as such: whether it starts an answer the
+  command asked for or a type-ahead command, what follows is not only the
+  confirmed command's; the terminal's own replies to queries do not count; when
+  what came before the typing already shows the command ended, judged by the
+  line editor's state at that key (`run_editor_reading_at_next`), the run is done). zsh takes no readiness barrier, so
+  a zsh run counts only from the line editor's bracketed-paste "off" mark, noted
+  as each PTY read is recorded (`run_output_accepted`), so a fast command's output
+  cannot push it out of the scrollback first. The
+  run has ended when the shell holds the terminal's foreground again and the
+  output is quiet, and for a shell that writes bracketed-paste marks only once
+  its line editor reads a new line at a prompt (`run_editor_reading`, so a
+  builtin waiting for input such as `read` is not done; a shell that writes no
+  marks has ended it once a command it started gave the terminal back, it
+  wrote an OSC 133 end mark, or it drew its prompt again, so a builtin alone runs to the deadline and is
+  reported with its end unknown), or after 120 s it is still running; a tab closed
+  or a shell that ended before the command did is reported as cut off there, never
+  as finished (a zsh run whose shell never
+  marked the command says its end could not be told). Escape sequences (erase-to-end-of-line applied at the cursor first), the
+  shell's echo and its prompts are dropped (the bracketed-paste marks first, else
+  only a leading echo; each line-editor read between the lines of a multi-line
+  block is dropped and the next prompt's paste-on mark ends the output, and at the
+  end one prompt frame goes at most, its upper lines only while they match, and
+  none when the last paste-on mark opens a fresh line, as bash's does, since the
+  cut there already left the prompt out), the
+  output is scrubbed and then cut
+  to the last 200 lines and 16 KB, and a cut drops a leading key body, short lines
+  included, that a PEM footer closes,
+  and the exit code is the shell's last OSC 133 `D` mark when only the next
+  prompt (its height, whatever path it shows) follows it (a mark inside the output is not the run's), else the line
+  says the shell reports none. The line (`user_action.terminal_ran_output`, or
+  `terminal_typed_output` for a `!` command) fences the command and then the
+  output, scrubbed with the same scrubber and with its closers and every prompt
+  boundary marker neutralized, between `<<<terminal output` /
+  `>>>end of terminal output`. A Bot's own thread (its conductor chat) gets it as
+  its `[User action]` line in place of the plain "ran" one; every other chat (a
+  plain chat, a conductor mode root, a folder's conductor, a worker) gets it as
+  pending context (source `terminal-run`, 24 h) at once; a turn drains that
+  queue when it starts, so it rides the next turn (a queued follow-up included)
+  and starts none. A note the queue refuses (full, or still credential-shaped)
+  is said in a notice row in that chat (`gateway_notice`'s
+  `terminal_output_not_queued_full` / `_secret`, so it reads in the dashboard's
+  language). A copied or failed run sends no output, a
+  `!` command is told only with its output, and a tab that is not this chat's, a
+  ConPTY or Session Environment tab, or one already watched is not read (the plain
+  line, as before). The watch keeps the chat it started for: a chat closed and
+  opened again under the same key during the run gets nothing. The watch lives in
+  memory.
+- **Only the owning thread.** Apart from a run's output above, the card's recorded
+  `slot_key`, or the route's slot, must be a Bot's own pinned thread (`is_crewmate_thread`); a card or a command
   in the main assistant's chat, a worker's or an app's tells nobody new, and the
   miss is logged at debug. Lines live in memory.
 
@@ -8266,6 +8322,7 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_mate_worker_parity.py` | Every section of `kirocrew-worker`'s prompt is a shared work-protocol rule the Bot's worker is told or allowlisted with a reason; `worker.principles` names only shared rules and copies no worker text; the Bot's worker is told its reply reaches its Bot and never that a silent turn wakes nobody; both workers carry the same coding rules; no allowlist entry is stale; a planted worker-only section and a reworded copy are caught |
 | `test/test_mate_config_migration.py` | The upgrade migration carries a shared template's or a `crew-<hex>` copy's kit and nothing the worker base has, gives a default-template Bot a file that adds nothing, gives the conductor-bound first Bot what a default-template Bot gets, leaves a binding without a `member_id` alone without a log line above DEBUG, records the kit's source, skips and logs a Bot whose worker would differ (binding and disk untouched), changes nothing on a second run, leaves a hand-made rollback alone, and the carried capabilities read as already there |
 | `test/test_mate_user_actions.py` | A card's Apply, Decline, Undo and failed Apply each queue one line on the Bot thread that raised it, a replay none; a card answer that `[CHANGE CARD RESULTS]` reports is one line pointing at that block and never restates the card, and only a refused Undo or a repeated failed Apply names it; an apply that woke on its own (`REQ_CARD_OWN_WAKE`) sends no second note; a goal card's Apply and Undo send none; a milestones card's Decline sends none; a card in the main assistant's chat tells nobody; Run in terminal ran, copied and failed reach only the owning Bot thread; queued lines go out as one idle turn and wait out a busy one |
+| `test/test_terminal_run_output.py` | A run's output is cleaned (escapes, carriage returns, the echo, a two-line prompt with a clock, an erase-to-end-of-line redraw, the next prompt; output that ends like the command or looks like one prompt line is kept), scrubbed before the cut, and a key body without its header is dropped while commit ids stay; an exit mark inside the output is not the run's status; a line above the first prompt costs no output; output equal to the prompt is kept (bash's too) and a `cd` leaves only its changed line; the tab notes the paste-off mark as it records output; the first key typed after the command ends the read (the terminal's own replies do not), an unmarked builtin is not reported finished, a builtin waiting for input is not done, the terminal source keeps the per-source context limit, every line of a multi-line block keeps its output, and a zsh run waits for its line editor to take the command, cut to 200 lines and 16 KB, and its exit code read from OSC 133; the line says exit 0, non-zero, still running or no code, scrubs a secret and keeps injection text inside its fence; a Bot thread and a Bot's conductor chat hear it as their line, and a plain chat, a conductor mode root, a folder's conductor and a worker get it as context at once, a running turn or a queued follow-up included, and a full queue says so in a notice; a copied run and a typed `!` with no tab send nothing; another chat's tab is not read, a tab is read once; a chat opened again under the same key gets nothing; a tab closed mid-run is not reported finished; a child too quick for a poll ends on the prompt drawn again; typing at the returned prompt keeps the run done; a long first line whose mark the scrollback lost keeps its tail; a teammate and an app token are refused |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |
 | `test/test_mate_upgrade_notice.py` | A moved Bot's notice is posted once and never on a later start, never by a Bot created after the upgrade or on a thread whose binding names another member, reaches a thread not open at startup at its next turn end, and is owed only by Bots the migration moved |
 | `test/test_member_rebind_notice.py` | A chat whose `member` record keeps an agent its Bot is no longer set to gets one notice naming both agents (the one the record runs, a Bot's own file read as the conductor), never again for that agent, again for a later rebind, end to end through turn admission; a Bot's own thread also gets one hidden turn after the current turn, or at its next turn end when the flush had no turn to wait on; a chat that follows the binding, a `template` record and a member the config no longer names get none; a binding the agents snapshot does not know is rescanned once |

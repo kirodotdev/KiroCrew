@@ -398,10 +398,7 @@
     "relay_remote_control_off_waits": "Эта страница переподключится сама, как только доступ снова включат.",
     "terminal_owner_only": "Пользоваться терминалом может только владелец Crew.",
     "do_not_disturb_manual": "Режим «Не беспокоить» включён, пока ты его не выключишь",
-    "do_not_disturb_until_off_short": "До выключения",
-    "kiro_usage_window_short_five_hour": "5 ч",
-    "kiro_usage_window_short_weekly": "Нед",
-    "kiro_usage_window_short_monthly": "Мес"
+    "do_not_disturb_until_off_short": "До выключения"
   },
   "appSdk": {
     "chatSession": {
@@ -2375,15 +2372,12 @@
       "crew_runs_on_account": "Этот Crew работает на этом аккаунте Kiro для всех, кто им пользуется.",
       "owner_check_failed": "Не удалось подтвердить, что это твой Crew, поэтому этот аккаунт Kiro может быть не твоим.",
       "teammate_name_failed": "Не удалось загрузить твоё имя в этом Crew, поэтому на значке аккаунта нет инициалов.",
-      "usage_window_five_hour": "Лимит на 5 часов",
-      "usage_window_weekly": "Недельный лимит",
-      "usage_window_monthly": "Месячный лимит",
-      "usage_window_pack": "Дополнительный пакет",
       "usage_window_used": "Использовано {{percent}}",
       "user_id": "ID пользователя",
       "copy_user_id": "Копировать ID пользователя",
       "user_id_copied": "Скопировано",
-      "user_id_copy_failed": "Не удалось скопировать"
+      "user_id_copy_failed": "Не удалось скопировать",
+      "usage_window_not_started": "Начнётся со следующего запроса"
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",
@@ -3765,7 +3759,8 @@
       "summary": "Сводка",
       "timeout": "Тайм-аут",
       "timestamp": "Время",
-      "trigger": "Триггер"
+      "trigger": "Триггер",
+      "held": "Лимит использования"
     },
     "exportSessionItem": {
       "export_json": "Экспортировать для импорта (JSON)",
@@ -10723,9 +10718,6 @@
         "feature_request_form": "Открыть форму GitHub (не расходует месячный лимит)",
         "feature_request_form_hint": "Месячный лимит использования исчерпан — вместо этого отправь запрос на GitHub через эту форму. Эта форма обходит агента: она открывает форму issue на GitHub, которую ты заполняешь сам, и не расходует месячный лимит.",
         "limit_resets_at": "Лимит сбросится {{time}}.",
-        "limit_resets_at_five_hour": "5-часовой лимит сбросится {{time}}.",
-        "limit_resets_at_weekly": "Недельный лимит сбросится {{time}}.",
-        "limit_resets_at_monthly": "Месячный лимит сбросится {{time}}.",
         "limit_continue": "Продолжить автоматически после {{time}}",
         "limit_continue_armed": "Этот чат один раз продолжится сам в {{time}}. Если раньше отправить сообщение, продолжение отменится.",
         "limit_continue_cancel": "Отменить автоматическое продолжение",
@@ -11545,7 +11537,9 @@
         "batch_restart_reason_held": "правило Bot в этом чате оставляет запуск работы на решение человека",
         "batch_restart_reason_gate_error": "проверка инструментов не смогла ответить",
         "batch_restart_reason_close_only": "этот чат не может запускать работу",
-        "batch_restart_reason_other": "проверка перед запуском отказала"
+        "batch_restart_reason_other": "проверка перед запуском отказала",
+        "terminal_output_not_queued_full": "Вставь вывод команды в сообщение, если он нужен агенту.",
+        "terminal_output_not_queued_secret": "Вставь вывод сам, если он нужен агенту. Он был похож на пароль или ключ."
       },
       "turnBlock": {
         "earlier_step_few": "{{count}} предыдущих шага",
@@ -14111,10 +14105,6 @@
         "pod_host_sign_in_desc_summary": "Тестовые машины Dev Fleet входят от твоего имени, если у них нет своего входа. Их чаты засчитываются в твой тариф.",
         "visual_refresh": "Визуальное обновление",
         "visual_refresh_desc": "Новый вид панели, ещё в работе. Пока ничего не изменилось.",
-        "usage_limit_windows": "Периоды лимита использования",
-        "usage_limit_windows_desc": "Когда лимит использования Kiro указывает свой период (5 часов, неделя или месяц), карточка ошибки показывает, какой исчерпан и когда он сбросится, а значок использования и его всплывающее окно показывают полосу для каждого периода.",
-        "usage_limit_pause": "Приостанавливать работу агента до сброса лимита использования",
-        "usage_limit_pause_desc": "Когда лимит использования твоего тарифа исчерпан и указано время его сброса, собственные субагенты, запланированные задания и фоновые задачи {{productName}} ждут сброса, а не завершаются с ошибкой. Ты получаешь одно уведомление на лимит.",
         "background_compaction": "Заранее сводить длинные чаты Kiro Agent",
         "background_compaction_desc": "{{productName}} заранее пишет сводку длинного чата, поэтому чат реже останавливается, чтобы сократить историю. Запланированные задачи не затрагиваются.",
         "background_compaction_cost": "Каждая сводка — это ещё один запрос к модели чата, он расходует кредиты.",
@@ -17227,7 +17217,8 @@
       "deny_rule_remove": "Удалить",
       "deny_offer_allow_job": "Всегда разрешать {{rule}} для этого задания",
       "host_sign_in_waits": "Ждёт входа",
-      "host_sign_in_dont_wait": "Никогда не ждать входа"
+      "host_sign_in_dont_wait": "Никогда не ждать входа",
+      "usage_limit_wait": "Ожидает сброса лимита использования, запустится после {{time}}"
     },
     "servicesTab": {
       "channels": "Чат-платформы",
