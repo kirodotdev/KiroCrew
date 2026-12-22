@@ -48,6 +48,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from mcp_pong_helpers import pong_mode_fields
 from test_mcp_gateway_claim import _register
 from test_mcp_gateway_spawn_gate import peer_ok  # noqa: F401 - a fixture the wire tests use
 from test_mcp_gateway_spawn_gate import (
@@ -1612,6 +1613,7 @@ class TestManagerAnnounce:
             "owner_pid": 0,
             "owner_port": 0,
             "pid": SUCCESSOR_PID,
+            **pong_mode_fields(),
         }
         monkeypatch.setattr(m, "_ping_payload", AsyncMock(return_value=unowned))
         monkeypatch.setattr(m, "_run_watchdog", AsyncMock())

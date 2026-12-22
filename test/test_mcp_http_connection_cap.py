@@ -1,5 +1,5 @@
-"""The http front's connection cap is the pushed head's rule: connections against half the
-soft descriptor limit; the socketpairs the sessions hold are not counted."""
+"""The http front's connection cap: connections against half the soft descriptor limit.
+The budget they share with the sessions' socket pairs is ``test_mcp_http_front_budget``."""
 
 from __future__ import annotations
 
@@ -27,12 +27,3 @@ def test_half_the_soft_limit_in_connections(monkeypatch, soft):
     assert closed == []
     server.connection_made(None, transport)
     assert closed == [1]
-
-
-def test_sessions_holding_pairs_do_not_lower_the_connections_accepted(monkeypatch):
-    """No pair count exists: whatever the sessions hold, 512 connections fit at 1,024."""
-    monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 1024)
-    monkeypatch.setitem(http_front._STATE, "pairs", 10_000)  # a pair count, which nothing reads
-    server, closed = _server(511), []
-    server.connection_made(None, SimpleNamespace(close=lambda: closed.append(1)))
-    assert closed == []

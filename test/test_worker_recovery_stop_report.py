@@ -106,6 +106,7 @@ def test_switch_off_a_stopped_workers_death_never_reaches_the_recovery(monkeypat
         state=SimpleNamespace(),
         slot=SimpleNamespace(key="w"),
         client=object(),
+        worker_bound=True,
         _session_stop_gen_at_entry=0,
     )
     for note in ("chat_stopped_error", "chat_stopped_signed_out"):

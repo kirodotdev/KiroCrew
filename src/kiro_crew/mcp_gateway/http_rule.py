@@ -59,9 +59,11 @@ at its end, so the table holds the starts in flight and the live sessions only.
 **gatewayd's half.** :func:`apply_rule` takes the frame from the owning gateway and sets
 the verdict on every grant of the session's stub token; :func:`take_from_frame` takes the
 one a grant or re-grant carries. :func:`held_back` is the gate: the front asks it for
-every request to a third-party server (``http_front._handle_post``) and the per-chat copy
-for every start (``http_per_chat.PerChatCopy._ensure``), so a handshake after a gatewayd
-restart starts no copy before the verdict. A grant's answer says the daemon holds this
+every request and event stream to a third-party server (``http_front._handle_post``,
+``_handle_get``) and for every session it opens (``http_front._VirtualSession.open``: a
+rejoin after a gatewayd restart and an open ahead of any request included), and the
+per-chat copy for every start (``http_per_chat.PerChatCopy._ensure``), so nothing starts
+before the verdict. A grant's answer says the daemon holds this
 gate (``rule_gate``), and the gateway serves third-party servers over the front only from
 a daemon that says so; the daemon's pong names it too (:data:`FRONT_RULE_VERSION`).
 """
@@ -354,12 +356,13 @@ def _refusal(server: str, rule: str) -> str:
     return f"the MCP server {server!r} is not started: {_REFUSALS[rule]}"
 
 
-def refused(request: Any, grant: Any, msg: Mapping[str, Any], why: str) -> Any:
+def refused(request: Any, grant: Any, msg: Optional[Mapping[str, Any]], why: str) -> Any:
     """The front's answer to a request :func:`held_back` refused, audited as a refusal.
 
     A request gets a JSON-RPC error naming *why* (the engine drops a server whose
     ``initialize`` fails, and shows a call's error to the model); a notification gets
-    ``403`` with no body.
+    ``403`` with no body. An event stream (*msg* ``None``) gets the front's ``405``, "no
+    stream here", which a client takes without ending the session.
     """
     from aiohttp import web
 
@@ -373,6 +376,8 @@ def refused(request: Any, grant: Any, msg: Mapping[str, Any], why: str) -> Any:
         "organization sandbox rule",
         f"server={server}",
     )
+    if msg is None:
+        return web.Response(status=405)
     if "id" not in msg:
         return web.Response(status=403)
     error = {"code": -32603, "message": why}

@@ -381,7 +381,7 @@ def test_off_a_failed_start_files_one_report_for_one_death(monkeypatch, note) ->
     )
 
     async def main() -> None:
-        sfr.note_turn_failure(turn, "Kiro sign-in expired")
+        await sfr.note_turn_failure(turn, "Kiro sign-in expired")
         seams._notify_turn_died(turn, note)
         await asyncio.gather(*list(sfr._IN_FLIGHT), *tracked)
 

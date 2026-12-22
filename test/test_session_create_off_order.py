@@ -8,8 +8,10 @@ waits for, lives in ``session_create_fabric``; with the switch on it applies.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -53,8 +55,7 @@ def _create_order(tmp_path, monkeypatch) -> list[str]:
     _agent_resolves(monkeypatch, "default")
     order: list[str] = []
     _record(monkeypatch, session_create, order)
-    if _FABRIC in sys.modules:
-        _record(monkeypatch, sys.modules[_FABRIC], order)
+    _record(monkeypatch, sc, order)  # the switch on reads it on the facade
     real = state.conversation_log.update_metadata
 
     def _birth(session_key, metadata):
@@ -76,8 +77,7 @@ def _fork_order(tmp_path, monkeypatch) -> list[str]:
     )
     order: list[str] = []
     _record(monkeypatch, session_tree, order)
-    if _FABRIC in sys.modules:
-        _record(monkeypatch, sys.modules[_FABRIC], order)
+    _record(monkeypatch, sc, order)  # the switch on reads it on the facade
     real = chat_fork.save_slot_off_loop
 
     async def _save(state_, slot, *a, **kw):
@@ -185,9 +185,7 @@ def test_on_a_failed_birth_logs_the_child_only_when_it_is_retracted(
         keys.append(child.key)
         return await real_record(caller_key, child)
 
-    from kiro_crew import fabric_session_create as session_create_fabric
-
-    monkeypatch.setattr(session_create_fabric, "_record_spawn", _edge)
+    monkeypatch.setattr(sc, "_record_spawn", _edge)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.session_control"):
         with pytest.raises(OSError):
             asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
@@ -238,3 +236,24 @@ def test_the_fabric_birth_refusals_copy_mains_check_lines():
         "caller_history_key", "caller_memory_identity[0]"
     )
     assert main and body == main
+
+
+@pytest.mark.asyncio
+async def test_the_fabric_edge_does_not_keep_a_patch_from_its_first_import(monkeypatch):
+    """The module is imported lazily, so a test's patch may be in place when it first loads."""
+    calls: list[str] = []
+
+    def _answers(name: str):
+        async def _edge(caller_key, child):
+            calls.append(name)
+            return True
+
+        return _edge
+
+    spec = importlib.util.find_spec(_FABRIC)
+    fresh = importlib.util.module_from_spec(spec)
+    monkeypatch.setattr(sc, "_record_spawn", _answers("at import"))
+    spec.loader.exec_module(fresh)
+    monkeypatch.setattr(sc, "_record_spawn", _answers("now"))
+    assert await fresh.record_spawn("chat-1", SimpleNamespace(key="chat-2")) is True
+    assert calls == ["now"]

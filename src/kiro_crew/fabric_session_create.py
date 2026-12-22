@@ -25,12 +25,9 @@ from contextvars import ContextVar
 from typing import Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import session_control as _control
 from kiro_crew.dashboard.chat_utils import effective_session_key, run_to_completion
-from kiro_crew.dashboard.session_control import (
-    SessionControlError,
-    _record_spawn,
-    caller_slot_key,
-)
+from kiro_crew.dashboard.session_control import SessionControlError, caller_slot_key
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 # The original module's logger name, which log filters and caplog assertions key on.
@@ -86,7 +83,9 @@ async def record_spawn(caller_key: str, child: Any) -> bool:
         and caller_key
     ):
         return False
-    return await _record_spawn(caller_key, child)
+    # Read on the facade per call, as ``ready_worker`` reads it with the switch off: this
+    # module is imported lazily, so a name bound at import could be a replacement for good.
+    return await _control._record_spawn(caller_key, child)
 
 
 def cap_refusal(

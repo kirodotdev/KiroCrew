@@ -65,12 +65,12 @@ async def record_setup_failure(state: Any, session_key: str, error_text: str) ->
 _IN_FLIGHT: set[asyncio.Task[Any]] = set()
 
 
-def note_turn_failure(turn: Any, error_text: str) -> None:
+async def note_turn_failure(turn: Any, error_text: str) -> None:
     """Report a failed turn on its worker's item when its session never started.
 
     A turn whose session claim raised has no ``client``; any other failed turn had a
-    running agent, which reports for itself. Spawned, so the error card never waits
-    on the ledger. Never raises. Called after the arm decided ``turn.died_notice``,
+    running agent, which reports for itself. The report is spawned; the one wait is the
+    binding's stat, off the loop (``worker_recovery.read_bound``). Never raises. Called after the arm decided ``turn.died_notice``,
     which tells a start a retry can cure from a deterministic refusal. Nothing with
     the runtime fabric off: main files no report, and the stale backstop tells.
     """
@@ -91,6 +91,7 @@ def note_turn_failure(turn: Any, error_text: str) -> None:
     # same report once its tries are spent.
     from kiro_crew.dashboard import worker_recovery
 
+    await worker_recovery.read_bound(turn)
     if worker_recovery.retries_start(turn, error_text):
         return
     try:
