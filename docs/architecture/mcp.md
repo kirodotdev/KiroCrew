@@ -3180,8 +3180,8 @@ and a frame with both is taken as the marker only), when
 `http_session._GRANT_TIMEOUT_SECS` has passed since the front's start or since the last
 re-grant it took (`_extend_regrant_window`: only a taken frame with `regrant: true`, past
 the owner check, moves that end, never a first grant, so a session start cannot keep the
-window open, and each record is re-granted once per daemon, so the window is at most the
-pass plus that timeout; a re-grant taken after the window already ran out opens it again,
+window open, and none moves it past `_REGRANT_WINDOW_MAX_SECS`, 120 s, from the front's
+start, so a pass that never ends holds no request longer than that; a re-grant taken after the window already ran out opens it again,
 still within that bound, and none moves it once the marker came; a held connection costs what it did, only for longer; at 275
 sessions the pass took about 20 s, `test_mcp_http_front_regrant_window.py`), or at the stop (then
 it is let go unanswered, its connection closed, as is every refusal of a stopping front:

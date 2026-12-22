@@ -157,6 +157,10 @@ _STOP_SECS = 2.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
+#: The longest a restarted daemon holds the requests of tokens it does not know, whatever
+#: re-grants still come (:func:`_extend_regrant_window`). A pass over 275 sessions took
+#: about 20 s; past this a request gets its ``401`` and not a wait with no end.
+_REGRANT_WINDOW_MAX_SECS = 120.0
 _ID_IN_FLIGHT = {"code": -32600, "message": "this request id is still in flight here"}
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
@@ -983,11 +987,15 @@ def _extend_regrant_window() -> None:
 
     Each re-grant taken moves its end to one grant frame's timeout from now, so it
     closes at the pass's end or that long after its last re-grant. A first grant does
-    not: no session start can keep it open.
+    not: no session start can keep it open. No re-grant moves the end past
+    :data:`_REGRANT_WINDOW_MAX_SECS` from the front's start.
     """
     from kiro_crew.mcp_gateway import http_session
 
-    _STATE["regrant_until"] = time.monotonic() + http_session._GRANT_TIMEOUT_SECS
+    _STATE["regrant_until"] = min(
+        time.monotonic() + http_session._GRANT_TIMEOUT_SECS,
+        _STATE.get("regrant_last", float("inf")),
+    )
 
 
 def _wake_held(digest: Optional[str] = None) -> None:
@@ -1384,6 +1392,7 @@ async def start(
         regrant_done=False,
         regrant_until=time.monotonic() + http_session._GRANT_TIMEOUT_SECS,
         held={},
+        regrant_last=time.monotonic() + _REGRANT_WINDOW_MAX_SECS,
     )
     _STATE["sweep"] = asyncio.ensure_future(_sweep_loop())
     logger.info("http MCP endpoint listening on %s:%d", LOOPBACK, port)
