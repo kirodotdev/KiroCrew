@@ -84,6 +84,15 @@ def _live_session(manager: Any, key: str) -> bool:
     return provider is not None and _provider_effectively_alive(provider)
 
 
+def _throttle_of_session(manager: Any, key: str) -> ThrottleKey:
+    """Whose rate limit *key*'s registered session runs under; unknown without one."""
+    from kiro_crew.learned_throttle_cap import throttle_key_of
+
+    lookup = getattr(manager, "get_provider", None)
+    provider = lookup(key) if callable(lookup) and key else None
+    return ANYONE if provider is None else throttle_key_of(provider)
+
+
 async def claim_throttle(
     manager: Any, key: str, backend_override: str | None = None, *, live: bool = False
 ) -> ThrottleKey:
@@ -97,11 +106,9 @@ async def claim_throttle(
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_LEARNED_THROTTLE_CAP
     from kiro_crew.config import live as live_config
     from kiro_crew.kiro_prerequisite import pre_spawn_identity
-    from kiro_crew.learned_throttle_cap import throttle_key_of
     from kiro_crew.worker_mcp_selection import runs_on
 
-    provider = manager.get_provider(key)
-    known = ANYONE if provider is None else throttle_key_of(provider)
+    known = _throttle_of_session(manager, key)
     backend = known.backend or backend_override
     if not backend:
         try:
@@ -124,13 +131,10 @@ async def child_throttle(
     is the answer, unless the parent is marked to restart on the current one. Any other
     start loads the live sign-in; the parent's stands in while nothing is throttled, and
     with neither the live one is read, since a workflow run is never bound to a session."""
-    from kiro_crew.learned_throttle_cap import throttle_key_of
-
     own = ThrottleKey(backend=backend or "")
-    parent = manager.get_provider(parent_key) if parent_key else None
     retiring = getattr(manager, "is_retiring", None)
-    if parent is not None and not (callable(retiring) and retiring(parent_key) is True):
-        above = throttle_key_of(parent)
+    if not (callable(retiring) and retiring(parent_key) is True):
+        above = _throttle_of_session(manager, parent_key)
         own = own.filled(above) if backend else ThrottleKey(above.account)
         if shares and own.account:
             return own
