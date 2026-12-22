@@ -14,7 +14,7 @@ Instance fields written: none.
 Instance fields read: ``_dir``.
 
 Process-wide registries read through ``type(self)``, class attributes of
-``ConversationLog``: ``_deletes_in_flight``, ``_deletes_in_flight_guard``,
+``ConversationLog``: ``_delete_generation``, ``_deletes_in_flight``, ``_deletes_in_flight_guard``,
 ``_file_locks``, ``_file_locks_guard``, ``_flock_epochs``, ``_flock_guard``,
 ``_flock_state``.
 """
@@ -539,18 +539,26 @@ def delete_in_flight_window(self: ConversationLog, key: str) -> Iterator[None]:
     """
     marks = self._delete_in_flight_marks(key)
     with type(self)._deletes_in_flight_guard:
+        type(self)._delete_generation[0] += 1
         for mark in marks:
             type(self)._deletes_in_flight[mark] = type(self)._deletes_in_flight.get(mark, 0) + 1
     try:
         yield
     finally:
         with type(self)._deletes_in_flight_guard:
+            type(self)._delete_generation[0] += 1
             for mark in marks:
                 depth = type(self)._deletes_in_flight.get(mark, 0) - 1
                 if depth > 0:
                     type(self)._deletes_in_flight[mark] = depth
                 else:
                     type(self)._deletes_in_flight.pop(mark, None)
+
+
+def delete_generation(self: ConversationLog) -> int:
+    """The process-wide count of permanent-delete window entries and exits."""
+    with type(self)._deletes_in_flight_guard:
+        return type(self)._delete_generation[0]
 
 
 def delete_in_flight(self: ConversationLog, key: str) -> bool:

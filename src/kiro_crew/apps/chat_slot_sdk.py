@@ -528,6 +528,8 @@ class ChatSlotSDK:
         birth_memory_mode = _birth_memory_mode(memory_mode)
         floor = await self._judged_floor(sandbox)
         existing = state.get_slot(key)
+        log = state.conversation_log
+        delete_generation = log.delete_generation() if log is not None else 0
         birth_project = ""
         birth_workspace = ""
         if existing is None:
@@ -582,8 +584,16 @@ class ChatSlotSDK:
                 with floors.opening(state, keys):
                     saved = await asyncio.to_thread(save_floor)
                 current = state.get_slot(key)
+                legacy_birth = current is None and self.is_legacy_key(key)
+                if legacy_birth and log is not None and any(log.delete_in_flight(k) for k in keys):
+                    raise ChatSlotRefused("this session is being deleted; try again")
                 if (
                     current is not existing
+                    or (
+                        legacy_birth
+                        and log is not None
+                        and log.delete_generation() != delete_generation
+                    )
                     or (existing is not None and effective_session_key(existing) != session_key)
                     or not floors._sources(session_key).issubset(keys)
                 ):
@@ -607,13 +617,13 @@ class ChatSlotSDK:
                     return existing, False
                 # An unfloored birth may discard an absent record's stale cache only
                 # after the loop-side source rescan, with no yield before publication.
-                live = state.sessions.session_keys() if state.sessions else ()
-                held = {floors._key(k) for k in live} | set(floors._OPENING)
-                if not floor and not any(saved.values()):
+                stale = {floors._key(k) for k in keys} & floors._FLOORS.keys()
+                if stale and not floor and not any(saved.values()):
+                    live = state.sessions.session_keys() if state.sessions else ()
+                    held = {floors._key(k) for k in live} | set(floors._OPENING)
                     with floors._CACHE_LOCK:
-                        for k in keys:
-                            if floors._key(k) not in held:
-                                floors._FLOORS.pop(floors._key(k), None)
+                        for k in stale - held:
+                            floors._FLOORS.pop(k, None)
                 # An empty model leaves the choice to the chat runner, as the route does, and
                 # an empty agent or workspace leaves the slot's own default.
                 chosen: dict[str, Any] = {

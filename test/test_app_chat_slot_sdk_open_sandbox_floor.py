@@ -675,6 +675,84 @@ async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, mon
     assert not chat_sandbox_floor._OPENING
 
 
+def test_delete_generation_tracks_nested_windows_across_logs(tmp_path):
+    from kiro_crew.history import ConversationLog
+
+    class OtherLog(ConversationLog):
+        pass
+
+    log = ConversationLog(tmp_path / "first")
+    other = OtherLog(tmp_path / "second")
+    before = log.delete_generation()
+    with log.delete_in_flight_window(SESSION):
+        assert other.delete_generation() == before + 1
+        with other.delete_in_flight_window("dashboard:another-chat"):
+            assert log.delete_generation() == before + 2
+        assert log.delete_generation() == before + 3
+    assert other.delete_generation() == before + 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("requested", [None, "strict"])
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("deletion", ["same", "unrelated", "in-flight"])
+async def test_delete_during_floor_save_rechecks_legacy_ownership(
+    tmp_path, monkeypatch, hidden, requested, legacy, deletion
+):
+    from contextlib import ExitStack
+
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(ChatSlotSDK, "_legacy_prefixes", lambda self: ("crew-",))
+    monkeypatch.setattr("kiro_crew.apps.hidden_sessions.may_hide_sessions", lambda app: True)
+    key = "crew-saved-chat" if legacy else KEY
+    session = f"dashboard:{key}"
+    deleted = "dashboard:unrelated-chat" if deletion == "unrelated" else session
+    log = state.conversation_log
+    for saved_key in {session, deleted}:
+        await asyncio.to_thread(log.update_metadata, saved_key, {"app": APP})
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    write = chat_sandbox_floor.save_floor
+
+    def parked(*args, **kwargs):
+        result = write(*args, **kwargs)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30), "floor save never released"
+        return result
+
+    monkeypatch.setattr(chat_sandbox_floor, "save_floor", parked)
+    task = asyncio.create_task(ChatSlotSDK(APP).open(state, key, hidden=hidden, sandbox=requested))
+    try:
+        await await_until(entered)
+        assert state.get_slot(key) is None
+        with ExitStack() as windows:
+            if deletion == "in-flight":
+                windows.enter_context(log.delete_in_flight_window(deleted))
+            if deletion == "unrelated":
+                assert await asyncio.to_thread(log.delete_session, deleted)
+            else:
+                assert await delete_chat(state, deleted)
+            release.set()
+            if legacy and deletion != "unrelated":
+                with pytest.raises(ChatSlotRefused, match="legacy key|being deleted"):
+                    await await_until(task)
+                assert state.get_slot(key) is None
+                assert not _path(session).exists()
+                assert chat_sandbox_floor.floor_for(session) == ""
+            else:
+                slot, created = await await_until(task)
+                assert created and state.get_slot(key) is slot
+                assert slot._app == APP
+                assert chat_sandbox_floor.read_floor(session) == (requested or "")
+    finally:
+        release.set()
+        await await_until(asyncio.gather(task, return_exceptions=True))
+    assert not chat_sandbox_floor._OPENING
+
+
 @pytest.mark.asyncio
 async def test_retirement_holds_alias_windows_and_never_blocks_the_loop(tmp_path, monkeypatch):
     from pathlib import Path

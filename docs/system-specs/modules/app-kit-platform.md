@@ -15228,6 +15228,8 @@ follow its parent so later root raises still reach them.
 
 `open` refuses retryably during a delete window. Its pending reservation covers the
 write; the identity check and mint then run without yielding.
+A legacy key with no live slot retries all checks if any process-local delete window
+opened or closed since the saved-owner read, and refuses while its own delete is in flight.
 A changed slot or session key restarts the whole open, including creation permissions,
 after releasing the prior reservation. For a requested floor, `run_to_completion`
 finishes the write, ownership recheck and slot creation before delivering cancellation.
