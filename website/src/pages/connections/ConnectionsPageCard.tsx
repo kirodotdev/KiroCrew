@@ -11,7 +11,7 @@
  * `ConnectionsPage.tsx` decides each card's state and runs its actions; this
  * module never imports it.
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useCopyAck } from '../../components/FilePathMenu'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -44,6 +44,7 @@ import ProviderLogo, { PROVIDER_LOGO_SLUGS } from './ProviderLogo'
 import type { ConnectionProvider } from './registry'
 import { isTenantTemplated, normalizeTenant, resolveTenantUrl, tenantHostSuffix } from './registry'
 import { isGoogleSlug, MCP_SERVERS_HREF } from './connectionsLinks'
+import { OAuthDraftsContext } from './OAuthAppPanel'
 import { Link } from 'react-router-dom'
 import { settingsPath } from '../../components/settingsPath'
 
@@ -628,6 +629,16 @@ function ConnectionCard({
   useEffect(() => {
     if (!tenantEditedRef.current) setTenantInput(tenant ?? '')
   }, [tenant])
+  // An address typed but not yet used holds the page's chat hand-off, like an
+  // unsaved OAuth app form: the hand-off unmounts Connections and would drop it.
+  const reportDraft = useContext(OAuthDraftsContext)
+  const tenantDraftKey = `tenant:${provider.slug}`
+  const tenantDirty = !!tenantSuffix && state === 'not-connected'
+    && (tenantLabel ?? tenantInput.trim()) !== (tenant ?? '')
+  useEffect(() => {
+    reportDraft(tenantDraftKey, tenantDirty)
+    return () => reportDraft(tenantDraftKey, false)
+  }, [reportDraft, tenantDraftKey, tenantDirty])
   const approvalUrl = safeApprovalUrl(oauth?.oauthUrl || '')
 
   // Focus handoff across the one state change a press on THIS card causes that

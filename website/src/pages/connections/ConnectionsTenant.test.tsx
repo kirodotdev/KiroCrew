@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { ConnectionCard } from './ConnectionsPageCard'
+import { OAuthDraftsContext } from './OAuthAppPanel'
 import {
   CONNECTION_PROVIDERS,
   isTenantTemplated,
@@ -120,5 +121,20 @@ describe('per-tenant card', () => {
     fireEvent.change(input, { target: { value: 'mine42' } })
     rerender(card(onConnect, 'other99'))
     expect(input).toHaveValue('mine42')
+  })
+
+  it('holds the chat hand-off while a typed address is unused', () => {
+    const report = vi.fn()
+    const onConnect = vi.fn(() => Promise.resolve())
+    renderWithProviders(
+      <OAuthDraftsContext.Provider value={report}>{card(onConnect, 'abc12345')}</OAuthDraftsContext.Provider>,
+    )
+    expect(report).toHaveBeenLastCalledWith('tenant:dynatrace', false)
+    const input = screen.getByLabelText('Your Dynatrace address')
+    fireEvent.change(input, { target: { value: 'mine42' } })
+    expect(report).toHaveBeenLastCalledWith('tenant:dynatrace', true)
+    // The saved address pasted as a URL is the same address: no draft.
+    fireEvent.change(input, { target: { value: 'https://ABC12345.apps.dynatrace.com/ui' } })
+    expect(report).toHaveBeenLastCalledWith('tenant:dynatrace', false)
   })
 })

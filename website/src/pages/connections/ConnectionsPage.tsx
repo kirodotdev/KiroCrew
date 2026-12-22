@@ -784,12 +784,13 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     }
     // A per-tenant card signs in at this install's own address, and the mint reads
     // that address from the saved tenant. So every Connect and Reconnect saves it
-    // first: the typed address, else the address the card's row already holds,
-    // else the one saved earlier (a row that vanished since). The gateway answers
-    // the address the entry is then written with.
+    // first: the typed address, else the address the card's row still holds,
+    // else the one saved earlier. A row confirmed gone above (`stored` null) no
+    // longer counts, so its cached URL cannot overwrite a newer saved tenant.
+    // The gateway answers the address the entry is then written with.
     let mcpUrl = provider.mcp_url
     if (isTenantTemplated(provider)) {
-      const candidates = [tenant, existing?.url, savedTenant]
+      const candidates = [tenant, stored ? existing?.url : undefined, savedTenant]
       const chosen = candidates.find(value => value && normalizeTenant(provider, value)) ?? tenant ?? ''
       mcpUrl = (await api.connectionsTenantPut(provider.slug, chosen)).mcp_url
     }

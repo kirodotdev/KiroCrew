@@ -63,6 +63,7 @@ from kiro_crew.connections.l0_probe import (
     _authorization_metadata_url,
     _get_json,
     _https_url,
+    _oidc_metadata_url,
     _read_resource_metadata,
     _resource_metadata_urls,
     _validate_issuer,
@@ -76,7 +77,6 @@ logger = logging.getLogger(__name__)
 _FETCH_TIMEOUT_SECONDS = 5.0
 #: Ceiling for the whole verification, so a slow provider cannot hold a banner.
 _VERIFY_TIMEOUT_SECONDS = 8.0
-_WELL_KNOWN_OIDC = "/.well-known/openid-configuration"
 _HTTPS_PORT = 443
 #: How long a failed verification is remembered, so a slow or misconfigured
 #: provider costs one timeout per window instead of one per banner.
@@ -217,13 +217,6 @@ async def _advertised_issuer(mcp_url: str) -> str:
     # server's own origin the authorization server.
     parts = urlsplit(mcp_url)
     return _validate_issuer(urlunsplit((parts.scheme, parts.netloc, "", "", "")))
-
-
-def _oidc_metadata_url(issuer: str) -> str:
-    parts = urlsplit(issuer)
-    return urlunsplit(
-        (parts.scheme, parts.netloc, parts.path.rstrip("/") + _WELL_KNOWN_OIDC, "", "")
-    )
 
 
 async def _advertised_authorization_endpoint(issuer: str) -> tuple[str, str] | None:

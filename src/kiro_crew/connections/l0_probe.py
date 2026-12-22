@@ -210,7 +210,7 @@ def _authorization_metadata_url(issuer: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
-def _openid_metadata_url(issuer: str) -> str:
+def _oidc_metadata_url(issuer: str) -> str:
     """The OpenID Connect Discovery §4 URL for an issuer identifier."""
 
     parts = urlsplit(issuer)
@@ -380,7 +380,7 @@ async def _get_authorization_metadata(
         return await _get_probe_json(session, _authorization_metadata_url(issuer), timeout_seconds)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as first:
         try:
-            return await _get_probe_json(session, _openid_metadata_url(issuer), timeout_seconds)
+            return await _get_probe_json(session, _oidc_metadata_url(issuer), timeout_seconds)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as second:
             raise ValueError(f"{first}; OpenID discovery: {second}") from second
 

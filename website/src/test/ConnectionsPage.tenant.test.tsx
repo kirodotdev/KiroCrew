@@ -95,7 +95,7 @@ describe('a per-tenant Reconnect', () => {
     expect(connectionsTenantPut.mock.invocationCallOrder[0]).toBeLessThan(connectionsMint.mock.invocationCallOrder[0])
   })
 
-  it('falls back to the saved tenant when the row is gone, never an empty one', async () => {
+  it('uses the saved tenant, never the removed row, when the row is gone', async () => {
     mcpServers.mockResolvedValue([server({ name: 'dynatrace', url: ROW_URL, status: 'error', error: 'invalid_grant' })])
     // The row vanished between the inventory read and the click: the stored spec
     // read 404s and a fresh inventory has no row, so the card adds a new entry.
@@ -112,10 +112,10 @@ describe('a per-tenant Reconnect', () => {
     fireEvent.click(within(el).getByRole('button', { name: /Reconnect/ }))
     await waitFor(() => expect(connectionsMint).toHaveBeenCalledWith('dynatrace'))
 
-    const [, sent] = connectionsTenantPut.mock.calls[0]
-    expect(sent).toBeTruthy()
+    // The removed row's cached URL must not overwrite the newer saved tenant.
+    expect(connectionsTenantPut).toHaveBeenCalledWith('dynatrace', 'saved99')
     expect(mcpCustomAdd).toHaveBeenCalledWith(
-      { dynatrace: expect.objectContaining({ url: expect.stringMatching(/^https:\/\/(abc12345|saved99)\.apps\.dynatrace\.com\//) }) },
+      { dynatrace: expect.objectContaining({ url: SAVED_URL }) },
       true,
     )
   })
