@@ -534,6 +534,8 @@ export function useMembersPageThreadView({
   // Working transcript. The home stream does not draw the chat's rows (errors,
   // replies with no post to pair with), so viewing it reads nothing there; the
   // home channel keeps its own read mark. The loader shows nothing either.
+  // shortcut: so the chat's dot stays lit after a turn the home stream showed;
+  // the client cannot tell which chat rows the stream presented (#57097).
   const homeStream = useBotHomeStream(active?.slug ?? '')
   const workingChatShown = threadShown && !homeStream.pending && (!homeStream.channel || homeStream.transcript)
   // What the PANE may count as seen: the thread is shown AND nothing floats

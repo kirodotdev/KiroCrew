@@ -21646,15 +21646,15 @@
       "system_removed": "{{by}} ने {{member}} को #{{channel}} से हटाया",
       "add_reaction": "प्रतिक्रिया दो",
       "working_transcript": "कार्य लॉग",
-      "back_to_messages": "संदेशों पर वापस जाएं",
+      "back_to_messages": "संदेशों पर वापस जाओ",
       "unread_count_one": "{{count}} अपठित संदेश",
       "unread_count_other": "{{count}} अपठित संदेश",
-      "retry": "पुनः प्रयास करें",
-      "needs_answer": "{{name}} को जवाब दें",
+      "retry": "फिर से कोशिश करो",
+      "needs_answer": "{{name}} को जवाब दो",
       "chat_check_failed": "यह नहीं जाँचा जा सका कि {{name}} ने अपने कार्य लॉग में जवाब दिया या नहीं।",
       "home_open_failed": "{{name}} के संदेश नहीं खुल सके। इसकी जगह उसकी चैट दिख रही है।",
       "replied_in_transcript": "{{name}} ने अपने कार्य लॉग में जवाब दिया",
-      "show_reply": "जवाब देखें"
+      "show_reply": "जवाब देखो"
     }
   },
   "privacyDisclosure": {
