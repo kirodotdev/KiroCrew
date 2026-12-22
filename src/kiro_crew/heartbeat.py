@@ -23,7 +23,7 @@ from kiro_crew import memory_backup, memory_disk, platform_compat, shutdown_even
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.deadline_clock import DeadlineClock, DueFanout, mode_at_start
-from kiro_crew.event_core import BusyPolicy, DeferWhenBusy, Event, SkipWhenBusy
+from kiro_crew.event_core import BusyPolicy, Event, SkipWhenBusy
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.llm_helpers import append_fallback_story
 from kiro_crew.log_gate import info_past_default_gate
@@ -325,11 +325,6 @@ def _read_heartbeat_file(path: Path) -> str | None:
         return None
 
 
-# shortcut: the frozen policies' read-only ``name`` does not match the Protocol's
-# settable one under mypy, so the concrete classes are named too; drop them once
-# ``ports.BusyPolicy.name`` is a read-only property.
-_Busy = BusyPolicy | SkipWhenBusy | DeferWhenBusy
-
 #: The heartbeat tick's schedule id on the shared deadline clock (routing part ``scheduler``).
 HEARTBEAT_TICK_ID = "heartbeat.tick"
 
@@ -382,10 +377,10 @@ class HeartbeatService:
         self._clock_mode = "off"
         # A tick that would fall while a beat runs is skipped: the next one is one
         # interval past the beat's end (``SkipWhenBusy``, the Heartbeat promise).
-        self._busy_policy: _Busy = SkipWhenBusy()
+        self._busy_policy: BusyPolicy = SkipWhenBusy()
 
     def attach_deadline_clock(
-        self, clock: DeadlineClock, fanout: DueFanout, busy: _Busy | None = None
+        self, clock: DeadlineClock, fanout: DueFanout, busy: BusyPolicy | None = None
     ) -> None:
         """Take the gateway's shared clock; ``start()`` decides whether the tick uses it."""
         self.deadline_clock = clock

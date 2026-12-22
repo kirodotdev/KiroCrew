@@ -76,6 +76,7 @@ class BusyPolicy(Protocol):
     occurrence (skip) or soon, keeping the deadline (defer).
     """
 
-    name: str
+    @property
+    def name(self) -> str: ...
 
     def next_due(self, due: float, now: float, interval: float) -> float: ...

@@ -268,7 +268,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "align_monitor_budget_clock": ("method+async", "250fc074e6a3"),
     "apply_monitor_probe": ("method+async", "50806bdda985"),
     # Takes the gateway's shared deadline clock (routing part ``scheduler``) at boot.
-    "attach_deadline_clock": ("method", "6f567b657843"),
+    "attach_deadline_clock": ("method", "7527fd3edd47"),
     "clear_terminal_monitor": ("method+async", "82db71923663"),
     "commit_monitor_replacement": ("method", "f7956b1e6531"),
     "deactivate_and_wait": ("method+async", "61dc2e194fa8"),
