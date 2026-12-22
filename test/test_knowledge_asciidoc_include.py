@@ -191,9 +191,7 @@ def test_target_the_walk_cannot_verify_is_reported_unseen_and_not_read(tmp_path,
     monkeypatch.setattr(
         folder_watcher,
         "sensitive_path_refusal",
-        lambda p, *a: (
-            f"{UNVERIFIABLE_PATH_PREFIX} (stalled): {p}" if p == stalled else None
-        ),
+        lambda p, *a: (f"{UNVERIFIABLE_PATH_PREFIX} (stalled): {p}" if p == stalled else None),
     )
     screened: set[str] = set()
     unlisted: set[str] = set()
