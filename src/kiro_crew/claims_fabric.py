@@ -156,7 +156,7 @@ async def _budget_claim(
         yield lane_priority
     except BaseException:
         if _took(task, budget_key, -1):  # not when a reset already ended it
-            AGENT_BUDGET.release(budget_key)
+            AGENT_BUDGET.end_claim(budget_key)
         raise
     finally:
         cpu_lane.PERSON_PLACEMENT.reset(placed)

@@ -1042,14 +1042,19 @@ class AgentBudget:
         try:
             await future
         except BaseException:
-            if waiter in self._waiters:
+            if future.done() and not future.cancelled():
+                self.end_claim(key)  # granted just as it was cancelled: give it back
+                raise
+            if waiter in self._waiters:  # else a pass of the line dropped it first
                 self._waiters.remove(waiter)
-                if key not in self._held:
-                    self._person_keys.discard(key)
-                    self._person_children.discard(key)
-                    self._share_of.pop(key, None)
-            elif future.done() and not future.cancelled():
-                self.release(key)  # granted just as it was cancelled: give it back
+                if self._waiters and self._recheck_handle is not None:
+                    # It may have held others back: one pass for all cancelled together.
+                    self._recheck_handle.cancel()
+                    self._recheck_handle = loop.call_later(0, self._recheck, loop)
+            if key not in self._held and all(w.key != key for w in self._waiters):
+                self._person_keys.discard(key)
+                self._person_children.discard(key)
+                self._share_of.pop(key, None)
             raise
 
     def take_now(self, key: str) -> None:
@@ -1066,6 +1071,12 @@ class AgentBudget:
             # This holder's claim was already given back (:meth:`give_back`).
             self._given_back.discard(key)
             return
+        self.end_claim(key)
+
+    def end_claim(self, key: str) -> None:
+        """End one claim on *key* that nobody gave back: a failed claim ends its own, and
+        leaves another holder's :meth:`give_back` for that holder's release."""
+        key = canonical_key(key)
         held = self._held.get(key)
         if held is None:
             return
@@ -1416,7 +1427,8 @@ class AgentBudget:
                 index += 1
                 continue
             if ahead and self.in_use + ahead > limit:
-                return
+                index += 1  # held behind the head; a later lent child still passes
+                continue
             chosen = self._fairest(index)
             if chosen != index:
                 # The fairest share's claim weighs more than the room left; the one
