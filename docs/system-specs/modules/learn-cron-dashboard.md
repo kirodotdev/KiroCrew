@@ -743,7 +743,8 @@ land is a miss (below): it is tried again, and the bell rings from the
 - Gateway start (any stop, crash or watchdog exit): once memory preparation has
   settled, `resume_after_start` takes `collect_interrupted_idle(crew_mode=False,
   modes=None)` (any mode), keeps the bound ones and schedules each after 20 s plus
-  jitter.
+  jitter. One whose item reads the sign-in wait goes back to that wait instead, so one
+  worker tests the sign-in after a start too.
   Then `report_orphans` looks at every local binding whose open item (not `done`,
   not `blocked`, no `reason`) still names a worker with no live session while its
   conductor's session is live, twice 60 s apart, and
