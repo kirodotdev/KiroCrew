@@ -7978,13 +7978,25 @@ slot another create path made first (ChatEmbed's own POST) carries neither.
   `lease.trust_granted` is False and the worker falls back to interactive
   approval. A slot already trusted by a human, or carrying a different scope, is
   left alone.
-- **Patterns.** `trusted_patterns` are added to `slot._trusted_patterns` only
-  after their SEL row is written with `critical=True`; a failed write adds none.
+- **Patterns.** `trusted_patterns` are added to the chat's timed command grants
+  (`slot._trusted_pattern_deadlines`, one `GrantDeadline` for the lease's TTL)
+  only after their SEL row is written with `critical=True`; a failed write adds
+  none. A pattern the chat already holds chat-long, or as a timed grant that
+  outlasts the lease, is left as it is; a timed grant of the chat's own that
+  ends sooner is replaced for the lease and put back when the lease ends, if
+  the lease's entry is still there then. A timed grant of the same command that
+  the chat makes during the lease replaces the lease's, as the chat's newest
+  timed grant of a command always does. Every approval prunes ended timed
+  grants before it matches, so the patterns stop approving once either the wall
+  clock or the awake clock passes the TTL, also when the host slept through it.
 - **Withdrawal.** Both grants end on `release()` or after `trust_ttl_secs`
   (default 1h), whichever is first. A zero, negative, non-finite or over-cap TTL
   (`MAX_TRUST_TTL_SECS`, 24h) is refused. Only what the lease added is
-  withdrawn, and each withdrawal is a SEL row (`<app>.worker_slot_trust`,
-  outcome `revoked`).
+  withdrawn (a pattern whose timed entry holds another deadline, from a chat
+  grant made since, is kept), and each withdrawal is a SEL row
+  (`<app>.worker_slot_trust`, outcome `revoked`). The TTL's row comes from a
+  timer that counts awake time, so after a sleep it is written when that timer
+  fires, after the patterns have already stopped approving.
 
 A grant an app holds with no lease, renewed by its own watchdog, goes through the
 declared worker auto-approve seam instead (section 36). The lease's own `trust=True`
