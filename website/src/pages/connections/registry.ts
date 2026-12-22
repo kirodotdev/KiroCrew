@@ -76,6 +76,79 @@ function normalizedUrl(value: string | undefined): string {
 }
 
 /**
+ * Per-tenant entries. A registry `mcp_url` may carry `{tenant}` as its whole
+ * first host label (Dynatrace: `https://{tenant}.apps.dynatrace.com/...`): the
+ * vendor domain and path stay fixed, and the install supplies one DNS label.
+ * These mirror `normalize_tenant` / `resolve_mcp_url` in the backend registry,
+ * which re-checks whatever the card sends, so the card only previews and
+ * pre-validates.
+ */
+export const TENANT_PLACEHOLDER = '{tenant}'
+const TENANT_PREFIX = `https://${TENANT_PLACEHOLDER}.`
+const TENANT_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+export function isTenantTemplated(provider: ConnectionProvider): boolean {
+  return provider.mcp_url.includes(TENANT_PLACEHOLDER)
+}
+
+/** The fixed vendor domain after the tenant label, e.g. `apps.dynatrace.com`. */
+export function tenantHostSuffix(provider: ConnectionProvider): string | undefined {
+  if (!provider.mcp_url.startsWith(TENANT_PREFIX)) return undefined
+  return provider.mcp_url.slice(TENANT_PREFIX.length).split('/', 1)[0].toLowerCase()
+}
+
+function validLabel(label: string): boolean {
+  return TENANT_LABEL.test(label) && !label.startsWith('xn--')
+}
+
+/**
+ * The tenant label a typed or pasted value names, or undefined. Accepts a bare
+ * label, the host, or an https address on that host with any path; refuses a
+ * look-alike host, userinfo, a port, another scheme and a non-ASCII label.
+ */
+export function normalizeTenant(provider: ConnectionProvider, value: string): string | undefined {
+  const suffix = tenantHostSuffix(provider)
+  if (!suffix) return undefined
+  let text = value.trim().toLowerCase()
+  if (!text || /[^\x21-\x7e]/.test(text)) return undefined
+  const scheme = text.indexOf('://')
+  if (scheme !== -1) {
+    if (text.slice(0, scheme) !== 'https') return undefined
+    text = text.slice(scheme + 3)
+  }
+  const slash = text.indexOf('/')
+  const hasPath = slash !== -1
+  let host = (hasPath ? text.slice(0, slash) : text).split('?', 1)[0].split('#', 1)[0]
+  if (!host || /[@:[\]\\%]/.test(host)) return undefined
+  if (host.endsWith('.')) host = host.slice(0, -1)
+  let label: string
+  if (host.includes('.')) {
+    if (!host.endsWith(`.${suffix}`)) return undefined
+    label = host.slice(0, -(suffix.length + 1))
+  } else if (hasPath) {
+    return undefined
+  } else {
+    label = host
+  }
+  return validLabel(label) ? label : undefined
+}
+
+/** The provider's MCP address for a tenant label, or undefined for a bad label. */
+export function resolveTenantUrl(provider: ConnectionProvider, label: string): string | undefined {
+  if (!isTenantTemplated(provider) || !validLabel(label)) return undefined
+  return provider.mcp_url.replace(TENANT_PLACEHOLDER, label)
+}
+
+/** Whether `url` is this provider's endpoint: equal to a fixed `mcp_url`, or the
+ *  template filled with any valid label. */
+function providerUrlMatches(provider: ConnectionProvider, url: string): boolean {
+  if (!isTenantTemplated(provider)) return normalizedUrl(provider.mcp_url) === url
+  const [head, tail] = normalizedUrl(provider.mcp_url).split(TENANT_PLACEHOLDER)
+  if (!url.startsWith(head) || !url.endsWith(tail) || url.length <= head.length + tail.length) return false
+  return validLabel(url.slice(head.length, url.length - tail.length))
+}
+
+/**
  * Connections creates remote entries under the provider slug. Requiring both
  * that stable name and the registry URL prevents a hand-authored custom server
  * that happens to use the same endpoint from being labelled as managed.
@@ -89,7 +162,7 @@ export function providerOwningRow(server: McpServer): ConnectionProvider | undef
   const serverUrl = normalizedUrl(server.url)
   if (!serverUrl) return undefined
   return CONNECTION_PROVIDERS.find(provider =>
-    server.name === provider.slug && normalizedUrl(provider.mcp_url) === serverUrl,
+    server.name === provider.slug && providerUrlMatches(provider, serverUrl),
   )
 }
 

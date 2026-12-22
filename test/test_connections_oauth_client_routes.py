@@ -123,6 +123,7 @@ async def test_get_lists_every_preregistered_provider_unconfigured(home):
         ("google-sheets", 48109),
         ("google-docs", 48110),
         ("google-slides", 48111),
+        ("dynatrace", 48112),
     )
     # Slack needs its secret too, on a localhost redirect.
     assert set(by_slug) == {slug for slug, _ in shipped} | {"slack"}

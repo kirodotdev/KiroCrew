@@ -13183,6 +13183,9 @@
       "return_address": "Dirección de retorno",
       "return_address_delivered": "Dirección de retorno entregada. Comprobando la conexión…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "Tu dirección de {{provider}}",
+      "tenant_address_preview": "Se conecta a {{url}}",
+      "tenant_address_invalid": "Introduce tu dirección de {{provider}}, por ejemplo {{example}}.",
       "revoke_at_provider": "Revocar en {{provider}}",
       "search_services": "Buscar servicios",
       "service_value_prop": "Permite que los agentes usen {{provider}} mediante su servidor MCP oficial.",
@@ -13228,7 +13231,8 @@
       "prerequisite_google_sheets": "Google no admite el registro dinámico de clientes, así que Conectar usa la app OAuth de Google registrada en Ajustes → Conexiones. La página de consentimiento de Google muestra esa app; apruébala para continuar.",
       "prerequisite_google_docs": "Google no admite el registro dinámico de clientes, así que Conectar usa la app OAuth de Google registrada en Ajustes → Conexiones. La página de consentimiento de Google muestra esa app; apruébala para continuar.",
       "prerequisite_google_slides": "Google no admite el registro dinámico de clientes, así que Conectar usa la app OAuth de Google registrada en Ajustes → Conexiones. La página de consentimiento de Google muestra esa app; apruébala para continuar.",
-      "prerequisite_slack": "Slack no admite el registro dinámico de clientes, así que Conectar usa la app de Slack registrada en Ajustes → Conexiones, con su ID de cliente y su secreto de cliente. La página de consentimiento de Slack muestra esa app; apruébala para continuar."
+      "prerequisite_slack": "Slack no admite el registro dinámico de clientes, así que Conectar usa la app de Slack registrada en Ajustes → Conexiones, con su ID de cliente y su secreto de cliente. La página de consentimiento de Slack muestra esa app; apruébala para continuar.",
+      "prerequisite_dynatrace": "Dynatrace no admite el registro dinámico de clientes, así que Conectar usa el cliente OAuth de Dynatrace registrado en Ajustes → Conexiones, con su ID de cliente y su secreto de cliente. Introduce tu dirección de Dynatrace en la tarjeta antes de conectar."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",

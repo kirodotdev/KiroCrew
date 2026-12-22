@@ -12857,6 +12857,9 @@
       "return_address": "ফেরত ঠিকানা",
       "return_address_delivered": "ফেরত ঠিকানা পৌঁছেছে। সংযোগ পরীক্ষা করা হচ্ছে…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "আপনার {{provider}} ঠিকানা",
+      "tenant_address_preview": "{{url}}-এ সংযোগ করবে",
+      "tenant_address_invalid": "আপনার {{provider}} ঠিকানা লিখুন, যেমন {{example}}।",
       "revoke_at_provider": "{{provider}}-এ প্রত্যাহার করুন",
       "search_services": "পরিষেবা খুঁজুন",
       "service_value_prop": "এজেন্টকে {{provider}}-এর অফিশিয়াল MCP সার্ভার ব্যবহার করতে দিন।",
@@ -12902,7 +12905,8 @@
       "prerequisite_google_sheets": "Google ডায়নামিক ক্লায়েন্ট নিবন্ধন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগে নিবন্ধিত Google OAuth অ্যাপ ব্যবহার করে। Google-এর সম্মতি পাতায় সেই অ্যাপের নাম দেখানো হয়; চালিয়ে যেতে সেটি অনুমোদন করো।",
       "prerequisite_google_docs": "Google ডায়নামিক ক্লায়েন্ট নিবন্ধন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগে নিবন্ধিত Google OAuth অ্যাপ ব্যবহার করে। Google-এর সম্মতি পাতায় সেই অ্যাপের নাম দেখানো হয়; চালিয়ে যেতে সেটি অনুমোদন করো।",
       "prerequisite_google_slides": "Google ডায়নামিক ক্লায়েন্ট নিবন্ধন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগে নিবন্ধিত Google OAuth অ্যাপ ব্যবহার করে। Google-এর সম্মতি পাতায় সেই অ্যাপের নাম দেখানো হয়; চালিয়ে যেতে সেটি অনুমোদন করো।",
-      "prerequisite_slack": "Slack ডায়নামিক ক্লায়েন্ট নিবন্ধন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগে নিবন্ধিত Slack অ্যাপ ব্যবহার করে, তার Client ID ও Client Secret দুটোই সহ। Slack-এর সম্মতি পাতায় সেই অ্যাপের নাম দেখানো হয়; চালিয়ে যেতে সেটি অনুমোদন করো।"
+      "prerequisite_slack": "Slack ডায়নামিক ক্লায়েন্ট নিবন্ধন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগে নিবন্ধিত Slack অ্যাপ ব্যবহার করে, তার Client ID ও Client Secret দুটোই সহ। Slack-এর সম্মতি পাতায় সেই অ্যাপের নাম দেখানো হয়; চালিয়ে যেতে সেটি অনুমোদন করো।",
+      "prerequisite_dynatrace": "Dynatrace ডায়নামিক ক্লায়েন্ট রেজিস্ট্রেশন সমর্থন করে না, তাই সংযোগ সেটিংস → সংযোগ-এ নিবন্ধিত Dynatrace OAuth ক্লায়েন্ট তার Client ID ও Client Secret দুটো দিয়েই ব্যবহার করে। সংযোগের আগে কার্ডে আপনার Dynatrace ঠিকানা লিখুন।"
     },
     "contextBreakdown": {
       "axis_turn_n": "টার্ন {{n}}",

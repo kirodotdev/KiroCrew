@@ -12531,6 +12531,9 @@
       "return_address": "戻りアドレス",
       "return_address_delivered": "戻りアドレスが配信されました。コネクションを確認中…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "{{provider}} のアドレス",
+      "tenant_address_preview": "接続先: {{url}}",
+      "tenant_address_invalid": "{{provider}} のアドレスを入力してください (例: {{example}})。",
       "revoke_at_provider": "{{provider}}で取り消す",
       "search_services": "サービスを検索",
       "service_value_prop": "エージェントが公式 MCP サーバーを通じて{{provider}}を使用できるようにします。",
@@ -12576,7 +12579,8 @@
       "prerequisite_google_sheets": "Google は動的クライアント登録に対応していないため、「接続」は設定 → 接続に登録した Google のOAuth アプリを使います。Google の同意画面にはそのアプリ名が表示されます。承認して続行してください。",
       "prerequisite_google_docs": "Google は動的クライアント登録に対応していないため、「接続」は設定 → 接続に登録した Google のOAuth アプリを使います。Google の同意画面にはそのアプリ名が表示されます。承認して続行してください。",
       "prerequisite_google_slides": "Google は動的クライアント登録に対応していないため、「接続」は設定 → 接続に登録した Google のOAuth アプリを使います。Google の同意画面にはそのアプリ名が表示されます。承認して続行してください。",
-      "prerequisite_slack": "Slack は動的クライアント登録に対応していないため、「接続」は設定 → 接続に登録した Slack のアプリを、そのクライアント ID とクライアントシークレットの両方とともに使います。Slack の同意画面にはそのアプリ名が表示されます。承認して続行してください。"
+      "prerequisite_slack": "Slack は動的クライアント登録に対応していないため、「接続」は設定 → 接続に登録した Slack のアプリを、そのクライアント ID とクライアントシークレットの両方とともに使います。Slack の同意画面にはそのアプリ名が表示されます。承認して続行してください。",
+      "prerequisite_dynatrace": "Dynatrace は動的クライアント登録に対応していないため、[接続] は [設定] → [接続] に登録された Dynatrace OAuth クライアント (クライアント ID とクライアントシークレットの両方) を使います。接続する前に、カードに Dynatrace のアドレスを入力してください。"
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}} ターン目",

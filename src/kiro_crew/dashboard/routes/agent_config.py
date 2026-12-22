@@ -149,6 +149,7 @@ def register(app: web.Application) -> None:
     app.router.add_delete(
         "/api/connections/oauth-clients/{slug}", handlers.api_connections_oauth_client_delete
     )
+    app.router.add_put("/api/connections/tenants/{slug}", handlers.api_connections_tenant_put)
     # REST-style MCP server registration (App Kit)
     app.router.add_put("/api/mcp/servers/{name}", handlers.api_mcp_server_detail)
     app.router.add_delete("/api/mcp/servers/{name}", handlers.api_mcp_server_detail)

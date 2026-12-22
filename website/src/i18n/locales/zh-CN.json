@@ -12531,6 +12531,9 @@
       "return_address": "返回地址",
       "return_address_delivered": "返回地址已送达。正在检查连接…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "您的 {{provider}} 地址",
+      "tenant_address_preview": "将连接到 {{url}}",
+      "tenant_address_invalid": "请输入您的 {{provider}} 地址，例如 {{example}}。",
       "revoke_at_provider": "在 {{provider}} 撤销",
       "search_services": "搜索服务",
       "service_value_prop": "允许 agent 通过 {{provider}} 的官方 MCP 服务器使用该服务。",
@@ -12576,7 +12579,8 @@
       "prerequisite_google_sheets": "Google 不支持动态客户端注册，因此“连接”会使用在设置 → 连接中注册的 Google OAuth 应用。Google 授权页面显示的是此应用；同意后即可继续。",
       "prerequisite_google_docs": "Google 不支持动态客户端注册，因此“连接”会使用在设置 → 连接中注册的 Google OAuth 应用。Google 授权页面显示的是此应用；同意后即可继续。",
       "prerequisite_google_slides": "Google 不支持动态客户端注册，因此“连接”会使用在设置 → 连接中注册的 Google OAuth 应用。Google 授权页面显示的是此应用；同意后即可继续。",
-      "prerequisite_slack": "Slack 不支持动态客户端注册，因此“连接”会使用在设置 → 连接中注册的 Slack 应用，并同时使用它的客户端 ID 和客户端密钥。Slack 授权页面显示的是此应用；同意后即可继续。"
+      "prerequisite_slack": "Slack 不支持动态客户端注册，因此“连接”会使用在设置 → 连接中注册的 Slack 应用，并同时使用它的客户端 ID 和客户端密钥。Slack 授权页面显示的是此应用；同意后即可继续。",
+      "prerequisite_dynatrace": "Dynatrace 不支持动态客户端注册，因此“连接”会使用在“设置 → 连接”中注册的 Dynatrace OAuth 客户端，并同时使用其客户端 ID 和客户端密钥。连接前请在卡片上输入您的 Dynatrace 地址。"
     },
     "contextBreakdown": {
       "axis_turn_n": "第 {{n}} 轮",

@@ -117,6 +117,9 @@ export interface ConnectionStatus {
    *  The page ends a failed check's fence on it, from a read fetched after that
    *  failure only. Present only when true. */
   mintGranted?: boolean
+  /** This install's saved address label for a per-tenant card, so its address
+   *  field opens filled in. Present only when one is saved. */
+  tenant?: string
   /** True instead of `mintGranted` when the engine kept that sign-in in memory only: it
    *  proves no stored grant, and a tab that reloaded during the Connect says it was not
    *  saved. Present only when true. */
@@ -171,6 +174,11 @@ export function createConnectionsEndpoints({ post, put, del, j, jfetch: fetch }:
     // Connections approval-URL mint. POST starts one; GET is the card's feed for it.
     connectionsMint: (slug: string) =>
       post('/api/connections/mint', { slug }).then(j) as Promise<{ ok: boolean; slug: string; state: string; token: string }>,
+    // Save this install's address for a per-tenant card (registry `mcp_url` with
+    // `{tenant}`). The gateway keeps only the host label and answers the address
+    // the card then writes into its MCP entry.
+    connectionsTenantPut: (slug: string, tenant: string) =>
+      put(`/api/connections/tenants/${encodeURIComponent(slug)}`, { tenant }).then(j) as Promise<{ ok: boolean; slug: string; tenant: string; mcp_url: string }>,
     connectionsMintState: (slug: string) =>
       fetch(`/api/connections/mint?slug=${encodeURIComponent(slug)}`).then(j) as Promise<ConnectionMintState>,
     // The same mint for a remote server the owner added outside the registry,

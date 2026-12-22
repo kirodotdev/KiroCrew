@@ -972,6 +972,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/config/stt"),
         ("PUT", "/api/config/theme"),
         ("PUT", "/api/connections/oauth-clients/{slug}"),
+        ("PUT", "/api/connections/tenants/{slug}"),
         ("PUT", "/api/crons/{job_id}/secrets"),
         ("PUT", "/api/dashboard/config"),
         ("PUT", "/api/decisions/consent"),

@@ -1832,6 +1832,14 @@
       "guidable": false
     },
     {
+      "id": "connections.oauth-client-dynatrace",
+      "label": "OAuth app",
+      "tab": "connections",
+      "route": "/settings/connections?highlight=connections.oauth-client-dynatrace",
+      "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
+      "guidable": false
+    },
+    {
       "id": "connections.oauth-client-google",
       "label": "OAuth app",
       "tab": "connections",

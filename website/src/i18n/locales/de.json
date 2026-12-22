@@ -12857,6 +12857,9 @@
       "return_address": "Rückgabeadresse",
       "return_address_delivered": "Rückgabeadresse übermittelt. Verbindung wird geprüft…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "Ihre {{provider}}-Adresse",
+      "tenant_address_preview": "Verbindet mit {{url}}",
+      "tenant_address_invalid": "Geben Sie Ihre {{provider}}-Adresse ein, zum Beispiel {{example}}.",
       "revoke_at_provider": "Bei {{provider}} widerrufen",
       "search_services": "Dienste durchsuchen",
       "service_value_prop": "Erlaube Agenten, {{provider}} über den offiziellen MCP-Server zu verwenden.",
@@ -12902,7 +12905,8 @@
       "prerequisite_google_sheets": "Google unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ die unter Einstellungen → Verbindungen registrierte Google-OAuth-App. Die Zustimmungsseite von Google nennt diese App; bestätige sie, um fortzufahren.",
       "prerequisite_google_docs": "Google unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ die unter Einstellungen → Verbindungen registrierte Google-OAuth-App. Die Zustimmungsseite von Google nennt diese App; bestätige sie, um fortzufahren.",
       "prerequisite_google_slides": "Google unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ die unter Einstellungen → Verbindungen registrierte Google-OAuth-App. Die Zustimmungsseite von Google nennt diese App; bestätige sie, um fortzufahren.",
-      "prerequisite_slack": "Slack unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ die unter Einstellungen → Verbindungen registrierte Slack-App mit ihrer Client-ID und ihrem Client-Secret. Die Zustimmungsseite von Slack nennt diese App; bestätige sie, um fortzufahren."
+      "prerequisite_slack": "Slack unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ die unter Einstellungen → Verbindungen registrierte Slack-App mit ihrer Client-ID und ihrem Client-Secret. Die Zustimmungsseite von Slack nennt diese App; bestätige sie, um fortzufahren.",
+      "prerequisite_dynatrace": "Dynatrace unterstützt keine dynamische Client-Registrierung, deshalb verwendet „Verbinden“ den unter Einstellungen → Verbindungen registrierten Dynatrace-OAuth-Client mit Client-ID und Client-Secret. Geben Sie vor dem Verbinden Ihre Dynatrace-Adresse auf der Karte ein."
     },
     "contextBreakdown": {
       "axis_turn_n": "Durchlauf {{n}}",

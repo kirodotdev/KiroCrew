@@ -109,6 +109,7 @@ def test_managed_secret_names_cover_every_shipped_preregistered_provider():
         "google-docs",
         "google-slides",
         "slack",
+        "dynatrace",
     }
 
 

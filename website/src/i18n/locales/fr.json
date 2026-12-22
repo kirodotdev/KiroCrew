@@ -13183,6 +13183,9 @@
       "return_address": "Adresse de retour",
       "return_address_delivered": "Adresse de retour transmise. Vérification de la connexion…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "Votre adresse {{provider}}",
+      "tenant_address_preview": "Se connecte à {{url}}",
+      "tenant_address_invalid": "Saisissez votre adresse {{provider}}, par exemple {{example}}.",
       "revoke_at_provider": "Révoquer chez {{provider}}",
       "search_services": "Rechercher des services",
       "service_value_prop": "Permettez aux agents d’utiliser {{provider}} via son serveur MCP officiel.",
@@ -13228,7 +13231,8 @@
       "prerequisite_google_sheets": "Google ne prend pas en charge l’enregistrement dynamique de client : Connecter utilise donc l’app OAuth Google enregistrée sous Paramètres → Connexions. La page de consentement Google nomme cette app ; approuve-la pour continuer.",
       "prerequisite_google_docs": "Google ne prend pas en charge l’enregistrement dynamique de client : Connecter utilise donc l’app OAuth Google enregistrée sous Paramètres → Connexions. La page de consentement Google nomme cette app ; approuve-la pour continuer.",
       "prerequisite_google_slides": "Google ne prend pas en charge l’enregistrement dynamique de client : Connecter utilise donc l’app OAuth Google enregistrée sous Paramètres → Connexions. La page de consentement Google nomme cette app ; approuve-la pour continuer.",
-      "prerequisite_slack": "Slack ne prend pas en charge l’enregistrement dynamique de client : Connecter utilise donc l’app Slack enregistrée sous Paramètres → Connexions, avec son ID client et son secret client. La page de consentement Slack nomme cette app ; approuve-la pour continuer."
+      "prerequisite_slack": "Slack ne prend pas en charge l’enregistrement dynamique de client : Connecter utilise donc l’app Slack enregistrée sous Paramètres → Connexions, avec son ID client et son secret client. La page de consentement Slack nomme cette app ; approuve-la pour continuer.",
+      "prerequisite_dynatrace": "Dynatrace ne prend pas en charge l’enregistrement dynamique de clients : Connecter utilise donc le client OAuth Dynatrace enregistré dans Paramètres → Connexions, avec son ID client et son secret client. Saisissez votre adresse Dynatrace sur la carte avant de vous connecter."
     },
     "contextBreakdown": {
       "axis_turn_n": "Tour {{n}}",

@@ -11,7 +11,7 @@
  * `ConnectionsPage.tsx` decides each card's state and runs its actions; this
  * module never imports it.
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useCopyAck } from '../../components/FilePathMenu'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -38,11 +38,13 @@ import {
 import type { McpServer } from '../../types'
 import type { ConnectionAppManifest, ConnectionStatus } from '../../api/client/connections'
 import { fmtDate, fmtList, joinSentences } from '../../i18n/format'
-import { Btn } from '../../components/ui'
+import { Btn, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import ProviderLogo, { PROVIDER_LOGO_SLUGS } from './ProviderLogo'
 import type { ConnectionProvider } from './registry'
+import { isTenantTemplated, normalizeTenant, resolveTenantUrl, tenantHostSuffix } from './registry'
 import { isGoogleSlug, MCP_SERVERS_HREF } from './connectionsLinks'
+import { OAuthDraftsContext } from './OAuthAppPanel'
 import { Link } from 'react-router-dom'
 import { settingsPath } from '../../components/settingsPath'
 
@@ -157,7 +159,12 @@ interface ConnectionCardProps {
   /** False while any OAuth app form on the page holds unsaved input: the
    *  error notice then offers no chat hand-off, which would navigate away. */
   handOffAllowed?: boolean
-  onConnect: () => Promise<unknown>
+  /** The address label this install saved for a per-tenant card (status row
+   *  `tenant`); the address field opens with it. */
+  tenant?: string
+  /** Starts the sign-in. A per-tenant card passes the address typed into its
+   *  field, which the page saves before writing the entry. */
+  onConnect: (tenant?: string) => Promise<unknown>
   onCancel: () => Promise<unknown>
   onDisconnect: () => Promise<unknown>
   onReconnect: () => Promise<unknown>
@@ -195,6 +202,7 @@ const PREREQUISITE_KEYS = {
   'google-docs': 'pages.connectionsPage.prerequisite_google_docs',
   'google-slides': 'pages.connectionsPage.prerequisite_google_slides',
   slack: 'pages.connectionsPage.prerequisite_slack',
+  dynatrace: 'pages.connectionsPage.prerequisite_dynatrace',
 } as const
 
 /**
@@ -595,6 +603,7 @@ function ConnectionCard({
   oauthPanel,
   hidden = false,
   handOffAllowed = true,
+  tenant,
   onConnect,
   onCancel,
   onDisconnect,
@@ -606,6 +615,30 @@ function ConnectionCard({
   const { t } = useTranslation()
   const [returnAddress, setReturnAddress] = useState('')
   const [invalidReturnAddress, setInvalidReturnAddress] = useState(false)
+  // A per-tenant card's address field: what the user typed, the label it names
+  // and the address Connect will use. The backend re-checks the same rules.
+  const tenantSuffix = isTenantTemplated(provider) ? tenantHostSuffix(provider) : undefined
+  const [tenantInput, setTenantInput] = useState(tenant ?? '')
+  const tenantLabel = tenantSuffix ? normalizeTenant(provider, tenantInput) : undefined
+  const tenantUrl = tenantLabel ? resolveTenantUrl(provider, tenantLabel) : undefined
+  const tenantInvalid = !!tenantSuffix && tenantInput.trim() !== '' && !tenantLabel
+  // The saved label arrives with the status feed, after the first render, and can
+  // change later (another tab saved a new address). An untouched field follows it;
+  // once the user types, their edit is kept.
+  const tenantEditedRef = useRef(false)
+  useEffect(() => {
+    if (!tenantEditedRef.current) setTenantInput(tenant ?? '')
+  }, [tenant])
+  // An address typed but not yet used holds the page's chat hand-off, like an
+  // unsaved OAuth app form: the hand-off unmounts Connections and would drop it.
+  const reportDraft = useContext(OAuthDraftsContext)
+  const tenantDraftKey = `tenant:${provider.slug}`
+  const tenantDirty = !!tenantSuffix && state === 'not-connected'
+    && (tenantLabel ?? tenantInput.trim()) !== (tenant ?? '')
+  useEffect(() => {
+    reportDraft(tenantDraftKey, tenantDirty)
+    return () => reportDraft(tenantDraftKey, false)
+  }, [reportDraft, tenantDraftKey, tenantDirty])
   const approvalUrl = safeApprovalUrl(oauth?.oauthUrl || '')
 
   // Focus handoff across the one state change a press on THIS card causes that
@@ -1069,6 +1102,44 @@ function ConnectionCard({
           (which is the expand) on a missing client. Every other action and the
           OAuth app form open with the card. */}
       {(open || state === 'needs-configuration' || state === 'not-connected') && <div id={expand?.panelId} className="mt-auto">
+        {state === 'not-connected' && tenantSuffix && !mintRefusedHelp && (
+          // A form the state needs (the address Connect signs in at), not a caveat
+          // on the action: it stays inline like the return-address relay. The line
+          // under the field is the field's own description, its computed result
+          // or its validation error, never free card prose.
+          <div className="mb-2.5">
+            <label htmlFor={`tenant-${provider.slug}`} className="block text-[11px] font-medium text-text">
+              {t('pages.connectionsPage.tenant_address_label', { provider: provider.name })}
+            </label>
+            <Input
+              id={`tenant-${provider.slug}`}
+              type="text"
+              inputMode="url"
+              value={tenantInput}
+              onChange={event => {
+                tenantEditedRef.current = true
+                setTenantInput(event.target.value)
+              }}
+              {...ime.bindEnter({ onEnter: () => { if (tenantUrl && !busy) void startMint(() => onConnect(tenantInput)) } })}
+              // A brand host, not prose: kept out of the render-time i18n scan.
+              placeholder={`abc12345.${tenantSuffix}`}
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={tenantInvalid}
+              aria-describedby={tenantInvalid || tenantUrl ? `tenant-${provider.slug}-hint` : undefined}
+              className="mt-1 w-full min-w-0 font-mono text-[11px]"
+            />
+            {tenantInvalid ? (
+              <span id={`tenant-${provider.slug}-hint`} role="alert" className="mt-1 block text-[11px] text-danger">
+                {t('pages.connectionsPage.tenant_address_invalid', { provider: provider.name, example: `abc12345.${tenantSuffix}` })}
+              </span>
+            ) : tenantUrl ? (
+              <output id={`tenant-${provider.slug}-hint`} htmlFor={`tenant-${provider.slug}`} aria-live="polite" className="mt-1 block break-all text-[11px] text-muted">
+                {t('pages.connectionsPage.tenant_address_preview', { url: tenantUrl })}
+              </output>
+            ) : null}
+          </div>
+        )}
         {state === 'not-connected' && (
           <div className="flex items-center justify-between gap-3">
             <a href={provider.docs_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-text">
@@ -1077,7 +1148,7 @@ function ConnectionCard({
             <div className="flex items-center gap-2">
               {mintRefusedHelp ?? <>
                 {prerequisiteTip}
-                <Btn primary onClick={() => void startMint(onConnect)} disabled={!!busy}>
+                <Btn primary onClick={() => void startMint(() => onConnect(tenantSuffix ? tenantInput : undefined))} disabled={!!busy || (!!tenantSuffix && !tenantUrl)}>
                   {busy === 'connect' && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
                   {busy === 'connect' ? t('pages.connectionsPage.connecting') : t('pages.connectionsPage.connect')}
                 </Btn>

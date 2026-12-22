@@ -7510,6 +7510,9 @@
       "reopen_approval": "Re-open approval",
       "return_address": "Return address",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "Your {{provider}} address",
+      "tenant_address_preview": "Connects to {{url}}",
+      "tenant_address_invalid": "Enter your {{provider}} address, for example {{example}}.",
       "return_address_delivered": "Return address delivered. Checking the connection…",
       "revoke_at_provider": "Revoke at {{provider}}",
       "search_services": "Search services",
@@ -7556,7 +7559,8 @@
       "prerequisite_google_sheets": "Google does not support dynamic client registration, so Connect uses the Google OAuth App registered under Settings → Connections. The Google consent page names that app; approve it to continue.",
       "prerequisite_google_docs": "Google does not support dynamic client registration, so Connect uses the Google OAuth App registered under Settings → Connections. The Google consent page names that app; approve it to continue.",
       "prerequisite_google_slides": "Google does not support dynamic client registration, so Connect uses the Google OAuth App registered under Settings → Connections. The Google consent page names that app; approve it to continue.",
-      "prerequisite_slack": "Slack does not support dynamic client registration, so Connect uses the Slack app registered under Settings → Connections, with both its Client ID and its Client Secret. The Slack consent page names that app; approve it to continue."
+      "prerequisite_slack": "Slack does not support dynamic client registration, so Connect uses the Slack app registered under Settings → Connections, with both its Client ID and its Client Secret. The Slack consent page names that app; approve it to continue.",
+      "prerequisite_dynatrace": "Dynatrace does not support dynamic client registration, so Connect uses the Dynatrace OAuth client registered under Settings → Connections, with both its Client ID and its Client Secret. Enter your Dynatrace address on the card before you connect."
     },
     "crewBoard": {
       "title": "Work items",

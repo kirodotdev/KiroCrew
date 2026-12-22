@@ -202,6 +202,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
+    # Owner gate (handlers/connections_tenant.py); writes connections.tenants.<slug>.
+    ("PUT", "/api/connections/tenants/{slug}"): RouteAccess("connections.tenant.write", UNSTABLE),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
     # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability

@@ -60,6 +60,7 @@ from kiro_crew.connections.registry import (
     get_all_registry_providers,
     is_local_host,
     is_preregistered,
+    is_tenant_templated,
     stale_l0_baselines,
     utc_today,
 )
@@ -77,6 +78,10 @@ _MAX_HEADER_FIELD_BYTES = 32 * 1024
 _REPORT_SCHEMA_VERSION = 3
 _PROBE_SCOPE = "static-metadata"
 _WELL_KNOWN_AUTHORIZATION = "/.well-known/oauth-authorization-server"
+# OpenID Connect Discovery 1.0 §4: appended AFTER the issuer's path. An issuer that
+# publishes no RFC 8414 document (Dynatrace's sso.dynatrace.com) is read here, as
+# RFC 8414 §5 and the MCP authorization spec allow; RFC 8414 is still tried first.
+_WELL_KNOWN_OPENID = "/.well-known/openid-configuration"
 _WELL_KNOWN_RESOURCE = "/.well-known/oauth-protected-resource"
 
 
@@ -202,6 +207,14 @@ def _authorization_metadata_url(issuer: str) -> str:
 
     parts = urlsplit(issuer)
     path = _WELL_KNOWN_AUTHORIZATION + parts.path.rstrip("/")
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _oidc_metadata_url(issuer: str) -> str:
+    """The OpenID Connect Discovery §4 URL for an issuer identifier."""
+
+    parts = urlsplit(issuer)
+    path = parts.path.rstrip("/") + _WELL_KNOWN_OPENID
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
@@ -354,6 +367,24 @@ def _read_authorization_metadata(
     return registration is not None, "S256" in methods
 
 
+async def _get_authorization_metadata(
+    session: aiohttp.ClientSession, issuer: str, timeout_seconds: float
+) -> dict[str, Any]:
+    """The issuer's metadata: RFC 8414 first, then OpenID Connect Discovery.
+
+    The second URL is asked only when the first is not a usable document, and the
+    error names both so a nightly failure says what was tried.
+    """
+
+    try:
+        return await _get_probe_json(session, _authorization_metadata_url(issuer), timeout_seconds)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as first:
+        try:
+            return await _get_probe_json(session, _oidc_metadata_url(issuer), timeout_seconds)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as second:
+            raise ValueError(f"{first}; OpenID discovery: {second}") from second
+
+
 def _result(
     provider: Provider,
     *,
@@ -416,7 +447,15 @@ async def probe_provider(
         )
 
     advertised: str | None = None
-    for candidate in _resource_metadata_urls(provider["mcp_url"]):
+    # A per-tenant entry (``{tenant}`` in ``mcp_url``) has no one resource to ask:
+    # each install's host publishes its own protected-resource document. The
+    # account-free probe therefore checks only what the registry fixes for every
+    # tenant, the committed authorization server, and counts the resource check as
+    # not applicable rather than failed.
+    templated = is_tenant_templated(provider)
+    if templated:
+        checks["protected_resource_metadata"] = True
+    for candidate in [] if templated else _resource_metadata_urls(provider["mcp_url"]):
         try:
             metadata = await _get_probe_json(session, candidate, timeout_seconds)
             advertised = _read_resource_metadata(metadata, provider["mcp_url"])
@@ -450,8 +489,7 @@ async def probe_provider(
 
     if checks["protected_resource_metadata"]:
         try:
-            issuer_url = _authorization_metadata_url(committed_issuer)
-            metadata = await _get_probe_json(session, issuer_url, timeout_seconds)
+            metadata = await _get_authorization_metadata(session, committed_issuer, timeout_seconds)
             dcr, pkce = _read_authorization_metadata(metadata, committed_issuer)
             checks["authorization_server_metadata"] = True
             observed = {
@@ -501,9 +539,10 @@ async def probe_all(
     """Probe providers with a hard cap on simultaneous provider request chains."""
 
     semaphore = asyncio.Semaphore(concurrency)
-    # Each provider makes up to three sequential requests, so the per-request
-    # timeout does not bound the chain. This does.
-    budget = timeout_seconds * 3 + 1
+    # Each provider makes up to four sequential requests (two resource-metadata
+    # candidates, then RFC 8414 and OpenID discovery), so the per-request timeout
+    # does not bound the chain. This does.
+    budget = timeout_seconds * 4 + 1
 
     async def limited(provider: Provider) -> ProbeResult:
         async with semaphore:

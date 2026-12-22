@@ -253,6 +253,7 @@ _OAUTH_AUTHORIZATION_ENDPOINTS: frozenset[tuple[str, str]] = frozenset(
         ("www.figma.com", "/oauth/mcp"),
         ("mixpanel.com", "/oauth/authorize"),
         ("slack.com", "/oauth/v2_user/authorize"),  # issuer mcp.slack.com (user token)
+        ("sso.dynatrace.com", "/oauth2/authorize"),  # per-tenant MCP; fixed consent host
     }
 )
 

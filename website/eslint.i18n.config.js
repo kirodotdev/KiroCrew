@@ -869,6 +869,11 @@ export default [
               // releasing any interpolation placeholder the moment one was held
               // in an ALL-CAPS constant.
               String.raw`^\{\{STOP_FILE\}\}$`,
+              // A per-tenant Connections entry's `mcp_url` placeholder
+              // (`pages/connections/registry.ts`), matched against the registry
+              // JSON the backend validates; a translated token would match no
+              // entry. EXACT, for the reason stated on `{match}` above.
+              String.raw`^\{tenant\}$`,
               // A FILE-PICKER `accept` EXTENSION LIST, e.g.
               // `,.txt,.md,.json,.har,.yaml` — the comma-joined dot-extension
               // string handed to `<input type="file" accept=…>`. These live at

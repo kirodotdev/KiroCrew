@@ -21,6 +21,8 @@ import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import {
   CONNECTION_PROVIDERS,
   isPreregisteredProvider,
+  isTenantTemplated,
+  normalizeTenant,
   serverForConnection,
   type ConnectionProvider,
 } from './registry'
@@ -738,7 +740,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     }
   }
 
-  const connect = async (provider: ConnectionProvider, existing?: McpServer) => run(provider, 'connect', async () => {
+  const connect = async (provider: ConnectionProvider, existing?: McpServer, tenant?: string, savedTenant?: string) => run(provider, 'connect', async () => {
     // Snapshot the newest banner already observed for this server: anything
     // at or below this timestamp predates the attempt (same clock domain as
     // the banners themselves — see PendingConnect.sinceTs).
@@ -780,8 +782,20 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         }))
       })
     }
+    // A per-tenant card signs in at this install's own address, and the mint reads
+    // that address from the saved tenant. So every Connect and Reconnect saves it
+    // first: the typed address, else the address the card's row still holds,
+    // else the one saved earlier. A row confirmed gone above (`stored` null) no
+    // longer counts, so its cached URL cannot overwrite a newer saved tenant.
+    // The gateway answers the address the entry is then written with.
+    let mcpUrl = provider.mcp_url
+    if (isTenantTemplated(provider)) {
+      const candidates = [tenant, stored ? existing?.url : undefined, savedTenant]
+      const chosen = candidates.find(value => value && normalizeTenant(provider, value)) ?? tenant ?? ''
+      mcpUrl = (await api.connectionsTenantPut(provider.slug, chosen)).mcp_url
+    }
     if (existing && stored) {
-      await api.mcpCustomUpdate(existing.name, { ...stored.spec, url: provider.mcp_url })
+      await api.mcpCustomUpdate(existing.name, { ...stored.spec, url: mcpUrl })
       // Editing a spec deliberately preserves the disabled flag ("editing is
       // not consent to run") — but Reconnect IS consent, so re-enable the
       // KiroCrew-managed scope. mcpToggle would write the GLOBAL mcp.json
@@ -801,7 +815,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       // the read-only set for Google) and no longer matches the warm plan.
       const scopes = provider.recommended_scopes ?? []
       await api.mcpCustomAdd(
-        { [provider.slug]: scopes.length ? { url: provider.mcp_url, scopes: [...scopes] } : { url: provider.mcp_url } },
+        { [provider.slug]: scopes.length ? { url: mcpUrl, scopes: [...scopes] } : { url: mcpUrl } },
         true,
       )
     }
@@ -1296,10 +1310,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     oauthPanel={isPreregisteredProvider(provider) && !isGoogleSlug(provider.slug)
                       ? <OAuthAppPanel slugs={[provider.slug]} settingSlug={provider.slug} />
                       : undefined}
-                    onConnect={() => connect(provider)}
+                    tenant={status?.tenant}
+                    onConnect={tenant => connect(provider, undefined, tenant, status?.tenant)}
                     onCancel={() => cancelConnection(provider, server)}
                     onDisconnect={() => server ? disconnect(provider, server) : Promise.resolve()}
-                    onReconnect={() => connect(provider, server)}
+                    onReconnect={() => connect(provider, server, undefined, status?.tenant)}
                     onTest={() => testConnection(provider)}
                     onRelay={returnAddress => relayReturnAddress(provider, returnAddress, oauth?.minted === true)}
                   />

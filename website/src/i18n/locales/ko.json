@@ -12531,6 +12531,9 @@
       "return_address": "반환 주소",
       "return_address_delivered": "반환 주소가 전달되었습니다. 연결을 확인하는 중…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "{{provider}} 주소",
+      "tenant_address_preview": "연결 대상: {{url}}",
+      "tenant_address_invalid": "{{provider}} 주소를 입력하세요. 예: {{example}}",
       "revoke_at_provider": "{{provider}}에서 취소",
       "search_services": "서비스 검색",
       "service_value_prop": "에이전트가 공식 MCP 서버를 통해 {{provider}}을(를) 사용할 수 있게 합니다.",
@@ -12576,7 +12579,8 @@
       "prerequisite_google_sheets": "Google은(는) 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록한 Google OAuth 앱을(를) 사용합니다. Google 동의 화면에는 그 앱 이름이 표시됩니다. 승인하면 계속 진행됩니다.",
       "prerequisite_google_docs": "Google은(는) 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록한 Google OAuth 앱을(를) 사용합니다. Google 동의 화면에는 그 앱 이름이 표시됩니다. 승인하면 계속 진행됩니다.",
       "prerequisite_google_slides": "Google은(는) 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록한 Google OAuth 앱을(를) 사용합니다. Google 동의 화면에는 그 앱 이름이 표시됩니다. 승인하면 계속 진행됩니다.",
-      "prerequisite_slack": "Slack은(는) 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록한 Slack 앱을(를) 클라이언트 ID와 클라이언트 시크릿과 함께 사용합니다. Slack 동의 화면에는 그 앱 이름이 표시됩니다. 승인하면 계속 진행됩니다."
+      "prerequisite_slack": "Slack은(는) 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록한 Slack 앱을(를) 클라이언트 ID와 클라이언트 시크릿과 함께 사용합니다. Slack 동의 화면에는 그 앱 이름이 표시됩니다. 승인하면 계속 진행됩니다.",
+      "prerequisite_dynatrace": "Dynatrace는 동적 클라이언트 등록을 지원하지 않으므로 연결은 설정 → 연결에 등록된 Dynatrace OAuth 클라이언트(클라이언트 ID와 클라이언트 보안 비밀 모두)를 사용합니다. 연결하기 전에 카드에 Dynatrace 주소를 입력하세요."
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}}번째 턴",

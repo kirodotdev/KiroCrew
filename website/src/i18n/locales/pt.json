@@ -13183,6 +13183,9 @@
       "return_address": "Endereço de retorno",
       "return_address_delivered": "Endereço de retorno entregue. Verificando a conexão…",
       "return_address_placeholder": "http://localhost:PORT/…?code=…",
+      "tenant_address_label": "Seu endereço do {{provider}}",
+      "tenant_address_preview": "Conecta a {{url}}",
+      "tenant_address_invalid": "Digite seu endereço do {{provider}}, por exemplo {{example}}.",
       "revoke_at_provider": "Revogar no {{provider}}",
       "search_services": "Buscar serviços",
       "service_value_prop": "Permita que os agentes usem o {{provider}} por meio do servidor MCP oficial.",
@@ -13228,7 +13231,8 @@
       "prerequisite_google_sheets": "Google não oferece registro dinâmico de clientes, então Conectar usa o app OAuth do Google registrado em Configurações → Conexões. A página de consentimento do Google mostra esse app; aprove-o para continuar.",
       "prerequisite_google_docs": "Google não oferece registro dinâmico de clientes, então Conectar usa o app OAuth do Google registrado em Configurações → Conexões. A página de consentimento do Google mostra esse app; aprove-o para continuar.",
       "prerequisite_google_slides": "Google não oferece registro dinâmico de clientes, então Conectar usa o app OAuth do Google registrado em Configurações → Conexões. A página de consentimento do Google mostra esse app; aprove-o para continuar.",
-      "prerequisite_slack": "Slack não oferece registro dinâmico de clientes, então Conectar usa o app do Slack registrado em Configurações → Conexões, com o ID do cliente e o segredo do cliente. A página de consentimento do Slack mostra esse app; aprove-o para continuar."
+      "prerequisite_slack": "Slack não oferece registro dinâmico de clientes, então Conectar usa o app do Slack registrado em Configurações → Conexões, com o ID do cliente e o segredo do cliente. A página de consentimento do Slack mostra esse app; aprove-o para continuar.",
+      "prerequisite_dynatrace": "O Dynatrace não oferece suporte ao registro dinâmico de clientes, então Conectar usa o cliente OAuth do Dynatrace registrado em Configurações → Conexões, com o ID e o segredo do cliente. Digite seu endereço do Dynatrace no cartão antes de conectar."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",

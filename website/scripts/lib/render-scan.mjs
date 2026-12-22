@@ -129,6 +129,8 @@ export const ALWAYS_LATIN = [
   // The six Google Workspace entries are pre-registered too, so their names render
   // there for the same reason.
   'Gmail', 'Google Drive', 'Google Calendar', 'Google Sheets', 'Google Docs', 'Google Slides',
+  // Dynatrace is pre-registered as well, so its card renders there too.
+  'Dynatrace',
   'MCP', 'Markdown', 'Node.js', 'OAuth', 'Playwright', 'Python', 'Slack',
   'Telegram', 'TypeScript', 'Webex', 'WhatsApp', 'YAML', 'iMessage', 'npm',
   // `WeCom` and `WeChat` are deliberately ABSENT despite rendering from the same
