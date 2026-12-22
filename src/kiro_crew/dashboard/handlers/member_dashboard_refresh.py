@@ -74,10 +74,7 @@ class RefreshStateUnreadable(RuntimeError):
 
 #: The routes' answer when :class:`RefreshStateUnreadable` is raised: the bar shows its
 #: read-failed notice instead of hiding itself or showing made-up states.
-_UNREADABLE = {
-    "error": "the Dashboard refresh state could not be read; try again in a moment",
-    "code": "refresh_state_unreadable",
-}
+_UNREADABLE_ERROR = "the Dashboard refresh state could not be read; try again in a moment"
 
 
 def _sources(slug: str, job_types: dict[str, str] | None = None) -> list[dict[str, Any]]:
@@ -185,6 +182,9 @@ async def _job_types(request: web.Request, slug: str) -> dict[str, str]:
     prefix = f"{page_refresh.MANAGED_PREFIX}{slug}:"
     try:
         jobs = await page_refresh.refresh_jobs(crons, slug)
+        # A store that could not be read lists as empty and sets a latch: read here,
+        # or every job that is off would look on.
+        crons.raise_if_store_unreadable()
     except Exception as exc:
         raise RefreshStateUnreadable("the refresh jobs could not be listed") from exc
     off = {j.managed_by[len(prefix) :] for j in jobs if getattr(j, "enabled", True) is False}
@@ -212,7 +212,9 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     try:
         sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     except RefreshStateUnreadable:
-        return web.json_response(_UNREADABLE, status=503)
+        return web.json_response(
+            {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable"}, status=503
+        )
     wait = _wait_s(_presses(request), slug, time.monotonic())
     return web.json_response({"sources": sources, "wait_s": wait})
 
@@ -268,7 +270,10 @@ async def api_member_dashboard_refresh(request: web.Request) -> web.Response:
         sources = await asyncio.to_thread(_sources, slug, await _job_types(request, slug))
     except RefreshStateUnreadable:
         # The scripts started; only the state read after them failed.
-        return web.json_response({**_UNREADABLE, "started": started}, status=503)
+        return web.json_response(
+            {"error": _UNREADABLE_ERROR, "code": "refresh_state_unreadable", "started": started},
+            status=503,
+        )
     return web.json_response(
         {"ok": True, "started": started, "sources": sources, "wait_s": int(PRESS_FLOOR_S)}
     )

@@ -230,3 +230,22 @@ def test_a_job_listing_that_fails_is_not_read_as_no_jobs(monkeypatch) -> None:
     request = make_mocked_request("GET", "/", app={"state": SimpleNamespace(crons=object())})
     with pytest.raises(route.RefreshStateUnreadable):
         asyncio.run(route._job_types(request, "ada-bot"))
+
+
+def test_an_unreadable_cron_store_listed_as_empty_reads_as_unreadable(monkeypatch) -> None:
+    """The store lists as empty and sets its unreadable latch: that empty list is not
+    "no jobs", or a job that is off would look runnable."""
+
+    class _UnreadableStore:
+        def raise_if_store_unreadable(self) -> None:
+            raise OSError("the cron store could not be read")
+
+    async def empty(_crons: Any, _slug: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(page_refresh, "refresh_jobs", empty)
+    request = make_mocked_request(
+        "GET", "/", app={"state": SimpleNamespace(crons=_UnreadableStore())}
+    )
+    with pytest.raises(route.RefreshStateUnreadable):
+        asyncio.run(route._job_types(request, "ada-bot"))
