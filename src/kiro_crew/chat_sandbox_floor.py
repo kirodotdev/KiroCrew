@@ -30,6 +30,7 @@ _PARENTS: dict[str, str] = {}
 _STATES: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 _OPENING: Counter[str] = Counter()
 _WRITE_LOCK = threading.RLock()
+_CACHE_LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
 
 
@@ -121,10 +122,10 @@ def read_floor(session_key: str) -> str:
 
 
 def _cache_floor(key: str, floor: str) -> None:
-    if floor:
-        _FLOORS[key] = floor
-    else:
-        _FLOORS.pop(key, None)
+    with _CACHE_LOCK:
+        raised = strictest(_FLOORS.get(key, ""), floor)
+        if raised:
+            _FLOORS[key] = raised
 
 
 def warm_saved_floors() -> None:
@@ -175,7 +176,11 @@ def save_floor(session_key: str, floor: str, sources: Iterable[str] = ()) -> str
             # After the writes, so a floor a link already noted never reads as none meanwhile.
             for key in keys:
                 _cache_floor(key, raised)
-            return raised
+            with _CACHE_LOCK:
+                raised = strictest(raised, *(_FLOORS.get(key, "") for key in keys))
+                if raised:
+                    _FLOORS.update(dict.fromkeys(keys, raised))
+                return raised
         finally:
             for stage in staged.values():
                 atomic_write.discard_replacement(str(stage))
@@ -184,8 +189,7 @@ def save_floor(session_key: str, floor: str, sources: Iterable[str] = ()) -> str
 def note_floor(session_key: str, floor: str) -> None:
     """Publish a committed or inherited floor without lowering a live one."""
     if session_key and tier_name(floor):
-        key = _key(session_key)
-        _FLOORS[key] = strictest(_FLOORS.get(key, ""), floor)
+        _cache_floor(_key(session_key), floor)
 
 
 def floor_for(session_key: str | None) -> str:
@@ -323,18 +327,22 @@ async def retire_floors(state: Any, session_keys: Iterable[str]) -> None:
         with _WRITE_LOCK:
             try:
                 floor_path(key).unlink(missing_ok=True)
-                _FLOORS.pop(key, None)
+                with _CACHE_LOCK:
+                    _FLOORS.pop(key, None)
             except OSError:
                 logger.warning("Cannot retire sandbox floor %r", key, exc_info=True)
 
-    for key in {_key(k) for k in session_keys if k}:
-        # The slot's own key may differ from the route's transcript key.
-        with log.delete_in_flight_window(key):
-            live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
-            for slot in tuple(state._slots.values()):
-                live.update(_slot_keys(slot))
-            if key not in live and not _OPENING[key]:
-                await run_to_completion(asyncio.to_thread(unlink, key))
+    async def retire() -> None:
+        for key in {_key(k) for k in session_keys if k}:
+            # The slot's own key may differ from the route's transcript key.
+            with log.delete_in_flight_window(key):
+                live = {_key(k) for k in state.sessions.session_keys()} if state.sessions else set()
+                for slot in tuple(state._slots.values()):
+                    live.update(_slot_keys(slot))
+                if key not in live and not _OPENING[key]:
+                    await asyncio.to_thread(unlink, key)
+
+    await run_to_completion(retire())
 
 
 def slot_sandbox_status(state: Any, slot: Any, session_key: str) -> dict[str, str]:

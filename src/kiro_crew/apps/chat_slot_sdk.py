@@ -510,6 +510,9 @@ class ChatSlotSDK:
         outside the transcript, before creating a slot or publishing its floor.
         A missing record means no saved floor; an unreadable or malformed record,
         or a failed write, raises :class:`OSError`. ``""`` or ``None`` adds no floor.
+        Where the host cannot apply the tier and may run unsandboxed, the chat still
+        runs and :meth:`status` answers ``sandbox_level`` ``""``: an app that needs the
+        tier checks that field, never ``sandbox_floor``.
         """
         self.check_key(key)
         for name, value in (
@@ -558,53 +561,91 @@ class ChatSlotSDK:
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
+        from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
         keys = floors._sources(session_key) | {own_key}
-        log = state.conversation_log
-        if log is not None and any(log.delete_in_flight(k) for k in keys):
-            raise ChatSlotRefused("this session is being deleted; try again")
-        with floors.opening(state, keys):
-            await asyncio.to_thread(floors.save_floor, session_key, floor, keys)
-        if state.get_slot(key) is not existing or (
-            existing is not None and effective_session_key(existing) != session_key
-        ):
-            return await self.open(
-                state,
-                key,
-                hidden=hidden,
-                project=project,
-                model=model,
-                agent=agent,
-                workspace=workspace,
-                memory_mode=memory_mode,
-                sandbox=sandbox,
-            )
-        if existing is not None:
-            self._require_own(existing)
-            return existing, False
-        # An empty model leaves the choice to the chat runner, as the route does, and
-        # an empty agent or workspace leaves the slot's own default.
-        chosen: dict[str, Any] = {
-            field: value
-            for field, value in (
-                ("model", model),
-                ("agent", agent),
-                ("workspace", workspace or birth_workspace),
-                ("memory_mode", birth_memory_mode),
-            )
-            if value
-        }
-        if hidden:
-            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app, **chosen)
-        else:
-            slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
-        # get_or_create_slot folds the key to the session-file charset and answers
-        # a slot already under the folded form; one that is not this app's is
-        # refused like an existing one.
-        if getattr(slot, "_app", None) != self._app:
-            raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
-        if birth_project and not getattr(slot, "project", ""):
-            slot.project = birth_project
-        return slot, True
+        created_floors: set[str] = set()
+
+        def save_floor() -> dict[str, str]:
+            # Snapshot and write share the lock: another writer's record is never ours.
+            with floors._WRITE_LOCK:
+                if floor:
+                    created_floors.update({k for k in keys if not floors.read_floor(k)})
+                floors.save_floor(own_key, floor, (session_key, *keys))
+                return {k: floors.read_floor(k) for k in keys} if not floor else {}
+
+        async def publish() -> tuple[Any, bool]:
+            try:
+                log = state.conversation_log
+                if log is not None and any(log.delete_in_flight(k) for k in keys):
+                    raise ChatSlotRefused("this session is being deleted; try again")
+                with floors.opening(state, keys):
+                    saved = await asyncio.to_thread(save_floor)
+                current = state.get_slot(key)
+                if (
+                    current is not existing
+                    or (existing is not None and effective_session_key(existing) != session_key)
+                    or not floors._sources(session_key).issubset(keys)
+                ):
+                    if current is not None and current is not existing:
+                        # shortcut: a lost key race keeps the winner's floor; retiring it
+                        # needs ownership tracking beyond the pending open.
+                        created_floors.clear()
+                    return await self.open(
+                        state,
+                        key,
+                        hidden=hidden,
+                        project=project,
+                        model=model,
+                        agent=agent,
+                        workspace=workspace,
+                        memory_mode=memory_mode,
+                        sandbox=sandbox,
+                    )
+                if existing is not None:
+                    self._require_own(existing)
+                    return existing, False
+                # An unfloored birth may discard an absent record's stale cache only
+                # after the loop-side source rescan, with no yield before publication.
+                live = state.sessions.session_keys() if state.sessions else ()
+                held = {floors._key(k) for k in live} | set(floors._OPENING)
+                if not floor and not any(saved.values()):
+                    with floors._CACHE_LOCK:
+                        for k in keys:
+                            if floors._key(k) not in held:
+                                floors._FLOORS.pop(floors._key(k), None)
+                # An empty model leaves the choice to the chat runner, as the route does, and
+                # an empty agent or workspace leaves the slot's own default.
+                chosen: dict[str, Any] = {
+                    field: value
+                    for field, value in (
+                        ("model", model),
+                        ("agent", agent),
+                        ("workspace", workspace or birth_workspace),
+                        ("memory_mode", birth_memory_mode),
+                    )
+                    if value
+                }
+                if hidden:
+                    slot = state.get_or_create_slot(
+                        name=key, app=self._app, mode=self._app, **chosen
+                    )
+                else:
+                    slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
+                # get_or_create_slot folds the key to the session-file charset and answers
+                # a slot already under the folded form; one that is not this app's is
+                # refused like an existing one.
+                if getattr(slot, "_app", None) != self._app:
+                    raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
+                if birth_project and not getattr(slot, "project", ""):
+                    slot.project = birth_project
+                return slot, True
+            except Exception:
+                if created_floors:
+                    await floors.retire_floors(state, created_floors)
+                raise
+
+        return await run_to_completion(publish()) if floor else await publish()
 
     async def _judged_floor(self, sandbox: str | None) -> str:
         """*sandbox* judged against the gateway's own tier, read off the loop."""

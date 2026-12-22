@@ -21,8 +21,12 @@ async def retire_below_floor(
     """
     if not below_floor(session.provider, key):
         return False
+    from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
+
     try:
-        await allocation._evict_stale_session(key, session, held_by_caller=True)
+        await _drain_despite_cancellation(
+            allocation._evict_stale_session(key, session, held_by_caller=True)
+        )
     finally:
         # Eviction returned this task's old permit; no caller received it to release.
         allocation._owner.absorb_orphaned_release(key)

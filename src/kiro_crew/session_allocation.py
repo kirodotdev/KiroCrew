@@ -38,6 +38,7 @@ from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
+from kiro_crew.chat_sandbox_floor import below_floor
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
 from kiro_crew.metrics.sessions import discard_session_start, record_session_started
 from kiro_crew.runtime_ownership import PidRefcount
@@ -793,11 +794,12 @@ class SessionAllocationService:
         credential. It is not evicted here: the sweep also flags an idle parent it
         spared because its sub-agents are still running, and an eviction would shut
         the provider down under them. The next real turn's claim retires it.
+        A process below its chat floor is likewise refused without eviction.
         """
         session = self._sessions.get(key)
         if session is None or session.semaphore.locked():
             return False
-        if session.retire_on_identity_change:
+        if session.retire_on_identity_change or below_floor(session.provider, key):
             return False
         registering = session.registering_task
         if registering is not None and not registering.done():

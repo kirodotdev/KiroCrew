@@ -15202,9 +15202,11 @@ raise its saved floor, never lower it. No HTTP route accepts a floor.
 The gateway persists each floor in `vouched-executions/<sha256>.floor.json`, separate
 from the execution vouch. The digest and payload name the canonical session-key stem.
 The existing directory is hidden from sandboxes and refused by agent file tools.
-Disk is authoritative: reads and changed-only atomic fsync writes refresh the memory
-cache under one process lock. An unchanged or absent floor needs no write. Missing
-records mean no floor; unreadable, malformed, wrong-key or unknown-tier records refuse
+Disk holds the durable floors: reads and changed-only atomic fsync writes refresh the memory
+cache under one process lock; cache publication preserves newer live raises under a
+separate short-held lock, including on publish failure, and a linked raise publishes
+the chat's own record first. An unchanged or absent floor needs no write. Missing
+records add no saved floor; unreadable, malformed, wrong-key or unknown-tier records refuse
 open and start. Transcript edits, compaction and vouch withdrawal leave floors intact.
 
 Both open-slot restore drivers warm valid floor records before publishing slots; the
@@ -15227,24 +15229,32 @@ follow its parent so later root raises still reach them.
 `open` refuses retryably during a delete window. Its pending reservation covers the
 write; the identity check and mint then run without yielding.
 A changed slot or session key restarts the whole open, including creation permissions,
-after releasing the prior reservation. A cancelled open mints nothing; its worker may
-still save a stricter record. Status reads the warmed or refreshed cache without IO.
+after releasing the prior reservation. For a requested floor, `run_to_completion`
+finishes the write, ownership recheck and slot creation before delivering cancellation.
+A failed open retires only records it created that no live slot, session or other open
+holds, never an older record or a lost-race winner's floor. Status reads the warmed or
+refreshed cache without IO.
 
 The provider factory applies `session_tier` after the harness floor. A looser live
 session is recycled at its next claim, and a key with a floor bypasses the warm pool.
-Only history-route slot teardown retires durable floors: it checks live slot/session
+`try_acquire` refuses a below-floor process without taking its permit or evicting it;
+a cancelled final-handoff recycle drains the entire eviction before returning the
+claimant's cancellation.
+History-route slot teardown and failed opens retire durable floors: each checks live slot/session
 ownership and pending opens on the loop, then unlinks off-loop and drops the cached
 floor under the same writer lock only when unlink succeeds.
 The delete windows, including linked-key aliases, stay open until unlink finishes,
-even on cancellation; an unlink failure is logged and does not fail the delete.
+even on cancellation, which drains the whole alias-retirement loop; an unlink
+failure is logged and does not fail the delete.
 A slot published after the transcript is deleted is a new chat.
 Other deletion paths leave an over-strict floor record.
-Closing and archiving retain floors. The next open/start refreshes any stale cached
-entry from disk, so an unfloored reopen after retirement uses the gateway tier.
+Closing and archiving retain floors. An unfloored birth clears an absent record's
+unowned stale cache on the loop only after rescanning sources, without yielding
+before publication; an unfloored reopen after retirement uses the gateway tier.
 
 The floor does not confine peer sessions, cron jobs or workflows the chat's agent
 creates. They run at the gateway's tier. An app that needs that confinement withholds
-those tools from its agent. The SDK has no call that removes a floor; only deleting
+those tools from its agent. The SDK has no call that removes an established floor; only deleting
 the chat removes it. An app open that loses its key to a person's new chat during the
 floor write can leave its stricter floor on that chat, even though the open is refused.
 
@@ -15254,7 +15264,11 @@ missing capability, or when the wrap reports no tier, including harness delegati
 nested passthrough, no backend and native Windows credential-mask launches. A Crew
 wrap reports the normalized tier it builds (`auto` is `standard`); an explicit off
 exit reports `"off"`. The launch records that output without inferring it from config.
-Shared chats report their runtime's tier. Status performs no IO, probes or config reads,
+Shared chats report their runtime's tier. The floor is a request, never stricter than
+`agent.sandbox=strict` itself: with no sandbox backend and unsandboxed exec allowed, or
+inside a looser outer sandbox, the chat still runs, below its floor, and `sandbox_level`
+is `""`. An app that needs the tier refuses unless `sandbox_level` names it; `sandbox_floor`
+is no proof of it. Status performs no IO, probes or config reads,
 and changing config cannot relabel a running process. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the

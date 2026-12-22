@@ -45,7 +45,7 @@ def confinement_mode(runtime: Any) -> str:
 def applied_sandbox_level(runtime: Any) -> str:
     """Report only the live launch's own record, never a requested or inferred tier."""
     process = getattr(runtime, "_process", None)
-    if process is None or process.returncode is not None or getattr(runtime, "_dead", False):
+    if process is None or process.returncode is not None:
         return ""
     return str(getattr(runtime, "_applied_sandbox_tier", ""))
 

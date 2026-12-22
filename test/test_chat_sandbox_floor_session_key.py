@@ -1114,3 +1114,137 @@ async def test_task_provider_handoff_rechecks_the_current_floor(monkeypatch, at)
         assert rows[-1].semaphore._value == 1
     finally:
         await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("floor", ["", "strict"])
+async def test_try_acquire_refuses_only_a_chat_floor_raise(monkeypatch, floor):
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    key = "dashboard:compact-floor"
+    try:
+        provider, _, _ = await manager.get_or_create(key)
+        manager.release(key)
+        manager._cfg.agent.sandbox = "strict"
+        if floor:
+            await asyncio.to_thread(chat_sandbox_floor.save_floor, key, floor)
+        acquired = await manager.try_acquire(key)
+        assert acquired is (not bool(floor))
+        assert manager.get_provider(key) is provider
+        assert rows[0].semaphore.locked() is acquired
+        assert not killed
+        provider.shutdown.assert_not_awaited()
+        if acquired:
+            manager.release(key)
+        replacement, _, _ = await manager.get_or_create(key)
+        assert replacement is not provider
+        assert replacement.sandbox_mode == "strict"
+        manager.release(key)
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save", "restore", "failed-publish"])
+async def test_a_disk_refresh_preserves_a_floor_noted_during_io(tmp_path, monkeypatch, operation):
+    import threading
+
+    from kiro_crew import atomic_write
+    from kiro_crew.dashboard.transcript_binding import bind_transcript
+
+    state = _make_state(tmp_path)
+    share_store(monkeypatch, state)
+    own, target = "dashboard:late-source", "cron:refresh-target"
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, own, "strict")
+    await asyncio.to_thread(chat_sandbox_floor.save_floor, target, "standard")
+    slot = state.get_or_create_slot(name="late-source")
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    cache = chat_sandbox_floor._cache_floor
+    observed = []
+
+    def parked(key, floor):
+        worker_target = key == chat_sandbox_floor._key(target) and not (
+            threading.current_thread() is threading.main_thread()
+        )
+        if worker_target:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(30), "cache publication never released"
+        cache(key, floor)
+        if worker_target:
+            observed.append(chat_sandbox_floor.floor_for(target))
+
+    publish = atomic_write.publish_replacement
+
+    def fail(staged, path, **kwargs):
+        if path == chat_sandbox_floor.floor_path(target):
+            raise OSError("floor publish failed")
+        return publish(staged, path, **kwargs)
+
+    monkeypatch.setattr(chat_sandbox_floor, "_cache_floor", parked)
+    if operation == "failed-publish":
+        monkeypatch.setattr(atomic_write, "publish_replacement", fail)
+    task = asyncio.create_task(
+        chat_sandbox_floor.restore_saved_floor(target)
+        if operation == "restore"
+        else asyncio.to_thread(chat_sandbox_floor.save_floor, target, "cc")
+    )
+    try:
+        await await_until(entered)
+        slot.linked_session_key = target
+        bind_transcript(state, slot)
+        assert chat_sandbox_floor.floor_for(target) == "strict"
+    finally:
+        release.set()
+        if operation == "failed-publish":
+            with pytest.raises(OSError, match="floor publish failed"):
+                await await_until(task)
+        else:
+            result = await await_until(task)
+    assert observed and set(observed) == {"strict"}
+    assert chat_sandbox_floor.floor_for(target) == "strict"
+    if operation == "save":
+        assert result == chat_sandbox_floor.floor_for(target)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_final_recycle_settles_the_claimants_permit(monkeypatch):
+    from kiro_crew.session_allocation_parts.handoff import retire_below_floor
+    from kiro_crew.testing.wait import until_parked
+
+    manager, providers, rows, killed = _handoff_manager(monkeypatch)
+    service = manager._allocation_boundary()
+    key = "dashboard:cancelled-handoff"
+    claimed, recycle, checkpoint = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def claim():
+        await manager.get_or_create(key)
+        chat_sandbox_floor.note_floor(key, "strict")
+        claimed.set()
+        await await_until(recycle)
+        await retire_below_floor(service, key, rows[0], 0)
+
+    task = asyncio.create_task(claim())
+    try:
+        await await_until(claimed)
+        assert rows[0].turn_owner is task
+        async with service._lock:
+            recycle.set()
+            await until_parked(service._lock)
+            task.cancel()
+            asyncio.get_running_loop().call_soon(checkpoint.set)
+            await await_until(checkpoint)
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task)
+        assert key not in manager.session_keys()
+        assert rows[0].semaphore._value == 1
+        assert rows[0].turn_owner is None
+        assert not manager._lifecycle_boundary().state.orphaned_holders
+        providers[0].shutdown.assert_awaited_once()
+        assert killed == [providers[0]]
+        assert providers[0]._runtime_lease is None
+    finally:
+        recycle.set()
+        if not task.done():
+            task.cancel()
+            await await_until(asyncio.gather(task, return_exceptions=True))
+        await manager.close_all()
