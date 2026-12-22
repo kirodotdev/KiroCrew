@@ -839,6 +839,29 @@ or one in a session's first utterance, is kept too. The accepted residual is a l
 filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
 condition.
 
+A recording with nothing said in it at all, quiet-room noise near -60 dBFS for many
+seconds, clears the same floor, and whisper turns it into an invented sentence of any
+length, so no text rule can catch it. So before the final decode of any utterance,
+the first too, whose detector never latched speech, `stt.session._holds_speech`
+judges the audio itself: its quiet floor is the 10th percentile of the energies of
+every frame but exact zeros, so a microphone warming up does not stand in for the room,
+and the faint background of a low-gain one, below `ABSOLUTE_SILENCE_DB`, still does.
+The recording holds speech when `MIN_SPEECH_EVIDENCE_FRAMES` frames clear that floor,
+held no lower than `ABSOLUTE_SILENCE_DB`, by `SPEECH_MARGIN_DB`, or as many in a row are
+above `ABSOLUTE_SILENCE_DB` and clear the floor itself by the lower `SUSTAINED_RISE_DB`.
+The second rule keeps a quiet word that never reaches the detector's margin; steady
+noise does not stay that far above its own floor. Under `MIN_DECODE_SECS` of nonzero
+frames may be nothing but a word between noise-gated zeros, which would be its own
+floor, so there the first rule uses the percentile of every frame. If neither rule
+holds, the final is empty and no decode runs. The floor is the whole recording's, not
+the streaming detector's, so a word too short to latch the detector, or one whose first
+frame seeded its floor, still has frames above it. One click is a single frame and does
+not count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
+tell a floor from a word. The accepted residual is speech with no quieter frame in
+it at all, such as a hum that starts with the recording and is held to its end, and
+a word that rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells,
+such as deep rumble, can still pass and be decoded.
+
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
 batch recordings skip model loading and inference entirely.
