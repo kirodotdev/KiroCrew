@@ -95,6 +95,18 @@ def _fire(timers: _Armed) -> None:
         callback()
 
 
+def _frozen_hold_clock(monkeypatch) -> ManualClock:
+    """A frozen clock for the hold timer, one second past one whole hold.
+
+    A stamp the test sets back by up to the whole hold stays positive, so the timer
+    never reads it as a released hold. Whole seconds are exact floats, so a stamp set
+    back by exactly the hold is exactly at its deadline.
+    """
+    clock = ManualClock(monotonic_start=sa.DIGEST_HOLD_SECS + 1.0)
+    clock.install(monkeypatch, sa)
+    return clock
+
+
 def _record_flushes(monkeypatch, mgr: SubagentManager) -> list[SubagentInfo]:
     """Record what the sweep announces, with the wave still live."""
     announced: list[SubagentInfo] = []
@@ -122,7 +134,8 @@ async def test_a_held_result_is_released_at_its_deadline_without_a_reaper_tick(m
     assert timers[0][0] >= sa.DIGEST_HOLD_SECS - 1.0, "the timer is not armed at the deadline"
 
     announced = _record_flushes(monkeypatch, mgr)
-    finished._digest_held_at -= sa.DIGEST_HOLD_SECS
+    clock = _frozen_hold_clock(monkeypatch)
+    finished._digest_held_at = clock.monotonic() - sa.DIGEST_HOLD_SECS
     _fire(timers)
 
     await async_wait_until(
@@ -153,8 +166,7 @@ async def test_a_timer_that_fires_before_the_deadline_re_arms_for_the_rest(monke
     assert len(early) == 1
 
     announced = _record_flushes(monkeypatch, mgr)
-    clock = ManualClock()
-    clock.install(monkeypatch, sa)
+    clock = _frozen_hold_clock(monkeypatch)
     short = 1.0
     finished._digest_held_at = clock.monotonic() - (sa.DIGEST_HOLD_SECS - short)
     _fire(early)
