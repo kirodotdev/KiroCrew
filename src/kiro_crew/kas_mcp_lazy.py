@@ -434,6 +434,75 @@ def _list_key(method: str, params: Any) -> str:
     return method + "\0" + _key(params)
 
 
+#: ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK``: closing the
+#: last handle ends the members, and a server that asks for ``CREATE_BREAKAWAY_FROM_JOB``
+#: may still detach a process (``kas_env_shim._CHILD_JOB_LIMITS``).
+_JOB_LIMITS = 0x2000 | 0x0800
+#: ``JobObjectExtendedLimitInformation``, and the size of its struct and the offset of its
+#: ``LimitFlags`` (two 64-bit times first), by pointer size.
+_JOB_EXTENDED_LIMITS = 9
+_JOB_INFO_BYTES = {8: 144, 4: 112}
+_JOB_FLAGS_OFFSET = 16
+
+
+def _windows_kernel32() -> Any:
+    import ctypes
+
+    return ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+
+
+def _windows_job(proc: Any) -> int | None:
+    """A new job holding *proc* and what it starts from now on, or ``None``.
+
+    Containment only: where the job cannot be made the server runs without it, and a
+    stop ends the tree it can still find (:meth:`_Backend._signal_group`). A copy in
+    small of ``kas_env_shim.windows_bind_children_to_self``, for one server run in place
+    of the launcher's life: this file imports nothing of the package.
+    """
+    import ctypes
+    import struct
+
+    try:
+        kernel32 = _windows_kernel32()
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        # Anonymous and not inheritable: no child holds the job open.
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = ctypes.create_string_buffer(_JOB_INFO_BYTES[ctypes.sizeof(ctypes.c_void_p)])
+        struct.pack_into("<I", info, _JOB_FLAGS_OFFSET, _JOB_LIMITS)
+        if not kernel32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMITS, info, len(info)
+        ) or not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
+            _windows_close_job(job)
+            return None
+        return int(job)
+    except Exception:
+        return None
+
+
+def _windows_close_job(job: int) -> None:
+    import ctypes
+
+    try:
+        kernel32 = _windows_kernel32()
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle(job)
+    except Exception:
+        pass
+
+
 class _Backend:
     """One run of the server process and what is still owed on it."""
 
@@ -472,6 +541,8 @@ class _Backend:
         except BaseException:
             self.release_slot()
             raise
+        #: Windows: the job that holds this run's whole tree, or ``None``.
+        self.job = _windows_job(self.proc) if os.name == "nt" else None
         self.stopping = False
         self.write_broken = False
         self._write_lock = threading.Lock()
@@ -564,6 +635,12 @@ class _Backend:
             # the group it was started in. The group id is the server's own pid, which
             # no other group can reuse while a member of it is alive.
             self._signal_group(kill=True)
+        else:
+            # The same on Windows, where ``taskkill /T`` finds no tree once its root is
+            # gone: closing the job ends whatever is still in it.
+            job, self.job = self.job, None
+            if job is not None:
+                _windows_close_job(job)
         if writer is not None and writer is not threading.current_thread():
             # Not on a failed write's answer, whose send may end the relay (``finish``).
             writer.join(_STOP_GRACE_SECS)

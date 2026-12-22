@@ -154,6 +154,77 @@ def test_a_kept_answer_that_grows_past_its_cap_is_dropped_and_announced(tmp_path
     assert json.loads(out.getvalue().splitlines()[-1])["method"].endswith("tools/list_changed")
 
 
+# -- a Windows stop --
+
+
+class _Kernel32:
+    """The job calls of ``kernel32``; ``ctypes`` sets attributes on each function."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.assigns = 1
+
+        def _fn(name: str, answer: Any) -> Any:
+            def call(*args: Any) -> Any:
+                self.calls.append((name, *args))
+                return answer()
+
+            return call
+
+        self.CreateJobObjectW = _fn("create", lambda: 77)
+        self.SetInformationJobObject = _fn("set", lambda: 1)
+        self.AssignProcessToJobObject = _fn("assign", lambda: self.assigns)
+        self.CloseHandle = _fn("close", lambda: 1)
+
+
+def _exited(handle: int = 5) -> Any:
+    """A server that ends as soon as its stdin closes."""
+    return SimpleNamespace(pid=0, _handle=handle, stdin=io.BytesIO(), wait=lambda *_a: 0)
+
+
+def test_a_windows_stop_ends_what_a_server_that_exited_at_once_left_running(monkeypatch):
+    kernel32 = _Kernel32()
+    monkeypatch.setattr(lazy, "_windows_kernel32", lambda: kernel32)
+    monkeypatch.setattr(lazy, "windows_child_resolution", lambda *_a: ("srv.exe", "given"))
+    monkeypatch.setattr(lazy.subprocess, "Popen", lambda *_a, **_k: _exited())
+    with monkeypatch.context() as m:
+        m.setattr(lazy.os, "name", "nt")
+        backend = lazy._Backend(["srv"])
+        assert [c[0] for c in kernel32.calls] == ["create", "set", "assign"]
+        assert kernel32.calls[-1] == ("assign", 77, 5)
+        backend.stop()
+        assert kernel32.calls[-1] == ("close", 77)
+        backend.stop()  # a second stop closes no other handle
+    assert [c[0] for c in kernel32.calls].count("close") == 1
+
+
+def test_the_job_ends_its_members_when_its_handle_closes(monkeypatch):
+    """The packed limits are the ones the Windows struct reads back."""
+    kernel32 = _Kernel32()
+    monkeypatch.setattr(lazy, "_windows_kernel32", lambda: kernel32)
+    assert lazy._windows_job(_exited()) == 77
+    _set, job, info_class, info, size = kernel32.calls[1]
+    assert (job, info_class) == (77, 9)
+    layout = _JobObjectExtendedLimitInformation
+    flags = (
+        layout.BasicLimitInformation.offset + type(layout().BasicLimitInformation).LimitFlags.offset
+    )
+    if os.name == "nt" or struct.calcsize("l") == 4:
+        assert size == ctypes.sizeof(layout)
+    assert flags == lazy._JOB_FLAGS_OFFSET
+    from kiro_crew.kas_env_shim import _CHILD_JOB_LIMITS
+
+    assert struct.unpack_from("<I", info, flags)[0] == _CHILD_JOB_LIMITS
+
+
+def test_a_server_that_cannot_join_the_job_runs_without_one(monkeypatch):
+    kernel32 = _Kernel32()
+    kernel32.assigns = 0
+    monkeypatch.setattr(lazy, "_windows_kernel32", lambda: kernel32)
+    assert lazy._windows_job(_exited()) is None
+    assert kernel32.calls[-1] == ("close", 77)
+
+
 # -- a list the server never answers --
 
 

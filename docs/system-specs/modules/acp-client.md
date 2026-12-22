@@ -3734,6 +3734,8 @@ unanswered for one recheck window, does not keep the server running. It keeps at
 `MAX_LISTS` (32) list answers, 1 MiB each and 2 MiB together, in memory and in its file
 (the bounds of `mcp_gateway.per_chat_record`); an answer past them, a later page of a long
 catalog say, is relayed and not kept (`test_kas_mcp_lazy_owed_and_bounds.py`).
+On Windows each server run is put in a job of its own right after it starts, and a stop
+closes the job last, which ends what a server that exited at once left running.
 On Windows a stop ends the server's tree with `taskkill /T /F`,
 started by the full path the launch module passes as `--taskkill`
 (`platform_compat.trusted_system_bin("taskkill")`), because the launcher imports
