@@ -1011,14 +1011,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
     )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
+    )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,
     )
     from kiro_crew.messaging.alternation_echo import (  # noqa: F401
         is_stored_echo_row,
-    )
-    from kiro_crew.messaging.graphemes import (  # noqa: F401
-        joins_previous,
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         canonical_key,

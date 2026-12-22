@@ -74,7 +74,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
-from kiro_crew.messaging.graphemes import joins_previous
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
@@ -102,10 +102,7 @@ def _clip_clusters(text: str, limit: int) -> str:
 
     A first cluster longer than *limit* gives ``"..."``, so a notification is never empty.
     """
-    cut = limit
-    while 0 < cut < len(text) and joins_previous(text, cut):
-        cut -= 1
-    return text[:cut] or "..."
+    return text[: _grapheme_boundary(text, limit)] or "..."
 
 
 #: Run outcomes whose text is the agent's answer; any other carries none.

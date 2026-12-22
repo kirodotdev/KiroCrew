@@ -27,8 +27,8 @@ from kiro_crew.dashboard import display_verdicts as _display_verdicts
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.display_battery import display_battery
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
-from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.security import (
     CREDENTIAL_REDACTION_TAGS,
     oauth_url_contains_credential,
@@ -851,10 +851,7 @@ def _same_preview_context(held: tuple | None, context: tuple) -> bool:
 def _cut_preview(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
-    cut = limit
-    while 0 < cut < len(text) and joins_previous(text, cut):
-        cut -= 1
-    return text[:cut] + "…"
+    return text[: _grapheme_boundary(text, limit)] + "…"
 
 
 def _redacted_preview(text: str, limit: int) -> str:
