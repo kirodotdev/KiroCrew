@@ -47,7 +47,6 @@ def _readers() -> dict:
     from kiro_crew.agent_materialization.managed_mcp import _read_mcp_registry_mode
     from kiro_crew.config.loader_pipeline import workspace_dir_for
     from kiro_crew.dashboard.remote_dispatch_headroom import remote_dispatch_settings
-    from kiro_crew.members_parts.member_space import member_slug
 
     return {
         "env": agent_env_overlay(),
@@ -58,7 +57,6 @@ def _readers() -> dict:
         "dream": memory_dream.configured_mode(),
         "child_env": _configured_defaults(),
         "remote_dispatch": remote_dispatch_settings(),
-        "slug": member_slug("Atlas"),
         "modes": [
             m.configured_mode()
             for m in (
