@@ -623,7 +623,6 @@ kiro_crew.sandbox_slice	_warn_windows_inert_resource_limits_once	2cc5ebaa4506b84
 kiro_crew.sandbox_slice	background_scope_argv	8fbd0897250bb2b7	shaped	L3	no off reference			
 kiro_crew.sandbox_slice	cgroup_scope_argv	607132ca33702e6c	ungated	L3	same-as-main (reason 4) (ungated-read-4.md)	kiro_crew.sandbox_slice:cgroup_scope_argv	d0c3d89c7fbdc504	3b2e4626a94b23b0
 kiro_crew.sandbox_slice	check_agents_slice_pressure	133ff20b44f2a35a	main	L3		kiro_crew.sandbox_slice:check_agents_slice_pressure	133ff20b44f2a35a	e3b0c44298fc1c14
-kiro_crew.sandbox_slice	ensure_agents_slice_limits	38d152bcd9f2dd53	ungated	L3	same-as-main (reason 2) (ungated-read-4.md)	kiro_crew.sandbox_slice:ensure_agents_slice_limits	97703631657a7d41	427e7468a6d77833
 kiro_crew.security_posture_controls	_tool_schema_items	48e536021d241451	main	L2		kiro_crew.security_posture_controls:_tool_schema_items	48e536021d241451	e3b0c44298fc1c14
 kiro_crew.sel	_infer_source	c0d665984886b261	main	L7b		kiro_crew.sel:_infer_source	c0d665984886b261	e3b0c44298fc1c14
 kiro_crew.session	SessionManager.__init__	681d5f106ecf19c0	ungated	?	same-as-main (reason 3) (ungated-read-4.md)	kiro_crew.session:SessionManager.__init__	29d3c9490b3952f4	ad66a0e2bca2a4f1
