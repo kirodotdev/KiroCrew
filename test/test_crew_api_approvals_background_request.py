@@ -98,6 +98,7 @@ async def _task_gate(state: Any, request_id: str) -> asyncio.Task:
                 "deny_override_family": "family",
                 "deny_override_detail": "detail",
                 "deny_override_command": "command",
+                "deny_override_irreversible": "cannot be undone",
                 "deny_override_session_only": "1",
                 "deny_override_once_only": "1",
             },
@@ -139,6 +140,7 @@ async def test_the_owner_read_carries_the_dashboards_rows_and_nothing_else(tmp_p
         assert served["session_allow"] == "aws s3"
         assert served["deny_override_rule"] == "rule-1"
         assert served["deny_override_command"] == "command"
+        assert served["deny_override_irreversible"] == "cannot be undone"
         assert served["deny_override_session_only"] == served["deny_override_once_only"] == "1"
         assert set(served) == set(approvals.BACKGROUND_REQUEST_FIELDS)
         # The row already carries the tool, its input, its purpose and the session.

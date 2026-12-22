@@ -129,7 +129,7 @@ describe('ChatInput approval flow', () => {
 
   it.each([
     ['aws ec2', 'Allow all aws ec2 commands for this session'],
-    ['aws ec2\ngit push', 'Allow all aws ec2 commands for this session (also allows git push)'],
+    ['aws ec2\ngit push', 'Allow all aws ec2 commands for this session, plus git push'],
   ])('names every scope a yes covers for the session (%j), and leaves no "Allowed once" receipt', async (covers, name) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: softConfirmCard({ session_allow: covers }) })
     const allow = screen.getByTestId('soft-confirm-allow-once')
@@ -141,11 +141,14 @@ describe('ChatInput approval flow', () => {
     expect(document.body.textContent).not.toContain('Allowed once')
   })
 
-  it('an ordinary card whose yes covers its kind says so on its primary button', () => {
+  it.each([
+    ['1', 'Allow for this session'],
+    ['1\nits rule to ask before a build', 'Allow for this session: its rule to ask before a build'],
+  ])('an ordinary card whose yes covers its kind says so on its primary button (%j)', (covers, name) => {
     const state = stateWithApproval()
-    Object.assign(state.chat!.messages[1].meta!, { session_allow: '1' })
+    Object.assign(state.chat!.messages[1].meta!, { session_allow: covers })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
-    expect(screen.getByRole('button', { name: 'Allow for this session' })).toHaveAttribute('data-approval-primary')
+    expect(screen.getByRole('button', { name })).toHaveAttribute('data-approval-primary')
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
   })
 

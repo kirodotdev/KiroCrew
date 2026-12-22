@@ -248,6 +248,9 @@ class PendingApproval:
     #: answer judge it again (``router_gate._recheck_refusal``). Never sent to a client.
     raw_params: Mapping[str, Any] | None = None
     gate_event: Any = None
+    #: The held Bot limits an allow covers for the owning chat's session, which the card
+    #: names on each allow it offers (``router_gate._session_limits``).
+    session_limits: tuple[str, ...] = ()
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -256,14 +259,24 @@ class PendingApproval:
 
         ``once`` for every option of a request whose command is unreadable, and
         for an "always" allow with no :attr:`grant_key` to match on; otherwise
-        :func:`_option_grant`.
+        :func:`_option_grant`. An allow that also covers held Bot limits for the chat's
+        session (:attr:`session_limits`) is not ``once``: it names each in
+        ``sessionLimits``.
         """
         if self.is_plan:
             return None
         kind = option.get("kind")
         if self.command_unreadable or (self.grant_key is None and kind == "allow_always"):
-            return {"scope": "once", "match": None}
-        return _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+            grant: dict[str, Any] = {"scope": "once", "match": None}
+        else:
+            grant = _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+        if self.session_limits and kind in ("allow_once", "allow_always"):
+            from kiro_crew.dashboard.session_approvals import limit_text
+
+            if grant["scope"] == "once":
+                grant["scope"] = "session"
+            grant["sessionLimits"] = [limit_text(limit) for limit in self.session_limits]
+        return grant
 
     def to_payload(self) -> dict[str, Any]:
         return {

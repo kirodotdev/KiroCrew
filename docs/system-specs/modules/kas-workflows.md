@@ -331,7 +331,9 @@ The router answers a claimed step request in this order:
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
    person unless the chat's YOLO answers it or, under Trust, the owner already allowed
-   that limit in the chat's session (a person's allow on the step's card is such a yes),
+   that limit in the chat's session (a person's allow on the step's card is such a yes
+   when the card said so: drawn under Trust, each allow it offers names the limits in
+   `grant.sessionLimits`, and `once` reads `session`),
    and so does a call no rule may approve
    (`person_ask`, as the chat turn asks it: an organization's `ask` on a Kiro Agent web
    term, and in a chat on neither Trust nor YOLO a first use of the AWS access tool). An

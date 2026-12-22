@@ -98,7 +98,7 @@ _approvals: list[Approval] = []
 #: Each confirmed identity, and the session a person confirmed it in.
 _confirms: dict[IdentityKey, str] = {}
 #: ``(identity, session)`` a mode answered for -> the mode.
-_mode_confirms: dict[tuple[IdentityKey, str], str] = {}
+_mode_confirms: dict[tuple[IdentityKey, str], str] = {}  # process-cache-ok: reset() clears it
 
 
 def reset() -> None:

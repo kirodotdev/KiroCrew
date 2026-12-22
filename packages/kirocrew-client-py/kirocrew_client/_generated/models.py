@@ -786,6 +786,10 @@ class BackgroundRequest(BaseModel):
     """
     The rule's family, which names what it protects.
     """
+    deny_override_irreversible: str | None = None
+    """
+    Set when the refused command cannot be undone. The high-risk row's reason.
+    """
     deny_override_once_only: str | None = None
     """
     Set when an allow covers this one call only.

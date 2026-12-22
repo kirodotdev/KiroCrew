@@ -450,6 +450,8 @@ async def test_a_cloud_command_a_deny_rule_also_refuses_asks_one_question(chat_o
     await chat.turn(shell(1, EC2_ONE), shell(2, EC2_TWO), answers={"req-1": DENY_OVERRIDE_SESSION})
     assert list(chat.cards) == ["req-1"]
     assert chat.cards["req-1"][SESSION_ONLY_META_KEY] == "1\naws ec2"
+    # It says the command cannot be undone, as the cloud command's own card does.
+    assert chat.cards["req-1"]["deny_override_irreversible"]
     assert chat.approved == ["req-1", "req-2"]
     assert kinds_of(chat.slot) == {"deny:cloud", "cloud:aws ec2"}
 
@@ -647,8 +649,8 @@ async def test_a_held_bot_limit_asks_once_a_limit_under_trust_only(
         assert chat.approved == ["req-1", "req-2", "req-3"]
         return
     assert {request: card[CARD_META_KEY] for request, card in chat.cards.items()} == {
-        "req-1": "1",
-        "req-3": "1",
+        "req-1": f"1\n{_LIMIT_A}",
+        "req-3": f"1\n{_LIMIT_B}",
     }
     # Its yes is the session's one answer: no other standing grant shares the card.
     assert not any(field.endswith("_grantable") for card in chat.drawn for field in card)

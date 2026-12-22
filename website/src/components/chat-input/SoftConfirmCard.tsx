@@ -15,17 +15,26 @@ import {
 /** Where the owner manages the rows this card's Always allow turns off. */
 export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
 
+/** The line saying a command cannot be undone, with the catalog's own reason. */
+export function HighRiskLine({ why, session }: { why?: string; session: boolean }) {
+  return (
+    <>
+      <div className="flex items-start gap-1.5 font-medium text-danger" data-testid="high-risk-line">
+        <AlertTriangle size={12} className="shrink-0 mt-[3px]" />
+        <span className="min-w-0 break-words">{i18nT(session ? 'components.softConfirm.high_risk_session' : 'components.softConfirm.high_risk')}</span>
+      </div>
+      {why && <p className="mt-0.5 break-words text-muted" data-testid="soft-confirm-why">{why}</p>}
+    </>
+  )
+}
+
 /** The lines under a soft-confirm card's buttons: the command cannot be undone,
  *  what the allow covers when that is this one call, the catalog's own reason, and
  *  the Settings link. `role="alert"` so a screen reader announces it with the card. */
 export function SoftConfirmWarning({ why, sessionAllow }: { why?: string; sessionAllow?: string }) {
   return (
     <div role="alert" data-testid="soft-confirm-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
-      <div className="flex items-start gap-1.5 font-medium text-danger">
-        <AlertTriangle size={12} className="shrink-0 mt-[3px]" />
-        <span className="min-w-0 break-words">{i18nT(sessionAllow ? 'components.softConfirm.high_risk_session' : 'components.softConfirm.high_risk')}</span>
-      </div>
-      {why && <p className="mt-0.5 break-words text-muted" data-testid="soft-confirm-why">{why}</p>}
+      <HighRiskLine why={why} session={!!sessionAllow} />
       <a href={SOFT_CONFIRM_SETTINGS_URL} className="mt-0.5 inline-block text-accent hover:underline">{i18nT('components.softConfirm.manage_link')}</a>
     </div>
   )

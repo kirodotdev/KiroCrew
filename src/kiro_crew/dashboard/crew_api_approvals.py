@@ -561,6 +561,7 @@ BACKGROUND_REQUEST_FIELDS = (
     "deny_override_family",
     "deny_override_detail",
     "deny_override_command",
+    "deny_override_irreversible",
     "deny_override_session_only",
     "deny_override_once_only",
     "run_task_id",

@@ -322,6 +322,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** The refused command itself, redacted as the label is, shown on the card so
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
+  /** Why that command cannot be undone, when it is one of the high-risk rows. */
+  const approvalDenyIrreversible = typeof approvalMeta?.deny_override_irreversible === 'string' ? approvalMeta.deny_override_irreversible : ''
   /** The one answer the server takes for this override: its kind for the rest of the
    *  session, with every scope that covers (Trust, `withEveryScope`), or this one call (a
    *  rule held for a person). Empty offers both. */
@@ -694,7 +696,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,

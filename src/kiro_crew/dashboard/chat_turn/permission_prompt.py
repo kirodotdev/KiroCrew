@@ -425,17 +425,18 @@ async def _on_permission_prompt(
     if _command_grantable and _base and not refuses(_base, _shown):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
+    from kiro_crew import person_ask
+    from kiro_crew.dashboard.session_approvals import cloud_services, deny_kind
+
+    _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, cloud_services(slot))
     # A deny-rules refusal the person may override (tool_approval): the card
     # names the rule and offers no standing grant.
     if _override_offer is not None:
-        _deny_override_card_meta(perm_meta, _override_offer)
+        _deny_override_card_meta(perm_meta, _override_offer, _soft_mark)
         if _safe_full:
             # The card shows the refused command itself, redacted as the
             # label is, so the person reads what an allow would run.
             perm_meta["deny_override_command"] = _safe_full
-    from kiro_crew import person_ask
-    from kiro_crew.dashboard.session_approvals import cloud_services, deny_kind
-
     _note_session_scope(turn, perm_meta, _override_offer)
     # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
     person_ask.answered_by_mode(event, "")
@@ -449,9 +450,7 @@ async def _on_permission_prompt(
         if _override_offer is None:
             # A deny-rule override card keeps its own actions: a soft-confirm allow
             # would be read as a refusal there (``deny_override.override_decision``).
-            perm_meta.update(
-                await person_ask.soft_card_mark(turn._web_ask, event, cloud_services(slot))
-            )
+            perm_meta.update(_soft_mark)
         from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
 
         if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):

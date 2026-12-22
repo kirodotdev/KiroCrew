@@ -759,12 +759,15 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
+                # The prompt says what a yes on it covers, as the dashboard's button does.
+                _risk = person_ask.soft_card_text(_person_only)
+                _scope = session_approvals.scope_line(_person_only.get("session_allow", ""))
                 # A start held for a backend guard: no Trust button.
                 blocks = _build_approval_blocks(
                     event,
                     is_dm=is_dm and not _guard_held,
                     source=source,
-                    notice=person_ask.soft_card_text(_person_only),
+                    notice="\n".join(filter(None, [_risk, _scope and f"{_scope}."])),
                 )
                 if requester_md:
                     blocks.append(

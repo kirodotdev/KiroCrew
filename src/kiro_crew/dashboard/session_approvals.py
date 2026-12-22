@@ -75,24 +75,31 @@ def card_value(kinds: Iterable[str]) -> str:
     """The card field's value for a yes that covers *kinds*: every scope, one a line.
 
     The first line is what the button's own words name: the cloud services (``aws ec2,
-    aws rds``), or ``"1"`` when the card names the kind itself (a deny rule's family, a
-    Bot limit's notice). Each further line is a scope those words leave out, so no yes is
-    remembered for a scope its button did not name. A limit's text comes from the Bot's
-    old settings, so it is redacted and cut short.
+    aws rds``), or ``"1"`` when there is none or the card names a deny rule's family
+    itself. Each further line is a scope those words leave out, so no yes is remembered
+    for a scope its button did not name.
     """
     kinds = tuple(kinds)
     services = ", ".join(_named(kinds, "cloud"))
-    limits = [_shown(limit) for limit in _named(kinds, "limit")]
-    if any(kind.startswith("deny") for kind in kinds):
-        return "\n".join(["1", *filter(None, [services]), *limits])
-    return "\n".join([services, *limits]) if services else "1"
+    lines = [services, *(limit_text(limit) for limit in _named(kinds, "limit"))]
+    if not services or any(kind.startswith("deny") for kind in kinds):
+        lines.insert(0, "1")
+    return "\n".join(filter(None, lines))
 
 
 def _named(kinds: Iterable[str], sort: str) -> list[str]:
     return [name for kind in kinds for s, _, name in [kind.partition(":")] if s == sort]
 
 
-def _shown(limit: str) -> str:
+def scope_line(value: str) -> str:
+    """What a copy of a card on another surface says when a yes there covers *value*
+    (:func:`card_value`) for the session, else ``""``."""
+    scopes = [line for line in value.split("\n") if line != "1"] or ["this kind of call"]
+    return f"Approving covers {', '.join(scopes)} for this session" if value else ""
+
+
+def limit_text(limit: str) -> str:
+    """How a card names the held Bot limit *limit*: redacted, on one line, cut short."""
     text, _ = redact_exfiltration_urls(limit)
     text, _ = redact_credentials(text)
     text = " ".join(text.split())

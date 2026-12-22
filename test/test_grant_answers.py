@@ -1399,7 +1399,7 @@ def test_the_saved_stops_map_a_redacted_custom_rule_back_to_its_rule(home_for_st
         }
     )
     meta: dict[str, str] = {}
-    _deny_override_card_meta(meta, DenyOverrideOffer(key=pattern, reason="denied", detail=""))
+    _deny_override_card_meta(meta, DenyOverrideOffer(key=pattern, reason="denied", detail=""), {})
     shown = meta[DENY_OVERRIDE_META_KEY]
     assert shown != pattern
     lookup = deny_scope.rule_stops_now()
@@ -1422,7 +1422,7 @@ def test_an_override_card_marks_a_key_its_redaction_changed():
     assert deny_override_key_fields("", "")[DENY_OVERRIDE_KEY_SHOWN_AS] == "1"
     secret = f"echo {github_classic()}"
     meta: dict[str, str] = {}
-    _deny_override_card_meta(meta, DenyOverrideOffer(key=secret, reason="denied", detail=""))
+    _deny_override_card_meta(meta, DenyOverrideOffer(key=secret, reason="denied", detail=""), {})
     assert meta[DENY_OVERRIDE_META_KEY] != secret
     assert meta[DENY_OVERRIDE_KEY_SHOWN_AS] == "1"
 

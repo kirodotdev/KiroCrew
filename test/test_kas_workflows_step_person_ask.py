@@ -147,8 +147,32 @@ async def test_under_trust_a_yes_to_a_steps_held_limit_covers_it_for_the_chats_s
     await _ask_framed(sink, 1, _EDIT_FRAME, _EDIT_REQ)
     await async_wait_until(lambda: router.approvals() or rt.responses)
     [card] = router.approvals()
+    # Each allow says so: none that writes a session's grant is offered as this call's alone.
+    grants = {option["kind"]: option["grant"] for option in card["options"]}
+    assert grants["allow_once"] == {
+        "scope": "session",
+        "match": None,
+        "sessionLimits": ["ask before a write"],
+    }
+    assert "sessionLimits" not in grants["reject_once"]
     await router.answer(card["key"], "yes")
     assert chat._session_approvals == {"limit:ask before a write"}
     await _ask_framed(sink, 2, _EDIT_FRAME, _EDIT_REQ)
     await async_wait_until(lambda: len(rt.responses) == 2 or router.approvals())
     assert _sent(rt) == ["yes", "yes"] and router.approvals() == []
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_a_card_drawn_before_trust_covers_the_one_call_it_said(monkeypatch):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: ["ask before a write"])
+    router, rt, sink, _, _ = await _real_identity_router("normal")
+    router_gate._note_run_origin(router, "w0", from_channel=False)
+    chat = SimpleNamespace(_session_approvals=set())
+    _chat_mode(router, "normal", "", chat)
+    await _ask_framed(sink, 1, _EDIT_FRAME, _EDIT_REQ)
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    [card] = router.approvals()
+    assert {o["grant"]["scope"] for o in card["options"] if o["kind"] == "allow_once"} == {"once"}
+    _chat_mode(router, "trust", "trust", chat)
+    await router.answer(card["key"], "yes")
+    assert _sent(rt) == ["yes"] and chat._session_approvals == set()

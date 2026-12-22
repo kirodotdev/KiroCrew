@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from kiro_crew.cron_service import approval_modes
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("kiro_crew.cron")
 
 #: session key -> how to read the mode of the run going on it.
 _RUNS: dict[str, Callable[[], str]] = {}

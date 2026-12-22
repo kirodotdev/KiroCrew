@@ -9,6 +9,7 @@ import { OverrideScrollBox } from './chat-input/OverrideScrollBox'
 import { showInvisible } from '../utils/invisibleText'
 import { i18nT } from '../i18n/t'
 import { withEveryScope } from './chat-input/sessionAllow'
+import { HighRiskLine } from './chat-input/SoftConfirmCard'
 import { CuedMenuContent, PendingCallItem, type PendingCall } from './chat-input/CuedScrollBox'
 
 /** One plain-language line on what a rule FAMILY protects, keyed by the slug the
@@ -82,10 +83,12 @@ export function denyOverrideKindLabel(family: string | undefined): string {
  *  each menu row, so no line here restates one scope. `role="alert"` so a screen
  *  reader announces it with the card, since it is the reason the card asks at
  *  all. Placed under the buttons so the menu, which opens upward, never covers
- *  it while the person chooses. */
-export function DenyOverrideWarning({ rule, family, detail, command }: { rule: string; family?: string; detail?: string; command?: string }) {
+ *  it while the person chooses. *irreversible* is the reason the command cannot be
+ *  undone, which leads the lines as it does on a soft-confirm card. */
+export function DenyOverrideWarning({ rule, family, detail, command, irreversible }: { rule: string; family?: string; detail?: string; command?: string; irreversible?: string }) {
   return (
     <OverrideScrollBox role="alert" data-testid="deny-override-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
+      {irreversible && <HighRiskLine why={irreversible} session />}
       <div className="flex items-start gap-1.5 font-medium text-warn">
         <ShieldAlert size={12} className="shrink-0 mt-[3px]" />
         <span className="min-w-0 break-words" data-testid="deny-override-protects">{denyOverrideFamilyLine(family)}</span>

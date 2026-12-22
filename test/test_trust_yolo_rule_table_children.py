@@ -9,6 +9,7 @@ job fires through the gateway's real callback with a scripted provider.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from collections.abc import Callable
@@ -166,7 +167,8 @@ class Run:
 def run_under(tmp_path, monkeypatch):
     """Build a :class:`Run` under a chat or a cron job on a mode.
 
-    With *in_step*, a step of a workflow run that *root* started spawned it.
+    With *in_step*, a step of a workflow run that *root* started spawned it. *slack* is
+    the owner's Slack, where the gateway posts a copy of each card.
     """
 
     def _build(
@@ -176,6 +178,7 @@ def run_under(tmp_path, monkeypatch):
         follows: bool = True,
         gate: Callable[..., Any] = deny_rules_verdict,
         in_step: bool = False,
+        slack: Any = None,
     ) -> Run:
         state, _client = _make_state(tmp_path)
         slot = None
@@ -184,7 +187,7 @@ def run_under(tmp_path, monkeypatch):
         if mode == "yolo":
             state.enable_yolo()
         gateway = _gateway()
-        gateway.slack, gateway.dashboard_state, gateway.sessions = None, state, state.sessions
+        gateway.slack, gateway.dashboard_state, gateway.sessions = slack, state, state.sessions
         state.sessions.get_approval_policy = MagicMock(
             return_value="auto" if mode == "trust" else ""
         )
@@ -330,6 +333,20 @@ async def test_a_sub_agents_dangerous_cloud_command_asks_once_a_service_under_tr
     assert kinds_of(run.slot) == {"cloud:aws ec2"}
 
 
+@pytest.mark.parametrize(("command", "covers"), [(EC2_ONE, f"aws ec2, {_LIMIT}"), ("ls", _LIMIT)])
+@pytest.mark.asyncio
+async def test_the_slack_copy_of_a_sub_agents_card_says_what_a_yes_covers(
+    run_under, monkeypatch, command, covers
+):
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: [_LIMIT])
+    slack = AsyncMock()
+    slack.open_dm.return_value, slack.post_blocks.return_value = "D_OWNER", "1.2"
+    run = run_under(CHAT, "trust", gate=lambda _event: ToolHookResult.allow(), slack=slack)
+    assert (await run.call(shell(1, command, **_ROUTED), "approved")).approved
+    [post] = slack.post_blocks.await_args_list
+    assert f"Approving covers {covers} for this session." in json.dumps(post.args[1])
+
+
 @both_modes
 @pytest.mark.asyncio
 async def test_a_sub_agents_denied_command_asks_once_a_family_under_trust_only(run_under, mode):
@@ -356,6 +373,7 @@ async def test_a_sub_agents_cloud_command_a_deny_rule_also_refuses_names_both(ru
     settled = await run.call(shell(1, EC2_ONE, **_ROUTED), DENY_OVERRIDE_SESSION)
     assert settled.approved
     assert [card[SESSION_ONLY_META_KEY] for card in run.cards] == ["1\naws ec2"]
+    assert run.cards[0]["deny_override_irreversible"]
     assert kinds_of(run.slot) == {"deny:cloud", "cloud:aws ec2"}
 
 
@@ -411,7 +429,7 @@ async def test_a_sub_agents_held_bot_limit_asks_once_under_trust_only(run_under,
         assert run.cards == []
         return
     (card,) = run.cards
-    assert card[CARD_META_KEY] == "1"
+    assert card[CARD_META_KEY] == f"1\n{_LIMIT}"
     assert kinds_of(run.slot) == {f"limit:{_LIMIT}"}
 
 

@@ -3404,6 +3404,9 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
             deny_override_session_only:
               type: string
               description: Set when an allow covers the rule's kind for the rest of the chat's session. 1, then each

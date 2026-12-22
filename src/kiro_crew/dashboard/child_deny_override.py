@@ -330,6 +330,7 @@ async def _ask_owner(
     _deny_override_card_meta(
         card,
         DenyOverrideOffer(key=key, reason=reason or "blocked", detail=deny_key_description(key)),
+        await soft_confirm.card_mark(ask.event, session_approvals.cloud_services(slot)),
     )
     # Every display field is redacted where the coordinator records the card.
     command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""

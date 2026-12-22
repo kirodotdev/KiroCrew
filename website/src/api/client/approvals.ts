@@ -34,7 +34,7 @@ export type PendingQuestions = PendingQuestion[] & {
  *  (only a coordinator card's decide route takes one, from the owner alone). */
 export type DecideAction = 'approve' | 'reject' | 'reject_once' | 'deny_override_once' | 'deny_override_session'
 
-const DENY_OVERRIDE_FIELDS = ['deny_override_rule', 'deny_override_reason', 'deny_override_family', 'deny_override_detail', 'deny_override_command', 'deny_override_session_only', 'deny_override_once_only'] as const
+const DENY_OVERRIDE_FIELDS = ['deny_override_rule', 'deny_override_reason', 'deny_override_family', 'deny_override_detail', 'deny_override_command', 'deny_override_irreversible', 'deny_override_session_only', 'deny_override_once_only'] as const
 
 /** A coordinator record's deny-rule override fields, for its permission row's
  *  meta: the same fields a chat's own override card carries, or none. */
@@ -56,7 +56,7 @@ export function decideApprovalPath(target: ApprovalTarget, action: DecideAction)
 
 export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTransport) {
   const requests = {
-    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
+    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_irreversible?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
     /** Decide the one request *target* names (see types/approvalTarget). This
      *  is the dashboard client's only decide: there is no bare-id one, because
      *  an approval id recurs and names no request by itself

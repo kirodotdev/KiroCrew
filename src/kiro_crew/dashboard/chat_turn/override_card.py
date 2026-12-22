@@ -36,8 +36,14 @@ _STANDING_GRANT_FIELDS = (
 _OVERRIDE_WITHHELD_FIELDS = (*_STANDING_GRANT_FIELDS, "is_read_only")
 
 
-def _deny_override_card_meta(perm_meta: dict[str, str], offer: DenyOverrideOffer) -> None:
-    """Turn *perm_meta* into an override card's: the rule named, no grant offered."""
+def _deny_override_card_meta(
+    perm_meta: dict[str, str], offer: DenyOverrideOffer, soft_mark: dict[str, str]
+) -> None:
+    """Turn *perm_meta* into an override card's: the rule named, no grant offered.
+
+    *soft_mark* is the soft-confirm row the command also meets (``person_ask
+    .soft_card_mark``), whose reason the card shows: the command cannot be undone.
+    """
     for field in _OVERRIDE_WITHHELD_FIELDS:
         perm_meta.pop(field, None)
     shown, _ = redact_exfiltration_urls(offer.key)
@@ -50,6 +56,8 @@ def _deny_override_card_meta(perm_meta: dict[str, str], offer: DenyOverrideOffer
     family = deny_key_family(offer.key)
     if family:
         perm_meta["deny_override_family"] = family
+    if why := soft_mark.get("soft_confirm_why"):
+        perm_meta["deny_override_irreversible"] = why
     if offer.detail:
         detail, _ = redact_exfiltration_urls(offer.detail)
         detail, _ = redact_credentials(detail)
@@ -146,9 +154,7 @@ def _session_card_lead(turn: _ChatTurn) -> str:
 
     if not turn._session_kinds:
         return ""
-    named, *also = session_approvals.card_value(turn._session_kinds).split("\n")
-    scopes = ", ".join(["this kind of call" if named == "1" else named, *also])
-    return f"Approving covers {scopes} for this session: "
+    return f"{session_approvals.scope_line(session_approvals.card_value(turn._session_kinds))}: "
 
 
 async def _keep_session_answer(

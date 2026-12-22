@@ -228,7 +228,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
     approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
@@ -330,6 +330,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
+  // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
+  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
 
   return (
     // `DOCK_CARD_ATTR`: the dock's measurement subtracts the card from the rest
@@ -431,10 +433,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           Each menu here is `modal`: it opens over the request, so on touch an
           outside tap only closes it and never also lands on Allow once. */}
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
-        {approvalDenyRule ? (
-          // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-          <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
-        ) : null}
+        {approvalDenyRule && !approvalDenyOnly && denyAllow}
         {/* Keyed per card row: a typed reason never reaches another card. */}
         <RejectDropdown
           key={`${activeSlot}:${approvalKey}`}
@@ -442,6 +441,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
           onAction={(action, reason) => { handleApprovalAction(action, undefined, undefined, reason) }}
         />
+        {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
+        {approvalDenyRule && approvalDenyOnly && denyAllow}
         {/* A soft-confirm card's Allow once is outlined, not the filled
             primary, and so not where the focus-approval chord lands: a command
             that cannot be undone is never one keystroke from running. */}
@@ -487,7 +488,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
-      {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
+      {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended
           sources (the picker governs THIS slot), the ghost state (picker

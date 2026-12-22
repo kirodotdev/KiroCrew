@@ -836,6 +836,7 @@ class KasWorkflowRouter:
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
+            session_limits=_r_gate._session_limits(self, owner[0], gate.limits),
             claim=claim,
         )
         self._pending[approval.key] = approval

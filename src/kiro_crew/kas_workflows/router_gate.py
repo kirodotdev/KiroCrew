@@ -344,16 +344,28 @@ def _answer(self: KasWorkflowRouter, workflow_id: str) -> Answer:
     return answering_mode.Answer(answered_by, getattr(reader, "chat", None))
 
 
+def _session_limits(
+    self: KasWorkflowRouter, workflow_id: str, limits: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Which held Bot *limits* a person's yes to a step covers for the chat's session: all
+    of them under the chat's Trust, as on the chat's own card, else none."""
+    from kiro_crew.dashboard import answering_mode
+
+    answer = _answer(self, workflow_id)
+    return limits if answer.mode == answering_mode.TRUST and answer.chat is not None else ()
+
+
 def _remember_limits(
     self: KasWorkflowRouter, approval: PendingApproval, limits: tuple[str, ...]
 ) -> None:
-    """Under the chat's Trust a person's yes to a held step covers its held Bot *limits*
-    for the chat's session, as on the chat's own card."""
-    from kiro_crew.dashboard import answering_mode, session_approvals
+    """Keep a person's yes for each of the step's *limits* held now that its card said the
+    yes covers (``PendingApproval.session_limits``)."""
+    from kiro_crew.dashboard import session_approvals
 
-    answer = _answer(self, approval.workflow_id)
-    if limits and answer.mode == answering_mode.TRUST and answer.chat is not None:
-        session_approvals.remember(answer.chat, map(session_approvals.limit_kind, limits))
+    now = _session_limits(self, approval.workflow_id, limits)
+    if kept := [limit for limit in now if limit in approval.session_limits]:
+        chat = _answer(self, approval.workflow_id).chat
+        session_approvals.remember(chat, session_approvals.held_kinds((), kept))
 
 
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
