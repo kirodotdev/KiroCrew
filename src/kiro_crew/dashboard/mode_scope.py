@@ -1119,6 +1119,7 @@ async def chat_yolo_pick(
     owner_set: bool,
     audit_caller: Callable[[str], str],
     pick: Pick = _NO_PICK,
+    teammate_pick: bool = False,
 ) -> web.Response:
     """Turn on *slot*'s own YOLO (the picker's red YOLO item while YOLO is per chat).
 
@@ -1154,7 +1155,7 @@ async def chat_yolo_pick(
 
     # The owner vouches for the chat as of now: a foreign write after this read keeps
     # its job-wake mark.
-    wake_since = wake_foreign_writes(slot)
+    wake_since = None if teammate_pick else wake_foreign_writes(slot)
     session = _session_of(slot)
     yolo_saved = chat_yolo.Saved()
     if not await asyncio.to_thread(
@@ -1203,7 +1204,8 @@ async def chat_yolo_pick(
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     # The owner picked YOLO on this chat: its job wakes follow the chat's mode again.
-    clear_wake_foreign(slot, since=wake_since)
+    if wake_since is not None:
+        clear_wake_foreign(slot, since=wake_since)
     swept: set[str] = set()
     for s in sharing:
         # Only a turn the chat's YOLO reaches: a cron delivery's or a teammate's
@@ -1312,6 +1314,7 @@ async def before_pick(
     owner_set: bool,
     audit_caller: Callable[[str], str],
     pick: Pick = _NO_PICK,
+    teammate_pick: bool = False,
 ) -> web.Response | None:
     """``POST /api/chat/mode`` before the pick's first write: the answer, or ``None`` to go on.
 
@@ -1363,7 +1366,12 @@ async def before_pick(
             status=400,
         )
     return await chat_yolo_pick(
-        state, slot, owner_set=owner_set, audit_caller=audit_caller, pick=pick
+        state,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=pick,
+        teammate_pick=teammate_pick,
     )
 
 

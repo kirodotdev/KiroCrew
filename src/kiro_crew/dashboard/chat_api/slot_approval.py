@@ -1,5 +1,6 @@
 """Approval decisions: the approval-mode change (``POST /api/chat/mode`` and its core
-``apply_approval_mode``), the approve route, and the caller gates both run first.
+``apply_approval_mode``) and the approve route. The caller gates both run first live
+in ``approval_callers``.
 """
 
 from __future__ import annotations
@@ -25,13 +26,16 @@ if TYPE_CHECKING:
         _ChatSlot,
         _deny_app_yolo,
         _mark_permission_resolved,
+        _shared_crew_teammate,
+        _teammate_outside_session,
+        bare_approval_decide_allowed,
         base_consent_pattern,
         base_trust_patterns,
         cron_creator_admission,
         cron_mode_refusal,
         cron_slot_creator,
         deny_app_session_control,
-        deny_non_dashboard_caller,
+        deny_session_approval_caller,
         effective_session_key,
         end_approve_for_me,
         grant_deadline,
@@ -43,146 +47,11 @@ if TYPE_CHECKING:
         row_mid,
         safety_override,
         sel,
-        session_approval_refusal,
-        session_grant,
         session_mode_permitted,
         slot_not_found,
         trust_reaches_subagents,
         yolo_policy_permits,
     )
-
-
-async def _internal_session_approval_refusal(
-    request: web.Request, operation: str
-) -> "web.Response | None":
-    """Deny bare internal-auth callers on the session-approval routes.
-
-    ``X-Internal-Secret`` proves only that the caller runs on this loopback — not
-    who it is.  Any process holding ``.local_secret`` can otherwise reach these
-    routes and set approval mode for every session.
-
-    The one admitted internal path is a cron script presenting its attested
-    ``cron:<id>`` key on ``chat_mode``.  That caller's own ``cron_creator_admission``
-    and ``cron_mode_refusal`` fences apply after this guard, so the cron still only
-    touches sessions it created and only with the two modes its gate allows.
-
-    Every other internal-auth caller — bare secret with no key, any key on
-    ``chat_slot_approve`` or the ``/api/approvals/{id}/{action}`` route, even a
-    verified ``dashboard:`` or ``subagent:`` key — is refused here like a non-owner.
-    Self-approval (setting trust on one's own slot) is the same harm as setting it on
-    any other slot, so it is not an exception.
-    """
-    from kiro_crew.dashboard.handlers._shared import (
-        _owner_denial_response,
-        member_request_scope,
-    )
-
-    scope = await member_request_scope(request)
-    session = scope.session or ""
-    if scope.verified and session.startswith("cron:") and operation == "chat_mode":
-        return None
-    try:
-        sel().log_api_access(
-            caller=session or "internal",
-            operation=operation,
-            outcome="denied",
-            source="internal_auth",
-            error="internal-auth caller is not admitted on session approval",
-        )
-    except Exception:  # pragma: no cover - audit is best-effort
-        logger.debug("SEL audit failed for internal-auth session approval denial", exc_info=True)
-    return _owner_denial_response(request, "forbidden")
-
-
-async def deny_session_approval_caller(request: web.Request, operation: str) -> web.Response | None:
-    """Allow the dashboard owner or an app with the live session approval grant.
-
-    Internal-auth callers are handled by :func:`_internal_session_approval_refusal`:
-    only a cron script with its attested key is admitted on ``chat_mode``; every
-    other internal caller is refused like a non-owner.
-
-    The grant verdict is this request's one read (:func:`session_grant`), shared
-    with the per-slot checkpoint that already ran for a per-slot route.
-    """
-    if request.get("internal_auth") is True:
-        return await _internal_session_approval_refusal(request, operation)
-    request_app = str(request.get("app") or "")
-    if not request_app:
-        return deny_non_dashboard_caller(request, operation)
-
-    if await session_grant(request, request_app):
-        try:
-            sel().log_api_access(
-                caller=request_app,
-                operation=operation,
-                outcome="allowed",
-                source="app_isolation",
-                resources="permissions.sessionApproval",
-            )
-        except Exception:  # pragma: no cover - audit is best-effort
-            logger.debug("SEL audit failed for %s grant", operation, exc_info=True)
-        return None
-    try:
-        sel().log_api_access(
-            caller=request_app,
-            operation=operation,
-            outcome="denied",
-            source="app_isolation",
-            error="session approval permission not granted",
-        )
-    except Exception:  # pragma: no cover - audit is best-effort
-        logger.debug("SEL audit failed for %s denial", operation, exc_info=True)
-    return await session_approval_refusal(request_app)
-
-
-def _shared_crew_teammate(request: web.Request) -> bool:
-    """Whether *request* is a Shared Crew teammate's session, not the machine owner's.
-
-    A teammate passes the owner gate here as everywhere
-    (``shared_crew.teammate_access``); this only keeps the decide-by-id form the
-    owner's browser alone uses, since a teammate's card always names its request.
-    """
-    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
-
-    return is_shared_crew_teammate(request)
-
-
-def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
-    """Whether *request* is a teammate's on a slot that is not a session (no slot, or a Bot's).
-
-    In a session a teammate's pick is the owner's own, Trust's owner marker included
-    (the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
-    in a Bot's chat it stays a teammate's, as before.
-    """
-    if not _shared_crew_teammate(request):
-        return False
-    from kiro_crew.dashboard.deny_override import is_teammate_session
-
-    return not is_teammate_session(slot)
-
-
-def bare_approval_decide_allowed(request: web.Request) -> bool:
-    """Whether *request* may decide a tool approval by its request id alone.
-
-    A request id is minted by the caller that raised the approval and can recur,
-    so a decide that names only the id resolves whichever request holds it at
-    that moment. The owner-bound targets (``origin=coordinator`` with the exact
-    slot and instance, or ``origin: "native"`` with the row's ``request_mid``)
-    name the request a card actually showed and are accepted from every caller.
-
-    The bare form is accepted only from the dashboard user's own browser
-    session: the auth middleware sets a PRESENT, empty ``app`` claim for a
-    validated dashboard session token (the same positive proof
-    ``is_owner_dashboard_request`` reads), and ``internal_auth`` marks a loopback
-    ``X-Internal-Secret`` caller (an agent, MCP tool or cron), which is not a
-    person looking at a card. Every other caller (internal secret, or any
-    request the middleware left without a dashboard-user claim) must send an
-    owner-bound target. App callers are judged by their own grant path before
-    this check and never reach it.
-    """
-    if request.get("internal_auth") is True:
-        return False
-    return request.get("app", None) == ""
 
 
 def _pending_elicitation_ids(slot: Any) -> set[str]:
@@ -434,13 +303,22 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
     wake_since = (
         wake_foreign_writes(slot)
-        if owner_set and slot is not None and slot_is_owners(slot)
+        if owner_set
+        and not _shared_crew_teammate(request)
+        and slot is not None
+        and slot_is_owners(slot)
         else None
     )
     # Before this pick's first write: an All chats press in flight yields to it.
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
-        state, mode, slot, owner_set=owner_set, audit_caller=audit_caller, pick=undo_pick
+        state,
+        mode,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=undo_pick,
+        teammate_pick=_shared_crew_teammate(request),
     )
     if answer is not None:
         if answer.status != 200:
@@ -502,9 +380,8 @@ async def apply_approval_mode(
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
 
-    *owner_set* is True only for the machine owner's own dashboard request: a
-    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
-    False.
+    *owner_set* marks ``_trust_owner_set`` for the machine owner's request or a
+    teammate's pick in a session. It does not grant permission to clear wake marks.
 
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also
@@ -1723,6 +1600,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             card_root = str(request.get("kirocrew_crew_worker_root") or "")
             if (
                 card_owner_set
+                and not _shared_crew_teammate(request)
                 and owner is slot
                 and slot_is_owners(owner)
                 and (not delegated or creator_vouches(state, owner, card_root))

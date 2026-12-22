@@ -3394,7 +3394,9 @@ specified compatibility change.
   - `session_relaunch` — reload (`reload_slot_session`), workspace and project;
   - `slot_approval` — the approval-mode change (`api_chat_mode` and its core
     `apply_approval_mode`, which re-decides held Kiro Workflows step approvals
-    after a successful change), the approve route, and the caller gates both run;
+    after a successful change) and the approve route;
+  - `approval_callers` — the caller gates the approval routes run first, and the
+    Shared Crew teammate checks they share;
   - `followup_card` — the follow-up card route;
   - `project_lists` — the recent and favourite project lists;
   - `pending_context` — the pending-context route, with the validators and the

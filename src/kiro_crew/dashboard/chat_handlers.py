@@ -92,6 +92,7 @@ from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.channel_slots import channel_slot_name, note_slot_closed  # noqa: F401
 from kiro_crew.dashboard.chat_api import agent_switch as _owner_agent_switch
 from kiro_crew.dashboard.chat_api import app_admission as _owner_app_admission
+from kiro_crew.dashboard.chat_api import approval_callers as _owner_approval_callers
 from kiro_crew.dashboard.chat_api import chat_send as _owner_chat_send
 from kiro_crew.dashboard.chat_api import conductor_close as _owner_conductor_close
 from kiro_crew.dashboard.chat_api import continue_turn as _owner_continue_turn
@@ -158,6 +159,13 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
     _loading_refusal,
     _reauthorize_after_await,
     _slot_not_found,
+)
+from kiro_crew.dashboard.chat_api.approval_callers import (  # noqa: F401
+    _internal_session_approval_refusal,
+    _shared_crew_teammate,
+    _teammate_outside_session,
+    bare_approval_decide_allowed,
+    deny_session_approval_caller,
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
@@ -302,20 +310,15 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _end_trust_scopes,
     _get_pattern_from_pending,
     _grant_deadline,
-    _internal_session_approval_refusal,
     _is_deny_override_card,
     _pending_elicitation_ids,
-    _shared_crew_teammate,
     _state_approval_pending,
     _still_owning,
     _strict_native_owner,
     _sweep_pending_approvals,
-    _teammate_outside_session,
     api_chat_mode,
     api_chat_slot_approve,
     apply_approval_mode,
-    bare_approval_decide_allowed,
-    deny_session_approval_caller,
     finish_approval_change,
     sync_session_policies,
 )
@@ -1611,6 +1614,7 @@ _facade_compose(
     (
         _owner_agent_switch,
         _owner_app_admission,
+        _owner_approval_callers,
         _owner_chat_send,
         _owner_send_decision,
         _owner_send_gates,

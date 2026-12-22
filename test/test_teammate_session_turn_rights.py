@@ -395,6 +395,30 @@ async def test_a_teammates_trust_is_owner_set_only_in_a_session(
     assert bool(getattr(slot, "_trust_owner_set", False)) is owner_set
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust", "yolo"])
+async def test_a_teammates_mode_pick_keeps_the_job_wake_mark(tmp_path, monkeypatch, mode) -> None:
+    from kiro_crew.dashboard import chat_yolo
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
+    monkeypatch.setattr(chat_yolo, "pick_refused_off", lambda *_a: False)
+    monkeypatch.setattr(chat_yolo, "arm", lambda *_a, **_kw: True)
+    monkeypatch.setattr(chat_yolo, "live", lambda _s: True)
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    slot._wake_foreign_wrote = True
+    async with TestClient(TestServer(_as_teammate(state))) as client:
+        resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
+        assert resp.status == 200, await resp.text()
+    assert slot._wake_foreign_wrote is True
+    if mode == "trust":
+        assert slot._trust is True
+        assert slot._trust_owner_set is True
+    else:
+        assert slot._mode_own_pick is True
+
+
 def _mocked(state, *, teammate: bool, method: str = "POST", path: str = "/api/chat/mode"):
     from aiohttp.test_utils import make_mocked_request
 
@@ -411,7 +435,7 @@ def _mocked(state, *, teammate: bool, method: str = "POST", path: str = "/api/ch
 
 
 def test_a_teammates_pick_is_the_owners_only_in_a_session(tmp_path) -> None:
-    from kiro_crew.dashboard.chat_api.slot_approval import _teammate_outside_session
+    from kiro_crew.dashboard.chat_handlers import _teammate_outside_session
 
     state = _make_state(tmp_path)
     session = state.get_or_create_slot("s1")
@@ -616,6 +640,7 @@ async def test_a_teammates_card_trust_is_audited_under_their_own_name(
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("s1")
+    slot._wake_foreign_wrote = True
     state.sessions.set_approval_policy = MagicMock()
     import asyncio as _asyncio
 
@@ -638,6 +663,8 @@ async def test_a_teammates_card_trust_is_audited_under_their_own_name(
         assert resp.status == 200, await resp.text()
     callers = {c.get("caller") for c in calls if "tool_approval:trust" in str(c.get("operation"))}
     assert callers == {f"dashboard:s1:{TEAMMATE_SUBJECT}"}
+    assert slot._wake_foreign_wrote is True
+    assert slot._trust_owner_set is True
 
 
 def test_a_worker_whose_record_could_not_be_read_stays_unresolved(tmp_path) -> None:

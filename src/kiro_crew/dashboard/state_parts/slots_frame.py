@@ -1232,10 +1232,15 @@ def _build_rows(
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
-    memo_token = ROW_MEMO.set(memo_ctx)
     from kiro_crew.dashboard.background_tasks import bot_slot_check
 
-    bot_token = _PASS_BOT_CHECK.set(bot_slot_check())
+    try:
+        pass_bot_check: Callable[[Any], bool] | None = bot_slot_check()
+    except Exception:  # noqa: BLE001 -- a facade read error: each row asks is_bot_slot
+        logger.debug("slots pass: bot_slot_check failed; per-row check", exc_info=True)
+        pass_bot_check = None
+    memo_token = ROW_MEMO.set(memo_ctx)
+    bot_token = _PASS_BOT_CHECK.set(pass_bot_check)
     try:
         for s in slots:
             if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
