@@ -43,6 +43,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_artifact_comments", id: "listArtifactComments", spec_id: "get_v1_crew_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_artifact_comment", id: "createArtifactComment", spec_id: "post_v1_crew_artifacts_artifact_id_comments", method: "POST", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_artifact_versions", id: "listArtifactVersions", spec_id: "get_v1_crew_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/versions", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_home", id: "getBotMessagingHome", spec_id: "put_v1_crew_bot_messaging_bots_bot_home", method: "PUT", path: "/v1/crew/bot-messaging/bots/{bot}/home", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -56,6 +57,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "get_bot_messaging_status", id: "getBotMessagingStatus", spec_id: "get_v1_crew_bot_messaging_status", method: "GET", path: "/v1/crew/bot-messaging/status", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_users", id: "listBotMessagingUsers", spec_id: "get_v1_crew_bot_messaging_users", method: "GET", path: "/v1/crew/bot-messaging/users", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bots", id: "listBots", spec_id: "get_v1_crew_bots", method: "GET", path: "/v1/crew/bots", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot", id: "createBot", spec_id: "post_v1_crew_bots", method: "POST", path: "/v1/crew/bots", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "list_bot_goals", id: "listBotGoals", spec_id: "get_v1_crew_bots_bot_id_goals", method: "GET", path: "/v1/crew/bots/{bot_id}/goals", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_reports", id: "listBotReports", spec_id: "get_v1_crew_bots_bot_id_reports", method: "GET", path: "/v1/crew/bots/{bot_id}/reports", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_wake", id: "createBotWake", spec_id: "post_v1_crew_bots_bot_id_wake", method: "POST", path: "/v1/crew/bots/{bot_id}/wake", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -496,6 +498,23 @@ pub async fn list_artifact_versions(crew: &Crew, artifact_id: &str, params: &Lis
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`get_bot_messaging_home`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingHomeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Open a Bot's home channel, the chat its Bot page shows
+///
+/// `PUT /v1/crew/bot-messaging/bots/{bot}/home`.
+pub async fn get_bot_messaging_home(crew: &Crew, bot: &str, params: &GetBotMessagingHomeParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/bots/{bot}/home", vec![("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`create_bot_messaging_channel`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreateBotMessagingChannelParams {
@@ -731,6 +750,26 @@ pub async fn list_bots(crew: &Crew, params: &ListBotsParams) -> Result<types::Bo
     if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
     if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
     let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Create a helper Bot
+///
+/// `POST /v1/crew/bots`.
+///
+/// For apps built around Bot collaboration: creates a Bot that does one small job, such as a secretary or a reviewer. Needs the restricted entitlement bots.create and the scope bots:create. The prompt and tools come only from a template in the manifest's bundle.bot_templates that the user consented to; a template name not in the manifest is 404. The request cannot carry prompt text or choose a model: the model is the helper-Bot tier the owner picked in the Kiro Crew settings. At most 16 per grant (a proposal); past that, 422 capability_unavailable. The created Bot has its own private memory, which the app cannot read. Amendments, 2026-12-21, accepted by maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569: what follows replaces the sentences above about the manifest's bundle.bot_templates, the model, the helper-Bot tier and the 16 per grant. (1) Only the credential of a grant of kind installed may call it: the scope bots:create and the entitlement bots.create are held only by such a grant, and only while the App's manifest lists bots:create in permissions.crewApi and the owner approved it. The call also needs permissions.members, declared and approved: without it it is 403 entitlement_required and no Bot is made. Local authorization offers neither. A credential of another kind is 403 entitlement_required, and the machine owner's own session is 422 capability_unavailable: the owner makes Bots in the dashboard. Behind the installed_app_crew_api feature preview: while it is off, an installed App's credential that holds the scope is 403 grant_paused (its grant is paused, as on every route that serves an app), one without the scope is 403 entitlement_required, and a credential of another kind or a signed-in session is 404 not_found. (2) The consent is the App's install: the trust prompt shows permissions.members, the bots:create line and the App's agents, and no second card is raised for each Bot. (3) template names one of the App's own agents, the agent files its manifest ships; any other name is 404 not_found. name is required, and is held to the dashboard's Bot name rules: an invalid one is 400 invalid_request, and a name another Bot or an agent already has is 409 name_taken. The request carries no other field, so no prompt text, model or tools: any other is 400 unsupported_parameter. (4) The Bot is made as ctx.members.create(name, agent=template) makes one: its own file, a private memory store and workspace, the App as its source, and the template's servers, skills, resources and directions. The add grants nothing: a template whose agent holds an approval or a tool setting that lets a tool run without asking is 422 capability_unavailable, and no Bot is kept. The Bot runs on the model a new Bot gets in the dashboard; the request cannot choose one. (5) There is no per-grant cap of its own; the App's limit on Bots of its own (64, a proposal) is 422 capability_unavailable. (6) The Bot joins the grant's Bots for bots:chat and bots:read at once, after the Bots the owner ticked, while the App may still make Bots; reading the grant shows them apart from the ticked ones (bots.mode app_created, or bots.app_created_ids beside ticked ones); the owner removes it in the dashboard as any Bot. (7) The answer is the Bot as GET /v1/crew/bots lists it. Idempotency-Key is not read: a retry of a create that went through is 409 name_taken and makes no second Bot.
+pub async fn create_bot(crew: &Crew, body: &types::CreateBotRequest, params: &CreateBotParams) -> Result<types::Bot, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bots", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
     crew.send(call, expect).await?.json().await
 }
 
@@ -1017,7 +1056,7 @@ pub struct SearchKnowledgeParams {
 ///
 /// `POST /v1/crew/knowledge/search`.
 ///
-/// Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
+/// Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. The machine owner searches every source; a delegated credential searches the Global sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
 pub async fn search_knowledge(crew: &Crew, body: &types::KnowledgeSearchRequest, params: &SearchKnowledgeParams) -> Result<types::KnowledgeResult, Error> {
     let mut call = Call::new("POST", "/v1/crew/knowledge/search", vec![], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }

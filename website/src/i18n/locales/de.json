@@ -205,8 +205,9 @@
       "file_pending_review_outside_app_exit": "Speichern fehlgeschlagen. Diese Einstellungsdatei wurde außerhalb von {{productName}} geändert. Drücke „{{control}}“, prüfe die Änderung unter Einstellungen → Sicherheit und versuche es dann erneut.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Führe kirocrew token in einem Terminal aus, füge die Anmelde-URL unten ein und drücke die Eingabetaste.",
+      "browser_not_signed_in": "Dieser Browser ist nicht angemeldet.",
       "session_expired": "Sitzung abgelaufen.",
-      "session_expired_sign_in_again": "Deine Anmeldung ist nicht mehr gültig. Führe kirocrew token in einem Terminal aus und füge die Anmelde-URL in das Banner oben auf dieser Seite ein, um dich erneut anzumelden.",
+      "session_expired_sign_in_again": "Um dich anzumelden, führe kirocrew token in einem Terminal aus und füge die Anmelde-URL in das Banner oben auf dieser Seite ein.",
       "stale_owner_session": "Diese Sitzung stammt aus der Zeit vor dem konfigurierten Besitzer. Melde dich erneut an.",
       "stale_owner_session_sign_in_again": "Diese Sitzung stammt aus der Zeit vor dem konfigurierten Besitzer (die Anmeldung erfolgte, bevor KIROCREW_OWNER_ID gesetzt wurde). Führe kirocrew token in einem Terminal aus und füge die Anmelde-URL in das Banner oben auf dieser Seite ein, um dich erneut anzumelden.",
       "stream_ended_without_completion": "Stream endete ohne Abschluss",
@@ -266,6 +267,7 @@
     "host_offline_title": "Das Gateway ist nicht erreichbar.",
     "host_offline_reconnects": "Wenn das Gateway auf diesem Rechner ist, starte es in einem Terminal mit {{command}}. Wenn du es über eine Portweiterleitung erreichst, prüfe, ob die Weiterleitung noch aktiv ist. Diese Seite verbindet sich neu, sobald es wieder erreichbar ist.",
     "host_offline_sessions_kept": "Deine Sitzungen bleiben erhalten.",
+    "not_signed_in_see_banner_above": "Nicht angemeldet — siehe Banner oben",
     "gateway_offline_session_expired_see_banner_above": "Gateway offline — Sitzung abgelaufen, siehe Banner oben",
     "i_d_like_to_request_a_feature": "Ich möchte eine Funktion vorschlagen!",
     "iam_identity_center": "IAM Identity Center",
@@ -362,10 +364,7 @@
     "relay_remote_control_off_waits": "Diese Seite verbindet sich von selbst neu, sobald er wieder eingeschaltet ist.",
     "terminal_owner_only": "Nur der Besitzer der Crew kann das Terminal nutzen.",
     "do_not_disturb_manual": "Nicht stören ist aktiv, bis du es ausschaltest",
-    "do_not_disturb_until_off_short": "Bis zum Ausschalten",
-    "kiro_usage_window_short_five_hour": "5h",
-    "kiro_usage_window_short_weekly": "Wo",
-    "kiro_usage_window_short_monthly": "Mon"
+    "do_not_disturb_until_off_short": "Bis zum Ausschalten"
   },
   "appSdk": {
     "chatSession": {
@@ -2281,15 +2280,12 @@
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
       "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
       "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen.",
-      "usage_window_five_hour": "5-Stunden-Limit",
-      "usage_window_weekly": "Wochenlimit",
-      "usage_window_monthly": "Monatslimit",
-      "usage_window_pack": "Zusatzpaket",
       "usage_window_used": "{{percent}} verbraucht",
       "user_id": "Benutzer-ID",
       "copy_user_id": "Benutzer-ID kopieren",
       "user_id_copied": "Kopiert",
-      "user_id_copy_failed": "Kopieren fehlgeschlagen"
+      "user_id_copy_failed": "Kopieren fehlgeschlagen",
+      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -2634,7 +2630,7 @@
         "github_cli_heading": "GitHub-Befehle, die diese App mit deiner gh-Anmeldung ausführt",
         "github_cli_note": "{{productName}} führt für die App nur diese gh-Befehle mit deiner gh-Anmeldung aus und hält jeden Lauf im Audit-Log fest. Die App bekommt ihre Ausgabe ohne Zugangsdaten, nie dein Token.",
         "crew_api_heading": "Crew-API-Zugriff, den diese App in eigenem Namen erhält",
-        "crew_api_note": "Wenn du die App einschaltest, gibt {{productName}} ihr eine eigene Crew-API-Berechtigung mit diesen Bereichen. Die App ruft damit dein {{productName}} auf und erreicht nur, was sie selbst gestartet hat, und die Bots, die du auf ihrer Seite ankreuzt. Schalte die App aus, um die Berechtigung zu pausieren, oder deinstalliere sie, um sie zu widerrufen.",
+        "crew_api_note": "Wenn du die App einschaltest, gibt {{productName}} ihr eine eigene Crew-API-Berechtigung mit diesen Bereichen. Die App ruft damit dein {{productName}} auf und erreicht nur, was sie selbst gestartet oder erstellt hat, und die Bots, die du auf ihrer Seite ankreuzt. Schalte die App aus, um die Berechtigung zu pausieren, oder deinstalliere sie, um sie zu widerrufen.",
         "crew_api_scope_responses_write": "Eigene Chats starten, ändern, abbrechen und löschen und darin Dateien hochladen und löschen",
         "crew_api_scope_conversations_read": "Die eigenen Chats, ihre Antworten und die Tool-Freigaben lesen, auf die sie warten",
         "crew_api_scope_instance_read": "Statusereignisse von {{productName}} empfangen; eine installierte App bekommt noch keine",
@@ -2643,6 +2639,7 @@
         "crew_api_scope_artifacts_read": "Die eigenen Artefakte, ihre Versionen und die Kommentare dazu lesen",
         "crew_api_scope_artifacts_write": "Eigene Artefakte erstellen, ändern und löschen und sie kommentieren",
         "crew_api_scope_github_run": "Diesen Computer die gh-Befehle, die du der App erlaubt hast, mit deiner GitHub-Anmeldung ausführen lassen. Die App erhält dein GitHub-Token nie",
+        "crew_api_scope_bots_create": "Eigene Bots aus den mitgelieferten Agenten erstellen",
         "crew_api_unattended_line": "{{action}}, ohne dich zu fragen, in den Chats, die die App startet",
         "crew_api_unattended_fs_read": "Dateien auf diesem Computer lesen",
         "crew_api_unattended_fs_write": "Dateien auf diesem Computer anlegen und ändern",
@@ -3499,32 +3496,14 @@
       "hide_resolved_count_other": "Erledigte ausblenden ({{count}})"
     },
     "computerUseLiveView": {
-      "close": "Schließen",
-      "close_live_desktop_view": "Live-Desktop-Ansicht schließen",
-      "desktop": "Desktop",
-      "desktop_app": "Desktop — {{name}}",
-      "desktop_live": "Desktop — live",
-      "drag_to_resize": "Zum Ändern der Größe ziehen",
-      "enlarge": "Vergrößern",
-      "enlarge_live_desktop_view": "Live-Desktop-Ansicht vergrößern",
+      "agents_window": "Fenster des Agenten",
+      "ended": "Beendet",
       "live_desktop_view": "Live-Desktop-Ansicht",
-      "minimize_live_desktop_view_to_corner": "Live-Desktop-Ansicht in die Ecke minimieren",
-      "minimize_to_corner": "In die Ecke minimieren",
-      "no_desktop_frames_yet_frames_appear_when_the_age": "Noch keine Desktop-Frames. Frames erscheinen, wenn der Agent ein App-Fenster liest — und niemals für ein Fenster mit einem Passwortfeld.",
+      "no_picture_yet": "Noch kein Bild.",
+      "password_windows_never_shown": "Fenster mit einem Passwortfeld werden nie gezeigt.",
       "read_only": "Nur lesen",
-      "read_only_relayed_from_the_agent_s_own_screensho": "Nur lesbar — weitergeleitet aus den Screenshots des Agenten",
-      "resize_live_desktop_view_bottom": "Größe der Live-Desktop-Ansicht ändern (unten)",
-      "resize_live_desktop_view_bottom_left": "Größe der Live-Desktop-Ansicht ändern (unten links)",
-      "resize_live_desktop_view_bottom_right": "Größe der Live-Desktop-Ansicht ändern (unten rechts)",
-      "resize_live_desktop_view_left": "Größe der Live-Desktop-Ansicht ändern (links)",
-      "resize_live_desktop_view_right": "Größe der Live-Desktop-Ansicht ändern (rechts)",
-      "resize_live_desktop_view_top": "Größe der Live-Desktop-Ansicht ändern (oben)",
-      "resize_live_desktop_view_top_left": "Größe der Live-Desktop-Ansicht ändern (oben links)",
-      "resize_live_desktop_view_top_right": "Größe der Live-Desktop-Ansicht ändern (oben rechts)",
-      "show_live_desktop_view": "Live-Desktop-Ansicht anzeigen",
-      "shrink": "Verkleinern",
-      "shrink_live_desktop_view": "Live-Desktop-Ansicht verkleinern",
-      "updated": "aktualisiert"
+      "updated": "aktualisiert",
+      "view_full_screen": "Im Vollbild ansehen"
     },
     "contentRenderer": {
       "changes_update_svg_preview_as_you_type": "Änderungen aktualisieren die Vorschau während der Eingabe.",
@@ -3638,7 +3617,8 @@
       "summary": "Zusammenfassung",
       "timeout": "Timeout",
       "timestamp": "Zeitstempel",
-      "trigger": "Auslöser"
+      "trigger": "Auslöser",
+      "held": "Nutzungslimit"
     },
     "exportSessionItem": {
       "export_json": "Für den Import exportieren (JSON)",
@@ -4443,6 +4423,7 @@
       "set_up_kiro": "Kiro einrichten",
       "setup": "Einrichtung",
       "setup_check_unavailable": "Einrichtungsprüfung nicht verfügbar",
+      "sign_in_to_continue": "Melde dich an, um fortzufahren.",
       "sign_in_again_to_continue": "Melde dich erneut an, um fortzufahren.",
       "sign_in_bundled_hint": "Der lange Pfad ist die eigene Kiro-CLI-Kopie der Desktop-App ({{binary}}). Führe einen der Befehle genau so aus, wie er hier steht.",
       "sign_in_bundled_hint_windows": "Der lange erste Teil startet PowerShell und führt die eigene Kiro-CLI-Kopie der Desktop-App ({{binary}}) mit abgeschalteter Selbstaktualisierung aus. Führe einen der Befehle genau so aus, wie er hier steht, in PowerShell oder in der Eingabeaufforderung.",
@@ -4506,6 +4487,12 @@
       "agent_install_adapter_on_host": "Installiere den ACP-Adapter für {{name}} ({{components}}) auf dem Gateway-Host.",
       "agent_cli_found": "Die CLI von {{name}} wurde auf dem Gateway-Host gefunden.",
       "agent_missing_components": "Fehlende Komponenten: {{components}}",
+      "server_copy_antigravity_install": "Lade {{url}} herunter und entpacke {{server}} und {{helper}} in ein gemeinsames Verzeichnis im PATH, oder setze ANTIGRAVITY_ACP_BIN auf die ausführbare Datei agy_acp_server.",
+      "server_copy_antigravity_verified": "{{productName}} verifiziert nur Google Antigravity ACP {{versions}} und lehnt andere Versionen ab, bis sie verifiziert sind.",
+      "server_copy_antigravity_install_any_host": "Installiere {{version}}: Lade agy-acp-server-{{version}}-PLATFORM.zip von https://dl.google.com/agy-extensions/releases/OS/ herunter (OS ist macos, linux oder windows; PLATFORM ist darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 oder windows-arm64), oder setze ANTIGRAVITY_ACP_BIN auf die ausführbare Datei agy_acp_server.",
+      "server_copy_antigravity_sign_in": "Google Antigravity ACP meldet sich selbst an. Setze in einem Terminal auf dem Gateway-Host auth.type in $GEMINI_HOME/antigravity-acp/settings.json auf oauth-personal und starte einen neuen Chat; die Laufzeitumgebung öffnet die Anmeldung bei Google im Browser.",
+      "server_copy_host_terminal_note": "Nach der Einrichtung kann der Gateway-Besitzer ein solches Terminal über das Terminal-Panel des Dashboards öffnen, sofern dieses Panel aktiviert ist.",
+      "server_copy_antigravity_verified_only": "{{productName}} verifiziert nur Google Antigravity ACP {{versions}} und lehnt andere Versionen ab.",
       "agent_install_needs_node": "Dieser Befehl braucht Node.js und npm auf dem Gateway-Host. <0>Node.js herunterladen</0>",
       "agent_install_then_check": "Drücke nach der Installation „Erneut prüfen“, damit das Gateway erneut nach {{name}} sucht.",
       "agent_recheck_still_missing": "Geprüft: {{name}} ist auf dem Gateway-Host nicht einsatzbereit.",
@@ -5905,6 +5892,7 @@
     },
     "sidePanelLayout": {
       "more_below": "Weiter unten",
+      "resize_section_list": "Größe der Bereichsliste ändern",
       "update_available": "Aktualisierung verfügbar"
     },
     "sideSheet": {
@@ -7818,6 +7806,7 @@
       "status_applying": "Wird angewendet…",
       "status_applying_step": "Schritt {{done}} von {{total}} wird angewendet…",
       "status_previewing": "Vorschau wird aktualisiert…",
+      "status_stopped_step": "Schritt {{step}} von {{total}} wurde nicht abgeschlossen. „Fortsetzen“ startet ab diesem Schritt neu.",
       "status_undoing": "Wird rückgängig gemacht…",
       "status_waiting_signin": "Warte, bis du die Anmeldung abgeschlossen hast…",
       "title_hook_create": "Hook hinzufügen: {{name}}",
@@ -8573,6 +8562,7 @@
     },
     "externalOpenFailed": {
       "title": "Browser konnte nicht geöffnet werden",
+      "editor_title": "Dein Editor konnte nicht geöffnet werden",
       "copy": "Link kopieren",
       "copied": "Kopiert"
     },
@@ -8703,7 +8693,9 @@
     },
     "computerUseLive": {
       "live": "Live · nur lesen",
-      "last_screenshot": "Letzter Screenshot",
+      "live_view_off": "Live-Ansicht ist aus",
+      "not_updating": "Wird nicht aktualisiert",
+      "turn_on_in_settings": "In den Einstellungen einschalten",
       "reason_secure_field": "Pausiert: Passwortfeld",
       "reason_walk_incomplete": "Pausiert: Fenster zu groß",
       "reason_window_unavailable": "Pausiert: Fenster fehlt",
@@ -8717,10 +8709,11 @@
       "reason_not_driving": "Gestoppt: Agent untätig",
       "reason_consent_pending": "Wartet auf Screenshot",
       "reason_stalled": "Gestoppt: zu langsam",
-      "reason_busy": "Gestoppt: anderer Chat live",
+      "reason_busy": "Startet, wenn die Live-Ansicht eines anderen Chats endet.",
       "reason_disabled": "Gestoppt: Computer Use aus",
       "reason_live_off": "Gestoppt: Live-Ansicht aus",
       "reason_unsupported": "Hier nicht verfügbar",
+      "reason_another_window": "Pausiert: wartet auf das Fenster eines anderen Chats",
       "reason_other": "Pausiert"
     },
     "yoloMigrationNotice": {
@@ -9218,6 +9211,9 @@
       "bots_scope_read": "Die angehakten Bots sehen: Name, Beschreibung, beschäftigt oder frei, Ziele und Fortschritt. Nie ihre Chats, Briefings oder Regeln.",
       "bots_scope_wake": "Einen angehakten Bot mit einem festen Hinweis wecken, der diese App nennt. Die App kann nicht schreiben, was der Bot liest.",
       "bots_pick_hint": "Die App erreicht nur die Bots, die du hier anhakst.",
+      "bots_pick_hint_made": "Von deinen anderen Bots erreicht die App nur die, die du hier anhakst.",
+      "bots_made_title": "Von dieser App erstellt",
+      "bots_made_hint": "Die App kann diese über die Crew API ohne Häkchen nutzen.",
       "bots_none": "Noch keine Bots vorhanden.",
       "bots_save": "Bot-Zugriff speichern",
       "bots_saved": "Gespeichert.",
@@ -9239,7 +9235,7 @@
       "grants_reconsent_harness_requirements": "Diese App kann verlangen, dass ihre Hintergrund-Agenten nur dort laufen, wo sie an ihre Werkzeugliste gebunden sind. Ein solcher Lauf kann einen anderen Harness als deinen Standard nutzen.",
       "harness_requirements_card_heading": "Garantien, die die Hintergrund-Agenten dieser App verlangen können",
       "grants_reconsent_github_cli": "gh-Befehle: Die App kann sie mit deiner gh-Anmeldung ausführen lassen. Sie bekommt die Ausgabe, nie dein Token.",
-      "grants_reconsent_crew_api": "Crew-API-Bereiche: Die eigene Berechtigung der App darf sie nutzen. Sie erreicht nur, was die App selbst gestartet hat, und die Bots, die du auf ihrer Seite ankreuzt.",
+      "grants_reconsent_crew_api": "Crew-API-Bereiche: Die eigene Berechtigung der App darf sie nutzen. Sie erreicht nur, was die App selbst gestartet oder erstellt hat, und die Bots, die du auf ihrer Seite ankreuzt.",
       "grants_reconsent_aws_cli": "AWS-Befehle: Die App kann sie mit deinen AWS-Profilen ausführen lassen. Ein Befehl, der Geld kostet, läuft erst, wenn du diesen Dienst für das Konto bestätigst.",
       "grants_reconsent_workflows": "Workflows: Die App kann diese mitgelieferten Workflows in eigenem Namen starten, nach deinen Freigaberegeln für sie.",
       "grants_reconsent_host_data": "Deine AWS-Profile und Artefakte: {{productName}} erledigt dies für die App.",
@@ -10329,9 +10325,6 @@
         "feature_request_form": "GitHub-Formular öffnen (verbraucht kein monatliches Kontingent)",
         "feature_request_form_hint": "Dein monatliches Kontingent ist aufgebraucht — reiche deinen Vorschlag stattdessen auf GitHub über dieses Formular ein. Dieses Formular umgeht den Agenten: Es öffnet das GitHub-Issue-Formular, das du selbst ausfüllst, und verbraucht nichts von deinem monatlichen Kontingent.",
         "limit_resets_at": "Das Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_five_hour": "Das 5-Stunden-Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_weekly": "Das wöchentliche Limit wird am {{time}} zurückgesetzt.",
-        "limit_resets_at_monthly": "Das monatliche Limit wird am {{time}} zurückgesetzt.",
         "limit_continue": "Nach {{time}} automatisch fortsetzen",
         "limit_continue_armed": "Dieser Chat wird um {{time}} einmal von selbst fortgesetzt. Eine vorher gesendete Nachricht bricht das ab.",
         "limit_continue_cancel": "Automatisches Fortsetzen abbrechen",
@@ -11044,7 +11037,9 @@
         "kas_route_relay": "Dein Agent läuft über kiro-cli.",
         "kas_route_bundle": "Dein Agent läuft auf der eigenen Engine von {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst."
+        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst.",
+        "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
+        "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus."
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} früherer Schritt",
@@ -11903,6 +11898,10 @@
         "move_all_waiting": "Eine Aufgabe, die auf deine Freigabe wartet, kann noch nicht in den Hintergrund.",
         "move_all_failed": "Die laufenden Aufgaben konnten nicht in den Hintergrund verschoben werden.",
         "panel_keys_tip": "X stoppt die umrandete Aufgabe. Umschalt+X stoppt jede laufende Hintergrundaufgabe in diesem Chat, auch eine noch nicht gelistete, und den Turn des Agenten für eine Hintergrundaufgabe."
+      },
+      "cronForkHint": {
+        "fork": "In neuem Chat weitermachen",
+        "hint": "Der Chat dieses geplanten Jobs hat eingeschränkte Berechtigungen. Ein neuer Chat nutzt deine üblichen."
       }
     },
     "chatPage": {
@@ -12670,6 +12669,7 @@
       "muted": "Stumm: kein Ton, keine Meldung, kein Badge",
       "process_released": "Ruht: wacht bei der nächsten Nachricht auf",
       "chat_with_folder": "Chat mit {{folder}}",
+      "open_bot_of_folder": "{{name}} öffnen",
       "conductor_tag": "Conductor",
       "models": "Nach Modell filtern",
       "model_default_label": "Kein Modell gewählt (Agent-Standard)",
@@ -13416,10 +13416,6 @@
         "pod_host_sign_in_desc_summary": "Dev-Fleet-Testrechner ohne eigene Anmeldung melden sich in deinem Namen an. Die Chats dieser Rechner zählen zu deinem Tarif.",
         "visual_refresh": "Visuelle Auffrischung",
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
-        "usage_limit_windows": "Zeiträume des Nutzungslimits",
-        "usage_limit_windows_desc": "Wenn ein Kiro-Nutzungslimit seinen Zeitraum nennt (5 Stunden, wöchentlich oder monatlich), sagt die Fehlerkarte, welches aufgebraucht ist und wann es zurückgesetzt wird, und die Nutzungsanzeige und ihr Pop-up zeigen einen Balken pro Zeitraum.",
-        "usage_limit_pause": "Agentenarbeit pausieren, bis dein Nutzungslimit zurückgesetzt wird",
-        "usage_limit_pause_desc": "Wenn das Nutzungslimit deines Tarifs aufgebraucht ist und nennt, wann es zurückgesetzt wird, warten die eigenen Sub-Agents, geplanten Jobs und Hintergrundaufgaben von {{productName}} darauf, statt fehlzuschlagen. Du erhältst eine Meldung pro Limit.",
         "background_compaction": "Lange Chats mit Kiro Agent vorab zusammenfassen",
         "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
         "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
@@ -13428,7 +13424,7 @@
         "app_browser_sdk": "App-Browserzugriff",
         "app_browser_sdk_desc": "Du stimmst jedem Teil auf der Seite der App zu: Zeigen, Lesen oder Klicken und Tippen in den Browser-Tabs ihrer eigenen Chats. Solange dies aus ist, bekommt keine App Browserzugriff, auch keine, der du zugestimmt hast.",
         "installed_app_crew_api": "Installierte Apps mit deinen Bots chatten lassen",
-        "installed_app_crew_api_desc": "Apps können nur die Bots nutzen, die du auf der Seite der jeweiligen App ankreuzt. Schalte diesen Schalter aus, um den Zugriff aller Apps auf einmal zu stoppen.",
+        "installed_app_crew_api_desc": "Über die Crew API kann eine installierte App nur die Bots nutzen, die du auf ihrer Seite ankreuzt, und die Bots, die sie erstellt hat. Schalte diesen Schalter aus, um die Crew-API-Berechtigungen installierter Apps zu pausieren.",
         "widgets": "Handy-Widgets",
         "widgets_desc": "Bots können mit ihrem Dashboard Startbildschirm-Widgets speichern. Die Kiro Mobile App kann sie noch nicht anzeigen.",
         "crew_oauth": "MCP-Anmeldung durch {{productName}}",
@@ -14331,6 +14327,16 @@
         "extraction_effort_label": "Extraktions-Aufwand",
         "effort_hint": "Standard läuft mit High-Aufwand, bis du einen Level wählst.",
         "effort_model_unknown_hint": "Das Modell wird zur Laufzeit gewählt, daher gilt der Aufwand nur, wenn das aufgelöste Modell ihn unterstützt. Standard läuft mit High-Aufwand."
+      },
+      "audience": {
+        "all_sources": "Alle Quellen",
+        "global": "Global (alle Bots)",
+        "global_only": "Nur global",
+        "show_documents_for": "Bot",
+        "bots_failed": "Die Bots konnten nicht geladen werden.",
+        "for_bot": "Nur für Bot {{name}}",
+        "removed_bot": "einen entfernten Bot",
+        "add_for": "Verfügbar für"
       }
     },
     "localStorageDebug": {
@@ -15206,7 +15212,7 @@
         "network_error_during_preview": "Netzwerkfehler bei der Vorschau",
         "plan_memory_files": "Plan-Erinnerungsdateien:",
         "replace": "Ersetzen",
-        "replace_mode_will_overwrite_existing_data_contin": "Der Ersetzungsmodus überschreibt bestehende Daten. Fortfahren?",
+        "replace_mode_will_overwrite_existing_data_contin": "„Ersetzen“ überschreibt die Daten dieser Installation und jede Einstellungsdatei, die das Archiv enthält, auch die Genehmigungs-, Hook- und Sandbox-Einstellungen in diesen Dateien, und pausiert die Nachrichtenzeitpläne des Archivs nicht. Importiere nur eine Sicherung, die du selbst erstellt hast. Fortfahren?",
         "skills": "Skills:",
         "upload_a_kirocrew_export_zip_to_restore_settings": "Stell Einstellungen aus einer {{productName}}-Export-ZIP wieder her. Zusammenführen überspringt Duplikate, und vorhandene Chats werden nie ersetzt.",
         "workspace_files": "Workspace-Dateien:",
@@ -16347,7 +16353,8 @@
       "deny_rule_remove": "Entfernen",
       "deny_offer_allow_job": "{{rule}} für diesen Job immer erlauben",
       "host_sign_in_waits": "Wartet auf Anmeldung",
-      "host_sign_in_dont_wait": "Nie auf die Anmeldung warten"
+      "host_sign_in_dont_wait": "Nie auf die Anmeldung warten",
+      "usage_limit_wait": "Wartet auf dein Nutzungslimit, läuft nach {{time}}"
     },
     "servicesTab": {
       "channels": "Chat-Plattformen",
@@ -19914,6 +19921,8 @@
       },
       "remoteControlCard": {
         "title": "Fernsteuerung",
+        "endpoint_id": "Endpoint-ID",
+        "copy_endpoint_id": "Endpoint-ID kopieren",
         "on": "Die Fernsteuerung ist an. Dein Kiro-Konto kann {{productName}} von deinen anderen Geräten aus erreichen.",
         "not_connected": "Fernsteuerung ist an, aber nicht verbunden. Wenn du sie seit dem letzten Start von {{productName}} eingerichtet hast, starte {{productName}} neu. Wenn die Tunnel-Kachel in der Übersicht einen Fehler zeigt, nennt dieser Fehler den Grund. Wenn die Fernsteuerung die Kiro-Anmeldung dieser Crew nutzt, braucht sie eine aktuelle Firmen-SSO-Anmeldung. Melde dich unter Einstellungen → Kiro-Konto mit deinem Firmen-SSO an.",
         "connecting": "Die Fernsteuerung ist an und verbindet sich. Ein Neustart ist nicht nötig.",
@@ -20682,8 +20691,14 @@
       "bot_channels_restart_note": "Offene Chats werden kurz getrennt. Läuft gerade Arbeit, fragt {{productName}} vor dem Abbrechen nach.",
       "bot_channels_status_connected": "Verbunden",
       "bot_channels_status_restart": "{{productName}} neu starten, um zu verbinden",
+      "bot_channels_status_needs_tokens": "Braucht für Socket Mode ein Bot-Token und ein App-Token",
       "bot_channels_status_denied": "Durch die Kanal-Richtlinie deiner Organisation deaktiviert",
       "bot_channels_status_hand": "In config.json eingerichtet",
+      "bot_channels_status_apply": "Läuft noch nicht mit den gespeicherten Einstellungen",
+      "bot_channels_live_caption": "Änderungen gelten beim Speichern.",
+      "bot_channels_restart_connection": "{{channel}}-Verbindung neu starten",
+      "bot_channels_restart_connection_error": "Die Verbindung konnte nicht neu gestartet werden.",
+      "bot_channels_remove_body_live": "{{name}} hört {{channel}} ab sofort nicht mehr. Die gespeicherten Tokens bleiben unter {{settings}} > {{secrets}}, wo du sie löschen kannst.",
       "bot_channels_load_error": "Die Kanäle von diesem Bot konnten nicht geladen werden.",
       "bot_channels_dialog_add": "{{name}} mit {{channel}} verbinden",
       "bot_channels_dialog_edit": "{{channel}}-Verbindung",
@@ -20695,6 +20710,7 @@
       "bot_channels_senders_trust_hint": "Bei {{trust}} kann ein Slack-Bot, den du hier einträgst, Werkzeuge ausführen, ohne dich zu fragen, wie eine eingetragene Person. Mit * dürfen das alle in den unten eingetragenen Kanälen und Gruppen-Direktnachrichten auch, nie ein Slack-Bot oder eine Direktnachricht zu zweit.",
       "bot_channels_conversations": "In welchen Kanälen er zuhört",
       "bot_channels_conversations_hint": "Leer heißt: jeder Kanal, in dem die App ist; Direktnachrichten zwischen zwei Personen kommen immer durch. Lade die App zuerst ein: Tippe im Kanal /invite @ und ihren Namen. Für eine Kanal-ID auf den Kanalnamen klicken und in About nach unten scrollen.",
+      "bot_channels_relay_conversations_hint": "Gib mindestens eine Kanal-ID an: Der Bot hört nur in diesen Kanälen, nie in Direktnachrichten.",
       "bot_channels_preview_off": "Unter {{place}} einschalten, um eine Chat-App zu verbinden",
       "bot_channels_sender_owner": "Besitzer",
       "bot_channels_sender_not_shared": "Gast: nicht unter Slack-Zugriff teilen",
@@ -20719,6 +20735,7 @@
       "bot_channels_err_everyone": "Um * zu nutzen, trage unter In welchen Kanälen er zuhört mindestens einen Kanal ein.",
       "bot_channels_err_conversations": "Eine Slack-Kanal-ID sieht etwa so aus: C0123ABC.",
       "bot_channels_err_owner": "Eine Slack-Mitglieds-ID sieht etwa so aus: U0123ABC.",
+      "bot_channels_err_relay_channel": "Über das Kiro relay brauchst du mindestens eine Kanal-ID, etwa C0123ABC. Direktnachrichten zählen nicht.",
       "bot_channels_err_generic": "Etwas ist schiefgelaufen. Versuch es noch einmal.",
       "drawer_delegated_working": "Delegierte Aufgaben laufen",
       "details": "Details",
@@ -21062,7 +21079,6 @@
       "profile_worker_cap": "Worker gleichzeitig",
       "profile_worker_cap_hint": "So viele Sitzungen kann {{name}} höchstens gleichzeitig offen halten: seine Worker und jede Sitzung, die unter ihnen geöffnet wird. Eine Sitzung zählt, bis sie geschlossen ist, auch wenn ihre Arbeit erledigt ist, und ist die Grenze erreicht, wird eine neue abgelehnt, bis eine geschlossen wird. Deine eigenen Chats mit {{name}} und Läufe von Unteragenten zählen nicht. Nur du kannst das ändern, nicht {{name}}.",
       "profile_worker_cap_none": "Keine Grenze",
-      "profile_worker_cap_conducting": "{{limit}} („Worker können orchestrieren“ ist an)",
       "schedule_up_next": "Als Nächstes",
       "schedule_in": "Läuft in {{time}}",
       "schedule_none": "Noch nichts weckt diesen Bot von selbst.",
@@ -21150,7 +21166,7 @@
       "create_advanced_settings": "Erweiterte Einstellungen",
       "profile_worker_conducts": "Worker können orchestrieren",
       "profile_worker_conducts_switch": "Die Worker von {{name}} Teile einer Aufgabe an weitere Worker übergeben lassen",
-      "profile_worker_conducts_hint": "An: Jeder Worker, den {{name}} öffnet, kann seine Aufgabe in nachverfolgte Einträge aufteilen, dafür weitere Worker von {{name}} öffnen, sie verfolgen und ihre Ergebnisse prüfen. Diese Worker behalten Identität, Gedächtnis, Berechtigungen und Grenzen von {{name}} und zählen zu „Worker gleichzeitig“. Solange das an ist und „Worker gleichzeitig“ keine Grenze hat, sind höchstens 4 Worker von {{name}} gleichzeitig offen. Aus (Standard): Ein Worker erledigt seine Aufgabe selbst.",
+      "profile_worker_conducts_hint": "An: Jeder Worker, den {{name}} öffnet, kann seine Aufgabe in nachverfolgte Einträge aufteilen, dafür weitere Worker von {{name}} öffnen, sie verfolgen und ihre Ergebnisse prüfen. Diese Worker behalten Identität, Gedächtnis, Berechtigungen und Grenzen von {{name}} und zählen zu „Worker gleichzeitig“. Aus (Standard): Ein Worker erledigt seine Aufgabe selbst.",
       "profile_worker_conducts_failed": "Diese Einstellung konnte nicht gespeichert werden. Versuch es noch einmal.",
       "profile_starters_title": "Gesprächsstarter",
       "profile_starters_hint": "Bis zu {{max}}, einer pro Zeile, je höchstens {{chars}} Zeichen. Ein Klick sendet ihn als erste Nachricht im Chat von {{name}}.",
@@ -22261,6 +22277,7 @@
     "preview_expiry": "Die Vorschau läuft um {{time}} ab. Danach eine neue Vorschau erstellen.",
     "previous": "Vorherige Seite",
     "removed": "Diese Erinnerung wird vergessen.",
+    "removed_record": "Entfernt",
     "replace": "Suchen und ersetzen",
     "replace_hint": "Ändert Text und JSON-Zeichenfolgen. Schlüssel, Quelle und Geltungsbereich bleiben erhalten.",
     "replace_title": "Ausgewählte Erinnerungen bearbeiten",
@@ -22292,6 +22309,12 @@
     "restore_version": "„{{value}}“ wiederherstellen",
     "restore_title": "Frühere Version wiederherstellen",
     "restore_hint": "Beim Wiederherstellen wird dieser Wert als neue Version gespeichert. Frühere Versionen bleiben im Verlauf.",
+    "restore_removed_title": "Diese Erinnerung zurückholen",
+    "bring_back": "Zurückholen",
+    "keep_removed": "Entfernt lassen",
+    "keep_removed_title": "Diese Erinnerung entfernt lassen",
+    "closes_proposals": "Schließt ausstehende Vorschläge: {{count}}",
+    "show_all_proposals": "Alle Vorschläge anzeigen ({{count}})",
     "restored": "Wiederhergestellte Version",
     "restore_now": "Jetzt",
     "restore_after": "Nach dem Wiederherstellen"
@@ -22480,6 +22503,8 @@
     "copy_reason_bot_deleted": "{{target}} wurde gelöscht. Um das rückgängig zu machen, erstelle einen Bot mit seinem Speicher.",
     "copy_reason_restored": "Angehalten: Der Speicher von {{store}} wurde aus einer Sicherung wiederhergestellt. Kopiere erneut, um weiterzumachen.",
     "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen.",
+    "knowledge_docs_failed": "Die Knowledge-Quellen dieses Bots konnten nicht gelesen werden.",
+    "knowledge_docs": "Wissen für diesen Bot: {{formatted}}",
     "undecodable_files_title": "Nicht im Speicher: kein gültiges UTF-8",
     "undecodable_files_fix": "Speichere jede Datei im Speicherordner als UTF-8-Text: {{files}}",
     "undecodable_files_more": "+{{more}} weitere"

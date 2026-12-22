@@ -7993,13 +7993,25 @@ slot another create path made first (ChatEmbed's own POST) carries neither.
   `lease.trust_granted` is False and the worker falls back to interactive
   approval. A slot already trusted by a human, or carrying a different scope, is
   left alone.
-- **Patterns.** `trusted_patterns` are added to `slot._trusted_patterns` only
-  after their SEL row is written with `critical=True`; a failed write adds none.
+- **Patterns.** `trusted_patterns` are added to the chat's timed command grants
+  (`slot._trusted_pattern_deadlines`, one `GrantDeadline` for the lease's TTL)
+  only after their SEL row is written with `critical=True`; a failed write adds
+  none. A pattern the chat already holds chat-long, or as a timed grant that
+  outlasts the lease, is left as it is; a timed grant of the chat's own that
+  ends sooner is replaced for the lease and put back when the lease ends, if
+  the lease's entry is still there then. A timed grant of the same command that
+  the chat makes during the lease replaces the lease's, as the chat's newest
+  timed grant of a command always does. Every approval prunes ended timed
+  grants before it matches, so the patterns stop approving once either the wall
+  clock or the awake clock passes the TTL, also when the host slept through it.
 - **Withdrawal.** Both grants end on `release()` or after `trust_ttl_secs`
   (default 1h), whichever is first. A zero, negative, non-finite or over-cap TTL
   (`MAX_TRUST_TTL_SECS`, 24h) is refused. Only what the lease added is
-  withdrawn, and each withdrawal is a SEL row (`<app>.worker_slot_trust`,
-  outcome `revoked`).
+  withdrawn (a pattern whose timed entry holds another deadline, from a chat
+  grant made since, is kept), and each withdrawal is a SEL row
+  (`<app>.worker_slot_trust`, outcome `revoked`). The TTL's row comes from a
+  timer that counts awake time, so after a sleep it is written when that timer
+  fires, after the patterns have already stopped approving.
 
 A grant an app holds with no lease, renewed by its own watchdog, goes through the
 declared worker auto-approve seam instead (section 36). The lease's own `trust=True`
@@ -16466,6 +16478,9 @@ shell (`DELETE
 repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
 `POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
 writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`.
+One REST read was added after the copies for apps of their own: `GET
+repos/{owner}/{repo}/branches/{name}`, a branch's head commit, with the one `--jq` filter
+`{name: .name, sha: .commit.sha}`, which the call must pass, and `--hostname`.
 Three pull request writes held to the app's own pull requests sit beside them (below). A command id
 is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
 repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
@@ -16474,7 +16489,8 @@ allowed)` holds an argv (the words after `gh`) to one command whole: the subcomm
 for `gh api`, the `--method` (absent for a read; an explicit `GET` where the copy passed
 one) and one endpoint matched against the shape's pattern, every placeholder one path
 segment in GitHub's own characters, never a `{` that `gh` would fill from the working
-directory, and no segment `.` or `..` once the path is percent-decoded until it stops
+directory, nor its colon spelling `:owner`, `:repo` or `:branch` as a whole word anywhere
+in the endpoint (a label `kind:bug` still matches), and no segment `.` or `..` once the path is percent-decoded until it stops
 changing (four passes at most, refused past them) and split, so `..%2F..` or
 `%252e%252e` in a name placeholder refuses while a real name with an encoded slash
 (`area%2Fui`) still matches, and the query string the copy's literal with
@@ -16566,6 +16582,37 @@ nothing because no trusted `gh` is installed or the audit log refused its first 
 code as `reason`. `ctx.github_cli` is unchanged. Not built: a repository limit (as for
 `ctx.github_cli`), a per-grant concurrency cap, stopping a `gh` that already started when
 the App is turned off, and a bound on `gh`'s output before the cut (`run_gh` holds it whole).
+
+**A Bot from the App's own template** (behind the same preview). `POST /v1/crew/bots`
+(`dashboard/crew_api_bot_create.py`) makes a Bot for an installed App's Crew API credential
+that holds `bots:create` and `bots.create`, with `ctx.members.create(name, agent=template)`
+(`AppMembersSDK.create`, §54): `template` is one of the App's own agents, and the App must
+also hold `permissions.members`. The consent is the install: the trust prompt lists both, so
+no card is raised per Bot, and the add grants nothing the Bot's file did not hold. The body
+is `template` and `name` and nothing else (`unsupported_parameter` otherwise). The handler
+checks the kind and App on the credential token auth verified, reads the body (at most
+16 KiB), and judges every condition afresh (`_refused_now`: `recheck_app_credential`, the
+same grant and App, the preview, the members grant, the agent still the App's own) both
+before the create and after it; a refusal after it deletes the new Bot by member id and
+returns that check's own error. The create, that check and the delete are one unit
+(`run_to_completion`), so a stopping gateway cannot skip it. With the preview off an
+installed App's credential that holds the scope is 403 `grant_paused`, and one of another kind is 404 `not_found` before
+its entitlement is read (`crew_api_auth.INSTALLED_PREVIEW_ROUTES`). It maps each `AppMemberRefused` code to a contract
+answer (`not_own_agent` 404, `name_taken` and `name_is_an_agent` 409 `name_taken`, a grant
+refusal 403 `entitlement_required`, `agent_uncarried` 422). The machine owner's session is
+422 `capability_unavailable`. While the grant holds `bots:create`, the Bots the App made
+(`crew_api_grant.own_bot_names`: roster `source` is the App, the member id still the one
+`bot_identities` reads, and `ctx.members` still granted) join its Bots for `bots:chat` and
+`bots:read`, after the ticked ones (`local_authorization._installed_bots`). A grant read
+never shows them as ticked: `bots.mode` is `app_created` when they are all it has, and
+beside ticked ones they are in `bots.app_created_ids`. The App's page names them too
+(`appCreatedBots` of `GET /api/apps/{name}/bot-grants`, `crew_api_grant.bots_it_made`) in a read-only group, ticked or not, and only while the grant passes the check
+its token passes (`LocalAuthorization.active_now`) and holds `bots:chat` or `bots:read`.
+Such a Bot has a checkbox there only when `permissions.bots` declares a scope, which
+still needs the tick, or when it already holds one.
+The Bot limit is judged after the
+name, so a retry at the limit is `name_taken`. Not built:
+`Idempotency-Key`, and changing or removing the Bot through the Crew API.
 
 **The app's own pull requests.** `POST repos/{owner}/{repo}/pulls`, `GRAPHQL mutation
 markPullRequestReadyForReview` and `POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`
@@ -18761,10 +18808,11 @@ existed. Later Crew API slices for installed Apps sit behind the same preview.
 **The declaration and the grant.** `permissions.crewApi` is a list of Crew API scopes. A
 scope an installed App's grant may not hold is dropped, so a malformed value grants less:
 today the seven that need no entitlement and whose routes serve an app credential, and
-`github:run` (`apps/crew_api_grant.py` `INSTALLED_SCOPES`). `github:run` is installed-only
-(`INSTALLED_ONLY_SCOPES`): local authorization offers neither it nor its entitlement
-`github.run`, and `local_authorization_installed` gives the grant `github.run` exactly while
-the grant holds `github:run`, on an enable and when a record write narrows the scopes. The chat list scope is not among them: it
+`github:run` and `bots:create` (`apps/crew_api_grant.py` `INSTALLED_SCOPES`). Both are
+installed-only (`INSTALLED_ONLY_SCOPES`): local authorization offers neither them nor their
+entitlements `github.run` and `bots.create`, and `local_authorization_installed` gives the
+grant each entitlement exactly while the grant holds its scope, on an enable and when a
+record write narrows the scopes. The chat list scope is not among them: it
 lists the owner's own chats, which the install does not show. Each scope is an entry of the `crewApi`
 grant family, staged and explicit-only: an install approves what is declared, an update
 that adds a scope holds it for the owner on the App's page, and a set stored before this
@@ -18827,7 +18875,8 @@ every install and registration writes anew and no sandbox can reach) and memory 
 `read`. Its Bots for
 `bots:chat` and `bots:read` are not stored: `LocalAuthorization.bots_in_range` and the
 grant's view read the Bots ticked on the App's page on every request
-(`crew_api_grant.ticked_bot_names`), so a Bot the owner unticks is out at once. A
+(`crew_api_grant.ticked_bot_names`), so a Bot the owner unticks is out at once,
+unless the App made it and still holds `bots:create`. A
 self-managed App's registration (`POST /api/apps/register`) makes none, because no
 trust prompt is shown on that path; its owner turns the App off and on once. An App
 enabled before this level gets none until the same. Every other write of the App's

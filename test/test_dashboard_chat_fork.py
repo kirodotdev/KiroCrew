@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_state
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.chat_persistence import DeleteWitness, save_slot_off_loop
@@ -21,18 +21,23 @@ from kiro_crew.dashboard.slot_buffers import (
     MAX_FORK_PARENT_KEY_CHARS,
     MERGED_FROM_MAX_CREATED_AT_CHARS,
 )
+from kiro_crew.messaging.outbound_files import iter_local_refs
 
 # A GitHub token with a valid checksum: the plan redacts it, while an AWS key ID
 # stays visible as an identifier.
 _SECRET = github_classic(seed=81)
 _OVER_LONG_FORK_PARENT = "s" * (MAX_FORK_PARENT_KEY_CHARS + 1)
 
-# A valid 1x1 PNG, and the destination of each ``![alt](dest)`` in a row.
+# A valid 1x1 PNG.
 _PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
     "0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082"
 )
-_IMAGE_DEST_RE = re.compile(r"!\[[^\]]*\]\(<?([^)>]+)>?\)")
+
+
+def _image_dests(text: str) -> list[str]:
+    """The destination of each ``![alt](dest)`` in a row, as the product reads it."""
+    return [ref.dest for ref in iter_local_refs(text)]
 
 
 class TestForkSlot:
@@ -1433,11 +1438,14 @@ class TestForkSlot:
         elsewhere = await asyncio.to_thread(
             log.store_ingested_images, "dashboard:elsewhere", str(other), [str(other)]
         )
-        other_dest = _IMAGE_DEST_RE.findall(elsewhere)[0]
+        other_dest = _image_dests(elsewhere)[0]
         parent.append(
-            "user", f"{stored}\nand ![mine]({typed})\nand ![theirs]({other_dest})", "msg msg-u"
+            "user",
+            f"{stored}\nand ![mine]({md_image_dest(typed)})"
+            f"\nand ![theirs]({md_image_dest(other_dest)})",
+            "msg msg-u",
         )
-        parent.append("assistant", f"here is mine ![shot]({shot})", "msg msg-a")
+        parent.append("assistant", f"here is mine ![shot]({md_image_dest(shot)})", "msg msg-a")
         await save_slot_off_loop(state, parent, best_effort=False)
 
         async with TestClient(TestServer(_make_app(state))) as client:
@@ -1448,8 +1456,8 @@ class TestForkSlot:
         assert await asyncio.to_thread(log.delete_session, parent_key) is True
 
         rows = log.read_messages(child_key)
-        user = _IMAGE_DEST_RE.findall(next(m for m in rows if m["role"] == "user")["content"])
-        agent = _IMAGE_DEST_RE.findall(next(m for m in rows if m["role"] == "assistant")["content"])
+        user = _image_dests(next(m for m in rows if m["role"] == "user")["content"])
+        agent = _image_dests(next(m for m in rows if m["role"] == "assistant")["content"])
         own_folder = f"{log._path(child_key).stem}.attachments"
         assert [Path(dest).parent.name for dest in user + agent] == [
             own_folder,
@@ -1457,5 +1465,5 @@ class TestForkSlot:
             f"{log._path('dashboard:elsewhere').stem}.attachments",
             own_folder,
         ]
-        assert user[1:] == [str(typed), other_dest]
+        assert user[1:] == [typed.as_posix(), other_dest]
         assert [Path(dest).is_file() for dest in user + agent] == [True, True, True, True]

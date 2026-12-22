@@ -200,7 +200,7 @@ worst case is one dropped export cycle rather than a corrupt shard.
 | `accept_traceparent` | `false` | While tracing is on, a valid W3C `traceparent` on an authenticated `POST /v1/chat/completions` or `POST /api/hooks/agent` parents the turn under the caller's span. |
 | `beacon_enabled` | `true` | The anonymous daily heartbeat. See "Anonymous outbound telemetry" below. |
 | `beacon_endpoint` | the shipped CloudFront URL | HTTPS base URL of the heartbeat; empty sends nothing, a non-https value is cleared. |
-| `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). Empty = no alerts. |
+| `plan_alert_pcts` | `[]` | Plan-credit percentages (above 0, at most 1000) at which to send one notification per plan period, read when the credit pill refreshes (`dashboard/handlers/plan_credit_alerts.py`). A reading with Kiro usage windows carries no monthly credits, so it sends none. Empty = no alerts. |
 | `day_spike_factor` | `0` | One notification per local day when today's credits reach this many times the mean of the last 7 days that used any (at least 3 such days, at least 5 credits today), read when the credit pill refreshes. 0 = off. |
 
 Field validation (`TelemetryConfig.__post_init__`): `export_interval_seconds`
@@ -1402,7 +1402,20 @@ local date). It is always on (not gated by `telemetry.enabled`) and never
 egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record`
 (sync) / `persist_token_record_async` (the chat hot path — builds the record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort
-(exceptions swallowed, no fsync). Aggregated for the dashboard by
+(exceptions swallowed, no fsync). `stream_and_collect` returns only text, so a
+turn run through it gets its row from its caller. A caller with no writer of its
+own wraps the stream in `usage.py::turn_usage_row` (an app's agent turn and
+one-shot, the crewmate lessons draft, the judge's own-session call and the memory
+provider bench that reuses it, a sub-agent report injected into its parent's
+session, the workflow authoring turn, a task run's lesson extraction): it reads
+the turn's billing back off the provider and builds one row as the block exits,
+on a return or an `Exception` (marked `delivered: false`), never on a cancel. A
+non-`bg:` caller also marks the row with whether its caller got reply text (the
+text it returns), so a caller that got none is `delivered: false`. The row's file
+append runs on a held task the block's exit does not wait for. That read consumes
+the total `stream_and_collect` published, so the block's `TurnUsageRead` holds it
+for a later reader of the same turn (the sub-agent report's interaction event).
+Aggregated for the dashboard by
 `_parse_token_history` (30-day window, shard-fingerprint + 120s-TTL cache).
 The Wrapped year totals (`usage_wrapped.year_totals`) read each shard once:
 its rows are summed into fixed 15-minute UTC buckets, kept in memory under the
@@ -1438,7 +1451,7 @@ Each row (`_build_token_record`) carries:
 | `context_window` | int | served context-window size in tokens (int-coerced) |
 | `context_sum` | int | the context-window occupancy after each of the turn's model calls, added up (`TurnUsage.context_sum_tokens`): the volume of context the turn's calls carried, cached or not. Measured per call on kiro-cli; `0` when the window is unknown or the provider reports no per-call reading. Not a billed token count |
 | `stop_reason` | str | the turn's terminal stop reason read off the EVENT_COMPLETE event, or a synthetic reason on a dashboard turn that ended without one (`_persist_abnormal_turn_usage`: the caller's reason, else `cancelled`); `""` when the producer has none, e.g. a bare `TurnUsage` from `provider_last_turn_usage`. Free-form is fine HERE (the row store has no cardinality limit, unlike OTel attrs) — this is where per-agent stall analysis happens: joining `stop_reason` (`error: tool stall` / `stale_recover`) against the row's `agent` field attributes watchdog outcomes to free-form agent names retroactively |
-| `delivered` | bool | whether the turn streamed any reply text (`_saw_text_chunk` at EVENT_COMPLETE), so a billed tool-only turn reads apart from one that answered. A backend control notice streamed as text (the claude adapter's `Compacting...`) counts as text; a quiet end on a terminal directive records `false`. Written by the dashboard's two write sites: the complete path (`turn_stats._on_complete`) and the abnormal-end seam (`_persist_abnormal_turn_usage`, from the same `_saw_text_chunk`). Every other writer leaves the key off, which means unknown, not undelivered |
+| `delivered` | bool | whether the turn streamed any reply text (`_saw_text_chunk` at EVENT_COMPLETE), so a billed tool-only turn reads apart from one that answered. A backend control notice streamed as text (the claude adapter's `Compacting...`) counts as text; a quiet end on a terminal directive records `false`. Written by the dashboard's two write sites: the complete path (`turn_stats._on_complete`) and the abnormal-end seam (`_persist_abnormal_turn_usage`, from the same `_saw_text_chunk`), and by `turn_usage_row`: `false` on any of its rows whose turn raised and, on a return, whether a non-`bg:` caller's own caller got reply text. Every other writer leaves the key off, which means unknown, not undelivered |
 | `transcript` | str | the key of the transcript the dashboard tab writes to (`slot_history_key(slot)`). A tab linked to another session (a task review, a workflow, a cron run) writes under a key its slot name cannot reach, and the row is the one record that outlives the tab, so this is how the Telemetry card finds a closed tab's transcript. Written by the dashboard's two write sites (the complete path and the abnormal-end seam); every other writer leaves the key off, and rows written before the field have none |
 | `harness` | str | the effective harness of the session the turn ran on, in the `kirocrew.harness` vocabulary (`metrics.harness.harness_of(model_source)`, the same value that labels the turn samples): `kiro`, `kas`, `codex`, …, or `claude_code` on the Claude Code seam. It is what tells a Codex turn from a kiro-cli one, since both record `provider: acp`; Session Activity counts sessions by it (`usage_store._SHARD_COUNTED_HARNESSES`). Written by every writer that passes `model_source`; a writer that passes none, an unresolved harness (`unknown`), and rows written before the field leave the key off |
 | `acp_session_id` | str | the ACP session the turn ran in (`crew_log.emit_state.session_id_of(model_source)`): one per conversation, where a cron job, a heartbeat or a channel thread reuses one `slot` for every run. Session Activity keys a row-counted session by it first (`usage_sessions._shard_sessions`). Written by every writer that passes `model_source`; a provider with no session yet, a writer that passes none, and rows written before the field leave the key off |
@@ -1946,6 +1959,11 @@ change of the host's time zone puts a later turn in an earlier day's shard), wit
 context meter pair), plus `delivered` when the row carries a boolean one (the
 Spend drill-down marks a `false` turn "no reply"). A non-numeric or non-finite
 field is dropped from its row, never the row itself.
+The walk is `usage_rows.slot_turn_rows`, outside `kiro_crew.dashboard.handlers`:
+`kirocrew chat --headless` sums a run's credits through it from the data home's shard
+directory without importing that package
+(`test/test_cli_chat_headless_credits_import.py` holds that in a fresh interpreter), and
+`usage.slot_turn_usage` passes it the facade's shard lister and clock.
 `handlers/telemetry.py::api_usage_turns` serves it as
 `GET /api/usage/turns?slot=<session key>[&days=N | &since=&until=]` (`400` on a
 missing slot; the window is read by the same `resolve_window` as the panel, so the
@@ -2647,7 +2665,14 @@ or never came on a turn that ran that long (`slow_first_visible`), its longest m
 stream carried a `retry_wait` status, a model fallback or an MCP start failure, it
 stopped on `timeout`, `stale_recover` or an `error:` reason, or the stream raised.
 A watchdog completion carrying `stale_idle_secs` adds `stale_turn_end` to the
-reasons and records the idle duration, without changing its `end_turn` stop reason. A
+reasons and records the idle duration, without changing its `end_turn` stop reason.
+A turn streamed inside `turn_anomalies.nobody_waits()`, in the task that entered it,
+never gets `slow_first_visible`, because no person waits on its reply; every other
+reason still applies to it. `background_turn` enters it around its caller's block
+(memory consolidation, its judges, channel chat titles). A background one-liner
+(`run_bg_oneliner`: dashboard chat titles, session summaries) does not, since a person
+can wait on one (a session summary they asked for), so it keeps the reason. The mark is
+read once as the turn's stream opens. A
 line holds the session key, backend, model, the reasons, the timings in seconds,
 event and tool-call counts (`first_output_s` counts a thought, `first_visible_s`
 does not), notice counts, the stop reason and the exception class

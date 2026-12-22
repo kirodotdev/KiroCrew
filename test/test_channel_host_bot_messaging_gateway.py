@@ -57,7 +57,9 @@ async def test_the_gateway_runs_bot_messaging_and_delivers_to_the_channel_s_sess
         got.append((session_key, text))
         return True
 
-    async def open_session(get_state: Any, load: Any, crew_bot: str, channel: str) -> str:
+    async def open_session(
+        get_state: Any, load: Any, crew_bot: str, channel: str, home: bool = False
+    ) -> str:
         opened.append((crew_bot, channel))
         return f"dashboard:{crew_bot}-{channel}"
 
@@ -146,7 +148,9 @@ async def test_a_closed_channel_session_is_replaced_and_the_message_still_arrive
         got.append((session_key, text))
         return True
 
-    async def open_session(get_state: Any, load: Any, crew_bot: str, channel: str) -> str:
+    async def open_session(
+        get_state: Any, load: Any, crew_bot: str, channel: str, home: bool = False
+    ) -> str:
         key = f"dashboard:{crew_bot}-{channel}-{len(opened) + 1}"
         opened.append(key)
         return key

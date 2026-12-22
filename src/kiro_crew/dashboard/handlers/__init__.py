@@ -1077,7 +1077,7 @@ from kiro_crew.dashboard.handlers.browser_recordings import (  # noqa: E402, F40
 
 # Computer use — the Settings config pair (browser, cookie-authed) plus the two
 # loopback legs: ``invoke`` (the ``kirocrew-computer`` MCP shim's forward) and
-# ``frame`` (the live-view PiP mirror of an already-captured screenshot).
+# ``frame`` (the live-view mirror of an already-captured screenshot).
 from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_get,
     api_computer_use_config_save,

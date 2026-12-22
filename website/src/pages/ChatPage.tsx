@@ -106,6 +106,7 @@ import { isComposerSendHeld, useComposerSendHeld } from '../utils/composerSendHo
 
 import JumpRevealContext from '../hooks/JumpRevealContext'
 import SearchHighlightContext from '../hooks/SearchHighlightContext'
+import { CronForkProvider } from './chat/CronForkHint'
 import type { ChatHistoryHostActions } from '../components/chatHistorySearch/ChatHistorySearch'
 import type { ChatHistoryHit } from '../api/client'
 import { useJumpMark } from './chat/page/jumpMark'
@@ -674,6 +675,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The same hosts whose transcript hides Fork: a fork would move the global
   // active session away from the session the host panel is bound to.
   const forkUnavailable = !!embedded && !popout
+  // A cron tab's refused call offers this: the whole transcript, from the head.
+  const forkWholeChat = useMemo(
+    () => (forkUnavailable ? null : () => handleFork(undefined, undefined, 'head')),
+    [forkUnavailable, handleFork],
+  )
   useClearExternalPrefillWhenEmpty(activeSlot, composerDraft)
   const {
     send, restoreSentTurn, composerSend,
@@ -1371,6 +1377,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             {/* The open history search's text, marked in the rows as the
                 preview marks it; no current match, so nothing here scrolls. */}
             <SearchHighlightContext.Provider value={transcriptHighlight}>
+            <CronForkProvider fork={forkWholeChat}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} steerOnly={!!(currentCrewRoot && currentSlot)} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -1387,6 +1394,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            </CronForkProvider>
             </SearchHighlightContext.Provider>
             {/* An app's ChatPanel reports the rows this transcript drew, from the committed snapshot. */}
             {/* Not while a reading-position restore hides the rows behind the skeleton (ChatTranscriptView). */}

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { motion, useReducedMotion } from 'framer-motion'
 import {
   Check, Copy, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
@@ -22,6 +21,7 @@ import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { useRecordedThumb } from '../../hooks/useBrowserLive.replay'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { frameBoxStyle, useFrameMaxHeight } from './browserLiveFit'
+import { LiveBadge } from './liveCardShell'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
@@ -284,7 +284,6 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   /** A reopened view (the turn is over): fold it back to the done line. */
   onCloseLive?: () => void
 }) {
-  const reduce = useReducedMotion()
   const inControl = turn.state === 'in_control'
   const loginNeeded = turn.state === 'login_needed'
   const target = openTarget(turn)
@@ -354,15 +353,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
           </>
         ) : (
           <>
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-              <motion.span
-                aria-hidden="true"
-                className="inline-block size-2 rounded-full bg-ok"
-                animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-                transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-              />
-              {i18nT('pages.chat.browserLiveCard.live')}
-            </span>
+            <LiveBadge label={i18nT('pages.chat.browserLiveCard.live')} />
             <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-bg px-2.5 py-1 text-[13px]">
               {isHttps(turn.url)
                 ? <Lock size={13} aria-hidden="true" className="text-muted shrink-0" />
@@ -615,7 +606,6 @@ export function BrowserLiveStagedRow({ turn, replaying, surface, onBringBack }: 
   surface: 'panel' | 'sheet'
   onBringBack: () => void
 }) {
-  const reduce = useReducedMotion()
   const inControl = turn.state === 'in_control'
   const live = !replaying && (turn.state === 'live' || inControl || turn.state === 'login_needed')
   const where = surface === 'panel'
@@ -624,15 +614,7 @@ export function BrowserLiveStagedRow({ turn, replaying, surface, onBringBack }: 
   return (
     <div className="flex items-center gap-2 px-3 py-2 min-h-[44px]" data-testid="browser-live-staged">
       {live ? (
-        <span className="flex items-center gap-1.5 text-[12px] font-semibold text-ok whitespace-nowrap" role="status">
-          <motion.span
-            aria-hidden="true"
-            className="inline-block size-2 rounded-full bg-ok"
-            animate={reduce ? undefined : { opacity: [1, 0.35, 1] }}
-            transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-          />
-          {inControl ? i18nT('pages.chat.browserLiveCard.you_are_in_control') : i18nT('pages.chat.browserLiveCard.live')}
-        </span>
+        <LiveBadge label={inControl ? i18nT('pages.chat.browserLiveCard.you_are_in_control') : i18nT('pages.chat.browserLiveCard.live')} />
       ) : (
         <span className="flex items-center gap-1.5 text-[12px] font-semibold text-text whitespace-nowrap">
           <History size={13} aria-hidden="true" className="text-muted" />

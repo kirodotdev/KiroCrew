@@ -173,6 +173,8 @@ _action = _load_sibling("_lr_action_lanes", "_review_action_lanes.py")
 _stale = _load_sibling("_lr_stale_copy", "_review_stale_copy.py")
 # The patch every lane reads, rendered with the target branch tip's attributes.
 _patch = _load_sibling("_lr_patch", "_review_patch.py")
+# The PR title and body, or the commit message, framed as untrusted text.
+_intent = _load_sibling("_lr_intent", "_review_intent.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -736,64 +738,12 @@ def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str, base
 # --------------------------------------------------------------------------
 # PR intent
 # --------------------------------------------------------------------------
-# Functional mirror of the workflow's perl media filter. Media links are pure
-# prompt-budget cost with no review signal; this is the one auxiliary transform
-# whose implementation is ours rather than lifted, because a perl regex is not
-# portable into Python verbatim. It carries no contract meaning.
-_MEDIA_SUBS = (
-    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), "[image removed]"),
-    (re.compile(r"<img\b[^>]*>", re.IGNORECASE), "[image removed]"),
-    (re.compile(r"<video\b[^>]*>.*?</video>", re.IGNORECASE | re.DOTALL), "[video removed]"),
-    (re.compile(r"<source\b[^>]*>", re.IGNORECASE), ""),
-    (re.compile(r"^\s*https?://\S*user-attachments/\S+\s*$", re.IGNORECASE | re.MULTILINE),
-     "[media removed]"),
-)
-
-
 def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
     """Return (intent_text, source) - the PR's title/body, else the commit message."""
-    rc, out, _ = run(
-        ["gh", "pr", "view", "--json", "title,body"], cwd=worktree
-    )
-    if rc == 0 and out.strip():
-        try:
-            payload = json.loads(out)
-        except ValueError:
-            payload = {}
-        title = (payload.get("title") or "").strip()
-        if title:
-            body = (payload.get("body") or "").strip() or no_description
-            return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    # Under log.showSignature a signed commit's verification lines print first.
-    rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
-    message = out.strip()
-    if not message:
-        return "", "unavailable"
-    lines = message.splitlines()
-    body = "\n".join(lines[1:]).strip() or no_description
-    return "Title: {}\n\nDescription:\n{}".format(lines[0].strip(), body), "commit message"
+    return _intent.collect_intent(run, worktree, no_description)
 
 
-def frame_intent(
-    intent: str, framing: str, unavailable: str, truncation_notice: Optional[str], cap: int
-) -> str:
-    """Wrap the intent in the workflow's own UNTRUSTED framing + nonce markers."""
-    for pattern, replacement in _MEDIA_SUBS:
-        intent = pattern.sub(replacement, intent)
-    encoded = intent.encode("utf-8")
-    truncated = len(encoded) > cap
-    if truncated:
-        intent = encoded[:cap].decode("utf-8", "ignore")
-    nonce = secrets.token_hex(16)
-    out = [framing, "PR_INTENT_BEGIN::{}".format(nonce)]
-    if intent.strip():
-        out.append(intent)
-        if truncated and truncation_notice:
-            out.append(truncation_notice)
-    else:
-        out.append(unavailable)
-    out.append("PR_INTENT_END::{}".format(nonce))
-    return "\n".join(out)
+frame_intent = _intent.frame_intent
 
 
 # --------------------------------------------------------------------------
@@ -1397,10 +1347,16 @@ def render_task_file(
                 lane.local_model, lane.profile_model, lane.ci_model
             )
         )
+        if lane.local_model == lane.profile_model and lane.local_model != lane.fallback_model:
+            parts.append(
+                "- If a call fails for capacity or throttling (HTTP 429 or 503, throttled, "
+                f"at capacity), drop to `{lane.fallback_model}` and say so in your output."
+            )
     else:
         parts.append(
-            "- Model pin: `{}` (CI pins `{}`). If unavailable, drop to `{}` and say so "
-            "in your output - local green is then weaker than server green.".format(
+            "- Model pin: `{}` (CI pins `{}`). If unavailable, or a call fails for capacity "
+            "or throttling (HTTP 429 or 503, throttled, at capacity), drop to `{}` and say "
+            "so in your output - local green is then weaker than server green.".format(
                 lane.local_model, lane.ci_model, lane.fallback_model
             )
         )

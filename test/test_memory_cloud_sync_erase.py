@@ -348,14 +348,23 @@ def test_an_erase_session_reads_and_deletes_and_never_writes_a_record(account) -
     assert account.bff.calls == []
 
 
-def test_a_step_waits_for_a_round_that_holds_the_stores(account) -> None:
+def test_a_step_waits_for_a_round_that_holds_the_stores(account, monkeypatch) -> None:
     account.fill(1)
 
     async def scenario() -> list[str]:
         order: list[str] = []
-        async with service.store_lock():
-            step = asyncio.ensure_future(erase.erase_step(sleep=lambda _s: asyncio.sleep(0)))
-            await asyncio.sleep(0.05)
+        lock = service.store_lock()
+        attempted = asyncio.Event()
+
+        def observed_lock() -> asyncio.Lock:
+            attempted.set()
+            return lock
+
+        monkeypatch.setattr(service, "store_lock", observed_lock)
+        async with lock:
+            step = asyncio.create_task(erase.erase_step(sleep=lambda _s: asyncio.sleep(0)))
+            await attempted.wait()
+            assert not step.done()
             order.append(f"round holds the lock, {account.left()} left")
         await step
         order.append(f"step ran, {account.left()} left")

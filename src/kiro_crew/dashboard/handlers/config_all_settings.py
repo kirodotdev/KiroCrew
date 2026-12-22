@@ -680,11 +680,9 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
 
 def _timezone_error(value: str) -> str | None:
     """Refuse a zone the cron scheduler cannot load; ``""`` clears it to the host's."""
-    from kiro_crew.cron_service.schedule import is_valid_timezone
+    from kiro_crew.cron_service.schedule import timezone_setting_error
 
-    if value == "" or is_valid_timezone(value):
-        return None
-    return "must be an IANA timezone name such as America/Los_Angeles, or local"
+    return timezone_setting_error(value)
 
 
 def _sso_start_url_error(value: str) -> str | None:

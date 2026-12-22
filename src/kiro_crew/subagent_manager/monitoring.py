@@ -27,12 +27,12 @@ _glue_logger = _logging.getLogger(__name__)
 #: a capacity wait and is deliberately not counted as a memory wait.
 _START_QUEUE_MAX_SECS = 1800.0
 
-#: Longest a start may stay silent after its runtime is up (``_pid`` is recorded
-#: only once the session exists) with no frame on its own session and no turn,
-#: before it is reaped as never answering its first prompt. Without it, a runtime
-#: that finished its handshake but wedged on the first prompt ran to the full
-#: ``subagent_timeout_secs``: the startup watchdog stops looking once a PID exists.
-_FIRST_PROMPT_SILENT_SECS = 300.0
+#: Longest a start may stay silent after its runtime is up (``_pid`` is recorded once its
+#: session exists; the startup watchdog stops there) with no frame on its own session and no
+#: turn, before it is reaped as never answering its first prompt. The same for every model
+#: (one was silent 405 s on KAS before its first answer), and one reaper sweep under the turn's
+#: 600 s stale window, which would cancel and re-send the prompt first and so disarm this.
+_FIRST_PROMPT_SILENT_SECS = 540.0
 
 #: Longest the learned settled map goes without a re-read when no run recorded a
 #: settled reading. Readings age out of it (``SETTLED_SAMPLE_MAX_AGE_SECS``), and

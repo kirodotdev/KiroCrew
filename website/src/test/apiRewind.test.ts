@@ -34,6 +34,12 @@ describe('api.rewind', () => {
     expect(result).toEqual({ ok: true, at_message_index: 2 })
   })
 
+  it('adds the row id only when the row has one', async () => {
+    await api.rewind('slot-abc', 'ts', 'edited', 'mid-1')
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ ts: 'ts', content: 'edited', at_message_id: 'mid-1' })
+  })
+
   it('URL-encodes slot keys with special characters', async () => {
     await api.rewind('slot/with spaces & symbols', 'ts', 'content')
     const [url] = fetchSpy.mock.calls[0] as [string, RequestInit]

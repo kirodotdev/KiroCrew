@@ -15,6 +15,7 @@ from kiro_crew.memory_cloud_sync import (
     launch_import,
     launch_sources,
 )
+from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="the destination worker uses POSIX publication"
@@ -59,7 +60,7 @@ def test_bootstrap_reserves_the_imported_roster_only_for_a_selected_launch(tmp_p
         cwd=tmp_path,
         env={"ImportMemoryRoster": str(selected).lower()},
         check=True,
-        timeout=10,
+        timeout=default_timeout(),
     )
     marker = tmp_path / ".kiro/crew" / FIRST_CREWMATE_MARKER
     assert marker.exists() is selected

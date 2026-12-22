@@ -1771,7 +1771,8 @@
       "summary": "Summary",
       "timeout": "Timeout",
       "timestamp": "Timestamp",
-      "trigger": "Trigger"
+      "trigger": "Trigger",
+      "held": "Usage limit"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",
@@ -2754,6 +2755,7 @@
     },
     "sidePanelLayout": {
       "more_below": "More below",
+      "resize_section_list": "Resize section list",
       "update_available": "update available"
     },
     "sideSheet": {
@@ -3767,7 +3769,6 @@
     },
     "computerUseLive": {
       "live": "Live · read-only",
-      "last_screenshot": "Last screenshot",
       "reason_secure_field": "Paused: password field",
       "reason_walk_incomplete": "Paused: window too large",
       "reason_window_unavailable": "Paused: window unavailable",
@@ -3781,7 +3782,7 @@
       "reason_not_driving": "Stopped: agent idle",
       "reason_consent_pending": "Waiting for first screenshot",
       "reason_stalled": "Stopped: capture too slow",
-      "reason_busy": "Stopped: other chat is live",
+      "reason_busy": "Starts when another chat's live view ends.",
       "reason_disabled": "Stopped: Computer Use off",
       "reason_live_off": "Stopped: live view off",
       "reason_unsupported": "Not available here",
@@ -4976,7 +4977,9 @@
         "kas_route_relay": "Your agent runs through kiro-cli.",
         "kas_route_bundle": "Your agent runs on {{productName}}'s own engine.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause."
+        "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
+        "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
+        "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -5183,6 +5186,10 @@
         "no_prompt_yet": "No prompt has been sent in this session yet.",
         "retry": "Retry",
         "starting": "Opening a new draft session…"
+      },
+      "cronForkHint": {
+        "fork": "Continue in new chat",
+        "hint": "This scheduled job's chat has limited permissions. A new chat uses your usual ones."
       }
     },
     "chatPage": {
@@ -6708,7 +6715,6 @@
       "profile_worker_cap": "Workers at once",
       "profile_worker_cap_hint": "How many sessions {{name}} can keep open at once: its workers and every session opened under them. A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. Your own chats with {{name}} and sub-agent runs don't count. Only you can change this, not {{name}}.",
       "profile_worker_cap_none": "No limit",
-      "profile_worker_cap_conducting": "{{limit}} (Workers can conduct is on)",
       "schedule_up_next": "Up next",
       "schedule_in": "Runs in {{time}}",
       "schedule_none": "Nothing wakes this bot on its own yet.",
@@ -7265,7 +7271,7 @@
         "merge": "Merge",
         "plan_memory_files": "Plan memory files:",
         "replace": "Replace",
-        "replace_mode_will_overwrite_existing_data_contin": "Replace mode will overwrite existing data. Continue?",
+        "replace_mode_will_overwrite_existing_data_contin": "Replace overwrites this install's data and every settings file the archive carries, including the approval, hook and sandbox settings in those files, and does not pause the archive's message schedules. Import only a backup you made. Continue?",
         "share_memory_confirm": "Export memory",
         "share_memory_intro": "The file holds the items below.",
         "share_memory_item_episodic": "Summaries the agent kept from past conversations (not the chats)",
@@ -9205,6 +9211,8 @@
       },
       "remoteControlCard": {
         "title": "Remote Control",
+        "endpoint_id": "Endpoint ID",
+        "copy_endpoint_id": "Copy endpoint ID",
         "on": "Remote Control is on. Your Kiro account can reach {{productName}} from your other devices.",
         "not_connected": "Remote Control is on but not connected. If you set it up since {{productName}} last started, restart {{productName}}. If the Tunnel tile on Overview shows an error, that error says why. If Remote Control uses this Crew’s Kiro sign-in, it needs a current company SSO sign-in. Sign in with your company SSO from Settings → Kiro account.",
         "connecting": "Remote Control is on and connecting. No restart is needed.",

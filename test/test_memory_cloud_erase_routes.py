@@ -239,7 +239,7 @@ async def test_a_crew_that_does_not_answer_in_time_is_unreachable(hub, monkeypat
         yield  # pragma: no cover
 
     monkeypatch.setattr(hub.peer, "proxy_request", never)
-    monkeypatch.setattr(instance_memory_erase, "STEP_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr(instance_memory_erase, "STEP_TIMEOUT_SECS", 0)
 
     response = await instance_memory_erase.api_instances_memory_erase(_hub_request(hub))
 
