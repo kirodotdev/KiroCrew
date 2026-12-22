@@ -95,12 +95,10 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     _skill_scope = _k._skill_scope
     folder_hook_checkout = _k.folder_hook_checkout
     agent_mod = _k.agent_mod
-    declared_servers = _k.declared_servers
     deny_refused_targets = _k.deny_refused_targets
     excluded_whole = _k.excluded_whole
     founding_grants_spec = _k.founding_grants_spec
     hold_to_parents = _k.hold_to_parents
-    include_mcp_json = _k.include_mcp_json
     inheritance_off_notice = _k.inheritance_off_notice
     kas_agents_mod = _k.kas_agents_mod
     kas_globs = _k.kas_globs
@@ -127,7 +125,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     session_servers_mod = _k.session_servers_mod
     shell_refused_notice = _k.shell_refused_notice
     worker_shell_refused_notice = _k.worker_shell_refused_notice
-    stamp_settings_mcp = _k.stamp_settings_mcp
+    stamp_with_env_shadows = _k.stamp_with_env_shadows
     unmatched_disabled_globs = _k.unmatched_disabled_globs
     unmatched_globs_notice = _k.unmatched_globs_notice
     use_aws_notice = _k.use_aws_notice
@@ -471,20 +469,25 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     registry_files: set[str] = set()
     # The mcp.json / cli.json reads the wire envelope finishes the block
     # from, read here off the loop and beside the session's own directory.
-    custom_agents = stamp_settings_mcp(
+    # Before the parents' and founders' limits below, so those reach the
+    # settings-file servers Kiro Crew launches for their ``${env:NAME}``.
+    custom_agents = stamp_with_env_shadows(
         custom_agents,
         agent,
+        spec,
         session_cwd or work_dir,
-        declared=declared_servers(spec, scope_muted=scope_muted),
         # Called for every session so the first one records the list; only
         # a user-level spec can be on it, since a checkout's spec of the
         # same name is not the file that was recorded.
         legacy_mcp_json=legacy_mcp_json(agent, agents_dir, spec) and prompt_dir == agents_dir,
         notices=spec_notices,
         unmatched=unmatched,
-        # From the spec: the projected entry never carries a ``true``.
-        opted_in=include_mcp_json(spec) is True,
         registry_out=registry_files,
+        stub_server_names=stubbed,
+        session_key=session_key,
+        engine_features=engine_features,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        scope_muted=scope_muted,
     )
     # A server KAS does not start at all (muted in the spec, so never
     # declared, or an mcp.json server the agent does not load) needs no

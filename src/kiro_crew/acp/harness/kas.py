@@ -88,13 +88,8 @@ from kiro_crew.acp.kas_parent_limits import (
     run_is_held,
 )
 from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub, with_rendered_prompt
-from kiro_crew.acp.kas_settings_mcp import (
-    declared_servers,
-    excluded_whole,
-    include_mcp_json,
-    inherited_servers,
-    stamp_settings_mcp,
-)
+from kiro_crew.acp.kas_settings_mcp import excluded_whole, inherited_servers
+from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
 from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
@@ -176,13 +171,11 @@ _PROJECTION_NAMES = (
     _kiro_cli_builtin_reason,
     _missing_agent_reason,
     build_reuse,
-    declared_servers,
     deny_refused_targets,
     excluded_whole,
     founding_grants_spec,
     folder_hook_checkout,
     hold_to_parents,
-    include_mcp_json,
     inheritance_off_notice,
     kas_globs,
     legacy_mcp_json,
@@ -201,7 +194,7 @@ _PROJECTION_NAMES = (
     session_servers_mod,
     shell_refused_notice,
     worker_shell_refused_notice,
-    stamp_settings_mcp,
+    stamp_with_env_shadows,
     unmatched_disabled_globs,
     unmatched_globs_notice,
     use_aws_notice,

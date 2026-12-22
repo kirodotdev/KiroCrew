@@ -2552,8 +2552,11 @@ The details below describe the Kiro and Claude paths implemented directly here:
     registry mode, and reached by the agent's `tools` and `excludedTools`) whose
     stdio `env` or remote `headers` holds `${env:` gets a Kiro Crew SHADOW in the
     agent's block (`acp/kas_settings_mcp_env.py`, called in place of the stamp by
-    the KAS harness and each sub-agent target, before the parents' and founders'
-    limits). The shadow is the file's entry projected as an agent-file server
+    the KAS harness's projection (`acp/harness/kas_projection.py`, the Runtime
+    Fabric on or off) and each sub-agent target, before the parents' and founders'
+    limits). With the fabric on, a stdio shadow is an entry of the agent's block like
+    any other, so the shared engine's per-session scope and a worker's server
+    selection reach it (`test_runtime_fabric_env_shadows_on.py`). The shadow is the file's entry projected as an agent-file server
     with no session key, so it is the launcher or the header bridge, never a
     Connection bridge, and the entry is kept only when the projection came back as
     one; its file's `disabledTools` join `excludedTools`. The stamp lists the
