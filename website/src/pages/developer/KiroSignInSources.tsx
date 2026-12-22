@@ -3,7 +3,7 @@ import { Trans } from 'react-i18next'
 import { AlertTriangle, Info } from 'lucide-react'
 import { api, type KasBundleStatus, type KasLoginSourceAccount, type KasLoginSources } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
-import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import { accountProviderLabel } from '../../components/kasProviderLabel'
 import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
@@ -44,21 +44,28 @@ export function useKiroSignInSources() {
 
 /**
  * The built-in engine's status as last read, for what it says a `KIRO_API_KEY` set
- * on the host does (`api_key_in_use`, `api_key_ignored`). Observed only: the
- * app-level engine notice owns both reads, and stops this one when the main
- * harness is no longer Kiro Agent, so an entry left from before a switch of
- * harness is not shown.
+ * on the host does (`api_key_in_use`, `api_key_ignored`), wherever a session runs
+ * on Kiro Agent (`kasInUse`), Bots included. The config is observed only: the
+ * app-level engine notice owns that read. On a Kiro Agent main the notice polls
+ * the status too; elsewhere, as beside a Bot on Kiro Agent, nothing else reads
+ * it, so this one does. Nothing is returned once no session runs on Kiro Agent,
+ * so an entry left from before a switch of harness is not shown.
  */
 export function useObservedEngineStatus(): KasBundleStatus | undefined {
-  const kas = useQuery<AcpBackendConfig>({
+  const cfg = useQuery<AcpBackendConfig>({
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
     enabled: false,
-  }).data?.agent?.acp_backend === ACP_BACKEND_KAS
+  }).data
+  const kas = cfg !== undefined && kasInUse(cfg)
+  // The engine notice's own test (`KasEngineNotice`), so exactly one of the two reads.
+  const noticeReads = cfg?.agent?.acp_backend === ACP_BACKEND_KAS
   const { data } = useQuery<KasBundleStatus>({
     queryKey: ['kas-bundle'],
     queryFn: () => api.kasBundleStatus(),
-    enabled: false,
+    enabled: kas && !noticeReads,
+    // As the notice reads it: a failed read is not retried here.
+    retry: false,
   })
   return kas ? data : undefined
 }

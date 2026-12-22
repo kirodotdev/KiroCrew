@@ -93,7 +93,10 @@
 > same check: `kas_route.bundle_route_lacks_sign_in` answers no when the key signs in, so the chat's
 > sign-in prompt and the Bots alert do not ask for a sign-in, and `GET /api/kas-bundle` carries
 > `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
-> only, never the key), which Settings > Kiro account and the Agent Harness line print.
+> only, never the key), which Settings > Kiro account and the Agent Harness line print
+> wherever a session runs on KAS (`kasInUse`), a Bot beside another main harness included:
+> there the key counts as Kiro Crew's sign-in for the Credits card too. The engine notice reads
+> that status only on a KAS main, so elsewhere `useObservedEngineStatus` reads it itself.
 > First-run setup reads `api_key_in_use` too: it offers Continue with Kiro, which saves the
 > built-in harness and offers no sign-in, because a sign-in stored then would win over the key
 > at the next spawn. The Docker entrypoint likewise prints no `kirocrew kas login` step while the

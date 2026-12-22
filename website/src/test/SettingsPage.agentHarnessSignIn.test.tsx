@@ -18,7 +18,7 @@ vi.mock('../api/client', async importOriginal => {
     ...mod,
     api: {
       ...mod.api,
-      kirocrewConfig: vi.fn(() => Promise.resolve({ agent: { acp_backend: harness.value } })),
+      kirocrewConfig: vi.fn(() => Promise.resolve({ agent: { acp_backend: harness.value }, kas_in_use: kasInUse.value })),
       patchConfig: vi.fn(() => Promise.resolve({})),
       acpBackends: vi.fn(() =>
         Promise.resolve({
@@ -47,6 +47,8 @@ vi.mock('../api/client', async importOriginal => {
 
 const choices = vi.hoisted(() => ({ value: ['kiro', 'claude', 'kas'] }))
 const harness = vi.hoisted(() => ({ value: 'kiro' }))
+// The gateway's `kas_in_use`; `undefined` leaves it to the main harness.
+const kasInUse = vi.hoisted(() => ({ value: undefined as boolean | undefined }))
 vi.mock('../components/settingRef/useConfigSchema', async importOriginal => {
   const schema = () => new Map([['agent.acp_backend', { path: 'agent.acp_backend', type: 'enum', enum: choices.value }]])
   return {
@@ -113,6 +115,7 @@ const LAZY_TAB = { timeout: 10_000 }
 beforeEach(() => {
   choices.value = ['kiro', 'claude', 'kas']
   harness.value = 'kiro'
+  kasInUse.value = undefined
   sessionStorage.clear()
   // Not available in jsdom; the hook scrolls the anchor into view.
   Element.prototype.scrollIntoView = vi.fn()
@@ -253,6 +256,24 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       act(() => { qc.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_ignored: false }) })
       await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
       expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+    })
+
+    it('beside a Bot on KAS off a Claude Code main, nothing stored and the engine signing in with KIRO_API_KEY: the key header and the Credits card', async () => {
+      harness.value = 'claude'
+      kasInUse.value = true
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      // Read by the page itself: nothing else reads the engine status off a Kiro Agent main.
+      const bundle = vi.spyOn(api, 'kasBundleStatus').mockResolvedValue({ api_key_in_use: true, api_key_ignored: false } as never)
+      try {
+        renderAt('/settings/kiro-account')
+        const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'), LAZY_TAB)
+        expect(within(hero).getByText('Running on KIRO_API_KEY')).toBeInTheDocument()
+        expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+      } finally {
+        bundle.mockRestore()
+      }
     })
 
     it('on KAS, signed in to Kiro Crew with Kiro CLI on another account: the Credits card, no Kiro CLI notice', async () => {
