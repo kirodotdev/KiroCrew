@@ -544,8 +544,7 @@ async def test_the_owners_kb_picker_searches_what_the_destination_chat_may_read(
         patch("kiro_crew.execution_context.read_session_execution", read_execution),
         patch.object(la, "gateway_local_authorization", lambda: authorization),
         patch(
-            "kiro_crew.dashboard.handlers.knowledge_agent_context."
-            "require_owner_for_dashboard_caller",
+            "kiro_crew.dashboard.handlers.knowledge.require_owner_for_dashboard_caller",
             owner_gate,
         ),
     ):

@@ -44,6 +44,8 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.knowledge_access import _audited_write  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _grant_of  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _grant_withholds_memory  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _not_found  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _pipeline  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _sel_log  # noqa: F401
@@ -56,6 +58,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         audience_bot_names,
         caller_hides_source,
         caller_scope,
+        destination_reader,
         hidden_item_refusal,
         hidden_source_refusal,
         knowledge_reader,

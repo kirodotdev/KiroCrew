@@ -1921,5 +1921,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from datetime import timedelta, timezone  # noqa: F401
 
-    from kiro_crew.embeddings import PRIORITY_BULK, bulk_pace_delay  # noqa: F401
-    from kiro_crew.knowledge.chunker import MAX_CHUNKS_PER_FILE  # noqa: F401
+    from kiro_crew.embeddings import (  # noqa: F401
+        PRIORITY_BULK,
+        bulk_pace_delay,
+    )
+    from kiro_crew.knowledge.chunker import (  # noqa: F401
+        MAX_CHUNKS_PER_FILE,
+    )

@@ -661,7 +661,7 @@ async def test_the_owners_export_carries_bot_sources_apart_from_sources(library)
 
     app = _page_app(store, {"app": ""})
     with patch(
-        "kiro_crew.dashboard.handlers.knowledge_bundles.require_owner_for_dashboard_caller",
+        "kiro_crew.dashboard.handlers.knowledge.require_owner_for_dashboard_caller",
         owner_gate,
     ):
         async with TestClient(TestServer(app)) as client:
