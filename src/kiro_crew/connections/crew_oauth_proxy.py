@@ -604,12 +604,21 @@ def _refuse(status: int, error: str, code: str) -> Any:
 
 def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
-    if code == "token_unreachable":
-        # The stored sign-in may be fine: the provider did not answer.
+    from kiro_crew.connections.crew_oauth import is_transient, safe_error_code
+
+    if is_transient(code):
+        # The stored sign-in may be fine: the provider gave no verdict on it.
         return _refuse(
             502,
             "could not refresh the sign-in (the provider was unreachable); try again",
             "refresh_unavailable",
+        )
+    if code in ("grant_unreadable", "renewal_failed"):
+        return _refuse(
+            502,
+            "the stored sign-in could not be read or saved; try again, and if it persists "
+            "disconnect and connect again under Settings → Connections",
+            "grant_unreadable",
         )
     if code == "client_not_configured":
         return _refuse(
@@ -618,8 +627,6 @@ def _refresh_refusal(code: str) -> Any:
             "set it under Settings → Connections",
             "client_not_configured",
         )
-    from kiro_crew.connections.crew_oauth import safe_error_code
-
     shown = safe_error_code(code, "rejected")
     # The provider answered and refused: a retry will not help.
     return _refuse(

@@ -591,6 +591,42 @@ def _bare_orchestrator() -> Any:
 
 
 @pytest.mark.asyncio
+async def test_the_exit_path_waits_for_a_connection_renewal(monkeypatch, seams) -> None:
+    from kiro_crew.connections import renewal_tasks
+
+    monkeypatch.setattr(renewal_tasks, "_running", set())
+    monkeypatch.setattr(gw, "drain_sign_in_refresher", AsyncMock())
+    answered, order = asyncio.Event(), []
+
+    async def _renewal() -> None:
+        await answered.wait()
+        for _ in range(3):  # the vault write takes a few more turns of the loop
+            await asyncio.to_thread(lambda: None)
+        order.append("stored")
+
+    renewal = asyncio.create_task(renewal_tasks.run_to_end(_renewal()))
+    no_exit = _NoExitOs()
+    no_exit._exit = MagicMock(side_effect=lambda _code: order.append("exit"))
+    monkeypatch.setattr(gw, "os", no_exit)
+    orch = _bare_orchestrator()
+    orch._shutdown = AsyncMock(side_effect=answered.set)
+    waits: list[float] = []
+    drain = renewal_tasks.drain_renewals
+
+    async def _drain(timeout: float) -> None:
+        waits.append(timeout)
+        await drain(timeout)
+
+    monkeypatch.setattr(renewal_tasks, "drain_renewals", _drain)
+    await orch._shutdown_and_exit()
+    await renewal
+    assert order == ["stored", "exit"]
+    # What is left of a bound that is inside the shutdown's own.
+    assert len(waits) == 1 and 0 < waits[0] <= renewal_tasks.RENEWAL_DRAIN_SECS
+    assert renewal_tasks.RENEWAL_DRAIN_SECS < gw.GRACEFUL_SHUTDOWN_SECS
+
+
+@pytest.mark.asyncio
 async def test_the_exit_path_persists_skill_hits_accepted_inside_the_debounce_window(
     monkeypatch, seams, tmp_path
 ) -> None:

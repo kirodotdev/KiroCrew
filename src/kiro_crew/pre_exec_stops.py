@@ -146,11 +146,20 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
     tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
-    last. *occasion* is as in :func:`run_pre_exec_stops`.
+    last. *occasion* is as in :func:`run_pre_exec_stops`. Before a restart it first lets a
+    Connection's sign-in renewal reach its vault write; the exit path waits for that
+    itself, inside its shutdown budget.
     """
     # Imported here, not at module scope: the gateway's boot imports this module,
     # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional
     # subsystem's import to be gated.
+    if occasion == "restart":
+        try:
+            from kiro_crew.connections.renewal_tasks import drain_renewals
+
+            await drain_renewals()
+        except Exception:  # noqa: BLE001 - the exec or exit must still run
+            logger.debug("the sign-in renewal drain failed before restart", exc_info=True)
     try:
         from kiro_crew.crew_log import emit as crew_log_emit
 

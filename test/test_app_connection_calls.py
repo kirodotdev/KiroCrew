@@ -590,6 +590,18 @@ async def test_a_provider_403_is_a_permission_denial_not_a_sign_in(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
+async def test_a_407_is_an_upstream_failure_not_a_sign_in(mcp: tuple[FakeMcp, FakeSeams]) -> None:
+    fake, seams = mcp
+    fake.status_for = {"tools/call": 407}
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_call_failed")
+    assert err.value.upstream == {"status": 407, "type": "", "message": ""}
+    assert seams.dead == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
 async def test_the_arguments_are_checked_off_the_event_loop(
     mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1131,7 +1143,7 @@ def test_the_sign_in_state_reads_custody_and_the_vault(monkeypatch: pytest.Monke
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: False)
     assert calls._sign_in_state(SLUG) == "unavailable"
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: True)
-    for held, state in ((True, "ok"), (False, "sign_in"), (None, "sign_in")):
+    for held, state in ((True, "ok"), (False, "sign_in"), (None, "ok")):
         monkeypatch.setattr(crew_oauth, "holds_grant", lambda _s, h=held: h)
         assert calls._sign_in_state(SLUG) == state
 

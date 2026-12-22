@@ -49,7 +49,7 @@ from kiro_crew.connections.crew_oauth import (
     Tokens,
     TokenStore,
     _refresh_locks,
-    safe_error_code,
+    token_error,
 )
 from kiro_crew.connections.registry import CALLBACK_PATH, DCR_CALLBACK_PORT, get_provider
 from kiro_crew.loop_lock import LoopBoundLock
@@ -717,7 +717,7 @@ async def _token(client: Client, form: dict[str, str]) -> dict[str, Any]:
     status, doc, _ = await _post(client.token, form=form, auth=auth)
     error = doc.get("error")
     if status >= 400 or error:
-        raise CrewOAuthError(safe_error_code(error, f"token_http_{status}"))
+        raise token_error(status, error)
     return doc
 
 
@@ -738,9 +738,10 @@ async def refresh(
     slug: str, refresh_token: str, store: ClientStore | None = None
 ) -> dict[str, Any]:
     """One refresh with the stored client; ``needs_auth`` when none is stored."""
-    client, _ = await asyncio.to_thread((store or ClientStore()).read, slug)
+    client, revision = await asyncio.to_thread((store or ClientStore()).read, slug)
     if client is None:
-        raise CrewOAuthError("needs_auth")
+        # A revision without a client is an entry that does not open.
+        raise CrewOAuthError("needs_auth" if revision is None else "grant_unreadable")
     return await _token(client, {"grant_type": "refresh_token", "refresh_token": refresh_token})
 
 

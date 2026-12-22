@@ -380,7 +380,7 @@ agent.
 | `connection_call_not_approved` | 403 | Declared, not approved yet |
 | `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels |
 | `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
-| `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in |
+| `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in, or its OAuth app is not configured |
 | `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |
 | `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
 | `connection_governance_denied` | 403 | The governance policy forbids the tool |
@@ -389,7 +389,7 @@ agent.
 | `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
 | `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
-| `connection_unreachable` | 502 / 504 | Network error, or no answer in 60 seconds |
+| `connection_unreachable` | 502 / 504 | Network error, no answer in 60 seconds, or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
 | `connection_bad_reply` | 502 | The reply is past 8 MiB or not JSON-RPC |
 
 ## Embedded Chat

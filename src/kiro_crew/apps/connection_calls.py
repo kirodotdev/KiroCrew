@@ -130,8 +130,8 @@ def _sign_in_state(slug: str) -> str:
 
     if crew_oauth.is_custom_key(slug) or not crew_oauth.custody_on(slug):
         return "unavailable"
-    # ``None`` (the vault could not be read) is not a held grant either.
-    return "ok" if crew_oauth.holds_grant(slug) is True else "sign_in"
+    # ``None`` (the vault could not be read) is no known absence: the token read decides.
+    return "sign_in" if crew_oauth.holds_grant(slug) is False else "ok"
 
 
 async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None, str]:
@@ -146,18 +146,30 @@ async def _access_token(slug: str, refused: str | None) -> tuple[str, str | None
         tokens, revision = await crew_oauth.usable_grant(slug, refused=refused)
         return tokens.access, tokens.grant, revision
     except crew_oauth.CrewOAuthError as exc:
+        if exc.code == "client_not_configured":
+            raise ConnectionCallError(
+                409,
+                "connection_unavailable",
+                "The OAuth app for this Connection is not configured. "
+                "Set it in Settings → Connections.",
+            ) from None
         if exc.code == "needs_auth":
             # The grant the vendor or its token endpoint refused, as the proxy marks it,
             # so the app's page reads it as not connected and links to Connect.
             await _note_dead(slug, exc.revision if refused is None or exc.rejected else refused)
-        if exc.code == "token_unreachable":
             raise ConnectionCallError(
-                502,
-                "connection_unreachable",
-                "The sign-in could not be renewed: the provider did not answer.",
+                409, "connection_sign_in_required", f"Not connected. {SIGN_IN_HINT}"
             ) from None
+        # The grant is neither absent nor refused, so signing in is not the fix.
+        # An entry that never opens needs a new one, which only the person can make.
+        then = (
+            " If this keeps happening, disconnect it in Settings → Connections and connect again."
+        )
         raise ConnectionCallError(
-            409, "connection_sign_in_required", f"Not connected. {SIGN_IN_HINT}"
+            502,
+            "connection_unreachable",
+            f"The sign-in could not be read or renewed ({exc.code}). Try again."
+            + (then if exc.code == "grant_unreadable" else ""),
         ) from None
 
 
@@ -439,13 +451,6 @@ def _http_error(status: int) -> ConnectionCallError:
             "connection_permission_denied",
             "The provider refused this call for the signed-in account. "
             "Check that account's access to this tool.",
-            upstream={"status": status, "type": "", "message": ""},
-        )
-    if status == 407:
-        return ConnectionCallError(
-            409,
-            "connection_sign_in_required",
-            f"The provider refused the sign-in. {SIGN_IN_HINT}",
             upstream={"status": status, "type": "", "message": ""},
         )
     return ConnectionCallError(

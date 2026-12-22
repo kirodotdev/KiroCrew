@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
+from kiro_crew.connections.renewal_tasks import run_to_end
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +204,41 @@ def safe_error_code(value: Any, default: str) -> str:
     """
     code = _NOT_CODE_CHARS.sub("", value)[:64] if isinstance(value, str) else ""
     return code or default
+
+
+#: Failures of a renewal, beside :func:`_transient_status`, that say nothing about the grant.
+_TRANSIENT_CODES = frozenset(
+    {
+        "exchange_failed",
+        "server_error",
+        "slow_down",
+        "temporarily_unavailable",
+        "token_bad_answer",
+        "token_unreachable",
+    }
+)
+
+
+def _transient_status(status: int) -> bool:
+    return status >= 500 or status in (407, 408, 429)
+
+
+def token_error(status: int, error: Any) -> CrewOAuthError:
+    """A refusing token endpoint's answer, coded by its ``error`` or its status.
+
+    An outage, a proxy or a rate limit keeps the status: the body of such an answer
+    is no verdict on the grant, whatever ``error`` it names.
+    """
+    code = f"token_http_{status}"
+    return CrewOAuthError(code if _transient_status(status) else safe_error_code(error, code))
+
+
+def is_transient(code: str) -> bool:
+    """Whether a renewal that failed with *code* may work when tried again."""
+    status = code.removeprefix("token_http_")
+    return code in _TRANSIENT_CODES or (
+        status != code and status.isdigit() and _transient_status(int(status))
+    )
 
 
 def enabled() -> bool:
@@ -833,9 +869,7 @@ async def _post_token(slug: str, form: dict[str, str]) -> dict[str, Any]:
                     except (ValueError, aiohttp.ContentTypeError):
                         body = None
                     error = body.get("error") if isinstance(body, dict) else None
-                    if isinstance(error, str) and error:
-                        raise CrewOAuthError(safe_error_code(error, f"token_http_{resp.status}"))
-                    raise CrewOAuthError(f"token_http_{resp.status}")
+                    raise token_error(resp.status, error)
                 try:
                     doc = await resp.json(content_type=None)
                 except (ValueError, aiohttp.ContentTypeError):
@@ -1187,14 +1221,6 @@ class SignIn:
             await asyncio.wait({write})
 
 
-def _reread(slug: str, store: TokenStore) -> tuple[Tokens, str] | None:
-    """The pair another writer stored, with its grant id; ``None`` when none is usable. Blocking."""
-    try:
-        return ensure_grant_id(slug, store)
-    except CrewOAuthError:
-        return None
-
-
 async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tuple[Tokens, str]:
     """Rotate the pair once; commit before returning the new pair and its revision."""
     tokens, revision = held
@@ -1226,8 +1252,8 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tu
     except CrewOAuthError as exc:
         # Another writer (a second gateway on this data home) may have rotated the
         # single-use token first: re-read once before calling the grant dead.
-        again = await asyncio.to_thread(_reread, slug, store)
-        if again is not None and again[1] != revision:
+        again = await _identified(slug, store)
+        if again[1] != revision:
             return again
         if client is None and exc.code == "invalid_client":
             # The vendor dropped Crew's registration: the next Connect registers
@@ -1252,10 +1278,7 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tu
     # Persist BEFORE use: the old refresh token is already spent server-side.
     committed = await asyncio.to_thread(store.commit, slug, fresh, revision)
     if committed is None:
-        again = await asyncio.to_thread(_reread, slug, store)
-        if again is None:
-            raise CrewOAuthError("needs_auth")
-        return again
+        return await _identified(slug, store)
     _audit("connections_crew_oauth_refresh", "ok", slug)
     return fresh, committed
 
@@ -1305,6 +1328,11 @@ async def usable_grant(
     What :func:`access_grant` and :func:`usable_tokens` serve. *refused* is the
     revision the vendor answered 401 for, renewed only while it is still the stored
     one, as :func:`access_grant` says.
+
+    A caller may leave at any point. Before the renewal starts, that is all that
+    happens; once it runs, it holds the lock and goes on to the vault commit. Only
+    ``needs_auth`` says the grant is absent or refused; ``grant_unreadable`` and
+    every other code leave it standing.
     """
     store = store or TokenStore()
     held = await _identified(slug, store)
@@ -1312,19 +1340,32 @@ async def usable_grant(
     if not force and not held[0].expiring(time.time()):
         return held
     lock = _refresh_locks.setdefault(slug, asyncio.Lock())
-    async with lock:
-        current = await _identified(slug, store)
-        if current[1] != held[1] or (not force and not current[0].expiring(time.time())):
-            # Someone rotated it while this caller waited for the lock.
-            return current
-        try:
-            renewed = await _refresh(slug, store, current)
-        except CrewOAuthError as exc:
-            _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
-            exc.revision = current[1]
-            raise
-        await _settle_dead_grant(slug)
-        return renewed
+    await lock.acquire()
+    return await run_to_end(_renew(slug, store, held[1], force), lock.release)
+
+
+async def _renew(slug: str, store: TokenStore, seen: str, force: bool) -> tuple[Tokens, str]:
+    """Renew the pair unless one replaced revision *seen*. The caller took the refresh lock."""
+    current = await _identified(slug, store)
+    if current[1] != seen or (not force and not current[0].expiring(time.time())):
+        # Someone rotated it while this caller waited for the lock.
+        return current
+    try:
+        renewed = await _refresh(slug, store, current)
+    except Exception as exc:  # noqa: BLE001 -- a failed vault write or read is no verdict
+        if not isinstance(exc, CrewOAuthError):
+            logger.warning("renewing the %s sign-in failed (%s)", slug, type(exc).__name__)
+            exc = CrewOAuthError("renewal_failed")
+        _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
+        exc.revision = current[1]
+        if exc.rejected:
+            # Marked here too: the caller that would mark it may have left.
+            from kiro_crew.dashboard.connect_card_raise import mark_dead_grant
+
+            await mark_dead_grant(slug, current[1])
+        raise exc from None
+    await _settle_dead_grant(slug)
+    return renewed
 
 
 async def _settle_dead_grant(slug: str) -> None:
@@ -1335,11 +1376,11 @@ async def _settle_dead_grant(slug: str) -> None:
 
 
 async def _identified(slug: str, store: TokenStore) -> tuple[Tokens, str]:
-    """The held pair with its grant id; ``needs_auth`` when none is stored."""
+    """The held pair with its grant id; ``needs_auth`` only when none is stored."""
     try:
         held = await asyncio.to_thread(ensure_grant_id, slug, store)
-    except CrewOAuthError:
-        raise CrewOAuthError("needs_auth") from None
+    except Exception:  # noqa: BLE001 -- a vault that does not open is not an absent grant
+        raise CrewOAuthError("grant_unreadable") from None
     if held is None:
         raise CrewOAuthError("needs_auth")
     return held
@@ -1467,9 +1508,13 @@ async def disconnect(slug: str, store: TokenStore | None = None) -> dict[str, bo
     deletes only the revision it revoked: a pair that replaced it meanwhile is
     re-read and revoked too, so no stored token is dropped unrevoked. When another
     held slug shares the upstream grant (:func:`_shares_upstream_grant`) nothing is
-    revoked and only this entry is deleted: ``shared`` is then True.
+    revoked and only this entry is deleted: ``shared`` is then True. It may renew the
+    pair first, so it runs to its end when the caller leaves.
     """
-    store = store or TokenStore()
+    return await run_to_end(_disconnect(slug, store or TokenStore()))
+
+
+async def _disconnect(slug: str, store: TokenStore) -> dict[str, bool]:
     removed = False
     revoked = True
     seen = False

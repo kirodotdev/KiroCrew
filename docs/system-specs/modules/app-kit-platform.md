@@ -19028,6 +19028,11 @@ request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
 `connection_unreachable`). A vendor 401 renews the sign-in once, naming the revision it
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
 is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
+Only a grant known to be absent or refused is that code. A vault that could not be read, or
+a renewal that ended any other way (an outage, a rate limit, a proxy, a wrong client), is
+502 `connection_unreachable`, which the app may retry; an OAuth app that is not configured is
+409 `connection_unavailable`. The 60-second bound and a cancelled call end the wait, never
+the renewal ([connections](connections.md)).
 An HTTP 403 is 403 `connection_permission_denied`: the sign-in is valid and its account
 lacks access, so no sign-in hint is given. Each token read (the first and the renewal) returns the
 token with the id of the grant it belongs to, from one pair; unless the app's approval of

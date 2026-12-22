@@ -884,10 +884,16 @@ async def _shutdown_and_exit(
     # Remote session environments stop with the gateway that drives them, in
     # parallel with the graceful shutdown and under their own ceiling.
     _env_stop = asyncio.create_task(_stop_session_environments())
+    from kiro_crew.connections import renewal_tasks
+
+    _renewals_until = asyncio.get_running_loop().time() + renewal_tasks.RENEWAL_DRAIN_SECS
     try:
         await asyncio.wait_for(self._shutdown(), timeout=GRACEFUL_SHUTDOWN_SECS)
     except (asyncio.TimeoutError, Exception):
         logger.warning("Graceful shutdown timed out — force exiting")
+    # A Connection's renewal in flight reaches its vault write. Counted from the start
+    # of the shutdown, so it adds nothing to a shutdown that used its whole budget.
+    await renewal_tasks.drain_renewals(_renewals_until - asyncio.get_running_loop().time())
     await _sign_in_drain
     await _env_stop
     # The app backends this gateway spawned. The dashboard's cleanup hook stops

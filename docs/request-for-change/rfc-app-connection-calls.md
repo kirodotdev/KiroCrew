@@ -330,7 +330,7 @@ is 401, because an app client renews its app token on a 401.
 | Declared, not approved | 403 | `connection_call_not_approved` |
 | Body too large / too deep | 413 | `body_too_large` |
 | Body not an object with `tool` and `arguments` | 400 | `invalid_json` |
-| Crew does not hold this Connection's sign-in | 409 | `connection_unavailable` |
+| Crew does not hold this Connection's sign-in, or its OAuth app is not configured | 409 | `connection_unavailable` |
 | No grant, or the vendor refused the refreshed token | 409 | `connection_sign_in_required` |
 | Governance ceiling denies the tool | 403 | `connection_governance_denied` |
 | Tool not in the server's `tools/list` | 404 | `connection_tool_missing` |
@@ -338,7 +338,7 @@ is 401, because an app client renews its app token on a 401.
 | Vendor answered HTTP 403 (the account lacks access) | 403 | `connection_permission_denied` |
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
-| Timeout or network error | 504 / 502 | `connection_unreachable` |
+| Timeout or network error, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
 | Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
