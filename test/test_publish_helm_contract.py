@@ -62,6 +62,15 @@ def test_the_lane_accepts_a_call_and_keeps_the_existing_version_guard() -> None:
     )
     push = next(s for s in job["steps"] if s.get("name") == "Package and push")
     assert "steps.existing.outputs.exists == 'false'" in push["if"]
+    # A re-run that finds the version published checks it pins this release's image.
+    recheck = next(
+        s
+        for s in job["steps"]
+        if s.get("name") == "Check the existing chart pins this release's image (re-run)"
+    )
+    assert "steps.existing.outputs.exists == 'true'" in recheck["if"]
+    assert "inputs.version != ''" in recheck["if"]
+    assert "${IMAGE_REPOSITORY}@${IMAGE_DIGEST}" in recheck["run"]
 
 
 @pytest.mark.skipif(

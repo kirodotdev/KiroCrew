@@ -413,6 +413,30 @@ jobs:
           fi
           echo "Existing digest carries provenance from this workflow."
 
+      # A release re-run that finds its chart version already published must
+      # still find that chart pinned to the image this release passed in: a
+      # rebuilt image (new digest) under the same version would otherwise pass
+      # while `helm install` runs the old one. Nothing is overwritten; the run
+      # fails and a person decides.
+      - name: Check the existing chart pins this release's image (re-run)
+        if: env.PUBLISH == 'true' && steps.existing.outputs.exists == 'true' && inputs.version != ''
+        env:
+          CHART: ${{ steps.chart.outputs.chart }}
+          VERSION: ${{ steps.chart.outputs.version }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          IMAGE_REPOSITORY: ${{ inputs.image_repository }}
+        run: |
+          set -euo pipefail
+          PACKAGE="$RUNNER_TEMP/existing/${CHART}-${VERSION}.tgz"
+          test -f "$PACKAGE"
+          IMAGES="$(helm template kiro-crew-check "$PACKAGE" --namespace kiro-crew-check \
+            | grep -E '^ +image: .*/kirocrew[@:]' | awk '{print $2}' | sort -u)"
+          if [ "$IMAGES" != "${IMAGE_REPOSITORY}@${IMAGE_DIGEST}" ]; then
+            echo "::error::Published chart ${CHART} ${VERSION} renders '${IMAGES}', but this release's image is ${IMAGE_REPOSITORY}@${IMAGE_DIGEST}. The chart is left as it is; delete that chart version in the package settings and run again, or keep it on purpose."
+            exit 1
+          fi
+          echo "Existing chart ${VERSION} pins ${IMAGES}."
+
       # GHCR creates every new package private and never inherits visibility
       # from the repository.
       - name: Verify anonymous pull (package visibility)
