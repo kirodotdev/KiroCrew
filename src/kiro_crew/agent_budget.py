@@ -13,9 +13,11 @@ cgroup, less :data:`RESERVE_MB`, over the measured cost of one more active
 session), fixed when it is read and re-read every :data:`LIMIT_TTL_SECS`; a
 non-empty line re-reads it on that age too and admits whoever the new limit fits,
 so a full budget whose holders all wait on their own queued work moves once memory
-frees. The free memory already excludes what the running sessions use, so the
-slots they hold are added back, not counted twice. Measured on the Runtime Fabric
-box (KAS 0.66.117, gateway on): 64 workflow steps at once on shared engines held
+frees. At or below main's danger line (:meth:`AgentBudget._limit_for`,
+:mod:`kiro_crew.fabric_engine_capacity`) agent work gets neither the floor nor any room
+past the slots held at the reading. The free memory already excludes what the running
+sessions use, so the slots they hold are added back, not counted twice. Measured on the
+Runtime Fabric box (KAS 0.66.117, gateway on): 64 workflow steps at once on shared engines held
 about 127 MB each, so :data:`SESSION_COST_MB` is 128. The limit never falls below
 :data:`MIN_SLOTS` and never rises past the slots the whole machine buys
 (:func:`machine_slots`: physical memory, or the container's cgroup limit when that
@@ -95,15 +97,17 @@ stays behind a person's own sub-agents. Those are agent work like any child: the
 learned cap and a throttle hold them, they never overdraw, and the first borrows
 its parent's slot as any child does.
 
-Throttles. A per-account rate throttle teaches a cap on the agent turns (children
-and background work) that run at once (:mod:`kiro_crew.learned_throttle_cap`); past
+Throttles, one set per sign-in and harness (``fabric_engine_capacity.ThrottleKey``), so
+an account's throttle holds and clears only its own work. A per-account rate throttle
+teaches a cap on that account's agent turns (children and background work) that run at
+once (:mod:`kiro_crew.learned_throttle_cap`); past
 it agent work waits in this line, holding no session. Until the first such throttle
 there is no cap. The cap counts only agent turns that may have a model call in
 flight: a turn asleep before its own retry (:meth:`AgentBudget.off_cap`) and a turn
 whose every open tool call has been parkable for :data:`PARK_SECS`
 (:meth:`AgentBudget.note_in_tool`, reported by its session handle) keep their slot
 and stop counting, one state per held turn moved by one function. Any other
-throttle holds new agent turns for
+throttle is the service's and holds new agent turns of every account on its harness for
 :data:`THROTTLE_HOLD_SECS`, or for the server's retry-after when it sent one. A
 person's turns and a conductor's own are never held by either.
 The budget runs only with the runtime fabric on (``limits_off.AGENT_BUDGET`` is
@@ -121,7 +125,6 @@ import math
 import sys as _sys
 import threading
 import time
-import weakref
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew import _facade_mirror
@@ -134,6 +137,22 @@ from kiro_crew.agent_budget_price import (
     _priced,
 )
 from kiro_crew.agent_budget_records import _Held, _Waiter
+from kiro_crew.fabric_engine_capacity import (
+    _WHOLE_ROOM,
+    ANYONE,
+    LIMIT_TTL_SECS,
+    LOW_HOLD_SECS,
+    MIN_SLOTS,
+    PRIORITY_BACKGROUND,
+    PRIORITY_CHILD,
+    PRIORITY_CONDUCTOR,
+    PRIORITY_PERSON,
+    PRIORITY_PERSON_CHILD,
+    EngineCapacity,
+    ThrottleKey,
+    ThrottleLine,
+    _is_agent,
+)
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
 
@@ -146,7 +165,20 @@ if TYPE_CHECKING:
         main_price,
         shared_session_price_gb,
     )
-    from kiro_crew.learned_throttle_cap import LearnedCap, StartWidth
+    from kiro_crew.fabric_engine_capacity import (  # noqa: F401
+        _MAX_STATES,
+        _NEVER,
+        PARK_SECS,
+        PERSON_PAUSE_SECS,
+        PERSON_THROTTLE_DELAY_SECS,
+        RETRY_AFTER_HOLD_MAX_SECS,
+        RETURN_HOLD_MAX_SECS,
+        THROTTLE_HOLD_SECS,
+        ThrottleState,
+        _read_available_mb,
+        _read_critical_mb,
+        _same_account,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -157,8 +189,6 @@ logger = logging.getLogger(__name__)
 PERSON_BURST_SLOTS = 34
 #: Memory kept free for the gateway, the engines' own baseline and the host.
 RESERVE_MB = 2048
-MIN_SLOTS = 4
-LIMIT_TTL_SECS = 30.0
 #: How long a grant or an engine founding stays charged against the readings after it:
 #: until then its memory may not be resident, and a reading would count it free again
 #: (width is rebuilt as in use plus free). The spawn gate's own settle window
@@ -171,49 +201,11 @@ WARM_SECS = 120.0
 _RECHECK_MIN_SECS = 1.0
 #: Bound on remembered parent links; the oldest goes first.
 _MAX_PARENTS = 8192
-#: The suffix of :meth:`AgentBudget.weigh_whole`'s placeholder key.
-_WHOLE_ROOM = "#whole"
-
-#: Wait-line classes, lowest first.
-PRIORITY_PERSON = 0
-#: A conductor's own turns: its wakes from worker reports, its patrol cycles
-#: (``turn_class``). After a person's, before its workers', so a fleet's turns never
-#: queue ahead of the conductor that has to read them.
-PRIORITY_CONDUCTOR = 1
-#: A sub-agent a person's own turn spawned, depth 1 (:func:`person_child`): ahead of
-#: every other child and of aged background work, behind a conductor's own turns.
-PRIORITY_PERSON_CHILD = 2
-PRIORITY_CHILD = 3
-PRIORITY_BACKGROUND = 4
 #: A person's turns that may run past a full budget at once. Each costs one more
 #: active session (:data:`SESSION_COST_MB`), well inside :data:`RESERVE_MB`.
 PERSON_OVERDRAFT = 8
 #: How long background work waits before it is served as a child's.
 BACKGROUND_PROMOTE_SECS = 120.0
-#: How long no new agent turn starts after a throttle that does not teach the learned
-#: cap and names no retry-after (:meth:`AgentBudget.note_throttle`). A person's turn
-#: still starts. On a test host, 32 sub-agents kept the account
-#: throttled and a person's first reply took 20-63 s; turns already running keep running.
-THROTTLE_HOLD_SECS = 30.0
-#: The longest hold a server's retry-after buys: the longest one transient retry
-#: waits (``backend_errors.TRANSIENT_DELAY_CAP``).
-RETRY_AFTER_HOLD_MAX_SECS = 60.0
-#: How long every open tool call of an agent turn stays parkable before the turn
-#: stops counting against the learned cap (:meth:`AgentBudget.note_in_tool`): the
-#: cap's own clean window (``adaptive.policy.DEFAULT_INCREASE_CLEAN_SECS``, pinned
-#: equal by a test), so a turn between two quick calls still counts. A literal: the
-#: gateway's boot imports this module and must not load ``kiro_crew.adaptive``.
-PARK_SECS = 30.0
-#: The longest a person's throttled turn waits before it is sent again: one engine
-#: attempt (``THROTTLE_RETRY_BASE_DELAY``), never the cooldown agent turns share.
-PERSON_THROTTLE_DELAY_SECS = 6.0
-#: The longest a parked turn coming back is held (:meth:`AgentBudget.takes_return`):
-#: the longest wait of a worker's own automatic resume (``worker_recovery.MAX_DELAY_SECS``).
-RETURN_HOLD_MAX_SECS = 600.0
-#: The longest a person's throttle pauses those releases: four tries of the
-#: person's ladder, each one engine attempt and the :data:`PERSON_THROTTLE_DELAY_SECS`
-#: wait (about 6 s each).
-PERSON_PAUSE_SECS = 4 * 2 * PERSON_THROTTLE_DELAY_SECS
 #: The shortest gap between two "waiting" lines the re-check writes while the line waits.
 WAIT_LOG_SECS = 60.0
 
@@ -280,7 +272,7 @@ def _memory_lifted() -> bool:
     return limits_off.gateway_lifted(limits_off.HOST_MEMORY)
 
 
-class AgentBudget:
+class AgentBudget(ThrottleLine):
     """The slots, the line, and who holds what. One per gateway process."""
 
     def __init__(
@@ -292,7 +284,10 @@ class AgentBudget:
         read_machine: Callable[[], int] = _read_machine,
         memory_lifted: Callable[[], bool] = _memory_lifted,
         engine_shares: Callable[[], bool] | None = None,
+        capacity: EngineCapacity | None = None,
     ) -> None:
+        #: The background floor and the throttles; one with no danger line when not given.
+        self.capacity = capacity or EngineCapacity(read_critical_mb=lambda: 0.0)
         self._read_free = read_free
         self._read_machine = read_machine
         #: Whether a lean claim's engine shares chats now
@@ -301,41 +296,12 @@ class AgentBudget:
         #: Its answer for the pass of the line being weighed (:meth:`_read_shares`).
         self._shares_now = False
         self._memory_lifted = memory_lifted
-        #: Whether a per-account throttle teaches the learned cap
-        #: (``learned_throttle_cap.enabled_now`` when not given).
-        self._cap_enabled = cap_enabled
-        self._learned: LearnedCap | None = None
-        #: Held keys the learned cap counts (``_Held.counts``), kept as a count and
-        #: moved only by :meth:`_recount`, :meth:`_grant` and :meth:`_forget`.
-        self._agents = 0
-        self._held_kind_agents = 0  # held_kind ones of _agents, moved with it; the width bounds it
-        #: Held agent turns parked in a tool call, kept as a count.
-        self._parked = 0
-        #: key -> when its open tool calls all turned parkable (``clock``), in that
-        #: order; a key leaves when it parks or its calls stop being parkable.
-        self._in_tool: dict[str, float] = {}
-        #: Parkable reports naming a key that holds no slot (:meth:`note_in_tool`).
-        self._park_unknown = 0
         #: The held slots' weights, overdraft aside (:attr:`in_use`), kept as a sum: the line
         #: reads it for every waiter it walks, and a sum over thousands of holders
         #: per waiter blocked the loop for minutes at 2000 held and 2000 waiting.
         self._in_use: float = 0
-        #: Agent turns back from a retry sleep or a park, waiting for room: (key, future).
-        self._resumers: list[tuple[str, asyncio.Future[None]]] = []
-        #: The ones :meth:`takes_return` holds: only these wait out a person's pause.
-        self._returns: weakref.WeakSet[asyncio.Future[None]] = weakref.WeakSet()
-        self._start_width: StartWidth | None = None
-        #: A person's throttle pauses releases until then, or until that person's
-        #: retry ran (a grant, then its release).
-        self._pause_until = 0.0
-        self._paused_for = ""
-        self._pause_granted = False
-        #: When the line last let a return hold or an off_cap waiter go (``clock``).
-        self._line_moved_at = 0.0
-        #: The switch's last reading and when (``clock``), re-read at most each second.
-        self._cap_on_at = float("-inf")
-        self._cap_on_value = False
         self._clock = clock
+        self._init_throttles(cap_enabled)
         self._floor = floor
         self._limit: float | None = None
         self._limit_at = 0.0
@@ -347,6 +313,9 @@ class AgentBudget:
         self._lean_priced = False
         #: The machine's slots at the reading (0: unknown); a claim above it and the floor holds nobody.
         self._machine = 0
+        #: The slots held at a reading below main's danger line, which background claims
+        #: stay within until the next one; ``None`` above it (:meth:`_limit_for`).
+        self._low_line: float | None = None
         #: The line under which a lean claim takes the lean price, set at the reading.
         self._lean_limit = 0.0
         #: Held keys weighing :data:`LEAN_WEIGHT`, kept as a count.
@@ -368,9 +337,6 @@ class AgentBudget:
         self._person_children: set[str] = set()
         #: key -> the share (owning conductor) a held slot counts against.
         self._share_of: dict[str, str] = {}
-        #: Until when (``clock``) a fresh throttle holds new agent turns back.
-        self._throttle_until = 0.0
-        self._hold_handle: asyncio.TimerHandle | None = None
         self._next_wait_log = float("-inf")
         #: key -> (when, MB) of each slot granted in the last :data:`WARM_SECS`, and the
         #: same for each engine founding (:meth:`note_founding`), on ``time.monotonic``.
@@ -406,30 +372,20 @@ class AgentBudget:
         """Whether *key* holds or waits for its slot as a person's turn."""
         return canonical_key(key) in self._person_keys
 
-    def throttle_held(self) -> bool:
-        """Whether a fresh throttle holds new agent turns back now."""
-        return self._clock() < self._throttle_until
-
-    @property
-    def agent_in_flight(self) -> int:
-        """Agent turns holding a slot or a borrowed one, less those asleep before a
-        retry or parked in a tool call: what the learned cap counts."""
-        self._sweep_parked()
-        return self._agents
-
-    @property
-    def parked(self) -> int:
-        """Agent turns parked in a tool call (:meth:`note_in_tool`)."""
-        self._sweep_parked()
-        return self._parked
-
     def founding_room_mb(self) -> float | None:
         """The live room an engine founding may take, in MB: the width less what is held
         (``None`` while off or with no free reading). Session claims and foundings draw on
         this one room: a founding narrows the width (:meth:`note_founding`)."""
         if not self.enabled or self._limit is None or self._free_read < 0:
             return None
-        return (self.limit() - self.in_use) * SESSION_COST_MB
+        room = (self.limit() - self.in_use) * SESSION_COST_MB
+        return room if self._low_line is None else min(0.0, room)
+
+    @property
+    def floor_lost(self) -> bool:
+        """Whether the last reading was below main's danger line: background work has no
+        floor then, so no start of its own founds an engine."""
+        return self._low_line is not None
 
     @property
     def reading_at(self) -> float:
@@ -473,23 +429,6 @@ class AgentBudget:
         self._warm_founds = [r for r in self._warm_founds if now - r[0] < WARM_SECS]
         warm = sum(mb for _at, mb in self._warm.values()) + sum(mb for _at, mb in self._warm_founds)
         return max(0, int((free * SESSION_COST_MB - warm) // SESSION_COST_MB))
-
-    @property
-    def learned_cap(self) -> int | None:
-        """The learned cap on agent turns, or ``None`` while none is learned."""
-        return self._learned.cap if self._learned is not None else None
-
-    def learned_cap_state(self) -> dict[str, Any]:
-        """The learned cap for status reads: counts only."""
-        state: dict[str, Any] = {
-            "cap": None,
-            "agent_in_flight": self.agent_in_flight,
-            "parked": self._parked,
-            "park_unknown_keys": self._park_unknown,
-        }
-        if self._learned is not None:
-            state.update(self._learned.state(self._clock()))
-        return state
 
     def state(self) -> dict[str, Any]:
         """A snapshot for status reads: counts only, never a key."""
@@ -545,14 +484,14 @@ class AgentBudget:
         number, since each wake re-reads the cap, which a read-only forecast cannot follow.
         Else none while a throttle holds or anyone waits; else each at :meth:`_weight`
         up to the limit. Not foreseen: the terms session.md's agent budget names."""
-        learned = self._learned
-        if learned is not None and learned.cap is not None and self._cap_on():
+        if self.learned_cap is not None and self._cap_on():
             return None, "learned_cap"
         if self.throttle_held():
             return 0, "throttle"
         if self._waiters:
             return 0, "width"
         limit, used, fit = self._limit or 0.0, self.in_use, 0
+        limit = limit if self._low_line is None else min(limit, self._low_line)
         if self._lean_priced and self._shares_now:
             fit = max(0, math.floor((min(self._lean_limit, limit) - used) / LEAN_WEIGHT))
             used += fit * LEAN_WEIGHT
@@ -612,9 +551,23 @@ class AgentBudget:
                     width = min(machine, width)
                     lean_line = min(machine, lean_line)
                 self._lean_limit = lean_line
+            low = free >= 0 and self.capacity.below_line(fresh=True)
+            self._low_line = self.in_use if low else None
             self._limit = max(self._floor, width)
             self._limit_at = now
         return self._limit
+
+    def _limit_for(self, priority: int, since: float | None = None) -> float:
+        """:meth:`limit` for a claim of *priority* in line since *since*: while the host is
+        below main's danger line, agent work gets no floor and no room past the slots held
+        at the reading, until it has waited :data:`LOW_HOLD_SECS`. A person's claim and a
+        conductor's own keep the ordinary limit."""
+        limit = self.limit()
+        if self._low_line is None or priority <= PRIORITY_CONDUCTOR:
+            return limit
+        if since is not None and self._clock() - since >= LOW_HOLD_SECS:
+            return limit
+        return min(limit, self._low_line)
 
     # -- writes --
 
@@ -629,300 +582,6 @@ class AgentBudget:
             self._parents[key] = parent
             if len(self._parents) > _MAX_PARENTS:
                 self._parents.pop(next(iter(self._parents)))
-
-    def note_throttle(
-        self,
-        *,
-        key: str = "",
-        per_account: bool = False,
-        retry_after: float | None = None,
-        account: str = "",
-    ) -> None:
-        """The model account throttled a turn (*key*'s, when known).
-
-        A *per_account* rate throttle, while the learned cap is on, lowers that cap
-        and holds nothing: agent work past the cap waits for running turns to end.
-        Any other throttle holds new agent turns for *retry_after* seconds when the
-        server sent one (at most :data:`RETRY_AFTER_HOLD_MAX_SECS`), else for
-        :data:`THROTTLE_HOLD_SECS`. While held, only a person's turn, a conductor's,
-        or a child its parent lends a slot to starts; the line then moves on its own.
-        *account* names the sign-in the throttled turn ran under (``""``: the
-        gateway's own); the cap starts over when it changes.
-        """
-        if not self.enabled:
-            return
-        self._width().note_throttle(self._clock())
-        if per_account and self._cap_on():
-            key = canonical_key(key) if key else ""
-            if key and key in self._person_keys:
-                self._pause_until = self._clock() + PERSON_PAUSE_SECS
-                self._paused_for, self._pause_granted = key, False
-                self._cap().note_person_throttle(
-                    agents=self.agent_in_flight, account=account, now=self._clock()
-                )
-                return
-            held = self._held.get(key) if key else None
-            own = held is not None and held.counts
-            self._cap().note_throttle(
-                others=self.agent_in_flight - int(own),
-                own=own,
-                account=account,
-                now=self._clock(),
-            )
-            return
-        hold = THROTTLE_HOLD_SECS
-        if retry_after is not None:
-            hold = min(max(0.0, float(retry_after)), RETRY_AFTER_HOLD_MAX_SECS)
-        until = self._clock() + hold
-        if until <= self._throttle_until:
-            return  # an earlier, longer hold already covers it
-        self._throttle_until = until
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        if self._hold_handle is not None:
-            self._hold_handle.cancel()
-        self._hold_handle = loop.call_later(hold, self._hold_over)
-
-    def learns_cap(self) -> bool:
-        """Whether a per-account rate throttle teaches the learned cap now."""
-        return self.enabled and self._cap_on()
-
-    def _cap_on(self) -> bool:
-        """The learned cap on (runtime fabric on, covered harness), re-read once a second:
-        the line asks it for every waiter it walks."""
-        now = self._clock()
-        if now - self._cap_on_at >= 1.0:
-            if self._cap_enabled is not None:
-                self._cap_on_value = bool(self._cap_enabled())
-            else:
-                from kiro_crew.learned_throttle_cap import enabled_now
-
-                self._cap_on_value = enabled_now()
-            self._cap_on_at = now
-        return self._cap_on_value
-
-    def _cap(self) -> LearnedCap:
-        if self._learned is None:
-            from kiro_crew.learned_throttle_cap import LearnedCap
-
-            self._learned = LearnedCap()
-        return self._learned
-
-    def _capped(self, priority: int) -> bool:
-        """Whether the learned cap keeps agent work of *priority* waiting now."""
-        learned = self._learned
-        if priority < PRIORITY_PERSON_CHILD or learned is None or learned.cap is None:
-            return False
-        if not self._cap_on():
-            return False
-        # A person's turn opens a stream on the same account: agent work runs one
-        # place below the cap, so a person always finds one free.
-        if self.agent_in_flight < max(1, learned.cap - 1) and not self._resumers:
-            return False
-        learned.note_pressed(self._clock())
-        return True
-
-    def _width(self) -> StartWidth:
-        if self._start_width is None:
-            from kiro_crew.learned_throttle_cap import StartWidth
-
-            self._start_width = StartWidth()
-        return self._start_width
-
-    def _agents_full(self) -> bool:
-        """Whether one more agent turn would pass the learned cap now, or with none
-        learned the start width."""
-        if not self._cap_on():
-            return False
-        learned = self._learned
-        if learned is None or learned.cap is None:
-            width = self._width().width(self.agent_in_flight, self._clock())
-            return width is not None and self._held_kind_agents >= width
-        if self.agent_in_flight < max(1, learned.cap - 1):
-            return False
-        learned.note_pressed(self._clock(), admitted=True)
-        return True
-
-    @contextlib.asynccontextmanager
-    async def off_cap(self, key: str) -> AsyncIterator[None]:
-        """Around an agent turn's sleep before its own retry: no model call is in
-        flight, so it stops counting against the learned cap, keeping its slot and
-        its session; when the sleep ends it passes the cap again, ahead of new work.
-        With no learned cap it changes nothing."""
-        key = canonical_key(key) if key else ""
-        held = self._held.get(key) if key else None
-        if held is None or not held.agent or held.retrying or self.learned_cap is None:
-            yield
-            return
-        self._recount(held, retrying=True)
-        self._wake()
-        try:
-            yield
-        except BaseException:
-            self._count_again(key)
-            raise
-        self._sweep_parked()  # read the park this sleep may have reached
-        if held.parked or not self._agents_full():
-            self._count_again(key)
-            return
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[None] = loop.create_future()
-        self._resumers.append((key, future))
-        self._arm_recheck(loop)
-        try:
-            await future
-        except BaseException:
-            if (key, future) in self._resumers:
-                self._resumers.remove((key, future))
-                self._disarm_recheck_if_idle()
-            self._count_again(key)
-            raise
-
-    def could_take(self, key: str) -> bool:
-        """Whether :meth:`takes_return` could take *key*'s return now. Memory only."""
-        held = self._held.get(canonical_key(key)) if key else None
-        return held is not None and held.agent and held.returned and not held.retrying
-
-    def takes_return(self, key: str) -> "asyncio.Future[None] | None":
-        """Hold *key*'s agent turn back from a park while there is no room for it:
-        the future its engine's ``postToolUse`` hooks answer waits on (with
-        :meth:`await_return`), first in, first out with :meth:`off_cap`'s, except that
-        a person's own sub-agent's return (the class its claim was made in, which its
-        spawn latched) goes before every other held return; ``None`` answers now. A
-        person's and a conductor's turns are no agent turns."""
-        key = canonical_key(key) if key else ""
-        if not self.could_take(key):
-            return None
-        held = self._held[key]
-        held.returned = False
-        self._recount(held, retrying=True)
-        held.held_kind = True  # not counted while it waits; counted from its release on
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[None] = loop.create_future()
-        if not any(waiting in self._returns for _key, waiting in self._resumers):
-            self._line_moved_at = self._clock()  # the first return hold starts the count
-        self._resumers.append((key, future))
-        if key in self._person_children:
-            # A person's own sub-agent's return goes first among held returns, behind
-            # the ones of the same kind held before it: the held returns of other
-            # turns each move one return place back, and every other entry (an
-            # off_cap waiter) keeps its place, so nothing else waits longer.
-            places = [i for i, (k, f) in enumerate(self._resumers) if f in self._returns]
-            places = [i for i in places if self._resumers[i][0] not in self._person_children]
-            moved = [self._resumers[-1]] + [self._resumers[i] for i in places]
-            for at, entry in zip(places + [len(self._resumers) - 1], moved):
-                self._resumers[at] = entry
-        self._returns.add(future)
-        self._wake()  # behind any turn already waiting, never ahead of it
-        if future.done():
-            return None
-        self._arm_recheck(loop)
-        return future
-
-    async def await_return(self, key: str, future: "asyncio.Future[None]") -> None:
-        """Wait out :meth:`takes_return`'s *future*. Each wait lasts until the line
-        would count as stuck (:data:`RETURN_HOLD_MAX_SECS` with nobody let go), and
-        then :meth:`_wake` lets the front return hold go: one per bound, never more.
-        A cancel (Stop, close, shutdown) lets the turn count again."""
-        try:
-            while not future.done():
-                left = self._line_moved_at + RETURN_HOLD_MAX_SECS - self._clock()
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(future), max(left, 0.0))
-                self._wake()
-        finally:
-            self.drop_return(key, future)
-
-    def drop_return(self, key: str, future: "asyncio.Future[None]") -> None:
-        """End :meth:`takes_return`'s hold on *key* now, if it still waits."""
-        key = canonical_key(key) if key else ""
-        if (key, future) in self._resumers:
-            self._resumers.remove((key, future))
-            self._disarm_recheck_if_idle()
-            self._count_again(key)
-
-    def _count_again(self, key: str) -> None:
-        """*key*'s retry sleep is over: it counts again unless it is parked."""
-        held = self._held.get(key)
-        if held is not None:
-            self._recount(held, retrying=False)
-            self._width().note(self.agent_in_flight, self._clock())
-
-    def _recount(
-        self, held: _Held, *, retrying: bool | None = None, parked: bool | None = None
-    ) -> None:
-        """Set *held*'s retry and park state and move the counts to match: the one
-        place a held turn's state changes how many the learned cap counts."""
-        was_counted, was_parked = held.counts, held.parked
-        if retrying is not None:
-            held.retrying = retrying
-        if parked is not None:
-            held.parked = parked
-        self._agents += int(held.counts) - int(was_counted)
-        self._held_kind_agents += (int(held.counts) - int(was_counted)) * held.held_kind
-        self._parked += int(held.parked) - int(was_parked)
-
-    def note_in_tool(self, key: str, parkable: bool, *, restart: bool = False) -> None:
-        """What *key*'s turn is doing: whether every tool call it has open is one in
-        which no model call of the turn runs (*parkable*), as its session sees it.
-
-        An agent turn parkable for :data:`PARK_SECS` stops counting against the
-        learned cap the next time the line reads the count; it counts again the
-        moment it is not parkable, which nothing can delay: its engine sends the
-        next model request as soon as the call's result is in. *restart*: the model
-        just ran or may run next (a call dispatched, or one ended with others still
-        open), so the parkable time starts again. Tracked while
-        the learned cap is on, cap learned or not; a person's and a
-        conductor's turns are no agent turns and are never touched. A parkable report naming a key that holds no
-        slot is counted (``learned_cap_state()["park_unknown_keys"]``) and changes
-        nothing.
-        """
-        key = canonical_key(key) if key else ""
-        held = self._held.get(key) if key else None
-        self._sweep_parked()  # a park nobody read yet is still a park
-        if not parkable or restart:
-            self._in_tool.pop(key, None)
-            if held is not None:
-                held.returned = held.parked
-            if held is not None and held.parked:
-                self._recount(held, parked=False)
-                self._width().note(self.agent_in_flight, self._clock())
-            if not parkable:
-                return
-        if not self.enabled or not self._cap_on():
-            return
-        if held is None:
-            # No key: a ``_bg`` one-liner's handle, which holds no slot by design.
-            self._park_unknown += int(bool(key))
-            return
-        if held.agent and not held.parked and key not in self._in_tool:
-            self._in_tool[key] = self._clock()
-
-    def _sweep_parked(self) -> None:
-        """Park the turns whose calls have been parkable for :data:`PARK_SECS`."""
-        if not self._in_tool:
-            return
-        cut = self._clock() - PARK_SECS
-        while self._in_tool:
-            key, since = next(iter(self._in_tool.items()))
-            if since > cut:
-                return
-            del self._in_tool[key]
-            held = self._held.get(key)
-            if held is not None and held.agent:
-                self._recount(held, parked=True)
-
-    def _hold_over(self) -> None:
-        self._hold_handle = None
-        self._wake()
-
-    def _held_back(self, priority: int, key: str = "") -> bool:
-        # A top-up's placeholder (weigh_whole) is no model turn: the learned cap skips it.
-        return priority > PRIORITY_CONDUCTOR and (
-            self.throttle_held() or (not key.endswith(_WHOLE_ROOM) and self._capped(priority))
-        )
 
     def _fairest(self, index: int) -> int:
         """The waiter to admit instead of ``self._waiters[index]``: of the waiters of
@@ -954,6 +613,7 @@ class AgentBudget:
         share: str | None = None,
         lean: bool = False,
         own_engine: "OwnEngine" = False,
+        throttle: ThrottleKey = ANYONE,
     ) -> None:
         """Hold *key*'s slot (or count another claim on it), waiting in line if full.
 
@@ -963,9 +623,18 @@ class AgentBudget:
         :data:`LEAN_WEIGHT` (module doc). *own_engine*: the placement keeps the claim's
         session on an engine of its own, so its slot weighs :data:`OWN_ENGINE_WEIGHT`;
         a callable is asked each time the claim is weighed, so a claim is priced when it
-        is granted (:func:`_engine`).
+        is granted (:func:`_engine`). *throttle*: whose rate limit the turn will run
+        under, as far as the caller knows (:meth:`bind_throttle` says the rest).
         """
-        await self.reserve(key, 1, priority=priority, share=share, lean=lean, own_engine=own_engine)
+        await self.reserve(
+            key,
+            1,
+            priority=priority,
+            share=share,
+            lean=lean,
+            own_engine=own_engine,
+            throttle=throttle,
+        )
 
     async def reserve(
         self,
@@ -976,6 +645,7 @@ class AgentBudget:
         share: str | None = None,
         lean: bool = False,
         own_engine: "OwnEngine" = False,
+        throttle: ThrottleKey = ANYONE,
     ) -> None:
         """Hold up to *slots* slots for *key*: what is free when one is, at least one."""
         key = canonical_key(key)
@@ -993,7 +663,9 @@ class AgentBudget:
         if share:
             self._share_of[key] = share
         parent = self._parent_of(key)
-        if parent is not None and self._lend(key, parent, own_engine):
+        if parent is not None and parent in self._held:
+            throttle = throttle.filled(self._held[parent].throttle)
+        if parent is not None and self._lend(key, parent, own_engine, throttle):
             return
         limit = self.limit()
         if lean:
@@ -1002,23 +674,25 @@ class AgentBudget:
         slots = max(1, min(slots, int(limit)))
         if parent is not None:
             priority = min(priority, PRIORITY_CHILD)
-        if not self._waiters and self._learned is not None:
-            if self._learned.maybe_lift(self._clock()) and self._resumers:
-                self._wake()  # a lifted cap holds no turn back from its retry
-        if not self._waiters and self._fits(weight, limit) and not self._held_back(priority, key):
+        limit = self._limit_for(priority)
+        if not self._waiters:
+            self._lift_caps()
+        fits = not self._waiters and self._fits(weight, limit)
+        if fits and not self._held_back(priority, key, throttle):
             room = max(1, int((limit - self.in_use) / weight))
             held = _Held(min(slots, room), weight=weight, agent=_is_agent(priority))
+            held.throttle = throttle
             self._grant(key, _priced(held, own_engine))
             return
         if priority == PRIORITY_PERSON and self._may_overdraw():
-            self._grant(key, _Held(1, overdraft=True))
+            self._grant(key, _Held(1, overdraft=True, throttle=throttle))
             return
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
         waiter = _Waiter(
             priority, next(self._seq), key, slots, parent, future, self._clock(), share, lean
         )
-        waiter.own_engine = own_engine
+        waiter.own_engine, waiter.throttle = own_engine, throttle
         self._waiters.append(waiter)
         self._waiters.sort()
         # The limit read above may have grown: admit whoever now fits, in line order.
@@ -1101,7 +775,7 @@ class AgentBudget:
             paused(False)
         if (placeholder := self._pop_held(room, into=key)) is not None:
             self._in_use -= placeholder.slots * placeholder.weight
-            self._agents -= int(placeholder.counts)
+            self._count(placeholder, -1)
         if self._held.get(key) is held and held.slots and held.weight < whole:
             self._in_use += held.slots * (whole - held.weight)
             self._lean_held -= int(held.weight < 1.0)
@@ -1220,7 +894,13 @@ class AgentBudget:
             return False
         return len(self._lent.get(parent or "", ())) < max(held.slots, 1)
 
-    def _lend(self, key: str, parent: str, price: "OwnEngine" = False) -> bool:
+    def _lend(
+        self,
+        key: str,
+        parent: str,
+        price: "OwnEngine" = False,
+        throttle: ThrottleKey = ANYONE,
+    ) -> bool:
         """Lend *parent*'s slot to *key*. A claim main prices (``main_price``) is charged its
         whole price here, the lent seat being part of it: one slot weighing the rest, which
         nothing tops up later. Its line may stand over the limit by that rest, so a chain of
@@ -1230,14 +910,12 @@ class AgentBudget:
         self._lent.setdefault(parent, set()).add(key)
         rest = price.floor - 1.0 if isinstance(price, _MainPrice) else 0.0
         slots, weight = (1, rest) if rest >= 1.0 else (0, 1.0)
-        self._grant(key, _Held(slots, weight=weight, lender=parent, agent=True))
+        loan = _Held(slots, weight=weight, lender=parent, agent=True, throttle=throttle)
+        self._grant(key, loan)
         return True
 
     def _grant(self, key: str, held: _Held) -> None:
-        if held.counts:
-            self._agents += 1
-            self._width().note(self.agent_in_flight, self._clock())
-        self._pause_granted = self._pause_granted or key == self._paused_for
+        self._throttle_granted(key, held)
         if not held.overdraft:
             self._in_use += held.slots * held.weight
         if held.weight < 1.0:
@@ -1265,17 +943,11 @@ class AgentBudget:
 
     def _forget(self, key: str) -> None:
         held = self._pop_held(key)
-        self._in_tool.pop(key, None)
         if not held.overdraft:
             self._in_use -= held.slots * held.weight
         if held.weight < 1.0:
             self._lean_held -= 1
-        self._parked -= int(held.parked)
-        if held.counts:
-            self._agents -= 1
-            self._held_kind_agents -= held.held_kind
-            if self._learned is not None:
-                self._learned.note_ended(self._clock())
+        self._throttle_ended(key, held)
         self._person_keys.discard(key)
         self._person_children.discard(key)
         self._share_of.pop(key, None)
@@ -1291,12 +963,6 @@ class AgentBudget:
                 orphan.weight += orphan.slots  # a priced loan's slot: its whole price
                 orphan.slots, orphan.lender = 1, None
         self._parents.pop(key, None)
-        if key == self._paused_for and self._pause_granted:
-            self._pause_until = 0.0  # that person's retry ran: releases go on
-        for item in [r for r in self._resumers if r[0] == key]:
-            self._resumers.remove(item)  # its turn ended: nothing left to hold
-            if not item[1].done():
-                item[1].set_result(None)
         self._wake()
 
     def _arm_recheck(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -1308,28 +974,18 @@ class AgentBudget:
         waits on the learned cap after its retry sleep: the cap's lift is due on
         time alone, and nothing else may ask for a place to check it.
         """
-        if self._recheck_handle is None and (self._waiters or self._resumers):
+        if self._recheck_handle is None and (self._waiters or self._all_resumers()):
             delay = max(LIMIT_TTL_SECS, _RECHECK_MIN_SECS)
             self._recheck_handle = loop.call_later(delay, self._recheck, loop)
 
     def _recheck(self, loop: asyncio.AbstractEventLoop) -> None:
         self._recheck_handle = None
-        if self._learned is not None:
-            # Time alone can earn the cap's next step, or lift it, while its line waits.
-            self._learned.maybe_increase(self._clock())
-            self._learned.maybe_lift(self._clock())
+        self._age_caps()
         self._wake()
         if self._waiters and self._clock() >= self._next_wait_log:
             self._next_wait_log = self._clock() + WAIT_LOG_SECS
             logger.info("agent budget: %d waiting, held by %s", len(self._waiters), self._holder())
         self._arm_recheck(loop)
-
-    def _holder(self) -> str:
-        """What holds the line back now, read without noting a press on the cap."""
-        cap, flying = self.learned_cap, self.agent_in_flight
-        if cap is not None and self._cap_on() and flying >= max(1, cap - 1):
-            return f"learned cap {cap} with {flying} in flight"
-        return "a throttle hold" if self.throttle_held() else "the width"
 
     def _reprice(self) -> None:
         """Weigh a held claim at its price's ``floor`` (one slot, or
@@ -1344,32 +1000,12 @@ class AgentBudget:
 
     def _wake(self) -> None:
         self._reprice()
-        index = 0
-        # The line let nobody go for a bound: its front return hold goes, once, even
-        # in a person's pause.
-        stuck = self._clock() - self._line_moved_at >= RETURN_HOLD_MAX_SECS
-        while index < len(self._resumers):
-            key, future = self._resumers[index]
-            is_return = future in self._returns
-            if is_return and not stuck and self._clock() < self._pause_until:
-                index += 1  # a person's retry first; off_cap's waiters do not wait on it
-                continue
-            if self._agents_full() and not (stuck and is_return):
-                if not stuck:
-                    break
-                index += 1  # a stuck line walks past off_cap waiters to its front hold
-                continue
-            stuck = False
-            self._line_moved_at = self._clock()
-            del self._resumers[index]
-            self._count_again(key)  # also when a cancel or the bound ended it first
-            if not future.done():
-                future.set_result(None)
+        self._wake_resumers()
         if not self._waiters:
             self._disarm_recheck_if_idle()
             return
         self._promote_aged()
-        limit = self.limit()
+        self.limit()  # the reading each waiter's own limit is taken of
         self._read_shares()
         index, ahead = 0, 0.0
         while index < len(self._waiters):
@@ -1383,14 +1019,17 @@ class AgentBudget:
                 waiter.future.set_result(None)
                 continue
             parent = waiter.parent
-            if parent is not None and self._lend(waiter.key, parent, waiter.own_engine):
+            if parent is not None and self._lend(
+                waiter.key, parent, waiter.own_engine, waiter.throttle
+            ):
                 self._waiters.pop(index)
                 waiter.future.set_result(None)
                 continue
-            if self._held_back(waiter.priority, waiter.key):
+            if self._held_back(waiter.priority, waiter.key, waiter.throttle):
                 # A fresh throttle: agent work waits, a person behind it may pass.
                 index += 1
                 continue
+            limit = self._limit_for(waiter.priority, waiter.queued_at)
             # The price is asked only when the claim could fit at a slot: an engine
             # weighs more, so a full budget asks no waiter's price.
             weight = self._weight(waiter.lean)
@@ -1403,7 +1042,7 @@ class AgentBudget:
                     and self.overdrawn < PERSON_OVERDRAFT
                 ):
                     self._waiters.pop(0)
-                    self._grant(waiter.key, _Held(1, overdraft=True))
+                    self._grant(waiter.key, _Held(1, overdraft=True, throttle=waiter.throttle))
                     waiter.future.set_result(None)
                     continue
                 # Full: only a later child its parent can carry may pass the head,
@@ -1424,11 +1063,12 @@ class AgentBudget:
             waiter = self._waiters.pop(chosen)
             room = max(1, int((limit - self.in_use) / weight))
             held = _Held(min(waiter.slots, room), weight=weight, agent=_is_agent(waiter.priority))
+            held.throttle = waiter.throttle
             self._grant(waiter.key, _priced(held, waiter.own_engine))
             waiter.future.set_result(None)
 
     def _disarm_recheck_if_idle(self) -> None:
-        if self._recheck_handle is not None and not self._waiters and not self._resumers:
+        if self._recheck_handle is not None and not self._waiters and not self._all_resumers():
             self._recheck_handle.cancel()
             self._recheck_handle = None
 
@@ -1436,22 +1076,7 @@ class AgentBudget:
         if self._recheck_handle is not None:
             self._recheck_handle.cancel()
             self._recheck_handle = None
-        if self._hold_handle is not None:
-            self._hold_handle.cancel()
-            self._hold_handle = None
-        self._throttle_until = 0.0
-        self._learned = None
-        self._start_width = None
-        self._pause_until, self._paused_for, self._pause_granted = 0.0, "", False
-        self._agents = self._held_kind_agents = 0
-        self._parked = 0
-        self._in_tool.clear()
-        self._park_unknown = 0
-        for _key, future in self._resumers:
-            if not future.done():
-                future.cancel()
-        self._resumers.clear()
-        self._cap_on_at = float("-inf")
+        self._reset_throttles()
         self._person_keys.clear()
         self._person_children.clear()
         self._share_of.clear()
@@ -1459,6 +1084,7 @@ class AgentBudget:
             if not waiter.future.done():
                 waiter.future.cancel()
         self._limit = None
+        self._low_line = None
         self._limit_at = 0.0
         self._free_read = NOT_READ
         self._held.clear()
@@ -1474,13 +1100,8 @@ class AgentBudget:
         self._warm_founds.clear()
 
 
-def _is_agent(priority: int) -> bool:
-    """Whether a turn of *priority* is agent work the learned cap counts."""
-    return priority >= PRIORITY_PERSON_CHILD
-
-
 #: The gateway's one budget.
-AGENT_BUDGET = AgentBudget()
+AGENT_BUDGET = AgentBudget(capacity=EngineCapacity())
 
 
 @contextlib.asynccontextmanager
@@ -1492,6 +1113,7 @@ async def hold(
     lean: "bool | Callable[[], Awaitable[bool]]" = False,
     own_engine: "OwnEngine" = False,
     bound: float = 0,
+    throttle: ThrottleKey = ANYONE,
 ) -> AsyncIterator[None]:
     """Hold *key*'s slot for the block, as *parent*'s child when one is named; *lean*
     may be an async callable, awaited only while the budget runs. Disabled: yields at
@@ -1503,7 +1125,9 @@ async def hold(
     if parent:
         AGENT_BUDGET.note_parent(key, parent)
     lean = lean if isinstance(lean, bool) else await lean()
-    claim = AGENT_BUDGET.acquire(key, priority=priority, lean=lean, own_engine=own_engine)
+    claim = AGENT_BUDGET.acquire(
+        key, priority=priority, lean=lean, own_engine=own_engine, throttle=throttle
+    )
     try:
         await asyncio.wait_for(claim, bound or None)
     except asyncio.TimeoutError:
@@ -1568,11 +1192,16 @@ def priority_of(start_priority: Any) -> int:
 
 # This module is the facade of the agent budget's family: ``agent_budget_records`` owns
 # its two records (``_Held``, ``_Waiter``), ``agent_budget_price`` owns what one session or
-# claim costs, and every name is reached here. A write through this module
+# claim costs, ``fabric_engine_capacity`` owns the background floor, the line's classes and
+# the throttles, and every name is reached here. A write through this module
 # (``monkeypatch.setattr``, ``mock.patch``) reaches every member holding the name
 # (:mod:`kiro_crew._facade_mirror`); the owners never import this module at run time.
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
-_OWNERS = ("kiro_crew.agent_budget_records", "kiro_crew.agent_budget_price")
+_OWNERS = (
+    "kiro_crew.agent_budget_records",
+    "kiro_crew.agent_budget_price",
+    "kiro_crew.fabric_engine_capacity",
+)
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.

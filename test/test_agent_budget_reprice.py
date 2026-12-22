@@ -237,7 +237,7 @@ def test_the_budget_stays_exact_over_random_interleavings(seed):
         assert budget.in_use == 0.0
         assert budget._held == {}
         assert budget._lean_held == 0
-        assert budget._agents == 0 and budget._parked == 0
+        assert budget.agent_in_flight == 0 and budget._parked == 0
         assert reweighed > 0  # the interleaving reached the re-weigh
         budget._reset_for_tests()
 
@@ -256,16 +256,16 @@ def test_a_parked_and_a_retrying_claim_are_reweighed_and_their_counts_stay():
         clock.now += PARK_SECS + 1
         budget._sweep_parked()
         budget._recount(budget._held["retrying"], retrying=True)
-        counts = (budget._agents, budget._parked)
+        counts = (budget.agent_in_flight, budget._parked)
         engine.shares = True
         budget._wake()
         assert [budget._held[k].weight for k in ("parked", "retrying")] == [1.0, 1.0]
-        assert (budget._agents, budget._parked) == counts and budget.in_use == 2.0
+        assert (budget.agent_in_flight, budget._parked) == counts and budget.in_use == 2.0
         budget._count_again("retrying")
         budget.note_in_tool("parked", False)
         budget.release("parked")
         budget.release("retrying")
-        assert budget.in_use == 0.0 and budget._agents == 0 and budget._parked == 0
+        assert budget.in_use == 0.0 and budget.agent_in_flight == 0 and budget._parked == 0
 
     asyncio.run(run())
 

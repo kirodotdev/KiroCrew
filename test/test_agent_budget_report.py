@@ -20,6 +20,7 @@ from kiro_crew import context_turn_fabric as turn_fabric
 from kiro_crew import limits_off, mcp_core
 from kiro_crew.agent_budget import LEAN_WEIGHT, PERSON_BURST_SLOTS, SESSION_COST_MB, AgentBudget
 from kiro_crew.context_assembly import turn as turn_parts
+from kiro_crew.fabric_engine_capacity import ANYONE
 
 #: Each case plants the budget's free-memory reading (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("budget_reads_planted_memory")
@@ -136,10 +137,10 @@ async def test_held_by_names_the_real_hold(monkeypatch):
     budget.limit()
     assert budget.report()["held_by"] is None and budget.report()["lean_room"] > 0
     await budget.acquire("worker-0")  # one agent turn in flight
-    learned = budget._cap()
+    learned = budget._learn(budget.capacity.throttle(ANYONE))
     learned.cap, learned._throttle_at = 2, clock[0]  # agent work runs one below the cap
     assert budget.report()["held_by"] == "learned_cap" and budget.report()["lean_room"] is None
-    budget._learned = None
+    budget.capacity.throttle(ANYONE).learned = None
     budget.note_throttle(retry_after=60)
     try:
         assert budget.report()["held_by"] == "throttle" and budget.report()["lean_room"] == 0
@@ -492,7 +493,7 @@ async def _held_on_memory(*, cap: bool, throttle: bool) -> tuple[AgentBudget, "a
     for i in range(4):
         await budget.acquire(f"agent-{i}")
     if cap:  # a cap far from full: it holds nothing here
-        learned = budget._cap()
+        learned = budget._learn(budget.capacity.throttle(ANYONE))
         learned.cap, learned._throttle_at = 30, clock[0]
     if throttle:
         budget.note_throttle(retry_after=60)
@@ -542,7 +543,7 @@ async def test_a_start_the_cap_holds_is_not_called_a_full_budget():
     budget.limit()
     for i in range(4):
         await budget.acquire(f"agent-{i}")
-    learned = budget._cap()
+    learned = budget._learn(budget.capacity.throttle(ANYONE))
     learned.cap, learned._throttle_at = 5, clock[0]
     waiter = asyncio.create_task(budget.acquire("agent-waits", lean=True))
     for _ in range(5):
@@ -567,7 +568,7 @@ async def test_no_text_says_what_a_waiting_start_waits_for(hold):
     if hold == "cap":
         for i in range(4):
             await budget.acquire(f"agent-{i}")
-        learned = budget._cap()
+        learned = budget._learn(budget.capacity.throttle(ANYONE))
         learned.cap, learned._throttle_at = 5, clock[0]
     else:
         budget.note_throttle(retry_after=60)
