@@ -24,7 +24,7 @@ from mcp_shared_helpers import (  # noqa: F401
     _tools_call,
 )
 
-from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric, mcp_shared_dispatch_wake
+from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric
 from kiro_crew.mcp_caller import ORIGIN_PERSON, CallerContext, build_caller_meta
 from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -298,6 +298,6 @@ def test_a_call_that_outlasts_the_wait_at_stdins_end_is_named(monkeypatch, caplo
         offload_calls=True,
         deferred={},
     )
-    monkeypatch.setattr(mcp_shared_dispatch_wake, "_EOF_JOIN_SECS", 0.0)
+    monkeypatch.setattr(mcp_shared, "_EOF_JOIN_SECS", 0.0)
     fabric.finish_calls({"1": entry}, lambda: None, lambda key, entry: False)
     assert "tool call abandoned; tool=slow" in caplog.text
