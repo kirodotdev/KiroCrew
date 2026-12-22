@@ -5,7 +5,8 @@
 * an engine has one price, and a person's turn on an engine of its own is charged it without
   waiting for it (row 34);
 * a server a worker was given adds that server's cost, never a whole slot (row 57);
-* a task's steps keep main's cap where its harness takes no lift (row 65).
+* a task's steps run on the gateway's harness whichever harness its Bot pins, so the lifted
+  step cap is right for them (row 65 does not reproduce).
 """
 
 from __future__ import annotations
@@ -293,22 +294,61 @@ async def test_rf_row_57_a_granted_server_adds_its_own_cost():
 # -- row 65: a task's steps, by where the task runs --
 
 
-@pytest.mark.parametrize(("backend", "cap"), [("kas", 1_000_000), ("claude", 3)])
 @pytest.mark.asyncio
-async def test_rf_row_65_a_task_on_another_harness_keeps_mains_step_cap(monkeypatch, backend, cap):
-    from kiro_crew import task_steps_fabric, worker_mcp_selection
+async def test_rf_row_65_a_bots_task_runs_on_the_gateways_harness(monkeypatch):
+    """A Bot pinned to claude on a KAS gateway: only its own chats and workers leave KAS."""
+    from kiro_crew import mate_worker
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+    from kiro_crew.context import inherit_session_memory
+    from kiro_crew.crewmate_harness import crewmate_backend_pin
+    from kiro_crew.members import select_provider_backend
+    from kiro_crew.taskrunner_parts import run_inputs, run_scope
+    from kiro_crew.worker_mcp_selection import arriving_as, runs_on
 
-    asked: list[str] = []
+    member = "atlas-0123456789ab"
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.backends.selectable_backends", lambda: frozenset({"kas", "claude"})
+    )
+    cfg = KiroCrewConfig()
+    cfg.agent.acp_backend = cfg.agent.member_acp_backend = "kas"
+    cfg.agents["atlas"] = KiroCrewAgentConfig(
+        member_id=member, kiro_agent="atlas", acp_backend="claude"
+    )
+    monkeypatch.setattr(live, "adopted", lambda: cfg)
+    worker = execution_context.ExecutionContext(
+        member,
+        execution_context.MemoryStoreRef("memory-atlas", member),
+        "template",
+        mate_worker.MATE_WORKER_AGENT,
+    )
+    assert mate_worker.is_own_worker_execution(worker)
 
-    def runs_on(_cfg, key):
-        asked.append(key)
-        return backend
+    def starts_on(key: str) -> str:
+        """The provider factory's own selection call for a session with no override."""
+        return select_provider_backend(
+            key,
+            cfg.agent.member_acp_backend,
+            cfg.agent.acp_backend,
+            crew_backend=crewmate_backend_pin(cfg, key),
+        )
 
-    monkeypatch.setattr(worker_mcp_selection, "runs_on", runs_on)
-    monkeypatch.setattr(limits_off, "_default_backend", lambda: "kas")
-    monkeypatch.setattr(limits_off, "gateway_lifted", lambda *a, **k: True)
-    monkeypatch.setattr(task_steps_fabric, "_host_safe_parallel_cap", lambda cfg: 3)
-    run = SimpleNamespace(task_id="t1")
-    assert await task_steps_fabric.steps_cap(run, 1_000_000) == cap
-    assert asked == ["taskrunner:t1:runtime"]
-    assert await task_steps_fabric.steps_cap(run, 2) == 2  # a lower explicit cap stands
+    # The pin is live: the Bot's own worker session does leave the gateway's harness.
+    worker_key = "dashboard:rf-row-65-worker"
+    mate_worker.note_worker_session(worker_key, worker)
+    assert starts_on(worker_key) == runs_on(cfg, worker_key) == "claude"
+    with arriving_as(worker_key):
+        assert not limits_off.lifted(limits_off.TASK_STEPS)
+
+    ctx = SimpleNamespace(_session_memory_modes={})
+    run = SimpleNamespace(task_id="rf-row-65", execution_context=worker)
+    keys = [f"taskrunner:{run.task_id}:{part}" for part in ("runtime", "task1", "review")]
+    await run_scope._bind_run_execution(SimpleNamespace(_ctx=ctx), run, keys[0])
+    for key in keys[1:]:
+        await inherit_session_memory(ctx, keys[0], key)
+    for key in keys:
+        record = await asyncio.to_thread(execution_context.read_session_execution, key)
+        assert mate_worker.is_own_worker_execution(record)  # the Bot's record reached the key
+        assert starts_on(key) == runs_on(cfg, key) == "kas"
+        with arriving_as(key):
+            assert run_inputs._clamp_parallel_steps(0, cfg) == limits_off.UNLIMITED

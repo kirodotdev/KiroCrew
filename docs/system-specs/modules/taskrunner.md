@@ -808,12 +808,6 @@ re-derived at every run entry (see *Live config* below):
   host-safe maximum. A test that asserts a specific concurrency **must** pin
   `compute_memory_sized_parallel_cap`, or it measures the runner's hardware
   rather than the knob — a small CI runner computes 3.
-- With the runtime fabric on and chats sharing engines (`limits_off.TASK_STEPS`
-  lifted) the ceiling is off, because the agent budget admits each step. That
-  answer is the gateway's. A run whose Bot pins another harness takes a process a
-  step, so `_execute_tasks` asks once per run where its steps run
-  (`task_steps_fabric.steps_cap`, from the run's own `:runtime` key) and keeps the
-  host-safe ceiling for it.
 
 ### Live config: `taskrunner.max_parallel_steps` / `taskrunner.workspace_dir`
 
