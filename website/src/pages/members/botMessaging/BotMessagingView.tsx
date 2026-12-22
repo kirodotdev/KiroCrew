@@ -786,7 +786,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
           {older}
           {home ? (
             // The chat's reading measure, as the Bot chat's transcript keeps it.
-            <div className="mx-auto w-full px-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
+            <div className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
               {homeMsgs.map((m, i) => (
                 <Fragment key={m.id}>
                   <div data-msg-id={m.id}>

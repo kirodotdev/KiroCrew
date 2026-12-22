@@ -21649,12 +21649,12 @@
       "back_to_messages": "বার্তায় ফিরে যান",
       "unread_count_one": "{{count}}টি অপঠিত বার্তা",
       "unread_count_other": "{{count}}টি অপঠিত বার্তা",
-      "retry": "আবার চেষ্টা করুন",
+      "retry": "আবার চেষ্টা করো",
       "needs_answer": "{{name}}-কে উত্তর দিন",
       "chat_check_failed": "{{name}}-এর কাজের ট্রান্সক্রিপ্টে উত্তর আছে কি না দেখা যায়নি।",
       "home_open_failed": "{{name}}-এর বার্তাগুলো খোলা যায়নি। তার বদলে এর চ্যাট দেখানো হচ্ছে।",
       "replied_in_transcript": "{{name}} তার কাজের ট্রান্সক্রিপ্টে উত্তর দিয়েছে",
-      "show_reply": "উত্তর দেখুন"
+      "show_reply": "উত্তর দেখাও"
     }
   },
   "privacyDisclosure": {
