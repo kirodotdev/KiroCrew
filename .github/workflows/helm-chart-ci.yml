@@ -64,10 +64,11 @@ jobs:
     # Skip while the PR is a draft; `ready_for_review` above runs it once the
     # PR is ready. Non-PR events have no pull_request, so they always run.
     if: github.event.pull_request.draft != true
-    # Larger-runner group `kirocrew-runners`, as docker-smoke.yml: kind needs
-    # the runner's Docker daemon.
-    runs-on:
-      group: kirocrew-runners
+    # The `kirocrew-runners` group by its repository-conditional LABEL, not
+    # `group:`: a personal fork can start this lane (pull_request,
+    # workflow_dispatch) and cannot reach an org group, so there it takes
+    # ubuntu-latest. kind needs the runner's Docker daemon, which both have.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,6 +109,12 @@ jobs:
           helm template ci "$CHART_DIR" --namespace ci > /dev/null
           helm template ci "$CHART_DIR" --namespace ci -f "$CI_DIR/workload-identity-relay-values.yaml" > /dev/null
 
+      # The kind node shares the runner's kernel. Ubuntu's AppArmor denies
+      # unprivileged user namespaces, which the inner sandbox needs and the
+      # chart's `helm test` checks, as ci.yml's sandbox jobs also lift.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Create the kind cluster
         run: kind create cluster --name helm-ci --image "$KIND_NODE_IMAGE" --wait 180s
 
@@ -118,7 +125,7 @@ jobs:
           kubectl label namespace defaults pod-security.kubernetes.io/enforce=restricted
           helm install crew "$CHART_DIR" --namespace defaults \
             --set seccompProfile.install=true --wait --timeout 10m
-          helm test crew --namespace defaults --timeout 5m
+          helm test crew --namespace defaults --timeout 5m --logs
           ENV="$(kubectl -n defaults exec deploy/crew -c crew-hub -- env)"
           if grep -q '^KIROCREW_KIRO_BIN=' <<< "$ENV"; then
             echo "::error::crew-hub sets KIROCREW_KIRO_BIN; the image runs Kiro Crew's own KAS engine."
@@ -144,6 +151,14 @@ jobs:
           # No --wait: until the patch below adds the socket, seed waits for a
           # JWT-SVID that cannot come.
           helm install crew "$CHART_DIR" --namespace wi -f "$CI_DIR/workload-identity-relay-values.yaml"
+          # The EKS webhook mounts the socket in every container this
+          # annotation does not name, so the patch below stands for it only
+          # while the chart still names seed and crew-hub, and not svid-fetcher.
+          SKIP="$(kubectl -n wi get deploy crew -o jsonpath='{.spec.template.metadata.annotations.eks\.amazonaws\.com/skip-containers}')"
+          if [ "$(tr ',' '\n' <<< "$SKIP" | sort | tr '\n' ' ')" != "crew-hub seed " ]; then
+            echo "::error::eks.amazonaws.com/skip-containers is '${SKIP}', expected seed and crew-hub only."
+            exit 1
+          fi
           FIRST="$(kubectl -n wi get deploy crew -o jsonpath='{.spec.template.spec.initContainers[0].name}')"
           if [ "$FIRST" != "svid-fetcher" ]; then
             echo "::error::The first init container is '${FIRST}', not svid-fetcher: the socket patch would land elsewhere."
@@ -178,7 +193,7 @@ jobs:
             echo "::error::crew-hub mounts the Workload API socket."
             exit 1
           fi
-          helm test crew --namespace wi --timeout 5m
+          helm test crew --namespace wi --timeout 5m --logs
 
       - name: Diagnostics
         if: failure()
