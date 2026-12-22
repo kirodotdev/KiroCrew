@@ -214,7 +214,7 @@ Outcome = Literal["approved", "auto_approved", "refused", "rejected", "floor_ref
 
 #: Why a run abandons a request (:func:`bail`): one of its limits, or a stop in
 #: progress; each is a refusal rung.
-BailReason = Literal["turn_limit", "child_escalation_limit", "stopped"]
+BailReason = Literal["turn_limit", "credit_limit", "child_escalation_limit", "stopped"]
 
 
 @dataclass(frozen=True)
@@ -451,6 +451,9 @@ class Policy:
     #: attended responder (``security.soft_confirm``): set by a surface a person
     #: drives, such as a sub-agent of a dashboard chat. Never under YOLO.
     soft_confirm: bool = False
+    #: Whether the live YOLO of the chat this surface follows reaches the call, read
+    #: per request; it lifts the soft-confirm hold as YOLO does. None: no such chat.
+    chat_yolo: Callable[[], bool] | None = None
     #: The keys of the unlocked deny rule a gate refusal names that a live YOLO
     #: reaching this surface's chat waives, or none (:func:`_deny_rule_pass`).
     #: None for a surface whose deny refusals never follow a chat's mode.
@@ -624,7 +627,9 @@ def _soft_asks(ask: Ask, policy: Policy, low: bool) -> bool:
         return False
     from kiro_crew.safety_override import safety_override
 
-    return not safety_override().is_active()
+    if safety_override().is_active():
+        return False
+    return not (policy.chat_yolo is not None and policy.chat_yolo())
 
 
 def _attended(ask: Ask, policy: Policy, low: bool) -> bool:
@@ -859,7 +864,8 @@ class ParentPolicyAuto:
 
     It is withheld from any request *revoked* (asked per request) answers true for.
     A ``permission_mode`` deny of ``trust`` that lands while the run is going ends
-    it, unless a session-wide YOLO grant is live (``stored_auto_permitted``).
+    it, unless a session-wide YOLO grant, or the parent *session*'s own YOLO, is
+    live (``stored_auto_permitted``).
     *trust_gated* is False when the operator's ``auto_approve_subagent_tools``
     setting is on: that grant is not a Trust and the mode policy does not reach it.
     """
@@ -870,19 +876,45 @@ class ParentPolicyAuto:
         revoked: Callable[[], bool] | None = None,
         *,
         trust_gated: bool = True,
+        session: str = "",
+        chat_yolo: Callable[[], bool] | None = None,
+        chat_yolo_only: Callable[[], bool] | None = None,
     ) -> None:
         self._on = parent_policy == "auto"
         self._revoked = revoked
         self._trust_gated = trust_gated
+        self._session = session
+        self._chat_yolo = chat_yolo
+        self._chat_yolo_only = chat_yolo_only
 
     async def offer(self, ask: Ask) -> Hit | None:
-        if not self._on or (self._revoked is not None and self._revoked()):
+        if not self._on:
+            # No inherited "auto" (the run started before the chat's own YOLO was
+            # on): the chat's live YOLO, asked per request, still reaches it.
+            if self._chat_yolo is not None and self._chat_yolo():
+                return Hit("parent_policy_auto", Evidence.NONE)
+            return None
+        if self._revoked is not None and self._revoked():
             return None
         if not self._trust_gated:
             return Hit("parent_policy_auto", Evidence.NONE)
+        from kiro_crew.dashboard import chat_yolo
+
+        if chat_yolo.ended_unsynced(self._session or ""):
+            # The parent chat's own YOLO, which wrote the inherited "auto", just ended.
+            return None
+        if (
+            self._chat_yolo_only is not None
+            and self._chat_yolo_only()
+            and not (self._chat_yolo is not None and self._chat_yolo())
+        ):
+            # The inherited "auto" rests on the chat's own YOLO alone, which never
+            # reaches a run a channel's, a teammate's or a cron's turn started.
+            return None
         from kiro_crew.approval_mode_policy import stored_auto_permitted
 
-        return Hit("parent_policy_auto", Evidence.NONE) if stored_auto_permitted() else None
+        permitted = stored_auto_permitted(self._session)
+        return Hit("parent_policy_auto", Evidence.NONE) if permitted else None
 
 
 class ContextOverflow:
@@ -1046,6 +1078,7 @@ _SUBAGENT_REFUSALS: Mapping[str, tuple[str, str]] = MappingProxyType(
         "approval_expired": ("", "approval_expired"),
         "headless": ("", "no_policy_deny_default"),
         "turn_limit": ("turn_limit", ""),
+        "credit_limit": ("credit_limit", ""),
         "child_escalation_limit": ("child_escalation_limit", ""),
         "stopped": ("stopped", ""),
     }

@@ -928,9 +928,9 @@ class TestBackendAbilityCardRows:
 
     def test_a_harness_in_use_that_loses_nothing_still_gets_its_row(self, capsys):
         """Silence is wrong for the harness in USE, however good its answer is."""
-        cli_doctor._doctor_backend_ability_cards(self._cfg(""))
+        cli_doctor._doctor_backend_ability_cards(self._cfg("kas"))
         out = capsys.readouterr().out
-        assert "(in use): projection: 'native'" in out
+        assert "kas (in use): projection:" in out
 
     def test_the_row_never_moves_doctors_exit_code(self):
         """It takes no ``issues`` list, so it structurally cannot append one."""

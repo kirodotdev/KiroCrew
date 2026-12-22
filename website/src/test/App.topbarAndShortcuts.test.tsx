@@ -746,6 +746,95 @@ describe('onCycleApprovalMode and onCyclePrevApprovalMode no-slot cases', () => 
   })
 })
 
+describe('the approval cycle while YOLO is on for the whole gateway', () => {
+  beforeEach(async () => {
+    const { store } = await import('../store')
+    const before = store.getState().dashboard.status
+    const mode = store.getState().dashboard.approvalMode
+    onTestFinished(() => {
+      store.dispatch({ type: 'dashboard/sseStatus', payload: { ...(before ?? {}), yolo_scope: before?.yolo_scope ?? 'off' } })
+      store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: mode })
+    })
+  })
+
+  it.each([
+    ['forward', 'F', 'KeyF'],
+    ['backward', 'V', 'KeyV'],
+  ])('sends nothing on the %s step, as the locked picker does', async (_dir, key, code) => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'yolo' })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { yolo_scope: 'gateway' } })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).not.toHaveBeenCalled()
+  })
+
+  it('refuses a one-chat pick before it can turn the gateway YOLO off', async () => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    const { changeApprovalMode } = await import('../store/dashboardSlice')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'yolo' })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { yolo_scope: 'gateway' } })
+    const r = await store.dispatch(changeApprovalMode({ mode: 'trust', slot: 'slot-1' }))
+    expect(r.meta.requestStatus).toBe('rejected')
+    expect((r.payload as { code: string }).code).toBe('gateway_yolo_on')
+    expect(api.chatMode).not.toHaveBeenCalled()
+  })
+})
+
+describe('the approval cycle steps from the active chat', () => {
+  beforeEach(async () => {
+    const { store } = await import('../store')
+    const mode = store.getState().dashboard.approvalMode
+    onTestFinished(() => { store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: mode }) })
+  })
+
+  it.each([
+    ['backward', 'V', 'KeyV', 'trust'],
+    ['forward', 'F', 'KeyF', 'normal'],
+  ])('steps %s from the chat\'s own YOLO, not the dashboard-wide mode', async (_dir, key, code, expected) => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    // The dashboard-wide value is Reads; this chat holds its own YOLO.
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'trust_reads' })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, chat_yolo_remaining_secs: 600 }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).toHaveBeenLastCalledWith(expected, 'slot-1')
+  })
+
+  it('says so when the gateway could not save the mode the cycle picked', async () => {
+    const { api } = await import('../api/client')
+    const { ApiError } = await import('../api/apiError')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new ApiError(503, 'refused', JSON.stringify({ code: 'mode_not_saved' })),
+    )
+    store.dispatch({ type: 'chat/setAgentSwitchNotice', payload: null })
+    store.dispatch({ type: 'dashboard/changeApprovalMode/fulfilled', payload: 'normal' })
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true }))
+    })
+    await waitFor(() => {
+      expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/could not be saved/i)
+    })
+  })
+})
+
 describe('onCycleReasoningEffort no-slot cases', () => {
   it('does not cycle reasoning effort when no active slot', async () => {
     const { api } = await import('../api/client')
@@ -798,6 +887,20 @@ describe('onCycleApprovalMode and onCyclePrevAgent shortcuts', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', code: 'KeyZ', altKey: true, shiftKey: true, bubbles: true }))
     })
     expect(api.chatSlotAgent).toHaveBeenCalledWith('slot-1', 'kirocrew')
+  })
+
+  it('never cycles forward into YOLO, which Settings turns on', async () => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatMode as ReturnType<typeof vi.fn>).mockClear()
+    // The chat is on Trust, its own mode.
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, trust: true }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    renderWithProviders(<App />, { route: '/chat' })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatMode).toHaveBeenCalledWith('normal', 'slot-1')
   })
 
   it('cycles approval mode backward on Alt+Shift+V', async () => {

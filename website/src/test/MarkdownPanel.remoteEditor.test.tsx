@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import { OverflowMenu } from '../components/MarkdownPanel'
+import { FileHeaderBreadcrumb, OverflowMenu } from '../components/MarkdownPanel'
 import FilePathMenu from '../components/FilePathMenu'
 import { remoteEditorUrl } from '../utils/remoteEditorUrl'
 
@@ -43,7 +43,7 @@ vi.mock('../hooks/useBranding', () => ({
   }),
 }))
 
-const paneEnv = vi.hoisted(() => ({ embedded: false, electron: false }))
+const paneEnv = vi.hoisted(() => ({ embedded: false, electron: false, here: false }))
 vi.mock('../lib/embedded', async importOriginal => ({
   ...(await importOriginal<typeof import('../lib/embedded')>()),
   isEmbeddedPane: () => paneEnv.embedded,
@@ -51,6 +51,7 @@ vi.mock('../lib/embedded', async importOriginal => ({
 vi.mock('../lib/electron', async importOriginal => ({
   ...(await importOriginal<typeof import('../lib/electron')>()),
   get isElectron() { return paneEnv.electron },
+  canPickFolderNatively: () => Promise.resolve(paneEnv.here),
 }))
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -72,6 +73,7 @@ beforeEach(() => {
   brandingEnv.remoteEditorHost = 'dev-box'
   paneEnv.embedded = false
   paneEnv.electron = false
+  paneEnv.here = false
   queryClient.clear()
 })
 
@@ -91,14 +93,61 @@ describe('Markdown panel ⋯ menu: Open in VS Code', () => {
   it('opens in Kiro when Kiro is the chosen editor', () => {
     brandingEnv.remoteEditor = 'kiro'
     openMenu('/home/u/a.md')
-    expect(screen.getByRole('menuitem', { name: 'Open in Kiro' }).getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/home/u/a.md:1')
+    expect(screen.getByRole('menuitem', { name: 'Open in Kiro IDE' }).getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/home/u/a.md:1')
   })
 
-  it('is not offered while no editor is picked', () => {
+  it('offers no SSH link while no editor is picked', () => {
     brandingEnv.remoteEditor = ''
     openMenu('/home/u/a.md')
     expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /^Open in (VS Code|Kiro IDE)$/ })).toBeNull()
+  })
+
+  it('opens locally in Kiro IDE while no editor is picked, when the desktop shell runs the gateway here', async () => {
+    brandingEnv.remoteEditor = ''
+    brandingEnv.remoteEditorHost = ''
+    paneEnv.here = true
+    openMenu('/home/u/a.md')
+    const row = await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' })
+    expect(row.getAttribute('href')).toBe('kiro://file/home/u/a.md:1')
+  })
+
+  it('is in the breadcrumb path menu too, whose file is the gateway\'s own', async () => {
+    brandingEnv.remoteEditorHost = ''
+    paneEnv.here = true
+    render(<FileHeaderBreadcrumb filePath="/home/u/a.md" />, { wrapper })
+    fireEvent.contextMenu(screen.getByRole('group'))
+    const row = await screen.findByRole('menuitem', { name: 'Open in VS Code' })
+    expect(row).toBeInTheDocument()
+  })
+
+  it('is not offered with no host while this window\'s gateway is on another machine', () => {
+    brandingEnv.remoteEditorHost = ''
+    openMenu('/home/u/a.md')
+    expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Open in VS Code' })).toBeNull()
+  })
+
+  it('links to the file on this computer, with no host set, when the desktop shell runs the gateway here', async () => {
+    brandingEnv.remoteEditorHost = ''
+    brandingEnv.remoteEditor = 'kiro'
+    paneEnv.here = true
+    paneEnv.electron = true
+    openMenu('/home/u/my notes/service.py')
+    const row = await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' })
+    expect(row.getAttribute('href')).toBe('kiro://file/home/u/my%20notes/service.py:1')
+    expect(row.getAttribute('target')).toBe('_blank')
+    // It sits above the default-app row, so it is the first thing the menu offers a file.
+    const names = screen.getAllByRole('menuitem').map(el => el.textContent)
+    expect(names.indexOf('Open in Kiro IDE')).toBeLessThan(names.indexOf('Copy path'))
+  })
+
+  it('prefers the SSH link once a host is set, even on this computer', async () => {
+    paneEnv.here = true
+    brandingEnv.remoteEditor = 'kiro'
+    openMenu('/home/u/a.md')
+    const row = await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' })
+    expect(row.getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/home/u/a.md:1')
   })
 
   it('opens as a new window from an embedded pane, which refuses an in-frame editor link', () => {

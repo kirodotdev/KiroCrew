@@ -28,9 +28,13 @@ def _forget_channel_host_start():
             boot.host_entries = {}
             boot.host_denied = frozenset()
             boot.host_grants = {}
+            boot._apply = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")
         if auto_boot is not None:
             auto_boot.started_with_preview = False
+        bm_boot = sys.modules.get("kiro_crew.channel_host.bot_messaging_boot")
+        if bm_boot is not None:
+            bm_boot.started_with_preview = False
         auto_detect = sys.modules.get("kiro_crew.channel_host.auto_detect")
         if auto_detect is not None:
             # Keyed by the server entry alone: one test's injected client or clock

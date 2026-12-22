@@ -371,7 +371,7 @@ class UIPage:
 # Overlay ids and the host slots they replace are kebab-case slugs: they key the
 # frontend overlay registry, so the grammar is deliberately narrower than a page
 # route (no dots, no path separators, no leading dash).
-_OVERLAY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_OVERLAY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
 
 
 @dataclass

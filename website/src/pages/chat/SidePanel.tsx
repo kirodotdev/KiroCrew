@@ -815,7 +815,7 @@ export default function SidePanel({
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -852,7 +852,7 @@ export default function SidePanel({
           frameless Linux paint their caption controls — the panel chrome below
           would sit under them, covered and unclickable. Bottom-docked the strip
           is nowhere near that corner, so it takes no reserve. */}
-      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 px-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
+      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
         {/* Pinned views (Changes / Files / Artifacts): always present, fixed at
             the front, non-closable, not draggable, compact. The group's 8px gap
             matches the active chip's corner-piece width, so a piece lands in the
@@ -1147,7 +1147,9 @@ export default function SidePanel({
       {/* Content area: left + top border (square corner) so the border wraps
           only the content, NOT the tab strip above (which stays borderless). */}
       {confirmDialog}
-      <div className="flex-1 min-h-0 relative">
+      {/* Margins inset the containing block for absolute tab bodies. The
+          children inherit zero rail offsets so the gutter applies once. */}
+      <div data-testid="side-panel-body" className="flex-1 min-h-0 relative ml-[var(--safe-area-rail-left,0px)] mr-[var(--safe-area-rail-right,0px)] *:[--safe-area-rail-left:0px] *:[--safe-area-rail-right:0px]">
         {/* Query-only leading views mount while active. A host can retain a
             visited dashboard so tab switches preserve its drafts and iframe. */}
         {leadingTabs?.filter(lt => lt.id === activeId || lt.keepMounted).map(lt => (
@@ -1292,7 +1294,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
               </div>
             )
           }
@@ -1347,6 +1349,9 @@ export default function SidePanel({
                   // An Edited row's Show changes: the chat's recorded edit, in
                   // the same diff tab the transcript's change card opens.
                   onOpenDiff={tabsCtl.openDiff}
+                  // An edit past the inline limit: the same tab, drawn from the
+                  // chat's stored snapshot by the gateway's paged diff.
+                  onOpenSnapshotDiff={tabsCtl.openSnapshotDiff}
                   onAddToContext={onAddToContext}
                   // Withheld, not disabled, when the terminal feature is off or
                   // the host withdraws the terminal view — the same withdrawal

@@ -177,7 +177,7 @@ _MEMORY_BACKUP_OFFSET = 30
 # _JOB_TIMEOUT_SECS (1800s / 30 min): a heartbeat turn runs without a human
 # present, so it MUST be bounded — otherwise a single non-allowlisted tool
 # approval blocks HEARTBEAT.md task processing indefinitely.
-HEARTBEAT_TASK_TIMEOUT_SECS = 1800  # 30 min per heartbeat task
+HEARTBEAT_TASK_TIMEOUT_SECS = 30 * 60
 # How long gateway shutdown waits for cancelled heartbeat tasks to unwind.
 _STOP_DRAIN_SECS = 10
 HEARTBEAT_FILE = "HEARTBEAT.md"

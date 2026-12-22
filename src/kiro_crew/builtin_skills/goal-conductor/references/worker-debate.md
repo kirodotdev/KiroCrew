@@ -147,7 +147,7 @@ valid fix.
 
 Every proposal carries a **mechanism table**: one row per mechanism, with the
 need ids it serves and whether an existing part already does it. A mechanism
-that serves no need is not proposed. For a question with more than about five
+that serves no need is not proposed. For a question with many
 mechanisms, round 1 is this table alone (an outline); details come in round 2,
 only for the rows the critics did not reject.
 
@@ -349,8 +349,8 @@ unless both conditions hold. A debate costs about 45 minutes and several work
 items. To offer it, put "debate first" in your Round 0 plan as one Assumption
 line: the question, the participants and their roles, the rounds, a time
 estimate and the work items it uses. Do not offer it for a small change with
-a clear fix, CI or rebase work, wording, an emergency, a design the owner
-already decided, or when fewer than half the goal's work items are left.
+a clear fix, CI or rebase work, wording, an emergency, or a design the owner
+already decided.
 "Skip the debate", "just do it" or any gate-skipping message drops it. A
 standing preference the owner stated ("always debate first", "stop suggesting
 debates") wins over these rules.

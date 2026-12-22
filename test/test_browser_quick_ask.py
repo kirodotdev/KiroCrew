@@ -1170,6 +1170,7 @@ _REFUSAL_SAYS = {
     "bad_digits": "otp needs digits",
     "bad_summary": "confirm needs summary",
     "busy": "another ask is still open",
+    "no_asker": "asks nobody",
     "no_live_view": "no live card",
     "not_web_page": "about:blank, srcdoc",
     "ref_stale": "no longer on the page",

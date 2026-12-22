@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import session_handle_dispatch
@@ -137,14 +138,11 @@ def kas_sign_in_stub(tmp_path, monkeypatch):
     """The KAS relay argv, served by the stub agent on this interpreter."""
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SIGN_IN_CAPTURE", str(capture))
@@ -580,6 +578,9 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
     handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
@@ -733,8 +734,8 @@ _GW_URL = "https://gw.example.edu/mcp"
     [
         pytest.param({"url": _GW_URL}, False, False, "needs_auth", True, True, id="oauth"),
         pytest.param({"url": _GW_URL}, False, False, "ok", True, False, id="no-auth"),
-        # KAS holds a grant for the url, so the server failed for another reason.
-        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, False, id="kas-grant"),
+        # A grant KAS holds for the url is one the server refused at connect.
+        pytest.param({"url": _GW_URL}, False, True, "needs_auth", True, True, id="kas-grant"),
         pytest.param(
             {"command": "gw-server"}, False, False, "needs_auth", False, False, id="stdio"
         ),
@@ -789,8 +790,9 @@ async def test_a_failed_server_is_signed_in_only_when_its_remote_probe_asks(
     assert (report["awaiting_auth"], report["failed"]) == (
         (["gw"], []) if signs_in else ([], ["gw"])
     )
-    # The vault is read only for a needs_auth answer.
-    assert vault == ([_GW_URL] if probed and answer == "needs_auth" else [])
+    # After a fallback status that does not pass, the probe's answer alone decides:
+    # the vault is never read.
+    assert vault == []
 
 
 _SSE_ERROR = "SSE error: Non-200 status code (405)"

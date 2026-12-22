@@ -43,7 +43,21 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_artifact_comments", id: "listArtifactComments", spec_id: "get_v1_crew_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_artifact_comment", id: "createArtifactComment", spec_id: "post_v1_crew_artifacts_artifact_id_comments", method: "POST", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_artifact_versions", id: "listArtifactVersions", spec_id: "get_v1_crew_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/versions", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_home", id: "getBotMessagingHome", spec_id: "put_v1_crew_bot_messaging_bots_bot_home", method: "PUT", path: "/v1/crew/bot-messaging/bots/{bot}/home", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_member", id: "createBotMessagingMember", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_bot_messaging_member", id: "deleteBotMessagingMember", spec_id: "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "DELETE", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_messages", id: "listBotMessagingMessages", spec_id: "get_v1_crew_bot_messaging_conversations_conversation_id_messages", method: "GET", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_message", id: "createBotMessagingMessage", spec_id: "post_v1_crew_bot_messaging_conversations_conversation_id_messages", method: "POST", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_reaction", id: "createBotMessagingReaction", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_bot_messaging_reaction", id: "deleteBotMessagingReaction", spec_id: "delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name", method: "DELETE", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_bot_messaging_read", id: "updateBotMessagingRead", spec_id: "post_v1_crew_bot_messaging_conversations_conversation_id_read", method: "POST", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/read", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_status", id: "getBotMessagingStatus", spec_id: "get_v1_crew_bot_messaging_status", method: "GET", path: "/v1/crew/bot-messaging/status", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_users", id: "listBotMessagingUsers", spec_id: "get_v1_crew_bot_messaging_users", method: "GET", path: "/v1/crew/bot-messaging/users", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bots", id: "listBots", spec_id: "get_v1_crew_bots", method: "GET", path: "/v1/crew/bots", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot", id: "createBot", spec_id: "post_v1_crew_bots", method: "POST", path: "/v1/crew/bots", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "list_bot_goals", id: "listBotGoals", spec_id: "get_v1_crew_bots_bot_id_goals", method: "GET", path: "/v1/crew/bots/{bot_id}/goals", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_reports", id: "listBotReports", spec_id: "get_v1_crew_bots_bot_id_reports", method: "GET", path: "/v1/crew/bots/{bot_id}/reports", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_wake", id: "createBotWake", spec_id: "post_v1_crew_bots_bot_id_wake", method: "POST", path: "/v1/crew/bots/{bot_id}/wake", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -65,6 +79,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_owner_artifact_comments", id: "listOwnerArtifactComments", spec_id: "get_v1_crew_owner_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/owner/artifacts/{artifact_id}/comments", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_artifact_versions", id: "listOwnerArtifactVersions", spec_id: "get_v1_crew_owner_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/owner/artifacts/{artifact_id}/versions", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_bots", id: "listOwnerBots", spec_id: "get_v1_crew_owner_bots", method: "GET", path: "/v1/crew/owner/bots", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_owner_bot", id: "getOwnerBot", spec_id: "get_v1_crew_owner_bots_slug", method: "GET", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_owner_bot", id: "createOwnerBot", spec_id: "put_v1_crew_owner_bots_slug", method: "PUT", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_owner_bot", id: "updateOwnerBot", spec_id: "patch_v1_crew_owner_bots_slug", method: "PATCH", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_owner_bot", id: "deleteOwnerBot", spec_id: "delete_v1_crew_owner_bots_slug", method: "DELETE", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_owner_bot_avatar", id: "createOwnerBotAvatar", spec_id: "post_v1_crew_owner_bots_slug_avatar", method: "POST", path: "/v1/crew/owner/bots/{slug}/avatar", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_owner_bot_goals", id: "getOwnerBotGoals", spec_id: "get_v1_crew_owner_bots_slug_goals", method: "GET", path: "/v1/crew/owner/bots/{slug}/goals", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "delete_owner_bot_goal", id: "deleteOwnerBotGoal", spec_id: "delete_v1_crew_owner_bots_slug_goals_items_goal_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_goal_removal", id: "cancelOwnerBotGoalRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -72,6 +91,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "delete_owner_bot_key_result", id: "deleteOwnerBotKeyResult", spec_id: "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_key_result_removal", id: "cancelOwnerBotKeyResultRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "decide_owner_card", id: "decideOwnerCard", spec_id: "post_v1_crew_owner_cards_card_id_decision", method: "POST", path: "/v1/crew/owner/cards/{card_id}/decision", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_grant_requests", id: "listOwnerGrantRequests", spec_id: "get_v1_crew_owner_grant_requests", method: "GET", path: "/v1/crew/owner/grant-requests", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "get_owner_grant_request", id: "getOwnerGrantRequest", spec_id: "get_v1_crew_owner_grant_requests_request_id", method: "GET", path: "/v1/crew/owner/grant-requests/{request_id}", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "decide_owner_grant_request", id: "decideOwnerGrantRequest", spec_id: "post_v1_crew_owner_grant_requests_request_id_decision", method: "POST", path: "/v1/crew/owner/grant-requests/{request_id}/decision", tier: "owner", phase: "1a", status: "available", stream_event: None },
@@ -80,6 +101,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "update_owner_grant", id: "updateOwnerGrant", spec_id: "patch_v1_crew_owner_grants_grant_id", method: "PATCH", path: "/v1/crew/owner/grants/{grant_id}", tier: "owner", phase: "2", status: "available", stream_event: None },
     Operation { name: "revoke_owner_grant", id: "revokeOwnerGrant", spec_id: "delete_v1_crew_owner_grants_grant_id", method: "DELETE", path: "/v1/crew/owner/grants/{grant_id}", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "resume_owner_grant", id: "resumeOwnerGrant", spec_id: "post_v1_crew_owner_grants_grant_id_resume", method: "POST", path: "/v1/crew/owner/grants/{grant_id}/resume", tier: "owner", phase: "2", status: "available", stream_event: None },
+    Operation { name: "list_schedules", id: "listSchedules", spec_id: "get_v1_crew_schedules", method: "GET", path: "/v1/crew/schedules", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "create_schedule", id: "createSchedule", spec_id: "post_v1_crew_schedules", method: "POST", path: "/v1/crew/schedules", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "update_schedule", id: "updateSchedule", spec_id: "patch_v1_crew_schedules_schedule_id", method: "PATCH", path: "/v1/crew/schedules/{schedule_id}", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "delete_schedule", id: "deleteSchedule", spec_id: "delete_v1_crew_schedules_schedule_id", method: "DELETE", path: "/v1/crew/schedules/{schedule_id}", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "run_schedule", id: "runSchedule", spec_id: "post_v1_crew_schedules_schedule_id_run", method: "POST", path: "/v1/crew/schedules/{schedule_id}/run", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "create_entry_token", id: "createEntryToken", spec_id: "post_v1_crew_token", method: "POST", path: "/v1/crew/token", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_workflow_runs", id: "listWorkflowRuns", spec_id: "get_v1_crew_workflows_runs", method: "GET", path: "/v1/crew/workflows/runs", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "create_workflow_run", id: "createWorkflowRun", spec_id: "post_v1_crew_workflows_runs", method: "POST", path: "/v1/crew/workflows/runs", tier: "public", phase: "2", status: "available", stream_event: None },
@@ -135,7 +161,7 @@ pub struct CreateConversationParams {
 ///
 /// `POST /v1/conversations`.
 ///
-/// The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit.
+/// The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit. Workspace amendment, 2026-12-18, proposed. (1) `crew.workdir` is the working directory every turn of the conversation runs in; `crew` holds no other field. The turn runs at this Kiro Crew's own sandbox tier: the working directory changes where it starts, not what it may reach. (2) The working directory must sit strictly inside a folder the caller's grant gives: an installed App's grant gives the App's own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data home and marks (a folder already at that name that holds files and no mark of this gateway's is not the App's), and `GET /v1/crew/grant` reports in `workspace_roots`. Work folder amendment, 2026-12-20, proposed: a local grant gives the folders the owner gave it in the decision on its request (`workspace_roots`), each while the same directory is at its path, and the machine owner has the workspace root, the folder that holds the Bots' projects; a caller with no folder is 403 workspace_not_granted. (3) A path is absolute, written without `.` or `..`, an existing directory (400 mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant's folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an engine's own settings (an entry in `.kiro/agents`, a file in `.kiro/settings` that Kiro Crew does not write, `.claude/settings.json`, a `.claude/settings.local.json` that is not Kiro Crew's own, `.mcp.json` or `.codex`). A field that is given is judged, so `crew` or `workdir` sent as null, and any other field in `crew`, is 400 invalid_request. (4) Every turn checks the working directory again against the grant as it is then: a grant that does not give its folder then is 403 workspace_not_granted, engine settings written there since are 403 mount_forbidden, and a folder that changed is 409 with its code. Each start of the turn's agent process is refused when the name reaches another folder than the one the turn checked, or none, before anything is made or written there. (5) `POST /v1/crew/schedules` refuses to name a conversation made with `crew` (400 invalid_request, `param` conversation), because a scheduled run does not bind its working directory. (6) An uninstall that deletes the App's data keeps its work folder, lists its path for the owner to look at, and withdraws the record that grants it, so a later App under that name gets no work folder while a marked folder is at that path. (7) The answer's `crew` holds `workdir` as stored; a gateway that predates this amendment ignores the field, so a caller checks that it is there. A brief goes in as a file the app writes into the working directory, and a patch or report comes out as a file the turn writes there.
 pub async fn create_conversation(crew: &Crew, body: &types::CreateConversationRequest, params: &CreateConversationParams) -> Result<types::Conversation, Error> {
     let mut call = Call::new("POST", "/v1/conversations", vec![], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
@@ -472,6 +498,236 @@ pub async fn list_artifact_versions(crew: &Crew, artifact_id: &str, params: &Lis
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`get_bot_messaging_home`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingHomeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Open a Bot's home channel, the chat its Bot page shows
+///
+/// `PUT /v1/crew/bot-messaging/bots/{bot}/home`.
+pub async fn get_bot_messaging_home(crew: &Crew, bot: &str, params: &GetBotMessagingHomeParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/bots/{bot}/home", vec![("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_channel`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingChannelParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Make a channel
+///
+/// `POST /v1/crew/bot-messaging/channels`.
+pub async fn create_bot_messaging_channel(crew: &Crew, body: &serde_json::Value, params: &CreateBotMessagingChannelParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/channels", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_bot_messaging_conversations`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingConversationsParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// List the Kiro bot messaging channels
+///
+/// `GET /v1/crew/bot-messaging/conversations`.
+pub async fn list_bot_messaging_conversations(crew: &Crew, params: &ListBotMessagingConversationsParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_bot_messaging_listen_mode`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateBotMessagingListenModeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Set what a Bot hears in a channel
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen`.
+pub async fn update_bot_messaging_listen_mode(crew: &Crew, conversation_id: &str, bot: &str, body: &serde_json::Value, params: &UpdateBotMessagingListenModeParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", vec![("conversation_id", conversation_id.to_string()), ("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`create_bot_messaging_member`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingMemberParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Add a person or Bot to a channel
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}`.
+pub async fn create_bot_messaging_member(crew: &Crew, conversation_id: &str, member: &str, params: &CreateBotMessagingMemberParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", vec![("conversation_id", conversation_id.to_string()), ("member", member.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`delete_bot_messaging_member`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteBotMessagingMemberParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Remove a member from a channel
+///
+/// `DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}`.
+pub async fn delete_bot_messaging_member(crew: &Crew, conversation_id: &str, member: &str, params: &DeleteBotMessagingMemberParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", vec![("conversation_id", conversation_id.to_string()), ("member", member.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`list_bot_messaging_messages`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingMessagesParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
+    pub before: Option<String>,
+}
+
+/// Read a channel's messages
+///
+/// `GET /v1/crew/bot-messaging/conversations/{conversation_id}/messages`.
+pub async fn list_bot_messaging_messages(crew: &Crew, conversation_id: &str, params: &ListBotMessagingMessagesParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.before { call.query.push(("before", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_message`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingMessageParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Post the owner's message in a channel
+///
+/// `POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages`.
+pub async fn create_bot_messaging_message(crew: &Crew, conversation_id: &str, body: &serde_json::Value, params: &CreateBotMessagingMessageParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_reaction`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingReactionParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Add the owner's reaction
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}`.
+pub async fn create_bot_messaging_reaction(crew: &Crew, conversation_id: &str, message_id: &str, name: &str, params: &CreateBotMessagingReactionParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", vec![("conversation_id", conversation_id.to_string()), ("message_id", message_id.to_string()), ("name", name.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`delete_bot_messaging_reaction`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteBotMessagingReactionParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Remove the owner's reaction
+///
+/// `DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}`.
+pub async fn delete_bot_messaging_reaction(crew: &Crew, conversation_id: &str, message_id: &str, name: &str, params: &DeleteBotMessagingReactionParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", vec![("conversation_id", conversation_id.to_string()), ("message_id", message_id.to_string()), ("name", name.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`update_bot_messaging_read`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateBotMessagingReadParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The newest message id the reader has on screen; read up to it. Unset, up to the latest.
+    pub through: Option<i64>,
+}
+
+/// Mark a channel read for the owner
+///
+/// `POST /v1/crew/bot-messaging/conversations/{conversation_id}/read`.
+pub async fn update_bot_messaging_read(crew: &Crew, conversation_id: &str, params: &UpdateBotMessagingReadParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.through { call.query.push(("through", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`get_bot_messaging_status`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingStatusParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Kiro bot messaging's server and delivery status
+///
+/// `GET /v1/crew/bot-messaging/status`.
+pub async fn get_bot_messaging_status(crew: &Crew, params: &GetBotMessagingStatusParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/status", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_bot_messaging_users`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingUsersParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// List the Kiro bot messaging people and Bots
+///
+/// `GET /v1/crew/bot-messaging/users`.
+pub async fn list_bot_messaging_users(crew: &Crew, params: &ListBotMessagingUsersParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/users", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`list_bots`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListBotsParams {
@@ -494,6 +750,26 @@ pub async fn list_bots(crew: &Crew, params: &ListBotsParams) -> Result<types::Bo
     if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
     if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
     let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Create a helper Bot
+///
+/// `POST /v1/crew/bots`.
+///
+/// For apps built around Bot collaboration: creates a Bot that does one small job, such as a secretary or a reviewer. Needs the restricted entitlement bots.create and the scope bots:create. The prompt and tools come only from a template in the manifest's bundle.bot_templates that the user consented to; a template name not in the manifest is 404. The request cannot carry prompt text or choose a model: the model is the helper-Bot tier the owner picked in the Kiro Crew settings. At most 16 per grant (a proposal); past that, 422 capability_unavailable. The created Bot has its own private memory, which the app cannot read. Amendments, 2026-12-21, accepted by maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569: what follows replaces the sentences above about the manifest's bundle.bot_templates, the model, the helper-Bot tier and the 16 per grant. (1) Only the credential of a grant of kind installed may call it: the scope bots:create and the entitlement bots.create are held only by such a grant, and only while the App's manifest lists bots:create in permissions.crewApi and the owner approved it. The call also needs permissions.members, declared and approved: without it it is 403 entitlement_required and no Bot is made. Local authorization offers neither. A credential of another kind is 403 entitlement_required, and the machine owner's own session is 422 capability_unavailable: the owner makes Bots in the dashboard. Behind the installed_app_crew_api feature preview: while it is off, an installed App's credential that holds the scope is 403 grant_paused (its grant is paused, as on every route that serves an app), one without the scope is 403 entitlement_required, and a credential of another kind or a signed-in session is 404 not_found. (2) The consent is the App's install: the trust prompt shows permissions.members, the bots:create line and the App's agents, and no second card is raised for each Bot. (3) template names one of the App's own agents, the agent files its manifest ships; any other name is 404 not_found. name is required, and is held to the dashboard's Bot name rules: an invalid one is 400 invalid_request, and a name another Bot or an agent already has is 409 name_taken. The request carries no other field, so no prompt text, model or tools: any other is 400 unsupported_parameter. (4) The Bot is made as ctx.members.create(name, agent=template) makes one: its own file, a private memory store and workspace, the App as its source, and the template's servers, skills, resources and directions. The add grants nothing: a template whose agent holds an approval or a tool setting that lets a tool run without asking is 422 capability_unavailable, and no Bot is kept. The Bot runs on the model a new Bot gets in the dashboard; the request cannot choose one. (5) There is no per-grant cap of its own; the App's limit on Bots of its own (64, a proposal) is 422 capability_unavailable. (6) The Bot joins the grant's Bots for bots:chat and bots:read at once, after the Bots the owner ticked, while the App may still make Bots; reading the grant shows them apart from the ticked ones (bots.mode app_created, or bots.app_created_ids beside ticked ones); the owner removes it in the dashboard as any Bot. (7) The answer is the Bot as GET /v1/crew/bots lists it. Idempotency-Key is not read: a retry of a create that went through is 409 name_taken and makes no second Bot.
+pub async fn create_bot(crew: &Crew, body: &types::CreateBotRequest, params: &CreateBotParams) -> Result<types::Bot, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bots", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
     crew.send(call, expect).await?.json().await
 }
 
@@ -663,7 +939,7 @@ pub struct GetChatStreamParams {
 ///
 /// `GET /v1/crew/chats/{chat_id}/stream`, answers as a stream of `ResponseStreamEvent` events.
 ///
-/// Amendment, 2026-12-15, proposed: The running turn of one of the user's dashboard chats, as Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is stored. The stream starts with response.created and response.in_progress; the Response's id names this run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one message output item. sequence_number counts within the run and is the same for every reader; with response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The stream ends with the turn's terminal event, by its result, and closes; a stopped turn ends response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat's items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488). Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one mcp_call item per tool call and one mcp_approval_request item per approval the turn raises. A call that starts ends the open message item; its mcp_call is added in_progress and done completed with its output when its final result arrives, or incomplete when the turn ends first. server_label, name and arguments follow the chat's items (GET /v1/crew/chats/{chat_id}/items): the full texts the dashboard shows the owner, redacted as it redacts them, server_label builtin for the agent's own tools. error stays null on the stream; a refusal is on the call in the chat's items once the turn ends. An mcp_approval_request is added and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the approval ended arrives as its call's result. An approval that ended before a reader reached it, or whose record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.
+/// Amendment, 2026-12-15, proposed: The running turn of one of the user's dashboard chats, as Server-Sent Events of the Responses subset, for the machine owner only; no scope reads it yet. Nothing is stored. The stream starts with response.created and response.in_progress; the Response's id names this run of the turn, and its metadata carries chat and turn, the crew-log turn number of chat.turn.started and chat.turn.completed. Each text segment of the reply (the text between two tool calls or approvals) is one message output item. sequence_number counts within the run and is the same for every reader; with response_id and starting_after=N a reader gets the events after N of that run. A regenerate reruns a turn under its turn number with a new response id, so a cursor of the first run is 410 response_ended. The stream ends with the turn's terminal event, by its result, and closes; a stopped turn ends response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat's items hold the reply. A cron job's scheduled run in its tab streams the same way; no chat.turn.started or chat.turn.completed names its turn. A run of a job hidden from chat, a run whose session has KAS background jobs on (the kas_background_jobs Feature Preview), and a run that starts while the tab runs a turn of its own or waits to start one (the owner's turn waiting for the job's session included) open no stream: while one runs the list may say running and the stream answers 404 turn_not_running. A client reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488). Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one mcp_call item per tool call and one mcp_approval_request item per approval the turn raises. A call that starts ends the open message item; its mcp_call is added in_progress and done completed with its output when its final result arrives, or incomplete when the turn ends first. server_label, name and arguments follow the chat's items (GET /v1/crew/chats/{chat_id}/items): the full texts the dashboard shows the owner, redacted as it redacts them, server_label builtin for the agent's own tools. error stays null on the stream; a refusal is on the call in the chat's items once the turn ends. An mcp_approval_request is added and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the approval ended arrives as its call's result. An approval that ended before a reader reached it, or whose record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too. Past 1024 tool calls and approvals in one run (each frame that refines a call counts as one more) the later ones have no item, or no later refinement; the reply and the results of the calls the stream holds still come, and a run whose turn completes ends response.incomplete with incomplete_details.reason tool_call_limit. A cron job's scheduled run carries neither kind of item: its tab shows none of its tool calls, and a call only ends the open message item.
 pub async fn get_chat_stream(crew: &Crew, chat_id: &str, params: &GetChatStreamParams) -> Result<reqwest::Response, Error> {
     let mut call = Call::new("GET", "/v1/crew/chats/{chat_id}/stream", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
     call = call.streaming();
@@ -780,7 +1056,7 @@ pub struct SearchKnowledgeParams {
 ///
 /// `POST /v1/crew/knowledge/search`.
 ///
-/// Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
+/// Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. The machine owner searches every source; a delegated credential searches the Global sources only, never a source the owner gave to one bot. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
 pub async fn search_knowledge(crew: &Crew, body: &types::KnowledgeSearchRequest, params: &SearchKnowledgeParams) -> Result<types::KnowledgeResult, Error> {
     let mut call = Call::new("POST", "/v1/crew/knowledge/search", vec![], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
@@ -1027,6 +1303,116 @@ pub async fn list_owner_bots(crew: &Crew, params: &ListOwnerBotsParams) -> Resul
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`get_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// One Bot's configuration (Owner view)
+///
+/// `GET /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. One Bot's configuration: its row of GET /api/members, the roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color added, which that row leaves out. It carries every field PATCH can change: the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name, description and face. When the Bot stores a starter the roster masks, starters is left out and starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn get_owner_bot(crew: &Crew, slug: &str, params: &GetOwnerBotParams) -> Result<types::OwnerBotConfig, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Register a Bot by name, once (Owner view)
+///
+/// `PUT /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-21. Makes sure a Bot of this name exists, so a script that starts a headless gateway can call it on every start. When no Bot has the name it runs the handler of the dashboard's POST /api/agents with name set to the path value, so the Bot gets its memory, workspace and identity as a Bot made in the dashboard does, and answers 201 with created true. When a Bot has it, nothing is written: 200 with created false, name and slug. A Bot changed since it was registered is never put back; PATCH changes it. kiro_agent is required on a create, as on POST /api/agents, and that route's refusals keep their codes in the contract error body. A field the body names that is not in OwnerBotRegister is 400 invalid_request with the field in param. An approval_mode above normal, or an unset one, which opens the Bot in trust, is recorded in the audit log before the Bot is made, and the Bot is not made when that record cannot be written. 409 ambiguous_slug when the path value names more than one Bot, by slug or by config name. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn create_owner_bot(crew: &Crew, slug: &str, body: &types::OwnerBotRegister, params: &CreateOwnerBotParams) -> Result<types::OwnerBotRegistered, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200, 201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Change one Bot's configuration (Owner view)
+///
+/// `PATCH /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it is. It runs the handler of the Bot profile's PUT /api/agents/{name}, with the same checks and the same body; its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict, mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without approval_mode it is 400 invalid_request. expected_kiro_agent does the same for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400 invalid_request. A compare field and the field it guards must be plain strings: null, or a value that still holds the roster's mask, is 400 invalid_request. Any other field whose value still holds the mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile's save writes. A Bot with a member id made again under the same name since its slug was read is not changed (409 changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json; change the Bot in that file instead. GET still reads it. Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not made (503 audit_unavailable) when the record cannot be written. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+pub async fn update_owner_bot(crew: &Crew, slug: &str, body: &types::OwnerBotConfigUpdate, params: &UpdateOwnerBotParams) -> Result<types::OwnerBotConfigSaved, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Remove one Bot (Owner view)
+///
+/// `DELETE /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. Removes the Bot as the dashboard's DELETE /api/agents/{name} does, from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file overrides config.json, so remove the Bot there instead. GET still reads it. A second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an audit row with the caller and the Bot, and writes the Global memory line the dashboard's removal writes. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is removed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+pub async fn delete_owner_bot(crew: &Crew, slug: &str, params: &DeleteOwnerBotParams) -> Result<types::OwnerBotRemoved, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_owner_bot_avatar`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOwnerBotAvatarParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Stage a picture for one Bot (Owner view)
+///
+/// `POST /v1/crew/owner/bots/{slug}/avatar`.
+///
+/// Proposed amendment, 2026-12-18. Stages a PNG, JPEG or WEBP picture for the Bot, from the handler of the dashboard's POST /api/agents/{name}/avatar; nothing the roster shows changes yet. A PATCH of the same Bot with avatar {"kind": "image", "promote": true, "token": <the token this call answered>} then puts the staged picture in place. 413 avatar_too_large past the dashboard's size cap. A Bot with a member id made again under the same name since its slug was read gets no picture (409 changed_since_apply). A Bot that config.local.json sets at all gets no picture (409 config_overlay_owned) and nothing is stored: that file overrides config.json, so change the Bot there instead. GET still reads it. The host owner's credential is required; authenticated remote access is allowed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is stored.
+pub async fn create_owner_bot_avatar(crew: &Crew, slug: &str, body: reqwest::multipart::Form, params: &CreateOwnerBotAvatarParams) -> Result<types::OwnerBotAvatarStaged, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/bots/{slug}/avatar", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Multipart(body);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`get_owner_bot_goals`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GetOwnerBotGoalsParams {
@@ -1167,6 +1553,48 @@ pub async fn update_owner_bot_goal(crew: &Crew, slug: &str, body: &types::OwnerG
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`list_owner_cards`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListOwnerCardsParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Only the cards raised in this chat (its slot key), at most 256 characters.
+    pub slot: Option<String>,
+}
+
+/// List the change cards that wait for the owner, and those finished in the last 24 hours
+///
+/// `GET /v1/crew/owner/cards`.
+///
+/// Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results, check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner. This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST /v1/crew/owner/cards/{card_id}/decision. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read.
+pub async fn list_owner_cards(crew: &Crew, params: &ListOwnerCardsParams) -> Result<types::OwnerCardList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/cards", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.slot { call.query.push(("slot", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`decide_owner_card`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DecideOwnerCardParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Apply, undo or dismiss one change card
+///
+/// `POST /v1/crew/owner/cards/{card_id}/decision`.
+///
+/// Proposed amendment, 2026-12-18. apply runs the card's apply plan and undo its undo plan, each step through the settings route it names and through the same check the dashboard's own steps pass: the step must be the plan's step, what the card changes is read again before the first write and compared with what it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that raised it is told) and hides a finished one. revision, when sent, must be the card's revision; without it the card's own revision is used. A step that needs a value only a person types or a sign-in the dashboard waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that step's own status and code, and the card records the failure as the dashboard would. Each step writes an SEL row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen or code_exec). The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.
+pub async fn decide_owner_card(crew: &Crew, card_id: &str, body: &types::OwnerCardDecision, params: &DecideOwnerCardParams) -> Result<types::OwnerCard, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/cards/{card_id}/decision", vec![("card_id", card_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`list_owner_grant_requests`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListOwnerGrantRequestsParams {
@@ -1289,6 +1717,8 @@ pub struct UpdateOwnerGrantParams {
 /// Pause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces "a turn in flight finishes its reserved part" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.
 ///
 /// Entitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.
+///
+/// Request limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the grant's requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. It holds from the grant's next request, for every kind of grant, an installed App's included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and, for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it.
 pub async fn update_owner_grant(crew: &Crew, grant_id: &str, body: &types::UpdateGrantRequest, params: &UpdateOwnerGrantParams) -> Result<types::Grant, Error> {
     let mut call = Call::new("PATCH", "/v1/crew/owner/grants/{grant_id}", vec![("grant_id", grant_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
@@ -1332,6 +1762,115 @@ pub async fn resume_owner_grant(crew: &Crew, grant_id: &str, params: &ResumeOwne
     let mut call = Call::new("POST", "/v1/crew/owner/grants/{grant_id}/resume", vec![("grant_id", grant_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_schedules`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListSchedulesParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Start after this id.
+    pub after: Option<String>,
+    ///
+    pub limit: Option<i64>,
+}
+
+/// List this grant's schedules
+///
+/// `GET /v1/crew/schedules`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) Newest first, paged with after and limit (1 to 100, default 20). (2) status is paused while the schedule is paused, and an at schedule reads paused once it has run; next_run_at is null while paused. (3) last_run is null before the first run; its response is the resp_ id the run is kept under, which GET /v1/responses/{id} reads, with schedules:manage alone too (that operation's amendment (8), 2026-12-18, proposed). It is omitted when the run could not be kept. A manual run refused or stopped before its turn starts also has a last_run without response; its failed Response remains readable under the id that POST /v1/crew/schedules/{schedule_id}/run returned. last_run.status is ok when the turn completed and error otherwise; skipped_quota is not served, because per-grant quota is not built.
+pub async fn list_schedules(crew: &Crew, params: &ListSchedulesParams) -> Result<types::ScheduleList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/schedules", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
+    if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+    pub idempotency_key: Option<String>,
+}
+
+/// Create a schedule
+///
+/// `POST /v1/crew/schedules`.
+///
+/// Each run spends credits against the same grant quota; when quota is short the run is skipped and last_run.status=skipped_quota. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) model follows POST /v1/responses: an app names a Bot its grant may run a turn with, which needs bots:chat (else 403 insufficient_scope; any other name is 404 model_not_found); the owner names any model GET /v1/models lists. It is judged again at every run. (2) A body field the request does not name, an empty name, model or message, a schedule that is not exactly one of every_secs (60 or more), cron (five fields) and at (a future time), a timezone that is not an IANA zone, a message POST /v1/responses would refuse, and a conversation that is not one of the caller's own are 400 invalid_request with param naming the field. Proposal: a message longer than 200 KiB once JSON-escaped is 400 invalid_request with param message, so the schedule a create answers always fits the 256 KiB result that Idempotency-Key keeps. (3) Proposal, with no measured data: an app's grant keeps at most 20 schedules; past it the answer is 403 schedule_limit_reached and nothing is written. When this machine's policy turns scheduled jobs off (capabilities.cron), every caller gets 403 cron_disabled and nothing is written. It bounds the turns an app can start unattended while per-grant quota is not built. The owner has no such limit. (4) Each run is one turn as POST /v1/responses runs it for the same caller: an app's turn runs on a session of its grant, every tool call waits for the owner and the Bot's memory is used as the grant's memory setting says. A run continues the conversation named here, or starts a new one each time. While the grant is paused a run is skipped; once it has ended, or no longer holds the scope, the entitlement or the Bot, a run fails. A revoke deletes the grant's schedules, and a grant that ended another way loses each schedule at its next run. Two creates at once cannot both take the last place. (5) Idempotency-Key is honoured.
+pub async fn create_schedule(crew: &Crew, body: &types::CreateScheduleRequest, params: &CreateScheduleParams) -> Result<types::Schedule, Error> {
+    let mut call = Call::new("POST", "/v1/crew/schedules", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Change, pause or resume
+///
+/// `PATCH /v1/crew/schedules/{schedule_id}`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) name, message, schedule and status; at least one. A schedule replaces every_secs or cron; at cannot be set here (400 invalid_request, param schedule.at): delete the schedule and create a new one. A schedule without timezone keeps the one it had. (2) status paused pauses the schedule and active resumes it.
+pub async fn update_schedule(crew: &Crew, schedule_id: &str, body: &types::UpdateScheduleRequest, params: &UpdateScheduleParams) -> Result<types::Schedule, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/schedules/{schedule_id}", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Delete a schedule
+///
+/// `DELETE /v1/crew/schedules/{schedule_id}`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The answer is the Deleted object with object schedule.
+pub async fn delete_schedule(crew: &Crew, schedule_id: &str, params: &DeleteScheduleParams) -> Result<types::Deleted, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/schedules/{schedule_id}", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`run_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+    pub idempotency_key: Option<String>,
+}
+
+/// Trigger once now
+///
+/// `POST /v1/crew/schedules/{schedule_id}/run`.
+///
+/// Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. Spending against a quota is not served yet.
+pub async fn run_schedule(crew: &Crew, schedule_id: &str, params: &RunScheduleParams) -> Result<types::ScheduleRun, Error> {
+    let mut call = Call::new("POST", "/v1/crew/schedules/{schedule_id}/run", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    let expect = Expect::Json(&[202]);
     crew.send(call, expect).await?.json().await
 }
 
@@ -1518,7 +2057,7 @@ pub struct CreateResponseParams {
 ///
 /// `POST /v1/responses`, answers as a stream of `ResponseStreamEvent` events.
 ///
-/// stream=true returns text/event-stream; background=true returns queued at once. Delegated credential: model must be the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a Bot the grant allows, and conversation must be one opened under this grant. Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Phase 1 accepts text only; `input_image`, `input_file`, `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports; when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation's earlier turns as context ahead of its input: the turns that completed and are stored, with their texts as stored (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut short or was not stored is not given. (2) The earlier turns and the new input together must fit one prompt, 100 KiB (UTF-8), the limit one request's input already has; past it the turn is 413 payload_too_large and the conversation cannot be continued. (3) The stored response of a turn that ran in a conversation is kept as long as that conversation is: 30 days after the conversation's latest turn ended, not 30 days after the turn itself. So a conversation in use keeps every turn it gives. What it gives a later turn is bounded by the 100 KiB of (2). What it keeps is not: each stored turn stays within the limits a stored response already has (1 MiB of request, 1 MiB of reply), and a turn that did not complete is stored with the conversation although it is not given. (4) `previous_response_id` continues the conversation that response ran in, at its end; it does not branch from that response. A response stored before conversations were served ran in none, and naming it is 400 invalid_request. (5) The turns of one conversation may name different models; each turn's `model` is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn could be given it. A request that large which names no conversation is run as before and starts none: its Response carries no `conversation`. Amendments, 2026-12-03, accepted by a maintainer on 2026-12-07: (1) A locally authorized app credential runs a turn only with a Bot of its grant as `model`, and only while its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs to the grant. Every tool call in it waits for the owner's answer, which the owner gives on the Owner approval routes; no route lets the app read or answer an approval. After a session loses its grant ownership, stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation requests return 409 app_message_replay_refused. The owner can send a new message instead. (3) The turn uses the Bot's memory as the grant's memory setting says: `read` reads it and writes none, `read_write` can also add to it, `none` does neither. (4) The turn's conversation belongs to the grant: the same grant continues it with `conversation` or `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner included. The owner's dashboard still shows the session and can stop it. No route reads a conversation back to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, "Installed Apps", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for a tool call on that grant's list, the tools the owner approved for the App. Such a call runs without asking. Every other call waits for the owner as (2) says. The approval-mode policy and the owner's security policy still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field; any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file's UTF-8 text as context ahead of the conversation, headed by its file id and filename, with `[file: <file_id>]` in the part's place. Neither a file's name nor its text attaches anything. The text counts toward the input limit of one turn (413 payload_too_large past it). The stored response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line alone, never the file's name or content; the owner's History of the turn's session shows the turn as the agent read it, file text included. (3) A file the caller did not upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an app's file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an image yet. Capabilities report `input_modalities` [text, file] for every agent.
+/// stream=true returns text/event-stream; background=true returns queued at once. Delegated credential: model must be the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a Bot the grant allows, and conversation must be one opened under this grant. Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Phase 1 accepts text only; `input_image`, `input_file`, `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports; when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation's earlier turns as context ahead of its input: the turns that completed and are stored, with their texts as stored (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut short or was not stored is not given. (2) The earlier turns and the new input together must fit one prompt, 100 KiB (UTF-8), the limit one request's input already has; past it the turn is 413 payload_too_large and the conversation cannot be continued. (3) The stored response of a turn that ran in a conversation is kept as long as that conversation is: 30 days after the conversation's latest turn ended, not 30 days after the turn itself. So a conversation in use keeps every turn it gives. What it gives a later turn is bounded by the 100 KiB of (2). What it keeps is not: each stored turn stays within the limits a stored response already has (1 MiB of request, 1 MiB of reply), and a turn that did not complete is stored with the conversation although it is not given. (4) `previous_response_id` continues the conversation that response ran in, at its end; it does not branch from that response. A response stored before conversations were served ran in none, and naming it is 400 invalid_request. (5) The turns of one conversation may name different models; each turn's `model` is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn could be given it. A request that large which names no conversation is run as before and starts none: its Response carries no `conversation`. Amendments, 2026-12-03, accepted by a maintainer on 2026-12-07: (1) A locally authorized app credential runs a turn only with a Bot of its grant as `model`, and only while its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs to the grant. Every tool call in it waits for the owner's answer, which the owner gives on the Owner approval routes; no route lets the app read or answer an approval. After a session loses its grant ownership, stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation requests return 409 app_message_replay_refused. The owner can send a new message instead. (3) The turn uses the Bot's memory as the grant's memory setting says: `read` reads it and writes none, `read_write` can also add to it, `none` does neither. (4) The turn's conversation belongs to the grant: the same grant continues it with `conversation` or `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner included. The owner's dashboard still shows the session and can stop it. No route reads a conversation back to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, "Installed Apps", 10.3 item 2, accepted by a maintainer on 2026-12-10, as recorded in #50485): a turn of a grant of kind `installed` that holds the entitlement `turns.unattended` is the one exception to (2), and only for a tool call on that grant's list, the tools the owner approved for the App. Such a call runs without asking. Every other call waits for the owner as (2) says. The approval-mode policy and the owner's security policy still apply, and the app still never answers an approval. Amendment, 2026-12-16, proposed: (1) An `input_file` part names one `file_id` a caller uploaded with POST /v1/files, and takes no other field; any other is 400 invalid_request, and so is one outside a user message. (2) The agent reads the file's UTF-8 text as context ahead of the conversation, headed by its file id and filename, with `[file: <file_id>]` in the part's place. Neither a file's name nor its text attaches anything. The text counts toward the input limit of one turn (413 payload_too_large past it). The stored response, its input items and a later turn of the conversation keep the `[file: <file_id>]` line alone, never the file's name or content; the owner's History of the turn's session shows the turn as the agent read it, file text included. (3) A file the caller did not upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an app's file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an image yet. Capabilities report `input_modalities` [text, file] for every agent. Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format` of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The gateway gives the turn's session one tool, `submit_result`, whose input schema is the request's `schema`, and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, also in an app's turn: the tool only hands the result to this turn, so it is the one exception to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may approve (an operator confirm pattern or an ask rule) still asks. (3) The answer's `output_text` is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose redaction would change a property name or break the schema is answered as the tool's error instead. The reply's own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends without a result is asked once more, on the same session; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not 1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request. Amendment, 2026-12-18, proposed: (1) The Response's `output` is what the turn did, in order: one `message` item per run of reply text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised, with the approval's `apr_` id. A tool call or an approval ends the text before it, so the text after it is a new `message` item. The same holds for the stream (ResponseStreamEvent). (2) What an app credential is given of a call and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its output. (3) The tool items are in the live answer only. The stored response is what earlier builds store, the reply only: GET /v1/responses/{response_id}, its stream read back, the conversation's items and a later turn of the conversation give the reply's text as one `message` item, with the status the turn's outcome gives, and none of the turn's tool calls or approvals. The reply's text is the same in the live answer. A live answer that ended `incomplete` at a bound of its tool items, with `tool_call_limit` or `turn_token_limit`, belongs to a turn that ran to its end: it reads back `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`, the `submit_result` call is the gateway's own: it is no `mcp_call` or `mcp_approval_request` item, and no bound or `crew.omitted_tool_items` counts it. The output is the turn's other tool items, then its result as one `message` item once the turn completed with one; the reply's own text is no item.
 pub async fn create_response(crew: &Crew, body: &types::CreateResponseRequest, params: &CreateResponseParams) -> Result<types::Response, Error> {
     let mut call = Call::new("POST", "/v1/responses", vec![], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
@@ -1533,19 +2072,16 @@ pub async fn create_response(crew: &Crew, body: &types::CreateResponseRequest, p
 pub struct GetResponseParams {
     /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
     pub x_request_id: Option<String>,
-    /// Resume after the Nth stream event (sequence_number).
-    pub starting_after: Option<i64>,
 }
 
 /// Read a turn; can resume its stream
 ///
 /// `GET /v1/responses/{response_id}`, answers as a stream of `ResponseStreamEvent` events.
 ///
-/// Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found.
+/// Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found. Amendment, 2026-12-18, proposed: (8) An app credential whose grant holds schedules:manage and the entitlement schedules.manage, and neither conversations:read nor responses:write, reads the responses of the runs its own grant's schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given that conversation's earlier turns; any other response of its grant is 403 insufficient_scope, a grant without the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.
 pub async fn get_response(crew: &Crew, response_id: &str, params: &GetResponseParams) -> Result<types::Response, Error> {
     let mut call = Call::new("GET", "/v1/responses/{response_id}", vec![("response_id", response_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
-    if let Some(one) = &params.starting_after { call.query.push(("starting_after", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

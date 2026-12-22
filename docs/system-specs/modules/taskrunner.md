@@ -89,7 +89,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
 | `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
-| `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
+| `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `load_checkpoint_steps()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
 
 ### TaskRunner owner modules
@@ -925,7 +925,26 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
-Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
+literal `true` turns it on), so a new install shows no Task Runner. An upgraded
+install keeps the state it had: the gateway, off the event loop once the dashboard
+socket is bound (after `KIROCREW_READY`, in `gateway_runtime/service_boot.py`), so the
+boot never waits on it, stores `taskrunner.enabled` once in `config.json` when the file
+holds no bool (`taskrunner_switch.settle_task_runner_default`). That load writes the
+marker below only on a home that has none, so it never changes an earlier build's. The proof
+of an earlier build is a `connections_ui_migrated.json` marker without the
+`taskrunner_new_home` field this build adds when it writes that marker; the marker
+is read only as a regular file, at most 4 KiB, and one it cannot read decides
+nothing. An upgrade stores the old `projects` record's state while the install
+holds it, else `true` (those builds read any value but a literal `false` as on); a
+new home stores `false`; a missing `config.json` is left to the default document the
+start writes, which holds `false`. No config load and no CLI command writes it, a
+stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is tried again,
+single-shot each time, about every 0.5 s for up to 10 tries off the loop (past that
+the next start settles it). The write leaves the `meta` stamp as it is, since pending migrations
+read the old version. A non-bool `taskrunner.enabled` in `config.local.json` is read
+as unset, so `config.json`'s value shows through: only a literal `true` turns Task
+Runner on, and the overlay file is not rewritten. Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
@@ -937,7 +956,9 @@ retired, and while neither `config.json` nor `config.local.json` holds
 the check reads it as well (the `builtin`-origin record only, never an app a user
 installed under the same name), so an off record (the owner's protected
 disable included) refuses the start on a gateway started without the dashboard,
-which never runs the cleanup, and after a cleanup whose write failed. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
+which never runs the cleanup, and after a cleanup whose write failed. An on record
+never turns it on, and the cleanup carries only an off record, since the record sits
+in a tree in-sandbox code can write. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
 `/{task_id}/execute` and `/{task_id}/retry` answer the same before a plan is
 made, a refine session started or a run admitted (`_task_runner_disabled`).
 The `task_run` MCP tool relays the start refusal, and
@@ -1228,6 +1249,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
 - **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
+- **Hooks that leave a job running**: the run's git runner (`git_coord._git`, and the repository probe `_is_git_repo`) reads git's stdout and stderr while git runs, then for `git_coord_output.EXIT_DRAIN_SECS` (5 s) after it exits, and then returns what it read (`git_coord_output.read_until_exit`). A hook whose background job keeps git's output open (`job &` with no redirect, or `nohup job &`, since `nohup` redirects only a terminal) therefore holds a step commit (`post-commit`) or a worktree add (`post-checkout`) at most that long after git exits, and one warning names the command and the work dir. The pipes stay open: their readers go on reading and dropping what the job writes until it closes them, so the job keeps running and never writes to a closed pipe (which would end it with `SIGPIPE`). Such a held read keeps none of the output (it is handed back and the buffers emptied at the deadline), only two descriptors and two reader tasks; it ends with the job, or when the event loop closes. At most `git_coord_output.MAX_HELD_READS` (16) reads are held at once: a read that reaches the deadline while that many are held has its pipes closed instead, so its job's next write to them fails, and the warning says so. The reads already held are left alone. A hook git waits for, such as a `pre-commit` that runs a test suite, is not cut short: no time bound applies while git runs. Each pipe keeps at most `git_coord_output.MAX_KEPT_BYTES` (64 MiB) for the caller: past it the pipe is still read, so git never stops on a full pipe, and what arrives is dropped, counted and named in one warning. A call that runs git for what it does (the step's add and commit, a reset, a revert, a worktree add or remove, `merge-base --is-ancestor`: `git_coord._git_effect`) is decided by git's exit status alone, and its stdout is neither required whole nor decoded strictly: the commit or reset is made by the time git exits, so a step commit that prints more than the cap is still recorded in the run's commit list. A read whose head is enough (the step diff and the state summary, which only feed a prompt, and the worktree's `git status --porcelain`, where only whether it lists anything counts: `_git(..., partial=True)`) gets the head of a longer output; any other read raises rather than act on part of a value. A failed git's error decodes stderr with replacement and says how many bytes of it were dropped, so a hook's non-UTF-8 output or a character cut at the cap or the drain does not hide what git said.
 - **Branch and worktree name**: `git_coord._safe_task_name` keeps a task id that is already a valid ref and path component; any other id is rewritten to `[A-Za-z0-9._-]`, cut and given an 8-character hash of the id. The cut is 200 characters. On Windows the cut is 32, and a valid id past 41 characters is rewritten too, so every name stays within 41: Git for Windows refuses a `$GIT_DIR` past 220 characters even with `core.longpaths`, and a worktree's is `<repo>/.git/worktrees/<name>`, which leaves about 160 characters for the repo path.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
@@ -1597,6 +1619,11 @@ resets interrupted task states and withdraws active runs' auto-approve grants.
 with a spec path. Ad-hoc saved plans have no spec file and create no project-visible
 progress file. Progress writes are best-effort; `load_checkpoint` returns no
 checkpoint when it cannot read one and otherwise recognizes completed task titles.
+A resume reads the same lines through `load_checkpoint_steps`, which names each
+completed task by the number and the title on its line, and `run` skips a step only
+when both match. Two steps of one plan can share a title, and a title alone would
+also skip the one that did not pass. A completed step the new plan gives another
+number therefore runs again.
 A save rewrites the file in place, so it keeps its owner, group, mode and ACL, and
 it claims the room the file grows into before it changes a byte: on a local
 filesystem that overwrites in place (not a copy-on-write one such as btrfs or ZFS,

@@ -848,12 +848,26 @@ class LedgerRelay(FakeRelay):
         return list(self.targets)
 
 
-async def _finished(h: lh.LiveHub, relay: Any, *, browser: str = "kiro_chromium") -> FakeStream:
+async def _finished(
+    h: lh.LiveHub,
+    relay: Any,
+    *,
+    browser: str = "kiro_chromium",
+    url: str = "",
+    title: str = "",
+) -> FakeStream:
     """A turn that browsed tab ``tgt`` on *relay* and ended: the card is done."""
     h.turn_started("chat-1", "t1")
     h.bind_target("chat-1", "tgt")
     stream = await h.start_stream(
-        "chat-1", relay, "tgt", browser=browser, headless=True, stream_factory=FakeStream
+        "chat-1",
+        relay,
+        "tgt",
+        browser=browser,
+        headless=True,
+        url=url,
+        title=title,
+        stream_factory=FakeStream,
     )
     h.step("chat-1", "open")
     h.turn_ended("chat-1")
@@ -905,6 +919,26 @@ async def test_reopen_streams_the_tab_again_under_the_same_turn_and_takes_over(
     assert sess.stream is None and ("stop", None) in stream.calls
     assert wire.events[-1][1]["state"] == "done" and wire.events[-1][1]["tab"] == "open"
     assert await h.close_view("chat-1") is False
+
+
+async def test_reopen_and_close_keep_the_page_url_and_shown_title(hub) -> None:
+    h, wire = hub
+    relay = LedgerRelay()
+    url = "http://example.com/path?view=compact"
+    await _finished(h, relay, url=url, title="example.com/path?view=compact")
+    sess = h.get("chat-1")
+    assert (sess.url, sess.title) == (url, "example.com/path")
+
+    assert await h.reopen("chat-1", relay, stream_factory=FakeStream) == lh.REOPEN_LIVE
+    assert (sess.url, sess.title) == (url, "example.com/path")
+    assert await h.close_view("chat-1") is True
+    await _settled(h)
+
+    assert (sess.url, sess.title) == (url, "example.com/path")
+    assert (wire.events[-1][1]["url"], wire.events[-1][1]["title"]) == (
+        url,
+        "example.com/path",
+    )
 
 
 async def test_reopen_of_a_closed_tab_says_so_and_starts_nothing(hub) -> None:

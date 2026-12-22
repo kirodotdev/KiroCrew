@@ -66,16 +66,13 @@ GATE_ROWS: tuple[str, ...] = (
 def engine_gives_loader(harness: object) -> bool:
     """Whether the engine *harness* placed for its last spawn is known to give the loader.
 
-    The bundle's version wins when set, else the relay's
-    (``KasHarness.bundle_engine_version``, ``relay_engine_version``), the same
-    reading ``kas_engine_features.harness_version_features`` makes. An unread
-    version, or another backend's harness, is False.
+    The version is Crew's own engine's (``KasHarness.bundle_engine_version``),
+    the same reading ``kas_engine_features.harness_version_features`` makes. An
+    unread version, or another backend's harness, is False.
     """
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
-    version = getattr(harness, "bundle_engine_version", "") or getattr(
-        harness, "relay_engine_version", ""
-    )
+    version = getattr(harness, "bundle_engine_version", "")
     text = version.split("-node", 1)[0] if isinstance(version, str) and version else ""
     parsed = parse_kiro_cli_version(text) if text else None
     return parsed is not None and parsed >= ENGINE_LOADER_MIN_ENGINE_VERSION

@@ -16,7 +16,8 @@ The hooks here are called by the App lifecycle, never by a request:
 * :func:`after_uninstall` from the uninstall.
 
 All of it sits behind the ``installed_app_crew_api`` feature preview
-(:data:`PREVIEW_NAME`, off by default). While it is off nothing is made, resumed or
+(:data:`PREVIEW_NAME`, on by default; the owner can turn it off). While it is off
+nothing is made, resumed or
 widened: :func:`after_enable` does nothing, a pause or a
 revoke still happens, the token exchange reads no body and answers the App Kit token
 as it did before this preview existed, and
@@ -60,11 +61,16 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "artifacts:read",
     "artifacts:write",
     "github:run",
+    "bots:create",
 )
 #: The scopes only an installed App's grant may hold, each with the entitlement the
 #: grant holds exactly while it holds the scope (the Crew API RFC, "Installed Apps").
-#: Local authorization never offers either, so no other grant can be given one.
-INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType({"github:run": "github.run"})
+#: Local authorization never offers any of them, so no other grant can be given one.
+#: ``bots:create`` makes a Bot from one of the App's own agents, which only an installed
+#: App has (``crew_api_bot_create``).
+INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType(
+    {"github:run": "github.run", "bots:create": "bots.create"}
+)
 #: The entitlement of unattended turns (the Crew API RFC, "Installed Apps", 10.3 item
 #: 2). Only an installed App's grant holds it, while the owner approved at least one
 #: tool for it; local authorization never offers it.
@@ -302,6 +308,41 @@ def ticked_bot_names(name: str, now_is: Mapping[str, str | None]) -> list[str]:
 
     by_id = {mid: bot for bot, mid in now_is.items() if isinstance(mid, str) and mid}
     return [by_id[slug] for slug in app_granted_bots(name) if slug in by_id]
+
+
+def own_bot_names(name: str, config: Any, now_is: Mapping[str, str | None]) -> list[str]:
+    """The Bots App *name* made (``ctx.members`` or ``POST /v1/crew/bots``), in roster order.
+
+    A Bot is the App's own while its roster record names the App as its ``source``, the
+    value only the host writes (``app_members_sdk``), and it still holds the member id
+    *now_is* (``local_authorization.bot_identities`` of *config*) reads for its name.
+    None while the App may not use ``ctx.members`` (``app_members_sdk.grant_refusal``):
+    the owner took back the grant, turned the App off, or the App is named like a source
+    core writes on a person's Bot."""
+    from kiro_crew.apps.app_members_sdk import grant_refusal  # noqa: PLC0415
+
+    if not name or grant_refusal(name):
+        return []
+    return [
+        bot
+        for bot, agent in config.agents.items()
+        if getattr(agent, "source", "") == name
+        and isinstance(now_is.get(bot), str)
+        and now_is.get(bot)
+        and getattr(agent, "member_id", "") == now_is.get(bot)
+    ]
+
+
+def bots_it_made(name: str) -> list[str]:
+    """The Bots App *name*'s grant reaches now because the App made them, ticked or
+    not: what the App's page names beside the ticks. None while the grant does not work
+    or holds no Bot scope, or when it cannot be read."""
+    from kiro_crew.dashboard import local_authorization_installed as installed  # noqa: PLC0415
+
+    try:
+        return installed.made_bots_of(_store(), name)
+    except Exception:  # noqa: BLE001 - an unreadable record shows no Bot
+        return []
 
 
 def after_enable(name: str) -> None:
@@ -573,6 +614,8 @@ __all__ = [
     "UNATTENDED_ENTITLEMENT",
     "UNATTENDED_ENTRY_PREFIX",
     "after_enable",
+    "own_bot_names",
+    "bots_it_made",
     "after_record_write",
     "after_uninstall",
     "crew_api_grant_entries",

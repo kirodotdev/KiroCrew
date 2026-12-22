@@ -221,6 +221,73 @@ async def test_promote_succeeds_for_temporary(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_kept_chat_still_shows_its_task_after_rename_and_reopen(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_persistence as cp
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+    from kiro_crew.dashboard.session_control import _SEND_PROVENANCE
+
+    state = _seed(tmp_path, "scratch", "temporary")
+    slot = state.get_slot("scratch")
+    header = _SEND_PROVENANCE.format(caller="bot", via="session_send")
+    slot.append("user", header + "Keep the notes", meta={"relay": {"senderKey": "bot"}})
+    slot.drain()
+    status, body = await _promote(state, "scratch")
+    assert status == 200
+    kept = state.get_slot(body["key"])
+    kept.title = "Notes"
+    assert await cp.save_slot_off_loop(state, kept, force=True, best_effort=False)
+    assert kept.forked_from == "dashboard:scratch"
+    assert kept.fork_copy_end_mid is None
+
+    def no_parent(*_args):
+        pytest.fail("read the private parent of a kept chat")
+
+    monkeypatch.setattr(state.conversation_log, "derive_within_chain", no_parent)
+    assert _session_task(state, kept, kept.key, {"bot"})[0] == "Keep the notes"
+    restarted = _make_state(tmp_path)
+    monkeypatch.setattr(restarted.conversation_log, "derive_within_chain", no_parent)
+    reopened = await cp.rehydrate_slot_from_history_async(restarted, kept.key)
+    assert reopened is not None and reopened.title == "Notes"
+    assert _session_task(restarted, reopened, kept.key, {"bot"})[0] == "Keep the notes"
+    assert _session_task(restarted, None, kept.key, {"bot"})[0] == "Keep the notes"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [False, True], ids=["unique-marker", "duplicate-marker"])
+async def test_keeping_a_temporary_fork_only_carries_a_unique_copy_boundary(tmp_path, duplicate):
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+    from kiro_crew.dashboard.session_control import _SEND_PROVENANCE
+
+    state = _make_state(tmp_path)
+    parent = state.get_or_create_slot("parent")
+    header = _SEND_PROVENANCE.format(caller="bot", via="session_send")
+    parent.append("user", header + "For the parent", meta={"relay": {"senderKey": "bot"}})
+    parent.drain()
+    async with TestClient(TestServer(_make_app(state))) as client:
+        response = await client.post(
+            "/api/chat/slots/parent/fork", json={"memory_mode": "temporary"}
+        )
+        assert response.status == 200, await response.text()
+        source = state.get_slot((await response.json())["key"])
+    marker = source.fork_copy_end_mid
+    assert marker and source.memory_mode == "temporary"
+    # The boundary need not be the last row when the user keeps the fork.
+    source.append("assistant", "Noted", meta={"mid": marker} if duplicate else None)
+    source.drain()
+    status, body = await _promote(state, source.key)
+    assert status == 200, body
+    kept = state.get_slot(body["key"])
+    assert kept.forked_from == effective_session_key(source) and kept.fork_direction is None
+    assert kept.fork_copy_end_mid == (None if duplicate else marker)
+    expected = "For the parent" if duplicate else ""
+    assert _session_task(state, kept, kept.key, {"bot"})[0] == expected
+    assert _session_task(state, None, kept.key, {"bot"})[0] == expected
+    kept.append("user", header + "For the kept chat", meta={"relay": {"senderKey": "bot"}})
+    kept.drain()
+    assert _session_task(state, kept, kept.key, {"bot"})[0] == "For the kept chat"
+
+
+@pytest.mark.asyncio
 async def test_promote_records_no_fork_point(tmp_path, monkeypatch) -> None:
     """A kept copy is not a branch, so the original draws no "Forked into" line."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)

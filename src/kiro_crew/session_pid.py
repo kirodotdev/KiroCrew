@@ -1443,11 +1443,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _basename_of,
         _cmdline_names_a_harness,
         _harness_naming_tokens,
+        _is_dynamic_loader_token,
         _names_a_running_program_by_pid,
         _namespace_launcher_script_dir,
         _namespace_launcher_shape,
         _sandbox_launcher_wrapped_argv,
         _token_is_node_adapter_entry,
+        _without_dynamic_loader,
     )
     from kiro_crew.session_pid_mappings import (  # noqa: F401
         _LINK_NOFOLLOW,

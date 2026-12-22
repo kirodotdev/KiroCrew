@@ -9,8 +9,9 @@
  *      by the drop (drag to pin), and the first collision carries `pinPlace`:
  *      'after' in the row's lower half, 'before' in its upper half or with no
  *      pointer. A pinned session's collision carries none.
- *  (2) The portaled `chat-pane-ref` zone wins only when no sidebar droppable
- *      contains the pointer.
+ *  (2) The portaled `chat-pane-ref` zone, or a Split View pane, wins only when
+ *      no sidebar droppable contains the pointer. A row from another container
+ *      never wins that step.
  *  (3) A pointer-less (keyboard / synthetic) session drag with no sidebar
  *      droppable at all degrades to closestCenter over EVERY droppable; with a
  *      sidebar droppable present it never resolves to the pane.
@@ -274,6 +275,46 @@ describe('sidebarCollision — manual-session eligibility', () => {
     }))
     expect(ids(hits)).toEqual(['root-lane'])
   })
+
+  it('keeps a pinned drag on its own container\'s unpinned row in the Flat lane, so the pins are not reordered', () => {
+    // The Flat lane ("Group by kind" off) registers no folder target around its
+    // rows, so the unpinned row under the pointer is inside no eligible target.
+    // The nearest-edge fallback must not hand the drop to the pinned row above.
+    const host = newRoot()
+    const pinnedA = container('pinned-session:flat:a', rect(100, 140), host,
+      { type: 'pinned-session', key: 'a', container: 'flat' })
+    const pinnedB = container('pinned-session:flat:b', rect(140, 180), host,
+      { type: 'pinned-session', key: 'b', container: 'flat' })
+    const row = container('manual-session:flat:u1', rect(180, 220), host,
+      { type: 'manual-session', key: 'u1', container: 'flat' })
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'a', pinned: true, container: 'flat' },
+      containers: [pinnedA, pinnedB, row],
+      pointer: { x: 50, y: 200 },
+    }))
+    expect(ids(hits)).toEqual(['manual-session:flat:u1'])
+  })
+
+  it('never resolves to another container\'s row when no eligible droppable contains the pointer', () => {
+    // The long-lane shape: the root lane is only viewport-tall and the unfiled
+    // bucket under it has collapsed to zero height, so the unfiled row under the
+    // pointer sits inside no eligible target. Before the pane step read only the
+    // pane, it read every droppable and handed the drop to this row, which the
+    // drop handler ignores for a session from another folder.
+    for (const type of ['manual-session', 'pinned-session'] as const) {
+      const laneHost = newRoot()
+      const lane = container('root-lane', rect(0, 100), laneHost, { type: 'folder-drop', folderId: null })
+      const bucket = container('root-group', rect(100, 100), nodeOf(lane), { type: 'folder-drop', folderId: null })
+      const row = container(`${type}:list:u1`, rect(300, 340), nodeOf(bucket), { type, key: 'u1', container: 'root' })
+      const hits = sidebarCollision(args({
+        active: { type: 'session', key: 'k1', pinned: type === 'pinned-session', container: 'f1' },
+        containers: [lane, bucket, row],
+        pointer: { x: 50, y: 320 },
+      }))
+      expect(ids(hits), type).not.toContain(`${type}:list:u1`)
+      expect(ids(hits)[0], type).toBe('root-group')
+    }
+  })
 })
 
 describe('sidebarCollision — the chat-pane zone', () => {
@@ -289,6 +330,18 @@ describe('sidebarCollision — the chat-pane zone', () => {
     expect(ids(hits)).toEqual(['chat-pane-ref'])
   })
 
+  it('hands a pointer inside a Split View pane to that pane, not to the nearest sidebar row', () => {
+    const laneHost = newRoot()
+    const lane = container('root-lane', rect(0, 800, 0, 240), laneHost, { type: 'folder-drop', folderId: null })
+    const split = container('split-pane:l1', rect(0, 900, 300, 1200), newRoot(), { type: 'split-pane', show: null })
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'k1', container: 'f1' },
+      containers: [lane, split],
+      pointer: { x: 700, y: 400 },
+    }))
+    expect(ids(hits)).toEqual(['split-pane:l1'])
+  })
+
   it('loses to an eligible pinned target that contains the pointer, even when the pane overlaps it', () => {
     const { lane, pinned } = pinnedWorld()
     // The pane is listed FIRST and spans the whole sidebar, so neither incoming
@@ -301,6 +354,44 @@ describe('sidebarCollision — the chat-pane zone', () => {
     }))
     expect(ids(hits)).not.toContain('chat-pane-ref')
     expect(ids(hits)[0]).toBe('pinned-session:list:k2')
+  })
+
+  it('loses to the unpinned Flat row under a pinned drag, even when the pane lies under the drawer', () => {
+    // The narrow Sessions drawer is drawn over the chat pane, so the pointer on
+    // the row is inside the pane's rect too. The row must win, as on main, or
+    // the drop adds the session to the open chat's draft.
+    const host = newRoot()
+    const pane = container('chat-pane-ref', rect(0, 3000, 0, 2000), newRoot(), { type: 'chat-pane-ref' })
+    const pinnedB = container('pinned-session:flat:b', rect(140, 180), host,
+      { type: 'pinned-session', key: 'b', container: 'flat' })
+    const row = container('manual-session:flat:u1', rect(180, 220), host,
+      { type: 'manual-session', key: 'u1', container: 'flat' })
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'a', pinned: true, container: 'flat' },
+      containers: [pane, pinnedB, row],
+      pointer: { x: 50, y: 200 },
+    }))
+    expect(ids(hits)).toEqual(['manual-session:flat:u1'])
+  })
+
+  it('loses to another container\'s row that holds the pointer, even when the pane lies under it', () => {
+    // The long-lane shape again, with the pane under the drawer: the unfiled row
+    // under the pointer is in no eligible target, yet it is still the sidebar,
+    // so the drop falls through to the nearest sidebar target and not the pane.
+    for (const type of ['manual-session', 'pinned-session'] as const) {
+      const laneHost = newRoot()
+      const pane = container('chat-pane-ref', rect(0, 3000, 0, 2000), newRoot(), { type: 'chat-pane-ref' })
+      const lane = container('root-lane', rect(0, 100), laneHost, { type: 'folder-drop', folderId: null })
+      const bucket = container('root-group', rect(100, 100), nodeOf(lane), { type: 'folder-drop', folderId: null })
+      const row = container(`${type}:list:u1`, rect(300, 340), nodeOf(bucket), { type, key: 'u1', container: 'root' })
+      const hits = sidebarCollision(args({
+        active: { type: 'session', key: 'k1', pinned: type === 'pinned-session', container: 'f1' },
+        containers: [pane, lane, bucket, row],
+        pointer: { x: 50, y: 320 },
+      }))
+      expect(ids(hits), type).not.toContain('chat-pane-ref')
+      expect(ids(hits)[0], type).toBe('root-group')
+    }
   })
 })
 

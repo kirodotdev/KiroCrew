@@ -37,6 +37,15 @@ from typing import Callable, Optional
 from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
 from kiro_crew.cloud.ssm_forward_stdout import start_stdout_drain
+
+# The Fargate task readiness read lives in ``ssm_task_exec``, served here for the
+# callers and tests that read it from this module; its stderr cap bounds
+# :func:`resolve_ssm_target`'s quote too.
+from kiro_crew.cloud.ssm_task_exec import (  # noqa: F401 - re-exported
+    _MAX_AWS_ERROR_CHARS,
+    TaskExecReadiness,
+    task_exec_readiness,
+)
 from kiro_crew.deploy.engine import (
     AwsToolLeftOff,
     aws_spawn_env,
@@ -329,6 +338,9 @@ class PluginRefusal:
     way to the candidate as ``(path, reason)``, in the order the check reads them,
     so the first is the one ``reason`` names. Empty unless ``reason`` is a
     third-account ownership refusal from that walk (see :func:`_refused_components`).
+
+    ``other_copies`` lists the other candidates the same walk refused, as
+    ``(path, reason)`` in the order the resolver found them.
     """
 
     path: str
@@ -338,6 +350,7 @@ class PluginRefusal:
     owner: str = ""
     owner_uid: Optional[int] = None
     refused_components: tuple[tuple[str, str], ...] = ()
+    other_copies: tuple[tuple[str, str], ...] = ()
 
 
 def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
@@ -345,9 +358,10 @@ def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
 
     None when the resolver accepted a plugin, and None when it found none at all
     (the "not installed" case, whose remedy is the install command). Otherwise the
-    first refused candidate with a known fix, else the first refused candidate:
-    reporting that as "not installed" would send the user
-    to an install command that reinstalls the same refused file.
+    first refused candidate with a known fix, else the refused link AWS's install
+    puts in ``/usr/local/bin`` (:data:`_AWS_PKG_PLUGIN_LINK`), else the first
+    refused candidate: reporting that as "not installed" would send the user to an
+    install command that reinstalls the same refused file.
 
     Reads the same walk :func:`session_manager_plugin_installed` performs and
     changes nothing about what is accepted.
@@ -370,16 +384,18 @@ def _tool_refusal(
     name: str, remedy_for: Callable[[str, str], str], *, list_components: bool = False
 ) -> Optional[PluginRefusal]:
     """The candidate for *name* to report, or None (accepted or absent): the first
-    refused one *remedy_for* has a fix for, else the first refused one. With
-    *list_components*, it carries every component the check refuses on its way."""
+    refused one *remedy_for* has a fix for, else AWS's plugin link, else the first
+    refused one. With *list_components*, it carries every component the check
+    refuses on its way and the other refused candidates."""
     resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
     if os.path.isabs(resolved) or not refusals:
         return None
-    # Prefer a candidate with a known fix: with a refused copy in an earlier
-    # install dir (a second account's Homebrew), reporting that one would hide
-    # the command that clears the copy AWS's installer put in a later dir.
+    # Prefer the link AWS's install puts in a later dir over a refused copy in an
+    # earlier one (a second account's Homebrew): an install puts that link back, and
+    # once its refusal is cleared the resolver uses it.
     remedies = [(r, remedy_for(r.path, r.reason)) for r in refusals]
-    first, remedy = next(((r, m) for r, m in remedies if m), remedies[0])
+    aws_link = next(((r, m) for r, m in remedies if _is_aws_pkg_link(r.path)), remedies[0])
+    first, remedy = next(((r, m) for r, m in remedies if m), aws_link)
     code, owner_uid = _classify_refusal(first.reason)
     # With a remedy, name the resolved file: the candidate is often a link from a
     # bin directory, and the command targets the folder the real file sits in.
@@ -394,6 +410,9 @@ def _tool_refusal(
         # link is read too, not only the folders of the file it points at.
         refused_components=(
             _refused_components(first.path, first.reason) if list_components else ()
+        ),
+        other_copies=(
+            tuple((r.path, r.reason) for r in refusals if r is not first) if list_components else ()
         ),
     )
 
@@ -454,6 +473,14 @@ def refused_components_sentence(candidate: str, reason: str) -> str:
     """:func:`_refused_list` for a refusal known only by *candidate* and *reason*."""
     components = _refused_components(candidate, reason)
     return _refused_list(PluginRefusal(candidate, reason, "", refused_components=components))
+
+
+def _other_copies(refusal: PluginRefusal) -> str:
+    """One sentence naming the other refused copies with their reasons, or ""."""
+    if not refusal.other_copies:
+        return ""
+    named = "; ".join(f"{path}: {reason}" for path, reason in refusal.other_copies)
+    return f" The check also refuses: {named}."
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording
@@ -517,43 +544,75 @@ def _account_name(uid: int) -> str:
 _AWS_PKG_PLUGIN_PREFIX = os.path.join(os.sep, "usr", "local", "sessionmanagerplugin")
 
 
-def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
-    """``sudo chown -R root:<group> <prefix>`` when a third account owns AWS's install tree.
+#: The link into that tree that Kiro Crew's own install and AWS's Linux packages
+#: create. A Homebrew cask's link into the same tree sits in the brew prefix instead.
+_AWS_PKG_PLUGIN_LINK = os.path.join(os.sep, "usr", "local", "bin", _SESSION_MANAGER_PLUGIN)
 
-    Offered only when *reason* is the provenance check's third-account ownership
-    refusal (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a
-    root-owned tree clears: a root gateway, the strict policy and a world-writable
-    component are refused for reasons ``chown`` does not touch), the candidate
-    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some
-    directory or file on the way from that prefix to the binary is owned by an
-    account that is neither root nor the gateway user: exactly the state a stock
-    AWS ``.pkg`` install leaves, and one that making the tree root-owned clears.
-    Anything else returns "" and the caller shows only the reason, rather than a
-    command that would not fix it.
+
+def _inside_aws_pkg_tree(path: str) -> bool:
+    """True when *path* resolves to a file inside :data:`_AWS_PKG_PLUGIN_PREFIX`."""
+    try:
+        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+        real = Path(os.path.realpath(path))
+    except OSError:
+        return False
+    return prefix in real.parents
+
+
+def _is_aws_pkg_link(path: str) -> bool:
+    """True when *path* is :data:`_AWS_PKG_PLUGIN_LINK` and resolves into AWS's tree."""
+    return path == _AWS_PKG_PLUGIN_LINK and _inside_aws_pkg_tree(path)
+
+
+def _aws_tree_other_owned(candidate: str, reason: str) -> bool:
+    """True when a third account owns part of AWS's install tree that *candidate* resolves into.
+
+    That is: *reason* is the provenance check's third-account ownership refusal
+    (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a root-owned
+    tree clears: a root gateway, the strict policy and a world-writable component
+    are refused for reasons ``chown`` does not touch), the candidate resolves
+    inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some directory or file on the way
+    from that prefix to the binary is owned by an account that is neither root
+    nor the gateway user: exactly the state a stock AWS ``.pkg`` install leaves.
     """
     if _classify_refusal(reason)[0] != "other_owner":
-        return ""
+        return False
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
-        return ""
+        return False
     try:
         prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
         real = Path(os.path.realpath(candidate))
     except OSError:
-        return ""
+        return False
     if prefix not in real.parents:
-        return ""
+        return False
     allowed = {0, geteuid()}
     chain = [prefix, *[p for p in reversed(real.parents) if prefix in p.parents], real]
-    for component in chain:
-        try:
-            owner = component.stat().st_uid
-        except OSError:
+    try:
+        return any(component.stat().st_uid not in allowed for component in chain)
+    except OSError:
+        return False
+
+
+def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
+    """``sudo chown -R root:<group> <prefix>`` when that alone clears the refusal.
+
+    Offered for :func:`_aws_tree_other_owned` only when every file and folder the
+    check refuses on the way (:func:`_refused_components`) is the prefix or inside
+    it, refused for its owner: a folder outside it, such as the ``/usr/local/bin``
+    that holds the link, stays refused after the command. Anything else returns ""
+    and the caller shows the step instead, rather than a command that would not fix it.
+    """
+    if not _aws_tree_other_owned(candidate, reason):
+        return ""
+    prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+    for path, why in _refused_components(candidate, reason):
+        inside = Path(path) == prefix or prefix in Path(path).parents
+        if not inside or _classify_refusal(why)[0] != "other_owner":
             return ""
-        if owner not in allowed:
-            group = "wheel" if platform.system() == "Darwin" else "root"
-            return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
-    return ""
+    group = "wheel" if platform.system() == "Darwin" else "root"
+    return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
 
 
 _CLI_CONNECT_RETRY = "rerun `kirocrew cloud connect`"
@@ -622,7 +681,7 @@ def session_manager_plugin_unavailable_message(retry: str = _CLI_CONNECT_RETRY) 
         return session_manager_plugin_install_hint(retry)
     message = (
         f"session-manager-plugin is installed at {refusal.path} but was refused: "
-        f"{refusal.reason}.{_refused_list(refusal)}"
+        f"{refusal.reason}.{_refused_list(refusal)}{_other_copies(refusal)}"
     )
     if refusal.remedy_command:
         # Making the tree root-owned turns whatever binary is in it into an
@@ -645,28 +704,29 @@ def refusal_next_step(reason: str) -> str:
 def reinstall_cannot_clear_refusal() -> bool:
     """True when a plugin refused inside AWS's install tree gets no install over it.
 
-    Two refusals there: one with a known fix, which reinstalling cannot clear
-    (the installer rewrites the same file and leaves its ownership as it was),
-    and one because any account can change the file or a folder above it. For
-    that one the step is to uninstall it first, and whether a reinstall of the
-    same version rewrites the file and its mode is not known (``dnf install`` of
-    an installed version does nothing). A refused copy whose file is elsewhere (a
-    second account's Homebrew) can still be shadowed by a fresh AWS install, so
-    the install offer stays for it.
+    Three refusals there: one with a known fix, which reinstalling cannot clear
+    (the installer rewrites the same file and leaves its ownership as it was);
+    one because any account can change the file or a folder above it, whose step
+    is to uninstall it first, and whether a reinstall of the same version
+    rewrites the file and its mode is not known (``dnf install`` of an installed
+    version does nothing); and any refusal of :data:`_AWS_PKG_PLUGIN_LINK`, which
+    the install puts back in the same folder. A refused copy elsewhere (a
+    second account's Homebrew, or its link into AWS's tree) can still be
+    shadowed by a fresh AWS install, so the install offer stays for it, except
+    a link into a tree a third account owns (:func:`_aws_tree_other_owned`).
     """
     refusal = session_manager_plugin_refusal()
-    if refusal is None:
-        return False
-    if refusal.remedy_command:
+    return refusal is not None and _install_cannot_clear(refusal)
+
+
+def _install_cannot_clear(refusal: PluginRefusal) -> bool:
+    """The rule of :func:`reinstall_cannot_clear_refusal`, for *refusal*."""
+    if refusal.remedy_command or _is_aws_pkg_link(refusal.path):
         return True
-    if refusal.code != "world_writable":
-        return False
-    try:
-        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
-        real = Path(os.path.realpath(refusal.path))
-    except OSError:
-        return False
-    return prefix in real.parents
+    # Also when the ownership command is held back for a refused folder outside the tree.
+    if _aws_tree_other_owned(refusal.path, refusal.reason):
+        return True
+    return refusal.code == "world_writable" and _inside_aws_pkg_tree(refusal.path)
 
 
 def session_manager_plugin_install_command() -> str:
@@ -733,6 +793,9 @@ def session_manager_plugin_next_step(rerun: str) -> list[str]:
     if refusal is not None and refusal.remedy_command:
         # A reinstall rewrites the same refused file; only its fix command clears it.
         return [f"Run this command, then rerun `{rerun}`:", f"  {refusal.remedy_command}"]
+    if refusal is not None and _install_cannot_clear(refusal):
+        # The install left a copy a second install cannot clear: no install command.
+        return [f"Clear the plugin's refusal, then rerun `{rerun}`."]
     command = session_manager_plugin_install_command()
     if not command:
         return [
@@ -816,14 +879,15 @@ def open_port_forward(
 ) -> subprocess.Popen:
     """Spawn a background SSM port-forward. Returns the live child process.
 
-    *target* is an EC2/SSM-managed instance id, which is what both callers here
-    pass: the dashboard tunnel and the device-code callback tunnel. The Fargate
-    lane shares :func:`build_port_forward_argv` but not this function -- the
+    *target* is an EC2/SSM-managed instance id, which is what all three callers
+    here pass: the dashboard tunnel, the device-code callback tunnel and the
+    token hand-over's short forward (``ssm_handout.take``). The Fargate lane
+    shares :func:`build_port_forward_argv` but not this function -- the
     instances layer spawns and supervises its own child, whose stdio and teardown
     are documented where that child lives rather than described from here. Only
-    one thing is claimed about the pair, and a test pins it: the human-action gate
-    below is reached from this function alone, so it covers these two tunnels and
-    no Fargate forward.
+    one thing is claimed about the three, and a test pins it: the human-action
+    gate below is reached from this function alone, so it covers these forwards
+    and no Fargate forward.
 
     The caller owns the process (terminate it to close the tunnel). Not routed
     through :func:`cloud.aws.run_aws` because the session streams for its whole
@@ -1259,109 +1323,6 @@ def managed_node_ping_status(instance_id: str, profile: str = "", region: str = 
 def instance_is_managed(instance_id: str, profile: str = "", region: str = "") -> bool:
     """True if SSM reports the instance as a managed, online node (Agent up)."""
     return managed_node_ping_status(instance_id, profile, region) == "Online"
-
-
-@dataclass
-class TaskExecReadiness:
-    """Whether an ECS task can accept an SSM session, and why not when it cannot."""
-
-    ready: bool
-    reason: str = ""
-
-
-#: Cap on how much AWS stderr is quoted into a readiness reason. The tail is
-#: operator-facing diagnostics rather than anything parsed, and an unbounded one
-#: pastes a page of CLI output into a single error line.
-_MAX_AWS_ERROR_CHARS = 200
-
-
-def task_exec_readiness(
-    cluster: str, task_id: str, profile: str = "", region: str = ""
-) -> TaskExecReadiness:
-    """Whether *task_id* in *cluster* is ready for an SSM port-forward.
-
-    The Fargate sibling of :func:`instance_is_managed`, and it exists for the same
-    reason: without it the tunnel simply fails to open and the message says
-    nothing about which prerequisite is missing. AWS exposes exactly the two
-    observables that distinguish the causes, so this reads both.
-
-    ``enableExecuteCommand`` false is TERMINAL for that task's life. ECS cannot
-    turn the channel on for a running task, so the remedy is teardown and relaunch,
-    and the message says exactly that instead of inviting a retry that would repeat
-    forever. The distinction lives in the MESSAGE because that is the only place
-    anything acts on it: this module's Fargate consumer surfaces a reason string,
-    and a structured ``recoverable`` flag was removed rather than kept unread,
-    because a field whose presence implies a caller branches on it asserts a
-    guarantee no code delivers.
-
-    The execute-command managed agent not ``RUNNING`` invites a retry instead,
-    because it is usually still starting -- but it is also what a
-    PrivateLink-only VPC looks like, where the subnets can reach the container
-    registry (so the task pulls its image and reaches RUNNING) and cannot reach
-    ``ssmmessages`` (so the agent never comes up). The message names that
-    possibility, because it is otherwise invisible: nothing else in a healthy
-    task's state points at it.
-    """
-    rc, out, err = aws.run_aws(
-        [
-            "ecs",
-            "describe-tasks",
-            "--cluster",
-            cluster,
-            "--tasks",
-            task_id,
-            "--query",
-            "tasks[0].[enableExecuteCommand,containers[0].managedAgents[?name=="
-            "`ExecuteCommandAgent`].lastStatus|[0]]",
-            "--output",
-            "text",
-        ],
-        profile,
-        region,
-    )
-    if rc != 0:
-        # !r-quoted and capped, unlike instance_is_managed, which discards stderr
-        # entirely. AWS names the full caller ARN on an AccessDenied, and the repr
-        # turns an ESC or a newline in the tail into a literal rather than
-        # something a terminal acts on.
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"could not describe task {task_id} in cluster {cluster}: "
-                f"{err.strip()[:_MAX_AWS_ERROR_CHARS]!r}"
-            ),
-        )
-    fields = out.split()
-    if len(fields) < 2:
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"task {task_id} was not found in cluster {cluster}, or it has stopped. "
-                f"Check `kirocrew cloud status`."
-            ),
-        )
-    exec_enabled, agent_status = fields[0], fields[1]
-    if exec_enabled.lower() != "true":
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"task {task_id} was launched without the execute-command channel, so no "
-                f"SSM session can reach it. ECS cannot enable it on a running task: tear "
-                f"this crew down and launch it again."
-            ),
-        )
-    if agent_status != "RUNNING":
-        return TaskExecReadiness(
-            ready=False,
-            reason=(
-                f"the execute-command agent in task {task_id} is {agent_status or 'absent'}, "
-                f"not RUNNING. It may still be starting -- retry shortly. If it stays this "
-                f"way, the task's subnets probably cannot reach the `ssmmessages` endpoint: "
-                f"a VPC with registry endpoints but no `ssmmessages` endpoint (and no NAT "
-                f"route) pulls the image and runs the task, but never brings this agent up."
-            ),
-        )
-    return TaskExecReadiness(ready=True)
 
 
 def resolve_ssm_target(kind: str, name: str, profile: str = "", region: str = "") -> str:

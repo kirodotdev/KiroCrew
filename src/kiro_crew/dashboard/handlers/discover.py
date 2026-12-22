@@ -769,6 +769,11 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                         errno.EPERM, "the install path is outside the skills folder", key
                     ) from None
                 written = 0
+                shown = (
+                    next((c for n in ("SKILL.md", "AGENTS.md") for p, c in bundle if p == n), None)
+                    if isinstance(provider, SkillsShProvider)
+                    else None
+                )
                 for rel_path, file_content in bundle:
                     if ".." in rel_path or rel_path.startswith("/") or rel_path.startswith("./.."):
                         continue
@@ -791,6 +796,10 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                     # installed bytes match the preview on every platform.
                     file_path.write_text(file_content, encoding="utf-8", newline="")
                     written += 1
+                # A skills.sh download's SKILL.md gets the previewed SKILL.md, else AGENTS.md,
+                # text even if another case landed on it (macOS, Windows). Not counted again.
+                if shown is not None:
+                    (stage / "SKILL.md").write_text(shown, encoding="utf-8", newline="")
                 # Ensure SKILL.md exists (loader requires it for discovery).
                 # If only AGENTS.md was provided, copy it as SKILL.md.
                 if not (stage / "SKILL.md").exists() and (stage / "AGENTS.md").exists():

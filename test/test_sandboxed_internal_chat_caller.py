@@ -685,7 +685,12 @@ async def test_an_owner_close_takes_no_recheck(tmp_path):
         status, _ = await _call(
             _app(state, mode="owner"), "DELETE", "/api/chat/slots/mine", None, {}
         )
-    assert (status, seen) == (200, [None])
+    # The close's point-of-no-return hook only counts the slot's background jobs
+    # (``JobsAtClose``); it wraps no session recheck for an owner.
+    from kiro_crew.dashboard.background_tasks import JobsAtClose
+
+    assert status == 200 and len(seen) == 1
+    assert isinstance(seen[0], JobsAtClose) and seen[0]._inner is None
 
 
 @pytest.mark.asyncio

@@ -276,18 +276,34 @@ def _commit_promoted_avatar(name: str, keep_pin: str) -> None:
 
 
 def _rollback_promoted_avatar(name: str, installed_pin: str, keep_pin: object) -> None:
-    """Undo an install whose config save failed: remove the installed file.
+    """Undo an install whose config save failed: put the upload back in staging.
 
-    The committed picture was never touched — installs are content-addressed
-    — so rollback is a single unlink, skipped when the install landed on the
-    committed pin itself (a re-upload of identical bytes).
+    The save was refused, not the upload, so a retry with the same token must
+    find the bytes staged again. The committed picture was never touched —
+    installs are content-addressed — so the install moves back to the staging
+    slot, or is copied there when it landed on the committed pin itself (a
+    re-upload of identical bytes). A slot a newer upload re-staged meanwhile
+    keeps that upload, and the install is only removed.
     """
-    if installed_pin == keep_pin:
-        return
+    d = _avatars_dir()
+    stem = _avatar_stem(name)
+    installed = d / f"{stem}.{installed_pin}"
     try:
-        (_avatars_dir() / f"{_avatar_stem(name)}.{installed_pin}").unlink(missing_ok=True)
+        if _pending_avatar_path(name) is None:
+            staged = d / f"{stem}.pending.{installed_pin.rsplit('.', 1)[-1]}"
+            if installed_pin != keep_pin:
+                replace_with_retry(installed, staged)
+                return
+            tmp = staged.with_suffix(f"{staged.suffix}.tmp-{uuid.uuid4().hex[:8]}")
+            try:
+                tmp.write_bytes(installed.read_bytes())
+                replace_with_retry(tmp, staged)
+            finally:
+                tmp.unlink(missing_ok=True)
+        elif installed_pin != keep_pin:
+            installed.unlink(missing_ok=True)
     except OSError:
-        logger.debug("could not remove installed avatar %s for %s", installed_pin, name)
+        logger.debug("could not roll back installed avatar %s for %s", installed_pin, name)
 
 
 def _live_avatar_file(name: str, pin: object) -> Path | None:
@@ -467,7 +483,50 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
                 {"error": f"Agent '{name}' not found", "code": "agent_not_found"},
                 status=404,
             )
-        await _drained_to_thread(_stage)
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+            identity_mismatch,
+        )
+
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
+
+        def _stage_if_same_bot(expect: str) -> bool:
+            """Stage only while the record on disk is still the expected Bot.
+
+            The cross-process namespace lock is held across the check and the
+            staging: a CLI delete and same-name create each take it, so neither
+            can land between the two.
+            """
+            from kiro_crew.config.loader import update_config_locked
+            from kiro_crew.memory_stores import memory_store_namespace_lock
+
+            with memory_store_namespace_lock():
+                seen: list[dict | None] = []
+
+                def _read(data: dict) -> None:
+                    agents = data.get("agents")
+                    current = agents.get(name) if isinstance(agents, dict) else None
+                    seen.append(current if isinstance(current, dict) else None)
+                    return None
+
+                update_config_locked(mutate=_read)
+                entry = seen[-1] if seen else None
+                # A missing record is refused whatever the expectation, so one that
+                # expects no id cannot stage for a Bot deleted since the read.
+                if entry is None or identity_mismatch(expect, entry.get("member_id") or None):
+                    return False
+                _stage()
+                return True
+
+        if not (isinstance(undo_expect, str) and undo_expect):
+            await _drained_to_thread(_stage)
+        elif not await _drained_to_thread(_stage_if_same_bot, undo_expect):
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.avatar_upload",

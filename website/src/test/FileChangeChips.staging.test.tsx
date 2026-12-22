@@ -11,8 +11,8 @@ import { render, cleanup, act, fireEvent } from '@testing-library/react'
 
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  PierreFilePair: ({ oldFile }: { oldFile: { name: string } }) => (
-    <div data-testid="pierre-pair" data-name={oldFile.name} />
+  PierreFilePair: ({ oldFile, autoLineByLine }: { oldFile: { name: string }; autoLineByLine?: boolean }) => (
+    <div data-testid="pierre-pair" data-name={oldFile.name} data-auto={String(!!autoLineByLine)} />
   ),
 }))
 
@@ -72,6 +72,9 @@ describe('FileChangeChips bypasses Pierre staging', () => {
     fireEvent.click(container.querySelector(`[data-testid="fcc-toggle-${path}"]`) as HTMLElement)
     expect({ mounted: mounted(container), queued: __stagedWaitingCount() })
       .toEqual({ mounted: 1, queued: 0 })
+    // The opened card computes an over-budget pair without a click; the
+    // closed ones mount no pair, so they compute nothing.
+    expect(container.querySelector('[data-testid="pierre-pair"]')).toHaveAttribute('data-auto', 'true')
   })
 
   it('remounts closed rows as lightweight headers without touching the staging queue', () => {

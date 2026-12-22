@@ -36,8 +36,10 @@ enter it (kiro-agent ``credential-storage-manager.ts`` ``connectionHash``, check
 c321b1e), and a ``kiro-path-tokens`` entry shares it. From KAS 0.66.135 a browser
 sign-in made with a stored client secret (``_kiro/mcp/oauth/setClientSecret``)
 appends ``|secret:<sha256 of the secret>``, which this check does not mirror: a
-change that sends a secret must key the lookup on it too. An engine upgrade that re-keys this makes the
-check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
+change that sends a secret must key the lookup on it too. So a chat message never
+takes a server whose entry names a ``clientId`` for a kept-apart sign-in
+(``session_handle_mcp._take_asked_sign_ins``). An engine upgrade that re-keys this
+makes the check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
 be made on purpose.
 """
 
@@ -148,6 +150,14 @@ def kas_tokens_entry_name(mcp_url: str) -> str:
     return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_TOKENS_KIND}"
 
 
+def kas_client_entry_name(mcp_url: str) -> str:
+    """The vault entry name the engine stores this server's client registration under.
+
+    The ``client`` kind, which goes with the ``tokens`` of :func:`kas_tokens_entry_name`.
+    """
+    return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_CLIENT_KIND}"
+
+
 def kas_tokens_entry_names(mcp_url: str) -> tuple[str, ...]:
     """Every vault entry name an engine may store this server's tokens under."""
     digest = kas_connection_hash(mcp_url)
@@ -172,6 +182,21 @@ def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] |
     """
     if not mcp_url.isascii():
         return None
+    return _store_entries(store_root)
+
+
+def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
+    """Every entry name the grant vault holds; empty with no vault yet, ``None`` when unknowable.
+
+    Unknowable as for :func:`kas_grant_presence`: a linked store directory or an
+    envelope that cannot be read. Names only; the key file is never opened. Blocking.
+    """
+    entries = _store_entries(store_root)
+    return None if entries is None else frozenset(entries)
+
+
+def _store_entries(store_root: Path | None) -> dict[str, object] | None:
+    """:func:`_vault_entries` for any url: the store half of that read."""
     if store_root is None:
         store_root = grant_store_root(data_home())
     for path in (store_root.parent, store_root, store_root / ".vault"):

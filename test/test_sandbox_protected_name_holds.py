@@ -368,6 +368,17 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.config/gcloud",
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
+            # The desktop app's data folder also holds the ``logs`` that ``kirocrew
+            # desktop`` reads, so only its ``Network`` cookie jar is held.
+            "~/.config/kirocrew-desktop/Network",
+            "~/.config/kirocrew-desktop-nightly/Network",
+            "~/.config/kirocrew-desktop-lts/Network",
+            "~/Library/Application Support/kirocrew-desktop/Network",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Network",
+            "~/Library/Application Support/kirocrew-desktop-lts/Network",
+            "~/AppData/Roaming/kirocrew-desktop/Network",
+            "~/AppData/Roaming/kirocrew-desktop-nightly/Network",
+            "~/AppData/Roaming/kirocrew-desktop-lts/Network",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
             # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.

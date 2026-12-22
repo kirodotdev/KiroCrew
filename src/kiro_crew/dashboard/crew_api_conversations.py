@@ -61,6 +61,8 @@ import asyncio
 import json
 import logging
 import os
+import stat
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -70,8 +72,14 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew import platform_compat, session_mounts
+from kiro_crew.atomic_write import (
+    atomic_write,
+    fsync_dir,
+    read_bytes_with_retry,
+    rename_with_retry,
+)
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
@@ -103,6 +111,9 @@ logger = logging.getLogger(__name__)
 
 #: The record kind under ``member-records/``; one of ``member_records.RECORD_KINDS``.
 CONVERSATIONS_KIND: Final = "crew-api-conversations"
+#: The member-records kind that lists, per App, every work folder the gateway made.
+#: A sealed store: a sandboxed process could otherwise name a folder for a purge.
+WORK_FOLDERS_KIND: Final = "app-work-folders"
 #: Where the routes find the gateway's store on the application.
 CONVERSATIONS_KEY: Final = "crew_api_conversation_store"
 
@@ -138,6 +149,11 @@ FIELDS: Final = (
     "created_by_grant",
     "namespace",
 )
+#: The one field a record holds only when its conversation has its own working
+#: directory (``session_mounts``). A build that predates it reads such a record as
+#: damaged and sets it aside, so after a downgrade the conversation is gone, never
+#: run in another folder.
+WORKSPACE_FIELD: Final = "workspace"
 _SUFFIX: Final = ".json"
 _ASIDE: Final = ".damaged-"
 
@@ -193,8 +209,10 @@ def metadata_refusal(given: Any) -> str | None:
 
 def _checked(raw: Any, conversation_id: str) -> dict[str, Any]:
     """A stored record, or ``ValueError``: a record is never half believed."""
-    if not isinstance(raw, dict) or set(raw) != set(FIELDS):
+    if not isinstance(raw, dict) or set(raw) - {WORKSPACE_FIELD} != set(FIELDS):
         raise ValueError("conversation record has the wrong fields")
+    if WORKSPACE_FIELD in raw:
+        session_mounts.from_record(raw[WORKSPACE_FIELD])
     grant, model, turns = raw["created_by_grant"], raw["model"], raw["turns"]
     if not (
         raw["id"] == conversation_id
@@ -283,7 +301,10 @@ class ConversationStore:
     # ── the records ─────────────────────────────────────────────────────────
 
     def _write(self, record: dict[str, Any]) -> None:
-        serialized = json.dumps({name: record[name] for name in FIELDS}) + "\n"
+        kept = {name: record[name] for name in FIELDS}
+        if WORKSPACE_FIELD in record:
+            kept[WORKSPACE_FIELD] = record[WORKSPACE_FIELD]
+        serialized = json.dumps(kept) + "\n"
         if len(serialized) > MAX_FILE_BYTES:
             # ASCII, so characters are bytes. Never a file that could not be read back.
             raise ValueError("the conversation record is too large to keep")
@@ -311,9 +332,15 @@ class ConversationStore:
             )
 
     def create(
-        self, metadata: dict[str, str], caller: Caller, *, conversation_id: str | None = None
+        self,
+        metadata: dict[str, str],
+        caller: Caller,
+        *,
+        conversation_id: str | None = None,
+        workspace: session_mounts.SessionWorkspace | None = None,
     ) -> dict[str, Any]:
-        """Make and keep a conversation of *caller* with no turn in it."""
+        """Make and keep a conversation of *caller* with no turn in it, running every
+        turn in *workspace* when one is given."""
         now = int(self.clock())
         record = {
             "id": conversation_id if conversation_id is not None else "conv_" + uuid.uuid4().hex,
@@ -325,6 +352,8 @@ class ConversationStore:
             "created_by_grant": caller.grant,
             "namespace": NAMESPACE,
         }
+        if workspace is not None:
+            record[WORKSPACE_FIELD] = session_mounts.to_record(workspace)
         instance = self.instance
         with RETENTION_LOCK, instance.change():
             # Written first: a record that is not written is announced to nobody.
@@ -594,6 +623,8 @@ def served(record: dict[str, Any], busy: bool) -> dict[str, Any]:
     crew: dict[str, Any] = {"title": None, "status": "running" if busy else "idle"}
     if record["model"] is not None:
         crew["model"] = record["model"]
+    if WORKSPACE_FIELD in record:
+        crew.update(session_mounts.served(session_mounts.from_record(record[WORKSPACE_FIELD])))
     return {
         "id": record["id"],
         "object": "conversation",
@@ -662,11 +693,515 @@ async def _create(request: web.Request) -> web.StreamResponse:
     refusal = metadata_refusal(metadata)
     if refusal is not None:
         return _bad(request, refusal)
-    return await idempotency.run_once(request, body, lambda: _created(request, metadata))
+    # Judged inside the call ``run_once`` makes, so a retry of a request that was
+    # answered is answered the same, whatever the folders are now.
+    return await idempotency.run_once(
+        request, body, lambda: _created(request, metadata, body.get("crew"), "crew" in body)
+    )
+
+
+#: The status each workspace refusal is answered with; any other code is a 400.
+_WORKSPACE_STATUS: Final = {
+    "workspace_not_granted": 403,
+    "mount_outside_grant": 403,
+    "mount_forbidden": 403,
+}
+#: What ``crew`` may hold on ``POST /v1/conversations``.
+_CREW_FIELDS: Final = frozenset({"workdir"})
+
+
+#: The file the gateway writes into an App's work folder when it makes it.
+WORK_FOLDER_MARK: Final = ".kiro-crew-app-work-folder"
+#: One first use at a time makes a work folder and its mark (``workspace_roots``).
+_WORK_FOLDER_LOCK: Final = threading.Lock()
+#: Windows has no ``O_NOFOLLOW``; the mark is checked everywhere.
+_NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
+
+
+def _real_directory(path: str) -> bool:
+    """Whether *path* is a directory of its own: not a link, and on Windows not a
+    junction, which ``lstat`` reports as a directory while it names another one."""
+    info = os.lstat(path)
+    return stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info)
+
+
+def _work_folder_mark(app: str) -> str:
+    """What the mark holds: the App and the data home of the gateway that made it, so a
+    second gateway with its own data home never takes the folder over."""
+    from kiro_crew.config.paths import config_dir
+
+    return f"{app}\n{os.path.realpath(config_dir())}\n"
+
+
+def _work_folder_record(app: str) -> str:
+    """The sealed record that lists every work folder made for *app*. Raises
+    ``OSError`` when the member records cannot be read yet."""
+    from kiro_crew import member_records
+
+    return os.path.join(str(member_records.records_dir(WORK_FOLDERS_KIND)), app)
+
+
+#: Characters one App's work folder record may hold. The writer refuses a record
+#: past it, so a reader never takes a cut-off record for the whole one.
+_WORK_FOLDER_RECORD_LIMIT: Final = 1 << 20
+
+
+def _recorded_entries(app: str, *, strict: bool = False) -> dict[str, set[tuple[int, int]]]:
+    """The work folders recorded for *app*: each absolute path with the
+    ``(st_dev, st_ino)`` of every folder the gateway made there. Empty when there is
+    no record; an unreadable one, or one past the limit, is empty too, or ``OSError``
+    when *strict*."""
+    try:
+        with open(_work_folder_record(app), encoding="utf-8") as handle:
+            # One entry per "\n", "<path>\t<dev>\t<ino>"; a path holding a line
+            # break or a tab is never recorded.
+            text = bounded_read(handle, _WORK_FOLDER_RECORD_LIMIT + 1)
+        if len(text) > _WORK_FOLDER_RECORD_LIMIT:
+            raise OSError("the work folder record is past its limit")
+        lines = text.split("\n")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise OSError("the work folder record cannot be read") from None
+        return {}
+    entries: dict[str, set[tuple[int, int]]] = {}
+    for line in lines:
+        path, _, rest = line.partition("\t")
+        dev, _, ino = rest.partition("\t")
+        if os.path.isabs(path) and dev.isdigit() and ino.isdigit():
+            entries.setdefault(path, set()).add((int(dev), int(ino)))
+    return entries
+
+
+def _is_recorded(folder: str, app: str, *, remounted: bool = False) -> bool:
+    """Whether *folder* is, by name and by identity, a folder the gateway recorded for
+    *app*: a copy, or another folder put at the name, is not.
+
+    ``st_dev`` is not stable across remounts (btrfs subvolumes, NFS, some container
+    bind mounts), so with *remounted* a recorded folder whose inode still matches is
+    accepted too. Only for a caller that has checked the folder carries the App's mark,
+    and only to use it: an inode number alone does not tell the folder from a snapshot
+    of it, so the record, which a purge deletes by, is never changed on that match."""
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    identities = _recorded_entries(app).get(folder, set())
+    if (info.st_dev, info.st_ino) in identities:
+        return True
+    return remounted and any(ino == info.st_ino for _, ino in identities)
+
+
+def _write_work_folder_record(app: str, entries: dict[str, set[tuple[int, int]]]) -> None:
+    """Replace *app*'s record with *entries*, or raise ``OSError``. Caller holds the lock."""
+    record = _work_folder_record(app)
+    parent = os.path.dirname(record)
+    made: list[str] = []
+    walk = parent
+    while not os.path.isdir(walk):
+        made.append(walk)
+        walk = os.path.dirname(walk)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    # Replaced whole, never appended to: a write cut off by a full disk leaves the
+    # record as it was, so a retry once there is room records the folder.
+    rows = "".join(
+        f"{path}\t{dev}\t{ino}\n"
+        for path, ids in sorted(entries.items())
+        for dev, ino in sorted(ids)
+    )
+    if len(rows) > _WORK_FOLDER_RECORD_LIMIT:
+        raise OSError("the work folder record would pass its limit")
+    atomic_write(record, rows, fsync=True, newline="\n")
+    # The record's name, and each folder made for it, is on disk before a caller
+    # publishes a mark that relies on the record.
+    fsync_dir(parent)
+    for folder in made:
+        fsync_dir(os.path.dirname(folder))
+
+
+def _remember_work_folder(
+    folder: str, app: str, identity: tuple[int, int] | None = None
+) -> tuple[int, int] | None:
+    """Add *folder*, with its identity (read now unless given), to *app*'s record, or
+    raise ``OSError``. Returns the identity when this call added the row, ``None`` when
+    the record already held it. Caller holds the lock."""
+    if "\n" in folder or "\r" in folder or "\t" in folder:
+        raise OSError("a work folder path holds a line break or a tab")
+    if identity is None:
+        info = os.lstat(folder)
+        identity = (info.st_dev, info.st_ino)
+    # Strict: a record that cannot be read is never replaced by one that lost its rows.
+    entries = _recorded_entries(app, strict=True)
+    if identity in entries.get(folder, set()):
+        # A row a writer cut off before its own directory sync may still be in memory
+        # only; synced here before the caller marks the folder.
+        fsync_dir(os.path.dirname(_work_folder_record(app)))
+        return None
+    entries.setdefault(folder, set()).add(identity)
+    _write_work_folder_record(app, entries)
+    return identity
+
+
+def _forget_work_folder(folder: str, app: str, identity: tuple[int, int]) -> None:
+    """Remove the one row *folder* with *identity* from *app*'s record, leaving every
+    other row, or raise ``OSError``; the record goes when no row is left. Caller holds
+    the lock."""
+    entries = _recorded_entries(app, strict=True)
+    identities = entries.get(folder, set())
+    if identity not in identities:
+        return  # an uninstall already withdrew the record
+    identities.discard(identity)
+    if not identities:
+        del entries[folder]
+    if entries:
+        _write_work_folder_record(app, entries)
+        return
+    record = _work_folder_record(app)
+    try:
+        os.unlink(record)
+    except FileNotFoundError:
+        return
+    fsync_dir(os.path.dirname(record))
+
+
+# ``os.rename`` refuses an existing target only on Windows.
+_RENAME_KEEPS_TARGET: Final = platform_compat.IS_WINDOWS
+
+
+def _mark_work_folder(folder: str, app: str, added: list[tuple[int, int]]) -> None:
+    """Make sure *folder* carries this gateway's mark for *app*, or raise ``OSError``.
+
+    The mark is written only into a folder that holds nothing else yet: one this call
+    just made, or one a first use left when it stopped before the mark was in place.
+    It is written whole beside its final name and linked in, so no reader ever sees a
+    mark half written and no mark already there is replaced. A staged file a cut-off
+    first use left behind stays; it holds only the mark's text.
+
+    The identity of a row this call adds to the record goes into *added* as soon as it
+    is written, so the caller learns of it even when the call then raises."""
+    mark = os.path.join(folder, WORK_FOLDER_MARK)
+    want = _work_folder_mark(app)
+    stage_prefix = WORK_FOLDER_MARK + ".new."
+    present = os.listdir(folder)
+    if not os.path.lexists(mark) and all(name.startswith(stage_prefix) for name in present):
+        # Each writer stages its own file, so no two writers ever share one.
+        staged = os.path.join(folder, stage_prefix + uuid.uuid4().hex)
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(want)
+                handle.flush()
+                os.fsync(handle.fileno())  # on disk before any name points at it
+            # Recorded before it is marked, so an uninstall finds it even after the
+            # workspace root moves (``leave_work_folders``).
+            identity = _remember_work_folder(folder, app)
+            if identity is not None:
+                added.append(identity)
+            try:
+                os.link(staged, mark)
+            except FileExistsError:
+                raise
+            except OSError:
+                # A filesystem without hard links (exFAT, FAT, some shares). Only
+                # Windows renames without replacing, so only there is the whole staged
+                # mark moved in; elsewhere the folder gets no mark and is refused, and
+                # no mark cut off halfway is ever left at the final name.
+                if not _RENAME_KEEPS_TARGET:
+                    raise
+                rename_with_retry(staged, mark)
+        except FileExistsError:
+            pass  # another gateway marked it first; checked below
+        finally:
+            if os.path.lexists(staged):
+                os.unlink(staged)
+    # Never waits on a pipe planted at the name: the type is checked before any read.
+    fd = os.open(mark, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode) or handle.read(4096) != want:
+            raise OSError("the work folder is not marked as this gateway's App's")
+    # A mark is copied with its folder; only the sealed record says the gateway made it here.
+    if not _is_recorded(folder, app, remounted=True):
+        raise OSError("the work folder is not one this gateway recorded")
+
+
+def _unmark_unused_work_folder(folder: str, app: str) -> None:
+    """Take this gateway's mark for *app* out of *folder* when the mark is all it holds,
+    so a folder whose row was withdrawn is made the App's again at its next first use;
+    a mark without a row would refuse the folder for good. Caller holds the lock."""
+    mark = os.path.join(folder, WORK_FOLDER_MARK)
+    try:
+        if os.listdir(folder) != [WORK_FOLDER_MARK]:
+            return
+        fd = os.open(mark, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return
+            if handle.read(4096) != _work_folder_mark(app):
+                return  # another gateway's mark
+        os.unlink(mark)
+    except (OSError, ValueError):
+        logger.error("could not unmark an uninstalled app's unused work folder", exc_info=True)
+
+
+def _inside_app_trees(folder: str, home: Path) -> bool:
+    """Whether *folder* sits in a tree an App uninstall deletes whole (``apps``,
+    ``app-sources`` in the data home *home*), where it would lose the files it keeps
+    for the owner. Judged by name and by the identity of every folder above it, so a
+    name spelled in another letter case or reached through a bind mount is caught."""
+    real = os.path.realpath(folder)
+    trees: set[tuple[int, int]] = set()
+    for tree in ("apps", "app-sources"):
+        doomed = os.path.realpath(home / tree)
+        if real == doomed or session_mounts._within(real, doomed):
+            return True
+        try:
+            info = os.stat(doomed)
+        except FileNotFoundError:
+            continue
+        if info.st_ino:  # 0 on a filesystem without inode numbers names nothing
+            trees.add((info.st_dev, info.st_ino))
+    path = real
+    while trees:
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            if (info.st_dev, info.st_ino) in trees:
+                return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return False
+
+
+def _owner_workspace_roots() -> tuple[str, ...]:
+    """The machine owner's work folder: the workspace root, where the Bots' projects
+    are, when it is a real directory; else none. The owner's turn runs at the owner's
+    own tier, so the folder only says where it starts."""
+    from kiro_crew.config.loader_locations import workspace_root
+
+    try:
+        # The root the gateway works in, its fallback included: ``create=False`` only
+        # resolves the saved path and would miss a fallback.
+        return session_mounts.checked_roots((str(workspace_root()),))
+    except (OSError, ValueError):
+        return ()
+
+
+def workspace_roots(credential: Any) -> tuple[str, ...]:
+    """The folders *credential*'s grant gives a conversation to work in; ``()`` for none.
+
+    An installed App's grant gives its own work folder, ``<workspace root>/apps/<App>``,
+    which the gateway makes for it: outside the Kiro Crew data home, where a Bot's
+    project may live, and given to no other App. The owner approved the App; the folder
+    holds only what that App puts there, so a working directory in it starts its session
+    in nothing another App or the owner keeps. Blocking; makes the folder when it is
+    missing, and ``GET /v1/crew/grant`` reports it.
+
+    A local grant gives the folders the owner gave it on the consent decision, each
+    while it is still the real directory the owner gave (``local_authorization_roots``).
+    The machine owner (*credential* ``None``) has the workspace root, the folder that
+    holds the Bots' projects.
+    """
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED, KIND_LOCAL
+
+    if credential is None:
+        return _owner_workspace_roots()
+    if getattr(credential, "kind", "") == KIND_LOCAL:
+        try:
+            return la.gateway_local_authorization().workspace_roots(
+                str(getattr(credential, "grant_id", "") or "")
+            )
+        except (OSError, ValueError):
+            raise session_mounts.WorkspaceRefused(
+                "workspace_not_granted", "this grant's work folders cannot be read now"
+            ) from None
+    if getattr(credential, "kind", "") != KIND_INSTALLED:
+        return ()
+    app = str(getattr(credential, "app", "") or "")
+    if not app or os.sep in app or app in (".", ".."):
+        return ()
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+    from kiro_crew.config.loader_locations import workspace_root
+    from kiro_crew.config.paths import config_dir
+
+    try:
+        installed = app_dir(app) / INSTALLED_META_FILENAME
+        base = os.path.join(str(workspace_root()), "apps")
+        folder = os.path.join(base, app)
+        if _inside_app_trees(folder, config_dir()):
+            raise OSError("the workspace root is inside the Apps' own files")
+        with _WORK_FOLDER_LOCK:
+            # An uninstall removes the App's record and then, when it deletes the
+            # App's data, withdraws its work folder record; this lookup checks the
+            # App's record, writes the work folder record, then checks again.
+            # Whichever order a CLI uninstall in its own process runs in, the row this
+            # lookup wrote is withdrawn: an uninstall that reads the work folder record
+            # after the write withdraws it, and one that read it before had already
+            # removed the App's record, which the second check sees. The second check
+            # removes only the row this lookup added, so the rows a Keep Data
+            # uninstall leaves for a reinstall stay.
+            # shortcut: an App reinstalled under the name between the uninstall and
+            # the second check keeps the folder; a lock file both processes take
+            # would close that.
+            if not os.path.isfile(installed):
+                raise OSError("the App is no longer installed")
+            for path in (base, folder):
+                try:
+                    os.mkdir(path, 0o700)
+                except FileExistsError:
+                    pass
+                # Never through a link: a folder made through one would sit elsewhere.
+                if not _real_directory(path):
+                    raise OSError("not a real directory")
+            # On a volume that ignores letter case the folder takes the spelling on
+            # disk, which ``session_mounts.checked_roots`` compares against. Any other
+            # difference is a link above the workspace root: the folder keeps the
+            # spelling as made, so it fails ``session_mounts.checked_roots``.
+            real = os.path.realpath(folder)
+            if os.path.normcase(real) == os.path.normcase(folder):
+                folder = real
+            # The folder is the App's only when this gateway made it for the App: a
+            # folder at the name with files and no such mark is somebody else's.
+            added: list[tuple[int, int]] = []
+            try:
+                _mark_work_folder(folder, app, added)
+            finally:
+                # Also when the mark failed: the row may be written by then.
+                gone = not os.path.isfile(installed)
+                if gone:
+                    for identity in added:
+                        try:
+                            _forget_work_folder(folder, app, identity)
+                        except OSError:
+                            logger.error(
+                                "could not withdraw an uninstalled app's work folder row",
+                                exc_info=True,
+                            )
+                    if added:
+                        _unmark_unused_work_folder(folder, app)
+            if gone:
+                raise OSError("the App was uninstalled while its folder was made")
+    except (OSError, ValueError):
+        raise session_mounts.WorkspaceRefused(
+            "workspace_not_granted", "this app's work folder cannot be made now"
+        ) from None
+    return (folder,)
+
+
+def leave_work_folders(app: str) -> tuple[list[str], str | None]:
+    """At an uninstall that deletes *app*'s data: the paths of every work folder the
+    gateway recorded for *app*, for the uninstall to list so the owner can look at
+    them, and the record that still grants them when it could not be withdrawn (else
+    ``None``). Blocking.
+
+    Nothing is deleted, and no folder is judged: a path may by now hold the App's
+    files, a copy, or something the owner put there. The record is renamed aside in
+    one step (``<app>.left-<id>``, which needs no free space), so the folders stay
+    listed but grant nothing: a later App under the name finds a marked folder its
+    record does not name and gets no folder.
+    """
+    if not app or os.sep in app or app in (".", ".."):
+        return [], None
+    with _WORK_FOLDER_LOCK:
+        try:
+            record = _work_folder_record(app)
+        except OSError:
+            logger.warning("could not find the work folder records", exc_info=True)
+            return [], None
+        readable = True
+        try:
+            folders = sorted(_recorded_entries(app, strict=True))
+        except OSError:
+            logger.warning("could not read an uninstalled app's work folder record", exc_info=True)
+            readable = False
+            folders = [f"the folders listed in {record}"]
+        if not folders:
+            return [], None
+        still_granted: str | None = None
+        aside = f"{record}.left-{uuid.uuid4().hex[:12]}"
+        try:
+            rename_with_retry(record, aside)
+            if not readable:
+                folders = [f"the folders listed in {aside}"]
+        except OSError:
+            try:
+                os.unlink(record)  # the uninstall lists the folders the record listed
+                if not readable:
+                    folders = ["the folders listed in its work folder record, which was removed"]
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.error(
+                    "could not withdraw an uninstalled app's work folder record", exc_info=True
+                )
+                still_granted = record
+        if still_granted is None:
+            # Unsynced, a power loss can bring the record, and so its grant, back.
+            try:
+                fsync_dir(os.path.dirname(record))
+            except OSError:
+                logger.error(
+                    "could not sync the withdrawal of an uninstalled app's work folder record",
+                    exc_info=True,
+                )
+                still_granted = record
+    for folder in folders:
+        logger.warning("an uninstalled app's work folder path is kept: %s", folder)
+    return folders, still_granted
+
+
+def workspace_requested(crew: Any, credential: Any) -> session_mounts.SessionWorkspace:
+    """The workspace ``crew`` asks for, judged against *credential*'s grant. Blocking.
+
+    Raises :class:`session_mounts.WorkspaceRefused`.
+    """
+    if not isinstance(crew, dict) or set(crew) != _CREW_FIELDS:
+        raise session_mounts.WorkspaceRefused("invalid_request", "crew must hold workdir alone")
+    # A field that is given is judged, a null included: nothing given is dropped.
+    if not isinstance(crew["workdir"], str):
+        raise session_mounts.WorkspaceRefused("invalid_request", "crew.workdir must be a path")
+    return still_granted(
+        session_mounts.check_workspace(crew["workdir"], workspace_roots(credential)), credential
+    )
+
+
+def still_granted(
+    workspace: session_mounts.SessionWorkspace, credential: Any
+) -> session_mounts.SessionWorkspace:
+    """*workspace*, admitted, once its roots are read again after its working directory
+    was pinned. Blocking.
+
+    A granted folder replaced between the first read and the pin would otherwise give a
+    working directory in a folder the owner did not give; read after the pin, the
+    replacement is caught and the working directory pinned before it is the one kept.
+    """
+    if not set(workspace.roots) <= set(workspace_roots(credential)):
+        raise session_mounts.WorkspaceRefused(
+            "workspace_not_granted", "this grant does not give the conversation's folder now"
+        )
+    return workspace
+
+
+def _at_limit(store: ConversationStore, caller: Caller) -> bool:
+    """Whether *caller* is a grant that already keeps
+    :data:`GRANT_EMPTY_CONVERSATIONS_MAX` conversations with no turn in them."""
+    if caller.grant is None:
+        return False
+    empty = sum(1 for record in store.listed(caller) if not record["turns"])
+    return empty >= GRANT_EMPTY_CONVERSATIONS_MAX
 
 
 def _create_within_limit(
-    store: ConversationStore, metadata: dict[str, Any], caller: Caller
+    store: ConversationStore,
+    metadata: dict[str, Any],
+    caller: Caller,
+    workspace: session_mounts.SessionWorkspace | None = None,
 ) -> dict[str, Any] | None:
     """A new conversation of *caller*; ``None``, with nothing written, when *caller* is a
     grant that already keeps :data:`GRANT_EMPTY_CONVERSATIONS_MAX` with no turn in them.
@@ -674,33 +1209,64 @@ def _create_within_limit(
     Counted before the write and not under one lock, which every caller's turns share:
     requests that run at the same time can each take the last place.
     """
-    if caller.grant is not None:
-        empty = sum(1 for record in store.listed(caller) if not record["turns"])
-        if empty >= GRANT_EMPTY_CONVERSATIONS_MAX:
-            return None
-    return store.create(metadata, caller)
+    if _at_limit(store, caller):
+        return None
+    if workspace is None:
+        return store.create(metadata, caller)
+    return store.create(metadata, caller, workspace=workspace)
 
 
-async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
+async def _created(
+    request: web.Request, metadata: dict[str, Any], crew: Any = None, given: bool = False
+) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
+    workspace: session_mounts.SessionWorkspace | None = None
+    if given:
+        # Counted first, so a request over the limit makes no work folder either.
+        try:
+            full = await asyncio.to_thread(_at_limit, store, caller_of(request))
+        except (OSError, ValueError) as exc:
+            logger.warning("Crew API conversations could not be counted: %s", type(exc).__name__)
+            return unavailable(request)
+        if full:
+            return await _limit_reached(request)
+        try:
+            # Off the loop: each folder is read from disk.
+            workspace = await asyncio.to_thread(
+                workspace_requested, crew, request.get(CREDENTIAL_KEY)
+            )
+        except session_mounts.WorkspaceRefused as refused_ws:
+            await audit(request, CREATE_OPERATION, "status=refused", refused_ws.code)
+            return contract_error(
+                _WORKSPACE_STATUS.get(refused_ws.code, 400),
+                refused_ws.code,
+                refused_ws.message,
+                request_id_for(request),
+            )
     try:
-        record = await asyncio.to_thread(_create_within_limit, store, metadata, caller_of(request))
+        record = await asyncio.to_thread(
+            _create_within_limit, store, metadata, caller_of(request), workspace
+        )
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not recorded: %s", type(exc).__name__)
         return unavailable(request)
     if record is None:
-        # 403 and not 429, as ``comment_limit_reached``: only a turn in one or a delete
-        # makes room, so waiting does not help, and SDKs retry 429 by themselves.
-        await audit(request, CREATE_OPERATION, "status=403", "conversation_limit_reached")
-        return contract_error(
-            403,
-            "conversation_limit_reached",
-            f"this app keeps {GRANT_EMPTY_CONVERSATIONS_MAX} conversations with no turn in "
-            "them, the most it can; run a turn in one or delete one",
-            request_id_for(request),
-        )
+        return await _limit_reached(request)
     await audit(request, CREATE_OPERATION, f"conversation={record['id']}")
     return web.json_response(served(record, False))
+
+
+async def _limit_reached(request: web.Request) -> web.Response:
+    # 403 and not 429, as ``comment_limit_reached``: only a turn in one or a delete
+    # makes room, so waiting does not help, and SDKs retry 429 by themselves.
+    await audit(request, CREATE_OPERATION, "status=403", "conversation_limit_reached")
+    return contract_error(
+        403,
+        "conversation_limit_reached",
+        f"this app keeps {GRANT_EMPTY_CONVERSATIONS_MAX} conversations with no turn in "
+        "them, the most it can; run a turn in one or delete one",
+        request_id_for(request),
+    )
 
 
 async def _read(request: web.Request) -> web.Response:

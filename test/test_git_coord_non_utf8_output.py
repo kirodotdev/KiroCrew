@@ -10,6 +10,7 @@ replacement; output that is compared or reused as a path stays strict.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -114,3 +115,19 @@ class TestGitReadsOutsideThePromptStayStrict:
 
         with pytest.raises(RuntimeError, match="git rev-parse --verify nope failed"):
             await git_coord._git(run.work_dir, "rev-parse", "--verify", "nope", errors="replace")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the hook is an executable sh script")
+    @pytest.mark.asyncio
+    async def test_a_failing_git_keeps_a_non_utf8_message(self, tmp_path: Path) -> None:
+        """Only stdout is decoded strictly: git's error, whatever its bytes, is the error."""
+        run = await _latin1_run(tmp_path, "latin1_stderr")
+        hook = Path(run.repo_root) / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nprintf 'caf\\351 refused\\n' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        (Path(run.work_dir) / "new.txt").write_text("x\n", encoding="utf-8")
+        await git_coord._git(run.work_dir, "add", "-A")
+
+        with pytest.raises(RuntimeError) as raised:
+            await git_coord._git(run.work_dir, "commit", "-q", "-m", "x")
+
+        assert "caf\ufffd refused" in str(raised.value)

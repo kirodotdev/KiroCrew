@@ -57,15 +57,11 @@ _SRC = Path(sandbox.__file__).resolve().parent
 _LEADER_SPAWN_SITES = ("acp/runtime.py", "acp/client.py", "acp/launch.py")
 
 #: Sites that route a MANAGED-HARNESS argv through the tool chokepoint, which is why
-#: the exclusion cannot rest on the marker alone. The pod child probe spawns
-#: ``kiro-cli`` through it with ``is_kiro_cli=delegate``; the auto-improvement agent
-#: runner spawns ``claude`` through it with ``start_new_session=True``. Both basenames
-#: are in ``session_pid._MANAGED_AGENT_BASENAMES``, both land in the slice through
-#: ``cgroup_scope_argv``, and neither is in any membership record.
-_HARNESS_ROUTING_SITES = (
-    "agent_sdk/pod_child_probe.py",
-    "apps/builtins/auto_improvement/spine/agent_runner.py",
-)
+#: the exclusion cannot rest on the marker alone. The auto-improvement agent runner
+#: spawns ``claude`` through it with ``start_new_session=True``. The basename is in
+#: ``session_pid._MANAGED_AGENT_BASENAMES``, it lands in the slice through
+#: ``cgroup_scope_argv``, and it is in no membership record.
+_HARNESS_ROUTING_SITES = ("apps/builtins/auto_improvement/spine/agent_runner.py",)
 
 
 def _marked_env() -> dict[str, str]:

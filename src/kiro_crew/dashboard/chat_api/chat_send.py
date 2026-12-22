@@ -1567,6 +1567,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                                 assignment[0],
                                 cfg,
                                 memory_mode=slot.memory_mode,
+                                created_at=slot.created_at_for_new_record,
                             )
                         )
                         chosen = await asyncio.to_thread(
@@ -1584,6 +1585,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                             config=cfg,
                             memory_mode=slot.memory_mode,
                             app=slot._app or "",
+                            created_at=slot.created_at_for_new_record,
                         )
                     except Exception as exc:
                         from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
@@ -1797,6 +1799,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_kwargs["_text_injected"] = True
         if _text_injected:
             _turn_kwargs["_text_injected"] = True
+        if _from_composer:
+            _turn_kwargs["_from_composer"] = True
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:

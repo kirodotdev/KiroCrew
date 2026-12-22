@@ -39,7 +39,7 @@ export const CONNECT_BUTTON_LABELS: ConnectButtonLabels = {
   connected: 'Connected to Kiro Crew',
   denied: 'The owner of this Kiro Crew said no.',
   expired: 'The request ran out of time before the owner answered.',
-  failed: 'Could not ask the Kiro Crew for access.',
+  failed: 'Could not ask Kiro Crew for access. Try again.',
   retry: 'Try again',
 };
 
@@ -164,7 +164,7 @@ export function ConnectButton({ onConnect, onPoll, onConnected, labels }: Connec
 
   if (phase.at === 'idle' || phase.at === 'starting') {
     return (
-      <div className="kcui-root kcui-connect">
+      <div className="kcui-root kcui-connect kcui-connect--idle">
         <button type="button" className="kcui-button kcui-button--primary" onClick={start} disabled={phase.at === 'starting'}>
           {phase.at === 'starting' ? text.connecting : text.connect}
         </button>
@@ -173,19 +173,23 @@ export function ConnectButton({ onConnect, onPoll, onConnected, labels }: Connec
   }
   if (phase.at === 'waiting') {
     return (
-      <div className="kcui-root kcui-connect" role="status">
+      <div className="kcui-root kcui-connect kcui-connect--waiting" role="status">
         <p className="kcui-connect__code">
           <span className="kcui-muted">{text.code}</span> <strong className="kcui-code">{phase.request.user_code}</strong>
         </p>
-        <p className="kcui-muted">{text.waiting}</p>
+        <p className="kcui-muted kcui-connect__wait"><span className="kcui-dot kcui-dot--accent kcui-dot--pulse" aria-hidden="true" />{text.waiting}</p>
       </div>
     );
   }
   if (phase.at === 'connected') {
-    return <div className="kcui-root kcui-connect" role="status"><p className="kcui-ok">{text.connected}</p></div>;
+    return (
+      <div className="kcui-root kcui-connect kcui-connect--connected" role="status">
+        <p className="kcui-ok kcui-connect__answer"><span className="kcui-dot kcui-dot--ok" aria-hidden="true" />{text.connected}</p>
+      </div>
+    );
   }
   return (
-    <div className="kcui-root kcui-connect" role="alert">
+    <div className={`kcui-root kcui-connect kcui-connect--${phase.at}`} role="alert">
       <p className="kcui-problem">{text[phase.at]}</p>
       <button type="button" className="kcui-button" onClick={start}>{text.retry}</button>
     </div>

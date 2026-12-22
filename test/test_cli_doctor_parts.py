@@ -75,7 +75,7 @@ _BASE_SURFACE: dict[str, dict[str, str]] = {
         "_linger_enabled": "(user: 'str') -> 'bool | None'",
         "_report_node": (
             "(issues: 'list[str]', *, bundle_route: 'bool' = False, "
-            "bundle_node_version: 'str | None' = None) -> 'None'"
+            "bundle_node_version: 'str | None' = None, node_unused: 'bool' = False) -> 'None'"
         ),
         "_venv_deps_ok": "(venv_py: 'Path') -> 'bool'",
     },
@@ -83,9 +83,7 @@ _BASE_SURFACE: dict[str, dict[str, str]] = {
         "_doctor_kas": "(issues: 'list[str]') -> 'None'",
         "_kas_relay_help": "(binary: 'str') -> 'str | None'",
         "_report_kas_backend": "(issues: 'list[str]') -> 'None'",
-        "_report_kas_bundle": "(issues: 'list[str]', *, automatic: 'bool' = False) -> 'None'",
-        "_report_kas_spec_permissions": "(issues: 'list[str]') -> 'None'",
-        "_report_kas_tool_vocabulary": "(issues: 'list[str]') -> 'None'",
+        "_report_kas_bundle": "(issues: 'list[str]') -> 'None'",
     },
     "mcp_sections": {
         "_doctor_gated_off_mcps": "() -> 'frozenset[str]'",

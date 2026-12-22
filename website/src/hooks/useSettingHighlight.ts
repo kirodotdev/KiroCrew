@@ -103,6 +103,13 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
   // The crew_api_data preview's label now names what it covers.
   'developer.pages-read-through-the-crew-api': 'developer.artifacts-via-crew-api',
+  // The engine previews name the engine Kiro Agent, not KAS (#55499).
+  // Background jobs left Feature previews; their Auto background switch is in
+  // Chat > Advanced now.
+  'developer.kas-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.kiro-agent-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.move-long-commands-to-the-background-automatically': 'chat.move-long-commands-to-the-background-automatically',
+  'developer.kas-sub-agents': 'developer.kiro-agent-sub-agents',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */

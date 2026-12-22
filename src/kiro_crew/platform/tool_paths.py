@@ -208,26 +208,6 @@ def is_edit_call(tool_kind: str, diff_path: str = "") -> bool:
     return (isinstance(tool_kind, str) and tool_kind in WRITE_PLANE_KINDS) or bool(diff_path)
 
 
-def is_workspace_edit_call(tool_kind: str, diff_path: str = "") -> bool:
-    """Whether a tool call is a plain file EDIT -- the ``edit`` kind or a diff
-    content block -- and NOT a delete.
-
-    :func:`is_edit_call` is the WRITE-PLANE routing predicate and, since
-    ``delete`` joined :data:`WRITE_PLANE_KINDS`, answers True for a deletion too:
-    the right reading for the gates, which must fence what a delete removes
-    exactly as they fence what an edit overwrites. It is the wrong reading for
-    the ``tool.risk`` ``caution``-badge carve-out, whose ground is that a
-    workspace edit is "easy to put back"; a deletion is not, so the badge must
-    keep printing on one. This predicate is that narrower reading, so the badge
-    consumer does not carry a private notion of an edit keyed on the ``kind``
-    alone (the diff block still routes a kindless edit here) and the gates keep
-    theirs. Two readings, one module, both named for what they decide. A
-    ``delete`` or ``move`` that ALSO carries a diff block (Copilot CLI's per-file
-    write prompt names one) is still not "easy to put back", so its kind wins.
-    """
-    return tool_kind == "edit" or (bool(diff_path) and tool_kind not in ("delete", "move"))
-
-
 def _is_literal_absolute(path: str) -> bool:
     """Whether a patch header *path*, read as the literal string the applier
     resolves, is absolute.

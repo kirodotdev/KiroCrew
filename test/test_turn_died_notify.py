@@ -29,7 +29,7 @@ import pytest
 from turn_harness import Raise, TurnContext, TurnScript, run_turn
 
 import kiro_crew.dashboard.chat_runner as cr
-from kiro_crew.acp.kas_route import REASON_NO_KIRO_CLI, KasRoute
+from kiro_crew.acp.kas_route import OWN_ENGINE
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -170,10 +170,8 @@ class TestItNeverDisturbsTheDyingTurn:
         assert "group_key" not in note
 
 
-#: What the bundled engine says for a signed-out turn on a host with no kiro-cli.
-_BUNDLE_SIGNED_OUT = host_auth.signed_out_message(
-    ACP_BACKEND_KAS, route=KasRoute(bundle=True, reason=REASON_NO_KIRO_CLI)
-)
+#: What Crew's own engine says for a signed-out turn.
+_BUNDLE_SIGNED_OUT = host_auth.signed_out_message(ACP_BACKEND_KAS, route=OWN_ENGINE)
 
 
 class TestTheErrorCardNamesASignIn:

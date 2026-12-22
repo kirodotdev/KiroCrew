@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # keep resolving the unpatched object and the instrument would count nothing.
 from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
+from .argv_floor_self_cli import _operands_lead_with, _written_chat_lead
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
     _PYTHON_ACCEPTED_NAMES,
     _PYTHON_BODY_NODE_CAP,
@@ -45,6 +46,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _ast_expr_is_inert,
     _import_rebinds_accepted_name,
     _python_body_is_data,
+    _submitted_body,
 )
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
@@ -554,7 +556,9 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     ``kiro""crew token`` (empty-string concatenation), ``kirocrew -v --no-jail
     token`` (global flags) and ``kirocrew >/tmp/out token`` (bash accepts a
     redirection anywhere in a simple command) all tokenize to an argv whose
-    program is the product CLI and one of whose words is exactly ``token``.
+    program is the product CLI and one of whose words is exactly ``token``. A word
+    after a ``chat`` written right after the CLI word belongs to that command
+    (argparse picks the subcommand there), so a message holding the word is no mint.
 
     Does NOT match the word appearing in a path or another program's arguments:
     ``cd /workplace/user/kirocrew-wt-x && pytest test/test_token_auth.py`` has no
@@ -625,14 +629,19 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
         "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
-    readings = _self_token_frames(view)
-    # PowerShell's reading of each source is judged BESIDE the bash one, never in its
-    # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
-    for source, _tokens in _self_frames(view):
+    frames = _self_frames(view)
+    # The bash reading of the line as typed keeps its source for the written-word check
+    # below; a nested payload can run under names its outer line set up. PowerShell's
+    # reading of a source is judged BESIDE the bash one, never in its place: bash runs
+    # ``$T = v`` as a command and ``[ $T = v ]`` as a test.
+    readings: "list[tuple[str | None, list[str]]]" = [
+        (s if s == view else None, t) for s, t in frames
+    ]
+    for source, _tokens in frames:
         for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
             if spoken is not None:
-                readings.append(spoken)
-    for tokens in readings:
+                readings.append((None, spoken))
+    for written, tokens in readings:
         programs = _argv_programs(tokens)
         # The command-level half of ``_data_consumer_exempt`` reads only *tokens*, so its
         # answer is the same for every token in this frame.  Held here and computed at
@@ -642,6 +651,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
         # it, so a frame carrying none pays nothing.
         disqualified: "bool | None" = None
         dir_globs: "frozenset[int] | None" = None
+        chat_lead: "int | None" = None
         for i, token in enumerate(tokens):
             # The inline-program mint (a payload NAMING the mint surface) is caught above,
             # before this loop, because it reads the body as written rather than the data
@@ -665,6 +675,14 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
                 dir_globs = _for_list_directory_globs(tokens, view, root)
             if i in dir_globs:
                 continue
+            # A ``chat`` written right after the CLI picks that subcommand, so every later
+            # word of the line is its argument and the scan of this frame ends there; the
+            # module form keeps the whole reading. Found once per frame, like those above.
+            if written is not None and _is_self_program(token):
+                if chat_lead is None:
+                    chat_lead = _written_chat_lead(written, tokens)
+                if i == chat_lead:
+                    break
             # A program token ending with an operator (``kirocrew;``) is NOT skipped: the
             # quotes are already off these tokens, so ``'/tmp/kirocrew;' token`` (a symlink
             # literally so named) reads like a closed argv, and skipping the verb scan on
@@ -1473,23 +1491,6 @@ def _self_cli_operands(
     return operands
 
 
-def _operands_lead_with(operands: "list[str]", spec: "tuple[object, ...]") -> bool:
-    """True if *operands* begins with the subcommand sequence *spec*.
-
-    Each element of *spec* is an exact word, or a ``frozenset`` of accepted words
-    (used for ``cloud <one of the destructive lifecycle subcommands>``).
-    """
-    if len(operands) < len(spec):
-        return False
-    for got, want in zip(operands, spec):
-        if isinstance(want, frozenset):
-            if got not in want:
-                return False
-        elif got != want:
-            return False
-    return True
-
-
 class _SelfModuleScan(NamedTuple):
     """One token list's normalized forms plus its module-flag stop index.
 
@@ -1661,7 +1662,8 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
         for doc in cmd.heredocs:
             if not doc.quoted and any(ch in doc.body for ch in "$`\\"):
                 continue
-            if python and not python_programs and not _python_body_is_data(doc.body):
+            cased = _submitted_body(text_lower, doc.start, doc.end)
+            if python and not python_programs and not _python_body_is_data(doc.body, cased):
                 continue
             if cmd is stored and any(
                 ln.lstrip(" \t\f").startswith("#") and "coding" in ln

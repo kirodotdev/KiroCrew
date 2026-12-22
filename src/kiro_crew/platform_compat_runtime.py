@@ -263,6 +263,36 @@ def _withdraw_children_for_successor() -> None:
     os.environ.pop(REEXEC_CHILDREN_ENV, None)
 
 
+def _drop_workspace_fallback_for_successor() -> str | None:
+    """Unset the ``KIROCREW_WORKSPACE`` this image set for its fallback root.
+
+    ``workspace_root()`` exports the fallback so the processes it starts agree on
+    one root (``loader_locations._fall_back_from``). The exec successor must not
+    read that as a root the person chose: it resolves the saved root and the
+    default again, and waits for a saved root, like any start. A value the person
+    set is kept: with one set, this image never falls back. Read from
+    ``sys.modules`` so a process that never resolved a root imports nothing.
+    Returns the value it removed, for :func:`_restore_workspace_fallback`.
+    """
+    locations = sys.modules.get("kiro_crew.config.loader_locations")
+    fallback = getattr(locations, "_fallen_back", None)
+    if fallback is None:
+        return None
+    exported = os.path.realpath(fallback)
+    if os.environ.get("KIROCREW_WORKSPACE") != exported:
+        return None
+    del os.environ["KIROCREW_WORKSPACE"]
+    os.environ.pop("KIROCREW_WORKSPACE_IS_FALLBACK", None)
+    return exported
+
+
+def _restore_workspace_fallback(exported: str | None) -> None:
+    """Put the export back after an exec that failed: this image keeps running on it."""
+    if exported is not None:
+        os.environ["KIROCREW_WORKSPACE"] = exported
+        os.environ["KIROCREW_WORKSPACE_IS_FALLBACK"] = "1"
+
+
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     """Re-enter a validated stable launcher, preserving its dispatch pathname.
 
@@ -280,6 +310,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -287,6 +318,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
             os.execv(launcher, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 
@@ -308,7 +340,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     :func:`_disarm_process_alarm_before_exec`).
     """
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
-    # stale-assets, explicit restart) cannot create a successor that inherits a
+    # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
     # first emoji printed during boot.
     _ensure_utf8_process_environment()
@@ -324,6 +356,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -331,6 +364,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
             os.execv(resolved, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 
@@ -908,6 +942,47 @@ def awake_now() -> float:
         except (AttributeError, OSError):
             pass
     return time.monotonic()
+
+
+def _deadline_clock_id() -> int | None:
+    """The clock :func:`deadline_now` reads; None for ``time.monotonic()``.
+
+    Read once, so a build or kernel that has no such clock falls back to
+    ``time.monotonic()`` (never the wall clock) instead of failing every read.
+    """
+    if sys.platform.startswith("linux"):
+        clock_id = getattr(time, "CLOCK_BOOTTIME", None)
+    elif sys.platform == "darwin":
+        clock_id = getattr(time, "CLOCK_MONOTONIC", None)
+    else:
+        return None
+    if clock_id is None:
+        return None
+    try:
+        time.clock_gettime(clock_id)
+    except OSError:
+        return None
+    return int(clock_id)
+
+
+_DEADLINE_CLOCK_ID = _deadline_clock_id()
+
+
+def deadline_now() -> float:
+    """Now, in seconds, on a clock that keeps counting while the host is suspended.
+
+    The opposite of :func:`awake_now`, for a deadline that has to end after its
+    length of real time however long the host slept. ``CLOCK_BOOTTIME`` on Linux,
+    where ``time.monotonic()`` stops in a suspend. ``CLOCK_MONOTONIC`` on macOS,
+    which counts sleep while ``time.monotonic()`` (the mach timebase) does not.
+    ``time.monotonic()`` on Windows, where it counts a sleep, and on any other
+    platform, or where the clock is missing. A change of the system time does not
+    move it, and only the difference between two readings in one process means
+    anything.
+    """
+    if _DEADLINE_CLOCK_ID is None:
+        return time.monotonic()
+    return time.clock_gettime(_DEADLINE_CLOCK_ID)
 
 
 def process_start_boot_secs(starttime_ticks: float) -> float | None:

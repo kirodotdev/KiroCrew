@@ -76,7 +76,6 @@ from kiro_crew.acp.types import (
     OWN_STEERING_REQUEST_METHODS,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
-    STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
     AcpEvent,
@@ -231,13 +230,16 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
     """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.62.x`` for a minor line."""
+    release up to a major's end, ``0.117.1 to 0.117.x`` from a release past a minor
+    line's first up to that line's end, else ``1.62.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
         return ".".join(str(part) for part in low)
     if high[1:] == (0, 0) and high[0] > low[0]:
         return f"{'.'.join(str(part) for part in low)} to {high[0] - 1}.x"
+    if low[2] and high == (low[0], low[1] + 1, 0):
+        return f"{'.'.join(str(part) for part in low)} to {low[0]}.{low[1]}.x"
     return f"{low[0]}.{low[1]}.x"
 
 
@@ -348,8 +350,10 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
     """What a person reads first when *client*'s session could not start, else ``""``.
 
     A claude that refused the adapter's settings beside its own ``--settings`` is named
-    as that, whatever the adapter's release: the release is not what failed it.
-    Otherwise :func:`untested_startup_hint`.
+    as that, whatever the adapter's release: the release is not what failed it. When
+    Crew's own file asks are what kept the settings too long
+    (``_claude_own_asks_past_budget``), the message says so instead of pointing at the
+    folder's rules. Otherwise :func:`untested_startup_hint`.
     """
     release = _client_harness_release(client)
     if (
@@ -357,6 +361,18 @@ def startup_failure_hint(client: object, error: BaseException, *, scheduled: boo
         and release[0] == ACP_BACKEND_CLAUDE
         and _CLAUDE_SETTINGS_FLAG_CONFLICT in str(error)
     ):
+        if getattr(client, "_claude_own_asks_past_budget", False):
+            # The settings would fit without Crew's own credential and write-protected
+            # ask rules, which this envelope does not drop to fit, so the message names
+            # those rules rather than the folder's.
+            return (
+                f"This {'job' if scheduled else 'chat'} couldn't start. The claude "
+                "program Crew runs adds a --settings of its own, so Claude Code refused "
+                f"the settings the Claude adapter {release[1]} sent it at startup, which "
+                "are too long for the command line because they carry Crew's ask rules "
+                "for this computer's credential and write-protected files. Run a claude "
+                f"that adds no --settings, then {'run the job again' if scheduled else 'start a new chat'}."
+            )
         return (
             f"This {'job' if scheduled else 'chat'} couldn't start. The claude program "
             "Crew runs adds a --settings of its own, so Claude Code refused the "
@@ -815,7 +831,8 @@ async def _steer_via_steering_request(self: AcpClient, text: str) -> bool:
 
     * ``injected`` while the same turn is still running -- True. That means
       accepted, not consumed: the turn reports it as ``EVENT_STEER_CONSUMED``
-      only when it ends cleanly (see :meth:`_release_accepted_steers`).
+      once a model cycle runs on it (``ClaudeSteerRuns``), or when it ends
+      cleanly (see :meth:`_release_accepted_steers`).
     * anything else, an error answer, no answer in time, or a turn that ended
       first -- False, and the caller queues the text as the next turn.
 
@@ -1069,7 +1086,7 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
         # Injected, but its turn is already over: nothing will report it
         # consumed, so the caller queues the text.
         return None
-    self._steers_accepted.append((aimed_at, wrap_user_message(text)))
+    self._steers_accepted.append(wrap_user_message(text))
     self._last_steer_monotonic = time.monotonic()
     trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
     return True
@@ -1104,16 +1121,16 @@ async def _await_steering_answer(
 
 
 def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal: Any) -> list[str]:
-    """Echo text for the steers accepted into turn *req_id* that the turn ran.
+    """Echo text for the steers of turn *req_id* its end still has to report.
 
-    claude-agent-acp settles a steered turn only once a result answers the
-    steer, so a turn that ends with ``end_turn``, uncancelled and unrefused,
-    has run every steer it accepted. A Stop (a cancel, or a ``cancelled``
-    stop reason) reports the accepted steers a model cycle had already started
-    on (:class:`ClaudeSteerRuns`): those are in Claude Code's conversation, and
-    queueing one again would run it twice. On any other ending nothing is
-    reported, and the caller's pending entry for each steer not reported is
-    queued instead. The turn
+    A steer a model cycle started on is in Claude Code's conversation, so queueing
+    it again would run it twice. The running turn reported it at that cycle's first
+    output (``ClaudeSteerRuns.read``); one accepted too late for that is reported
+    here, whatever ended the turn. claude-agent-acp settles a steered turn only
+    once a result answers the steer, so a turn that ends with ``end_turn``,
+    uncancelled and unrefused, has run every steer it accepted and reports the rest
+    too. On any other ending the rest is not reported, and the caller's pending
+    entry for each is queued instead. The turn
     stops taking steers here, before its terminal is yielded, so a steer
     answered after this point is not accepted into a turn that has ended. A
     steer still held here was never sent, so it is dropped and queued the same
@@ -1121,9 +1138,9 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     """
     accepted = getattr(self, "_steers_accepted", None) or []
     self._steers_accepted = []
-    ran = claude_steer_runs(self).take(
-        wrapped for aimed_at, wrapped in accepted if aimed_at == req_id
-    )
+    runs = claude_steer_runs(self)
+    ran = runs.take(accepted)
+    runs.reset()
     unresolved = self._held_steer_writes()
     unsent = [text for _, text in self._held_steers() if text not in unresolved]
     if unsent:
@@ -1139,13 +1156,9 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     self._steers_held = []
     if self._steering_turn_req == req_id:
         self._steering_turn_req = None
-    if refusal:
-        return []
-    if self._cancelled or reason == STOP_REASON_CANCELLED:
+    if refusal or self._cancelled or reason != STOP_REASON_END_TURN:
         return ran
-    if reason != STOP_REASON_END_TURN:
-        return []
-    return [wrapped for aimed_at, wrapped in accepted if aimed_at == req_id]
+    return ran + accepted
 
 
 async def _steer_via_request(self: AcpClient, method: str, text: str) -> bool:

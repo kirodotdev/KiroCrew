@@ -80,6 +80,8 @@ async def test_a_tail_fork_records_the_row_it_was_cut_after(tmp_path, monkeypatc
     child = state._slots[data["key"]]
     assert _point(child) == (cut["meta"]["mid"], cut["ts"], "tail")
     assert child.messages[0]["content"] == "row 2"
+    assert child.fork_copy_end_mid == child.messages[-1]["meta"]["mid"]
+    assert child.fork_copy_end_mid != child.fork_point_mid
 
 
 @pytest.mark.asyncio
@@ -93,7 +95,9 @@ async def test_a_row_without_an_id_leaves_only_its_timestamp(tmp_path):
 
     data = await _fork_over_http(state, {})
 
-    assert _point(state._slots[data["key"]]) == (None, parent.messages[-1]["ts"], "head")
+    child = state._slots[data["key"]]
+    assert _point(child) == (None, parent.messages[-1]["ts"], "head")
+    assert child.fork_copy_end_mid and child.fork_copy_end_mid == child.messages[-1]["meta"]["mid"]
 
 
 @pytest.mark.asyncio
@@ -107,7 +111,20 @@ async def test_an_out_of_bound_row_id_is_not_recorded(tmp_path):
 
     data = await _fork_over_http(state, {})
 
-    assert _point(state._slots[data["key"]]) == (None, parent.messages[-1]["ts"], "head")
+    child = state._slots[data["key"]]
+    assert _point(child) == (None, parent.messages[-1]["ts"], "head")
+    assert child.fork_copy_end_mid == ""
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_copied_id_cannot_mark_the_end_of_a_fork(tmp_path):
+    state = _make_state(tmp_path)
+    parent = _parent(state, rows=3)
+    parent.messages[-1]["meta"]["mid"] = parent.messages[0]["meta"]["mid"]
+    data = await _fork_over_http(state, {})
+    child = state._slots[data["key"]]
+    assert child.fork_copy_end_mid == ""
+    assert state.conversation_log.get_metadata(f"dashboard:{child.key}")["fork_copy_end_mid"] == ""
 
 
 @pytest.mark.asyncio

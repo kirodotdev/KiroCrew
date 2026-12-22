@@ -1,7 +1,6 @@
 """A cron run's or a sub-agent's KAS background jobs: the run waits for them before it ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a model cron run and a
-``spawn_run`` sub-agent start their KAS session with background jobs on, as a
+A model cron run and a ``spawn_run`` sub-agent start their KAS session with background jobs on, as a
 person's own chat does, so a long call moves to a job
 (``kas_background_jobs.jobs_settings``). Nobody reads such a session between
 turns, so the run reads it itself: after its turn ends, :func:`next_wake` waits while
@@ -12,8 +11,8 @@ still running are stopped (:func:`stop_running`) and the run says which.
 
 Only a session key a run admitted before its session started (:func:`admit`) gets
 jobs this way, so a cron sequence step, a KAS engine sub-agent and every other
-session keep what they had. With the preview off nothing here changes what a
-session states, and a run whose session started with jobs off waits for nothing.
+session keep what they had. A run whose session started with jobs off waits for
+nothing.
 """
 
 from __future__ import annotations
@@ -55,6 +54,9 @@ _PROVIDERS: dict[str, Any] = {}
 _EVENTS: dict[str, asyncio.Event] = {}
 #: Ended jobs a run already read the turn for (or that start none), by session key.
 _SEEN: dict[str, set[str]] = {}
+#: Jobs that had ended before each admitted key's run took its session (a kept
+#: session's earlier run): not this run's, so its list leaves them out (:func:`run_jobs`).
+_EARLIER: dict[str, frozenset[str]] = {}
 #: When each admitted key's run started watching its session (``time.monotonic()``).
 _STARTED: dict[str, float] = {}
 #: Stops :func:`release` started, held until they end.
@@ -88,6 +90,7 @@ def release(session_key: str) -> None:
         _STARTED.pop(session_key, None)
         _EVENTS.pop(session_key, None)
         _SEEN.pop(session_key, None)
+        _EARLIER.pop(session_key, None)
     if provider is None:
         return
     _unwatch(provider)
@@ -114,7 +117,7 @@ def track(session_key: str, provider: Any) -> bool:
 
     Called once the run holds its session, before its prompt, so a wake queued while
     the turn runs is seen when it ends. Nothing is registered for a session that
-    started with jobs off, which is every session while the preview is off.
+    started with jobs off.
     """
     if not admitted(session_key) or not bt.provider_jobs_on(provider):
         return False
@@ -129,6 +132,7 @@ def track(session_key: str, provider: Any) -> bool:
         _STARTED[session_key] = stamp()
         _EVENTS[session_key] = event
         _SEEN.setdefault(session_key, set()).update(earlier)
+        _EARLIER[session_key] = frozenset(earlier)
     try:
         watch_agent_turns(provider, event.set)
     except Exception:  # noqa: BLE001 -- then the poll below still sees a pending turn
@@ -149,6 +153,26 @@ def provider_for_session(session_id: str) -> Any:
     """The provider of the admitted run whose session is *session_id*, or None."""
     found = _run_of_session(session_id)
     return None if found is None else found[1]
+
+
+def run_jobs(session_key: str) -> tuple[Any, list[bt.BackgroundTask]]:
+    """``(provider, jobs)`` of the run that holds *session_key* now, else ``(None, [])``.
+
+    The jobs of that run's session, as the store keeps them, less the ones that had
+    ended before this run took the session (a kept session's earlier run; one still
+    running stays, as this run can stop it): what the cron tab and the sub-agent panel
+    list while the run is going. Nothing once the run ended
+    (:func:`release`): shortcut, a finished run's jobs are not listed; keep them past
+    the run if people ask for the record.
+    """
+    with _LOCK:
+        provider = _PROVIDERS.get(session_key) if session_key else None
+        earlier = _EARLIER.get(session_key, frozenset())
+    if provider is None:
+        return None, []
+    session_id = bt.provider_session(provider)[0]
+    jobs = bt.STORE.tasks(session_id) if session_id else []
+    return provider, [t for t in jobs if t.id not in earlier]
 
 
 #: The last :func:`stamp` handed out.
@@ -311,8 +335,15 @@ async def stop_running(
     *,
     reason: str | None = bt.STOP_RUN_DEADLINE,
     timeout: float = _CANCEL_TIMEOUT_SECS,
+    only: str | None = None,
+    results: dict[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Stop each job still running on *provider*'s session: ``(confirmed, not confirmed)``.
+
+    *only*: the one job id a person's Stop names; every other job runs on.
+    *results*: when given, gets each asked job's id with how its stop ended:
+    ``confirmed``, ``refused`` (the engine itself answered with an error) or
+    ``unanswered``, so a person's Stop can say which, job by job.
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
@@ -325,7 +356,7 @@ async def stop_running(
     session_id = bt.provider_session(provider)[0]
     if not session_id:
         return [], []
-    running = bt.STORE.running(session_id)
+    running = [t for t in bt.STORE.running(session_id) if only is None or t.id == only]
     # Marked only when a stop is sent, and never over a stop already in progress (a
     # trust expiry, the job cap): this request owns only the marks it makes.
     owned = {t.id for t in running if t.stop_reason is None} if timeout > 0 else set()
@@ -333,14 +364,17 @@ async def stop_running(
         if reason is not None and task.id in owned:
             bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
     confirmed: set[str] = set()
+    refused: set[str] = set()
 
     async def stop(task: bt.BackgroundTask) -> None:
         try:
             answer = await bt.provider_job_call(
                 provider, bt.METHOD_JOB_CANCEL, {"jobId": task.id}, timeout
             )
-        except Exception:  # noqa: BLE001 -- the session's close stops it
+        except Exception as exc:  # noqa: BLE001 -- the session's close stops it
             answer = None
+            if isinstance(exc, bt.JobCallError) and exc.refused:
+                refused.add(task.id)
             logger.warning("background job %s: the run's stop failed", task.id, exc_info=True)
         if answer is None:
             unanswered.add(task.id)
@@ -359,6 +393,14 @@ async def stop_running(
         # chat's own stops read it (``dashboard.background_tasks.crew_stop``).
         for task_id in unanswered & owned:
             bt.STORE.clear_crew_stop(session_id, task_id)
+    if results is not None:
+        for t in running:
+            if t.id in confirmed:
+                results[t.id] = "confirmed"
+            elif t.id in refused:
+                results[t.id] = "refused"
+            else:
+                results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
     return [n for ok, n in names if ok], [n for ok, n in names if not ok]
 
@@ -375,6 +417,11 @@ async def stop_after_run(provider: Any, text: str) -> str:
     why = "the scheduled run had already ended"
     note = stopped_note(await stop_running(provider, f"Stopped: {why}."), why=why)
     return "\n\n".join(p for p in (text, note) if p)
+
+
+def _named(jobs: list[str]) -> str:
+    """*jobs*, each quoted as ``bt.one_line`` prints it, comma-separated."""
+    return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
 
 
 def stopped_note(
@@ -394,26 +441,22 @@ def stopped_note(
     job's outcome may be missing even when no job was left to stop. *error*: why the
     last such turn could not be read.
     """
-
-    def named(jobs: list[str]) -> str:
-        return ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in jobs)
-
     done, unconfirmed = stopped
     parts: list[str] = []
     if done:
         parts.append(
             f"Kiro Crew stopped {len(done)} background job(s) still running ({why}): "
-            f"{named(done)}."
+            f"{_named(done)}."
         )
     if unconfirmed and asked:
         parts.append(
             f"Kiro Crew asked to stop {len(unconfirmed)} background job(s) ({why}), but the "
-            f"engine did not confirm it: {named(unconfirmed)}."
+            f"engine did not confirm it: {_named(unconfirmed)}."
         )
     elif unconfirmed:
         parts.append(
             f"{len(unconfirmed)} background job(s) were still running ({why}); Kiro Crew "
-            f"asks the engine to stop them as the run ends: {named(unconfirmed)}."
+            f"asks the engine to stop them as the run ends: {_named(unconfirmed)}."
         )
     if error:
         parts.append(
@@ -461,10 +504,9 @@ def lost_note(session_key: str, provider: Any) -> str:
     ]
     if not lost:
         return ""
-    names = ", ".join(f'"{bt.one_line(name, bt.DESCRIPTION_MAX)}"' for name in lost)
     return (
         f"The engine that ran {len(lost)} background job(s) stopped while they ran, so how "
-        f"they ended is not known: {names}."
+        f"they ended is not known: {_named(lost)}."
     )
 
 
@@ -484,19 +526,22 @@ async def run_next_wake(
     turns: int,
     turn_limit: int,
     ended: Any = None,
+    *,
+    stop_why: str = "",
 ) -> tuple[bool, str]:
     """For a run whose own loop reads each prompt (a sub-agent): ``(wake?, stop line)``.
 
     True when a turn its jobs started is pending and the run has a turn left
     (*turns* of *turn_limit*; the caller counts this one). False with no line once
     nothing is left to read. Past the deadline (*seconds_left* less *margin*, kept
-    for the run's report) or with no turn left, the jobs still running are stopped,
-    within half the margin, and the line names them. Whenever a line comes back,
-    *ended* (the completion the run ends on) is marked :data:`WAKE_UNFINISHED`, so the
-    run ends as unfinished work, its text and the line kept.
+    for the run's report), with no turn left, or when the caller gives *stop_why* (a
+    limit of its own the run has reached, worded as the line's reason), the jobs still
+    running are stopped, within half the margin, and the line names them. Whenever a
+    line comes back, *ended* (the completion the run ends on) is marked
+    :data:`WAKE_UNFINISHED`, so the run ends as unfinished work, its text and the line kept.
     """
     wake, note = await _run_next_wake(
-        session_key, provider, seconds_left, margin, turns, turn_limit
+        session_key, provider, seconds_left, margin, turns, turn_limit, stop_why
     )
     if note and ended is not None:
         try:
@@ -513,8 +558,14 @@ async def _run_next_wake(
     margin: float,
     turns: int,
     turn_limit: int,
+    stop_why: str = "",
 ) -> tuple[bool, str]:
-    if turns < turn_limit:
+    if stop_why:
+        found = await next_wake(session_key, provider, awake())
+        if found == IDLE:
+            return False, lost_note(session_key, provider)
+        why = stop_why
+    elif turns < turn_limit:
         found = await next_wake(session_key, provider, awake() + max(0.0, seconds_left - margin))
         if found == WAKE:
             begin_wake(session_key, provider)

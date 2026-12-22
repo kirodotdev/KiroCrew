@@ -87,7 +87,7 @@ def gates(monkeypatch):
 
     monkeypatch.setattr(loader, "KiroCrewConfig", Cfg)
     monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: values["shared"])
-    monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", lambda: values["lapsed"])
+    monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", lambda **_kw: values["lapsed"])
     return values
 
 
@@ -285,7 +285,7 @@ async def test_an_unreadable_sign_in_does_not_open_the_source(
 ) -> None:
     from kiro_crew.acp import kas_route
 
-    def broken():
+    def broken(**_kw):
         raise OSError("vault unreadable")
 
     monkeypatch.setattr(kas_route, "crew_sign_in_lapsed", broken)

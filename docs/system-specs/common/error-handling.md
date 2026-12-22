@@ -123,7 +123,7 @@ instead of the row simply disappearing.
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is not one of the causes above, it also logs one WARNING naming the label, the step (`install rename` of a verified file, such as a Windows hold outlasting the retry or a directory at the name, or `transfer`, such as a refused body read), the `errno`, `winerror` and exception type, and the redacted url, with no exception text |
 | Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
-| App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. |
+| App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. A clone the git host refused read access to (its `do not have sufficient permissions` line, on a line git or ssh printed, never a `remote:` line) returns `git_clone_failed` with the fixed sentence `Git clone failed: this account has no read access to the repository.`, from the marker behind the registry index fetch's `no_access` cause. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
 ## Dashboard Error Codes
@@ -389,26 +389,38 @@ Notable terminal (non-retryable) classes:
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent
   allowance a retry cannot recover.
-  Every field name and value Kiro Crew ASSUMES about a Kiro limit that names its
-  window (5-hour, weekly, monthly) lives in one module,
-  `src/kiro_crew/usage_limit_contract.py`: the `UsageWindow` enum, the frozen
-  `LimitWindow(window, percent, reset_at)`, the Kiro engine's limit `errorType`s,
-  the assumed 402 `data` keys for the reason and the reset, and the assumed
-  GetUsageLimits window keys. A reader imports it and never spells a wire name
-  itself, so the real contract is an edit to that file alone. Every user-visible
-  use sits behind the `usage_limit_windows` Feature Preview, default off.
-  With it on, `acp/usage_limit_window.kiro_window_limit` reads a frame from the Kiro
-  family only (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude
-  seat's "5-hour limit" never gets a Kiro window. Such a frame is a spent limit when
+  Every Kiro plan-limit wire name Kiro Crew reads lives in one module,
+  `src/kiro_crew/usage_limit_contract.py`, as the Kiro Individual Plan Limits
+  client guide fixes it: the Kiro engine's limit `errorType`s, the GetUsageLimits
+  `usageBreakdownList[].usageWindows` keys (`displayName`, `percentUsed` from 0 to
+  100, optional `resetsAt`), the money keys, and the frozen
+  `UsageWindowReading(name, percent, reset_at)` every reader gets back. A reader
+  imports it and never spells a wire name itself.
+  `acp/usage_limit_window.is_kiro_limit` reads a frame from the Kiro family only
+  (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude seat's
+  "5-hour limit" is never read as Kiro's. Such a frame is a spent limit when
   `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
-  HTTP 402), when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro
-  sentences that pattern misses (an hourly limit, a "5-hour usage limit"); it is
-  then terminal and takes the usage-limit wording and card. Its window comes from
-  the assumed `data` reason, else the sentence, else `unknown`; its reset from the
-  assumed `data` reset, else the sentence's clause. `AcpError.usage_limit_window`
-  carries it, the row's meta carries `window` (an `unknown` one is left out), and
-  the card's reset line names it. Off, the raise path is exactly what it was; on,
-  a frame the pattern already matched keeps its message word for word.
+  HTTP 402; the service's reason for a spent window is `WINDOW_LIMIT_EXCEEDED`),
+  when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro sentences that
+  pattern misses (an hourly limit, a "5-hour usage limit"); it is then terminal
+  and takes the usage-limit wording and card, and a frame the pattern already
+  matched keeps its message word for word. The 402 names no window and no reset,
+  so the card names no window either: the raise path tags
+  `AcpError.kiro_usage_limit` and asks for a usage refresh
+  (`usage_limit_pause.request_usage_refresh`), which the dashboard's usage poll
+  takes, and the refreshed reading's bars show which window is spent and when it
+  resets. A cron run, a sub-agent, a TaskRunner step, a workflow agent call and a
+  consolidation pass do not wait for that poll: before deciding between waiting
+  and failing they await
+  `usage_limit_pause.resolve_reset`, one bounded read through the dashboard's own
+  refresh (`dashboard/usage_limit_refresh.py`, bound when the dashboard starts and
+  gated like the usage poll: a signed-out kiro-cli is never read; callers that meet
+  the limit together share one read, which follows a refresh already running), so a spent
+  window's reset is known when they decide. The chat's error card awaits the same
+  read, for at most `CHAT_RESOLVE_SECS` and after the partial reply is saved. Only a published reading, one that passed the account
+  checks, tells the pause rule its windows, and an account change drops them and
+  the hold (`usage_limit_pause.forget_account`). A window whose reset has passed reads 0% and
+  not started on every surface until the next reading.
 
 The auth family has exactly ONE transient member, **credential propagation**.
 Bedrock refuses a freshly minted credential with "The security token included in
@@ -642,8 +654,14 @@ FAILS the prompt with a JSON-RPC error (0.115.0, live captures
 `acp_frames/claude/credential-expired-live.jsonl` and
 `credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
 (Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
-required` with no `data`, which the formatter reads as a sign-out of Claude Code;
-a cloud credential that cannot load ends as `-32603` with
+required` with no `data`, which the formatter reads as a sign-out of Claude Code.
+claude-agent-acp 0.117.1 ends the same answer as `-32603` with
+`data.errorKind: authentication_failed` and the chunk's prose, which names a "proxy
+token" beside the provider's 403; that kind is tagged the same sign-in failure,
+terminal, and worded "The model provider refused the agent's credentials … Details:
+<the provider's prose>" by the formatter itself, so a chat on the shared runtime reads
+it too (`structured_error_data.frame_names_authentication_failure`). It is read ahead of
+the proxy-refusal arm; the prose without the kind is not. A cloud credential that cannot load ends as `-32603` with
 `data.errorKind: cloud_credential_error`. `AcpClient.stream_events` wraps a
 member's turn in `acp.failure_text_hold.hold_failure_text`:
 
@@ -666,18 +684,25 @@ member's turn in `acp.failure_text_hold.hold_failure_text`:
 - The hold is on `AcpClient` only: a claude chat on the shared runtime (the ACP
   runtime sharing preview, off for claude by default) still shows the text as a
   reply.
+- On both clients that text marks no mid-turn message read, whatever the error
+  (`hold_read_receipts`, [claude-code-provider](../modules/claude-code-provider.md)
+  "When a mid-turn message counts as read").
 
-pi-acp writes nothing at all of a failed model call: the run settles and the
-prompt answers `end_turn` with no text, an empty reply. Crew's gate extension
+pi-acp 0.0.35 writes nothing at all of a failed model call: the run settles and
+the prompt answers `end_turn` with no text, an empty reply. pi-acp 0.0.36 answers
+it with a JSON-RPC error carrying pi's error text alone: an internal error
+(-32603), or authentication required (-32000) when that text reads as a refused
+credential. Crew's gate extension
 inside pi records the failure at `turn_end` (the assistant message's
 `provider`, `model` and `errorMessage`) and, when the run settles still failed
 and not aborted, notifies one `kiro-crew-model-error` envelope under the launch's
 gate nonce; a failure pi retried successfully reports nothing. pi runs on
 `AcpClient`, so each of its read loops (`_dispatch_events`, `send_message_stream`,
 `_read_prompt_response`; `acp/pi_steer_turn.model_error`) holds the envelope back
-from the turn's text and, when the prompt then answers `end_turn`, raises through
-`_raise_acp_error` with
-`pi's model call failed (<provider>/<model>): <error>`. pi is not a member of
+from the turn's text and, when the prompt then answers `end_turn` or the internal
+error (`pi_steer_turn.raise_prompt_error`), raises through `_raise_acp_error` with
+`pi's model call failed (<provider>/<model>): <error>`. The authentication-required
+answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a member of
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
 
@@ -688,11 +713,16 @@ as for any other harness.
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by
-`src/kiro_crew/usage_limit_pause.py` and behind the `usage_limit_pause` Feature
-Preview, default off. It applies to an error tagged `usage_limit` whose
-`usage_limit_reset_at` is ahead and within `limit_reset.MAX_RESET_AHEAD_SECS`
-(`usage_limit_pause.limit_reset_at`). With the preview off, for a limit that
-names no reset, and for every other error (a monthly or overage limit with no
+`src/kiro_crew/usage_limit_pause.py`, always on. It applies to an error tagged
+`usage_limit` whose reset is ahead and within `limit_reset.MAX_RESET_AHEAD_SECS`
+(`usage_limit_pause.limit_reset_at`). The reset is the error's own "resets ..."
+clause (`usage_limit_reset_at`) when it has one. A Kiro 402
+(`AcpError.kiro_usage_limit`) has none, so its reset is the latest reset among the
+spent windows of the newest GetUsageLimits reading (`note_usage_windows`, fed by
+the refresh the raise path asks for). That reading starts the background hold
+itself only within 20 minutes after a Kiro 402 (`_LIMIT_MET_SECS`); a usage bar at
+100% alone stops nothing, since bonus or pack credits may still pay. For a limit
+whose reset stays unknown, and for every other error (a monthly or overage limit with no
 reset clause, a throttle 429, a per-user rate limit) nothing below applies and
 each surface does what it did before.
 
@@ -706,7 +736,9 @@ each surface does what it did before.
    `retry_at` at the reset. A `spawn_run` run parks on that scope from the turn
    loop (`subagent_manager/usage_limit_park.py`), a row-less run included, its
    lane slot released; a TaskRunner step and a workflow agent call park through
-   their own dependency waits. The coordinator wakes one probe at the reset, then
+   their own dependency waits. A workflow call waits only when the reset comes
+   before its run's wall-clock ceiling ends; else it fails at once with the limit's
+   own error, as the wait could only end in the run's timeout. The coordinator wakes one probe at the reset, then
    the rest by capacity, so the reset brings no burst. Its wall-clock budget
    (`agent.dependency_wait_deadline_secs`) counts from the reset for this kind,
    not from the first report (`ScopeSchedule.deadline_start`, read by the
@@ -734,10 +766,13 @@ each surface does what it did before.
    charged (no `consecutive_failures`, so no auto-pause and no failure backoff),
    the job's `limit_hold_until` is set to the reset and persisted, and
    `CronJob.failure_backoff_until` returns it, so `is_due`, `next_wake_secs` and
-   `compute_next_run_ts` all wait for it, but only while the preview is on:
-   turned off, a held job runs on its schedule again. A success clears it. The
+   `compute_next_run_ts` all wait for it. A success clears it. The
    Schedule board's failure-backoff note (`backoff_delaying_next_run`) leaves the
-   hold out, since it is no failure; the board's next run names the reset. The run's tab gets
+   hold out, since it is no failure; the board's next run names the reset. The run's
+   history row is `held`, not `failure` (`execution.close_run`, through
+   `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
+   `usage_limit_held_until`, so the Schedule list shows the wait in muted text
+   instead of the red Failed badge and the rail does not flag it. The run's tab gets
    one row naming the reset; the bell rings once per window (two resets within a
    minute are one window), not once per job, and never for a silent job. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
@@ -754,8 +789,8 @@ each surface does what it did before.
    take the rule.
 
 Not covered: sub-agents KAS runs itself (`invoke_sub_agent`, the `kas_subagents`
-preview) are the engine's, not Kiro Crew's to pause. The hold and the
-once-per-window notice live in the gateway process: a restart forgets them, and
+preview) are the engine's, not Kiro Crew's to pause. The hold, the
+once-per-window notice and the newest reading's windows live in the gateway process: a restart forgets them, and
 the first request after it meets the limit once more and records it again. The
 hold is not split by harness: a limit on one harness holds background passes on
 another until its reset.

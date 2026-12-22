@@ -189,6 +189,9 @@ async def _land(
         slot=SimpleNamespace(key="cron-ab12cd34", messages=messages, _turn_reply_mids=reply_mids),
         state=state,
         _turn_lands=True,
+        # A real turn always carries this (turn_entry initializes it False);
+        # _turn_context_usage reads it beside _turn_lands.
+        _recovering_provider_artifact=False,
         _stop_reason=stop_reason,
         # The final segment; *reply_mids* names the turn's reply rows in *messages*.
         assistant_text=answer,

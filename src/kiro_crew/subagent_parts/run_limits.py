@@ -10,7 +10,12 @@ from __future__ import annotations
 import math
 import os
 
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS, SUBAGENT_TIMEOUT_SECS
+from kiro_crew.constants import (
+    DEFAULT_SUBAGENT_MAX_CREDITS,
+    DEFAULT_SUBAGENT_MAX_TURNS,
+    DEFAULT_SUBAGENT_TIMEOUT_SECS,
+    SUBAGENT_TIMEOUT_SECS,
+)
 from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_RECHECK_SECS
 
 _MAX_CONCURRENT = 3
@@ -38,13 +43,16 @@ _QUEUED_SPAWN_ATTEMPT_LIMIT = 1024
 
 
 # Wall-clock deadline for one subagent run: the fallback when config is
-# unavailable or ``agent.subagent_timeout_secs`` is 0. One owner in
-# ``constants`` because the MCP gateway's hard-wedge ceiling has to sit above
-# it (see ``mcp_gateway/backend_liveness.py``).
-_TIMEOUT_SECS = SUBAGENT_TIMEOUT_SECS
+# unavailable or ``agent.subagent_timeout_secs`` is 0. 0 is no deadline.
+_TIMEOUT_SECS = DEFAULT_SUBAGENT_TIMEOUT_SECS
 
 
 _TURN_LIMIT = DEFAULT_SUBAGENT_MAX_TURNS
+
+
+# Credits one run may spend before it is stopped with its partial result kept;
+# 0 is off. The fallback when config is unavailable.
+_MAX_CREDITS = DEFAULT_SUBAGENT_MAX_CREDITS
 
 
 # Successor-claim markers: a retry start in flight, and a start that raised
@@ -317,8 +325,7 @@ _SUPPRESS_CEILING = 4
 # The chunk-size trigger (``SUBAGENT_DIGEST_CHUNK_SIZE``, default 10) counts,
 # and the concurrency cap keeps typical waves at 2-5 members, so on its own only
 # the wave-close flush fires. Every result would then wait for the SLOWEST
-# member; one that HANGS holds them for the full ``_TIMEOUT_SECS`` reap, which
-# looks like a dead session.
+# member; one that HANGS holds them until it ends, which looks like a dead session.
 #
 # So the count trigger bounds digest SIZE for large waves, and this deadline
 # bounds delivery LATENCY for every wave. Members that all finish within the
@@ -346,7 +353,7 @@ def _digest_hold_secs() -> float:
         return _DEFAULT_DIGEST_HOLD_SECS
     if val <= 0:
         return 0.0  # explicit opt-out
-    return min(val, float(_TIMEOUT_SECS))
+    return min(val, float(SUBAGENT_TIMEOUT_SECS))
 
 
 DIGEST_HOLD_SECS = _digest_hold_secs()

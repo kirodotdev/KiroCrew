@@ -131,7 +131,8 @@ has macOS ask only when nothing in Kiro Crew has looked since it started; otherw
 choose **Open System Settings** and turn that app on there.
 
 Before the desktop check passed, a permission that reads as missing makes the card
-say **Needs permission**, and **Continue setup** opens the setup dialog on that
+say **Needs permission**, with the dialog's heading for that permission under it,
+such as "Turn on Accessibility for Terminal", and **Continue setup** opens the setup dialog on that
 permission: Accessibility first, then Screen Recording. Each step says what to
 turn on, with the card's info icon beside it, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
@@ -667,43 +668,77 @@ While the private desktop is on, its apps get a home folder of their own instead
 
 ## Watch the window it drives
 
-While the agent works, the **desktop view** in the bottom-left corner of the dashboard
-shows the window it drives. By default it shows the screenshots the agent's own reads
-took, so it changes only when the agent looks again.
+While the agent works, a **desktop card** in the chat, under the agent's Computer Use
+steps, shows the window it drives, as the browser card does for the agent's browser. By
+default it shows the screenshots the agent's own reads took, so it changes only when the
+agent looks again. The card's top row names the window's app, or says **Agent's window**
+when the picture names none. While the agent works, that row (the app and **Expand**)
+stays in view at the top of the chat when you scroll past the card. **Expand** shows the
+picture full screen; close it or press Escape to bring it back. When the turn ends, the
+card keeps the last picture, says **Ended**, and **View full screen** shows it full
+screen again. A past turn with no picture, such as one in a chat you reopened, shows no
+card. The chat page, a crewmate's chat and each pane of a split view or of the session
+grid show their own card, so several chats that use Computer Use at once each show
+theirs. The side chat, a chat inside an app and the crew chat window show no card. A
+sub-agent works in a session of its own, so the window it drives shows in no chat.
 
 For a live picture, turn on **Live view of the agent's window** in
-Settings > Computer Use > **More**. It is off by default. While the desktop view is open
-in a tab you can see, Kiro Crew captures that window itself, up to the **Max frame
-rate** you pick (1, 2 or 5 frames a second). Capturing takes at most a quarter of the
-time, so a large window updates more slowly. Each frame passes the same checks as the
-agent's own screenshot, and the window is read again right after each capture, so a
-password field that appears during one holds that frame too. Frames are never saved or
-shown to the agent.
+Settings > Computer Use > **More**. It is off by default. While the card is on screen
+(or expanded) in a tab you can see and the agent works, Kiro Crew captures that window
+itself, up to the **Max frame rate** you pick (1, 2 or 5 frames a second). Capturing
+takes at most a quarter of the time, so a large window updates more slowly. Up to three
+chats stream at once, and they share that quarter, so each one updates more slowly than
+one chat alone. Each frame passes the same checks as the agent's own screenshot, and the
+window is read again right after each capture, so a password field that appears during
+one holds that frame too. Frames are never saved or shown to the agent.
 
-- The view's footer says **Live**, or why the stream paused or stopped: a password field
-  on screen, an app that is off limits, a locked screen, another chat that is streaming,
-  and so on. On Windows a minimized window says **Paused: window minimized**; on a Mac a
-  minimized or hidden window says **Paused: window unavailable**. When it pauses or
-  stops, the view keeps the last live picture and its time until a newer screenshot of
-  the agent arrives. Collapse the view and open it again, and it shows the agent's last
-  screenshot until the next live picture. **Last screenshot** means the view shows a
-  picture taken earlier, not the live window.
-- The stream stops once no tab shows the view (you collapse or close it, or hide the
-  tab), ten seconds after the agent's last action, and at the end of its turn.
+- The line under the picture says **Live**, or why the stream paused or stopped: a
+  password field on screen, an app that is off limits, a locked screen, and so on.
+  When three other chats are already streaming, the card says **Starts when another
+  chat's live view ends.** When another chat's window is slow to answer, that chat's own
+  card says **Stopped: capture too slow**. The other chats' cards say **Paused: waiting
+  for another chat's window** until each takes its next picture, a few seconds after that
+  window answers. On Linux the agents and the live view share one connection to the
+  desktop's accessibility service, so a card also says **Paused: waiting for another
+  chat's window** while another chat's agent uses it, until its next picture. With many
+  chats driving at once, a card may say so most of the time. On Windows a minimized
+  window says **Paused: window minimized**; on a Mac a minimized or hidden window says
+  **Paused: window unavailable**. When it pauses or stops, the card keeps the last live picture
+  and its time until a newer screenshot of the agent arrives. When you scroll the card far
+  away or open another chat and come back, it can first show the agent's newest
+  screenshot of this turn until the next live picture. **Not updating** means the picture is from the time shown beside it,
+  not the window now. Before the first picture the card says **No picture yet.**, and
+  its info icon says that windows with a password field are never shown. With the live
+  view off (the
+  default), the line says **Live view is off**, and **Turn on in Settings** opens
+  Settings at that switch for you to turn on; the chat never turns it on itself.
+  **Stopped: live view off** means a stream ran and then stopped because the setting
+  was turned off.
+- The stream stops once no tab shows the card (you scroll it away or hide the tab), ten
+  seconds after the agent's last action, and at the end of its turn.
 - Every dashboard signed in as this computer's owner gets the frames, including one you
   reach through an app that relays your own dashboard, such as Crew Tunnel. A Shared Crew
   teammate never does, and a request made with an app's own token is refused. An app's
   backend can still sign in as you through this computer's local secret, as Crew Tunnel
   does, and then it gets the frames too.
-- The stream runs on a Mac and on a Windows PC. On a Mac it starts only after one of
-  the agent's own screenshots in this run came back, so the stream is never the first
-  capture that asks macOS for the screen recording permission. Until then the footer
-  says it is waiting for the agent's first screenshot.
+- The stream runs on a Mac, on a Windows PC, and on Linux in an X11 session or on the
+  private desktop. In a Wayland session the card says it is not available here and
+  the agent's screenshots stay. On a Mac it starts only after one of the agent's own
+  screenshots in this run came back, so the stream is never the first capture that
+  asks macOS for the screen recording permission. Until then the card says it is
+  waiting for the agent's first screenshot.
 - On Windows the stream pauses while the PC is locked or its remote session is
   disconnected, even though Windows would still let it capture the window, and while
   the window is not responding. A window that stops responding while a frame is being
   read stops the stream instead, until the agent's next screenshot of that window.
-- On a computer whose driver cannot stream, the view says so and keeps showing the
+- On Linux the stream pauses while the screen is locked, and while another window
+  covers the agent's window. It asks the desktop's screen saver before each frame (the
+  GNOME, MATE, Cinnamon and Xfce screen savers, and any that answers as the freedesktop
+  one); when it cannot get an answer, it pauses as if the screen were locked. A screen
+  locker that does not answer on the session bus, such as xscreensaver, is not asked,
+  so the stream pauses only while its lock covers the agent's window. The private
+  desktop has no lock screen, so it never pauses for one.
+- On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
   (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
@@ -746,7 +781,9 @@ or click the **Ask Kiro Crew** app.
   panel over the app you are using, which stays in front, also on the click that
   starts the Ask Kiro Crew app, and Kiro Crew starts first when it is not
   running, without its window.
-  Quitting Kiro Crew quits it too.
+  Quitting Kiro Crew quits it too. Quitting the Ask Kiro Crew app ends hands-free
+  listening in the panel and stops the reply it reads aloud; the panel and a run it
+  is doing stay.
   It asks for no permission of its own.
 
 - **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
@@ -766,6 +803,45 @@ or click the **Ask Kiro Crew** app.
   question or needs a permission, you answer it in the panel, as in the chat. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
+- **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
+  Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
+  also while it reads a reply aloud. The microphone stays on until listening ends.
+  Talk over a reply to stop it. It takes what you say when you start with its
+  name ("Kiro, open my mail" or "Hey Kiro, open my mail"). Only that name is taken
+  out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?". Its name later in
+  a sentence, as in "Tell Kiro Crew to open Mail", does not count as talking to it. A request whose transcript has a stray word before the name, such as a "you" the recognizer writes after a long silence, does not start with its name either, so it is not sent: it is held for one press of **Send**, which shows the words it holds, unless the decision model below takes it. It also takes what you start to say within 8 seconds
+  after you said only its name, or after a reply of its that ended on a question
+  has played to its end. Anything else is either taken or ignored by the decision
+  model, and only if you turned on **Also send what Kiro Crew hears on the
+  desktop** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
+  Settings > Developer > Feature Previews. If you say something else to it while the
+  decision model is still judging earlier words, the earlier words are held for
+  **Send** instead of going after what you said since. Without that switch, only the speech
+  above is taken. The panel finds the end of what you said from the pause alone
+  and does not run AI Cleanup on it, so before that choice what it hears goes
+  only to the speech recognizer. Speech it ignores, also speech that repeats what it
+  just said, is not kept, logged or sent to the chat; the ghost pulses once, and
+  for 8 seconds **Send** with what you said in quotes takes its place: clicking it
+  sends those words. Clicking the capsule only opens it. If
+  the panel keeps hearing its own voice on your speakers, talking over a reply
+  stops working for that session; the shortcut still stops it. What it takes while
+  the agent works guides it, as typed words do; if listening ends before a request
+  it takes has gone to the agent, nothing is sent and your words come back into the
+  field. The capsule still says Working, Paused
+  or Stopping while it listens, and says Reading aloud while it reads a reply aloud. Listening ends with Stop or the **Stop listening** button (a stop sign in a circle) that takes the voice switch's place next to the field (while it reads a reply aloud it widens to say **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  your shortcut (which sends what you are saying), switching to typing, typing in
+  the field, Computer Use or **Streaming** turned off, the panel going away
+  (turning the agent off, as Clear shortcut does, or anything else that hides
+  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), quitting the Ask Kiro Crew app (which also stops a reply it reads aloud), or 5 minutes without speech meant for it. Typing in the field keeps what the field
+  holds and sends nothing, and so does a microphone or connection error; every other end but the
+  shortcut takes what you were saying out of the field. When typing ends listening,
+  the recognizer's last correction of your words still replaces them, next to what
+  you typed. If the 5 minutes run out
+  while you are speaking, it waits a few seconds for you to finish, and what you
+  were still saying then stays in the field. If listening cannot start again, the panel says **Listening stopped**,
+  or shows the microphone's error instead, and a run that already answered still reads Done.
+  With Computer Use or **Streaming** off, the microphone records one request at a
+  time.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
@@ -823,7 +899,10 @@ or click the **Ask Kiro Crew** app.
   Shared Crew teammate, an app and the agent's own tools are refused, and on Windows
   and Linux the panel is not offered.
 - **Preferences.** `computer_use.desktop_agent.speak_replies` in `config.json` sets
-  whether the panel reads replies aloud.
+  whether the panel reads replies aloud. It reads each sentence as the reply
+  arrives; when Kiro Crew cannot make the speech, the panel's built-in speech reads
+  it instead. Stop, the shortcut, the switch to voice and talking over it end the
+  reading.
 
 ## Troubleshooting
 

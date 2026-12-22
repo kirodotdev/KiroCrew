@@ -1,5 +1,6 @@
 """``PATCH /v1/crew/owner/grants/{grant_id}`` and ``.../resume``: only the host owner
-pauses, narrows and resumes a grant, and the update serves ``status`` and ``bots`` alone."""
+pauses, narrows and resumes a grant, and the update serves ``status``, ``bots`` and
+``rate_limit_per_minute`` here."""
 
 from __future__ import annotations
 
@@ -233,3 +234,57 @@ async def test_the_app_reads_its_paused_grant(client, clock):
     await _patch(client, tokens["grant_id"], {"status": "paused"})
     view = grant_self(client.store.grant(tokens["grant_id"]))
     assert (view["status"], view["pause"]) == ("paused", {"by": "user", "at": int(clock.now)})
+
+
+@pytest.mark.asyncio
+async def test_the_owner_lowers_a_grants_request_limit_and_its_app_reads_it(client, clock):
+    from kiro_crew.dashboard.crew_api_grant_self import grant_self
+
+    _, tokens = await _approved_tokens(client, clock)
+    grant_id = tokens["grant_id"]
+    status, body = await _patch(client, grant_id, {"rate_limit_per_minute": 3})
+    assert status == 200
+    _valid("Grant", body)
+    assert (body["status"], body["rate_limit_per_minute"]) == ("active", 3)
+    assert client.store.verify(tokens["access_token"]).rate_limit_per_minute == 3
+    assert grant_self(client.store.grant(grant_id))["rate_limit_per_minute"] == 3
+    # Back up to the number every grant starts with: no more than the consent gave.
+    status, body = await _patch(client, grant_id, {"rate_limit_per_minute": 600})
+    assert (status, body["rate_limit_per_minute"]) == (200, 600)
+
+
+@pytest.mark.asyncio
+async def test_a_whole_valued_json_number_request_limit_is_stored_as_an_int(client, clock):
+    # `json=` sends 3.0 as the text `3.0`, which the server decodes as a float.
+    _, tokens = await _approved_tokens(client, clock)
+    status, body = await _patch(client, tokens["grant_id"], {"rate_limit_per_minute": 3.0})
+    assert status == 200
+    _valid("Grant", body)
+    assert body["rate_limit_per_minute"] == 3
+    # A stored float would read back as never lowered (None), not 3.
+    assert client.store.verify(tokens["access_token"]).rate_limit_per_minute == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", [601, 0, True, 2.5, "3", None])
+async def test_a_request_limit_that_is_not_1_to_600_is_400_and_changes_nothing(
+    client, clock, given
+):
+    _, tokens = await _approved_tokens(client, clock)
+    status, body = await _patch(client, tokens["grant_id"], {"rate_limit_per_minute": given})
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    assert client.store.verify(tokens["access_token"]).rate_limit_per_minute is None
+
+
+@pytest.mark.asyncio
+async def test_the_owner_drops_a_work_folder_and_cannot_add_one(client, clock):
+    _, tokens = await _approved_tokens(client, clock)
+    grant_id = tokens["grant_id"]
+    status, body = await _patch(client, grant_id, {"workspace_roots": ["/not/held"]})
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    status, body = await _patch(client, grant_id, {"workspace_roots": "x"})
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    status, body = await _patch(client, grant_id, {"workspace_roots": []})
+    assert status == 200
+    _valid("Grant", body)
+    assert body["workspace_roots"] == []

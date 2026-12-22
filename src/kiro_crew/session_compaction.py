@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kiro_crew import session_compaction_mark
+from kiro_crew import background_compaction_scope, session_compaction_mark
 from kiro_crew.agent_sdk import stale_compaction
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_of
 from kiro_crew.messaging.commands import compact_unsupported_backend as _compact_unsupported_backend
@@ -862,6 +862,21 @@ class CompactionCoordinator:
         if not skip_threshold and pct < self.effective_autocompact_pct(key):
             return "below_threshold"
         harness_managed = _harness_managed_backend(provider)
+        if harness_managed is not None and background_compaction_scope.applies(
+            key, provider, self.effective_autocompact_pct(key)
+        ):
+            # The background_compaction preview covers this chat: its summary is
+            # written in the background and the chat switches between two turns
+            # (``dashboard/chat_turn/background_compaction.py``), so neither the
+            # threshold nor the idle trigger compacts it here.
+            if log:
+                self._deps.logger.info(
+                    "Session %s context at %.0f%% -- background compaction covers it; "
+                    "skipping Crew's threshold compaction",
+                    key,
+                    pct,
+                )
+            return "background_compaction"
         if harness_managed is not None and self.crew_compacts_harness_managed(key, provider):
             # An explicit threshold on a harness-managed backend that serves
             # ``/compact``: Crew compacts it here, so this is not a decline and

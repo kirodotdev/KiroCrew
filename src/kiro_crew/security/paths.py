@@ -22,7 +22,8 @@ a second file.
 Layer one lives in owner modules beside this one, and this module is the import
 path of every name they define: ``paths_lists`` holds the declarations,
 ``paths_resolver`` the bounded resolver, ``paths_wsl_profiles`` the Windows profiles a
-WSL host mounts, and ``paths_targets`` the home-directory target sets built from them.
+WSL host mounts, ``paths_app_rows`` the state of each listing of the rows installed apps
+declare, and ``paths_targets`` the home-directory target sets built from them.
 The public path gates, their matchers, the scan-size ceiling and layer two stay here.
 A read through this module answers with the owner's object, and a write reaches every
 owner that binds the name (:mod:`kiro_crew._facade_mirror`).
@@ -397,12 +398,14 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
     that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
     so that spelling is resolved inline on the calling thread unless *follow_expansions*
     is false, which a caller that must follow no link passes (the match stays lexical).
+    On WSL so is a spelling with a Windows 8.3 short-shaped name, which ``realpath`` keeps
+    (``paths_targets._candidate_forms``).
     Its callers are bulk WALKs that pass only paths they resolved, readers that
     just canonicalised, and two callers that must not resolve (they follow no link and expand
     no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
     Why a separate entry point rather than "just call the pool anyway": the pool
-    is sized for the event loop (two workers by default --
+    is sized for the event loop (two workers by default, plus two for submitted calls --
     ``executors._MAX_PATH_RESOLVE_WORKERS`` -- so a wedged mount can pin at most
     that many threads), and it is FIFO. A walk over a thousand skill directories, each
     submitting a resolution the walk had already performed plus an anchor
@@ -878,6 +881,10 @@ def _anchored_home_targets(
             root = adapter_roots.get(env)
             if root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # A named policy file is masked wherever its home leaf is, while its loader opens a file.
+    for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if path and leaf in kept and os.path.isfile(Path(os.environ.get(env, "").strip())):
+            targets.add(path)
     # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
     # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
     if resolved.kiro_home:
@@ -907,10 +914,10 @@ def write_protected_home_targets() -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 # Everything above is layer one, with the declarations, the bounded resolver and the
 # target sets it reads from the owners imported at this module's foot (``paths_lists``,
-# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_targets``), reading nothing in this
-# package but the shell reader one layer below. The gate below composes the tiers that
-# sit ABOVE this module -- the egress tier and the rules catalog -- each of which
-# load-imports layer one. That is
+# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_app_rows``, ``paths_targets``),
+# reading nothing in this package but the shell reader one layer below. The gate below
+# composes the tiers that sit ABOVE this module -- the egress tier and the rules
+# catalog -- each of which load-imports layer one. That is
 # why the references to them are call-time imports inside the body that needs them
 # and never module-level: a module-level import of either would close a load-time
 # cycle, and the alternative, handing them in as parameters, would put the tier
@@ -1002,6 +1009,7 @@ def is_sensitive_bash_command(
 #   ``paths_lists`` -- the sensitive and write-protected declarations
 #   ``paths_resolver`` -- the bounded resolver and its stall accounting
 #   ``paths_wsl_profiles`` -- the Windows profiles a WSL host mounts
+#   ``paths_app_rows`` -- the state of one listing of the rows installed apps declare
 #   ``paths_targets`` -- the home-directory target sets and their cache, and the candidate
 #   spellings of a path the matchers compare (``_candidate_forms``)
 from kiro_crew import _facade_mirror  # noqa: E402
@@ -1014,6 +1022,7 @@ from .paths_lists import (  # noqa: E402
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1048,6 +1057,7 @@ _OWNERS = (
     "kiro_crew.security.paths_lists",
     "kiro_crew.security.paths_resolver",
     "kiro_crew.security.paths_wsl_profiles",
+    "kiro_crew.security.paths_app_rows",
     "kiro_crew.security.paths_targets",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
@@ -1059,6 +1069,10 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.security.paths_app_rows import (  # noqa: F401
+        _AppRowsListing,
+        _Listed,
+    )
     from kiro_crew.security.paths_lists import (  # noqa: F401
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
@@ -1076,9 +1090,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NATIVE_ALLOW_STORE_LEAVES,
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
+        _ADMIN_SHARE_RE,
+        _ASCII_LOWER,
         _CHILD_FAULT_WARN_STREAK,
+        _DOT_DOT_SEGMENT_RE,
         _FS_BLOCKING_SYSCALLS,
         _FS_BLOCKING_SYSCALLS_BY_ARCH,
+        _LOOPBACK_V4_TEXT_RE,
         _ON_WINDOWS,
         _PATH_RESOLVE_COOLDOWN_MAX_SECS,
         _PATH_RESOLVE_COOLDOWN_SECS,
@@ -1091,6 +1109,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_CAP_SECS,
         _PATH_RESOLVE_WAIT_FLOOR_SECS,
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
+        _UNC_DEVICE_PREFIX_RE,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
         _WIN_DEVICE_NS_RE,
@@ -1098,6 +1117,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         StallCause,
         StallStage,
         _absolutized,
+        _child_batch,
         _child_blocked_in_filesystem,
         _child_budget,
         _child_fallback_warned,
@@ -1105,28 +1125,40 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_warned,
         _child_request,
         _climbs_past_drive,
+        _expanded_env_root,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_loopback_admin_share,
         _fold_same_file_alias,
+        _fold_windows_namespace,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _keeps_short_name,
+        _lexical_root,
         _load_arm_budget_spent,
+        _local_admin_share,
         _mark_stalled,
         _outside_bounded_call,
+        _own_share_hosts,
         _path_resolve_load_probes,
         _path_resolve_thread_waits,
         _pool_down_to_last_child,
         _realpath_inline,
         _realpath_or_none,
+        _realpaths_of_files_in_folders,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _share_host_key,
+        _short_names_open,
+        _spelling_joins,
         _stall_prefix,
         _tool_expandvars,
         _trim_windows_name_ends,
@@ -1137,6 +1169,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ADAPTER_ROOT_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
+        _APP_ROWS_ABANDON_SECS,
         _APP_ROWS_BUDGET_SECS,
         _APP_ROWS_TTL_SECS,
         _HOME_TARGETS_TTL_COST_RATIO,
@@ -1154,29 +1187,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _anchor_targets,
         _app_rows_clock,
         _AppMaskRows,
-        _AppRowsListing,
         _BuiltTargets,
         _cached_home_dir_targets,
         _caller_canonical,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
-        _Listed,
         _listed_rows,
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,
@@ -1207,6 +1235,8 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         MEMORY_STORES_DIR_NAME,
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
+        OP_LONG_NAME_SPELLINGS,
+        OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
         SubprocessPoolTimeout,

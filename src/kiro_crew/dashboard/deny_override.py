@@ -9,10 +9,10 @@ dashboard click can send the two allow decisions (:data:`DENY_OVERRIDE_ACTIONS`,
 checked by the slot approve route, or for a spawned sub-agent's card by the
 coordinator decide route: ``child_deny_override``); any other answer to the card, including a
 later trust or YOLO sweep, is read as a refusal (:func:`override_decision`). The
-one other way past the rule is the turn's own: when a live YOLO or the chat's
-"Trust all tools" covers the turn (Trust only for the agent's own call on the
-owner's own turn and a rule not held for a person; a live YOLO answers every
-call above, a held rule included), no card is drawn and the call is allowed once
+one other way past the rule is the turn's own: when the chat's mode is above the
+rule's scope stop (``security.deny_scope``; Trust and Approve for me only for the
+agent's own call on the owner's own turn, a live YOLO for every call above), no
+card is drawn and the call is allowed once
 (``grant_answers.override_answered_by``, ``chat_turn/grant_override.py``).
 
 An allow does not approve the call by itself. The turn judges it again with the
@@ -43,13 +43,15 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Iterator
+import weakref
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.source_providers.adf import _md_inline_code
+from kiro_crew.security import deny_scope
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
 from kiro_crew.security.deny_waiver import (
     deny_key_is_overlay,
@@ -71,6 +73,46 @@ DENY_OVERRIDE_SESSION = "deny_override_session"
 DENY_OVERRIDE_ACTIONS = frozenset({DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION})
 #: The permission-row field that marks a card as an override card.
 DENY_OVERRIDE_META_KEY = "deny_override_rule"
+#: Set on an override card whose rule key the card shows redacted: a YOLO sweep with
+#: no exact key held for the card (:func:`override_card_stop`) maps the shown key back
+#: to its rule (``deny_scope.rule_stops_now``, ``shown=True``) and leaves the card for
+#: a person when it cannot.
+DENY_OVERRIDE_KEY_SHOWN_AS = "deny_override_key_redacted"
+
+#: The exact refusal key of each waiting override card, by the future its answer
+#: settles: in memory only, as the card's own fields (shown, saved, served) carry the
+#: key redacted, and it goes with the future.
+_EXACT_KEYS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+
+
+def hold_exact_key(future: Any, key: str) -> None:
+    """Keep refusal *key* with the override card that waits on *future*."""
+    _EXACT_KEYS[future] = key
+
+
+def override_card_stop(
+    stop_of: Callable[..., str], future: Any, shown_key: str, *, shown: bool
+) -> str:
+    """The stop as saved now (*stop_of*, ``deny_scope.rule_stops_now``) of the rule that
+    drew the override card waiting on *future*: read by the refusal key held for it
+    (:func:`hold_exact_key`), else by the key the card shows (*shown_key*, mapped
+    back to its rule when *shown*)."""
+    exact = _EXACT_KEYS.get(future, "") if future is not None else ""
+    return stop_of(exact) if exact else stop_of(shown_key, shown=shown)
+
+
+def deny_override_key_fields(key: str, shown: str) -> dict[str, str]:
+    """An override card's rule field for refusal *key*, shown as *shown* (redacted).
+
+    Never empty. When the shown key differs from *key*,
+    :data:`DENY_OVERRIDE_KEY_SHOWN_AS` is set too.
+    """
+    fields = {DENY_OVERRIDE_META_KEY: shown or "?"}
+    if fields[DENY_OVERRIDE_META_KEY] != key:
+        fields[DENY_OVERRIDE_KEY_SHOWN_AS] = "1"
+    return fields
+
+
 #: Slot origins (``SlotOrigin``) no person at the dashboard created: an app, a
 #: cron job or the gateway itself. An untagged slot (``""``) and ``"user"`` remain.
 _NOT_A_PERSON_ORIGINS = frozenset({"app", "cron", "system"})
@@ -84,13 +126,15 @@ class DenyOverrideOffer:
     already redacted for display; ``detail`` is a plain sentence on what the rule
     blocks (``deny_waiver.deny_key_description``), empty when none is known;
     ``scope`` is set from the answer (``"once"`` / ``"session"``) and empty until
-    then.
+    then. ``stop`` is the rule's scope stop (``deny_scope.rule_stop``), which
+    decides which chat modes answer the card; YOLO, the tightest, until read.
     """
 
     key: str
     reason: str
     detail: str = ""
     scope: str = ""
+    stop: str = deny_scope.STOP_YOLO
 
 
 #: Rules whose prefix family would misdescribe them, read before the prefixes.
@@ -277,7 +321,12 @@ def turn_opens_in_chat_mode(actor: str, owner_origin: object, *, others_wrote: b
 
 
 def note_turn_opener(
-    slot: Any, actor: str, owner_origin: object, *, background: bool = False
+    slot: Any,
+    actor: str,
+    owner_origin: object,
+    *,
+    background: bool = False,
+    creator_sent: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
@@ -287,6 +336,11 @@ def note_turn_opener(
     loop on the owner's chat. *background* names one of the chat's own background
     turns whose actor says only that the agent started it: a turn Kiro Agent starts
     when one of the chat's background jobs ends (``dashboard.background_tasks``).
+
+    Such a turn also marks the narrower ``_wake_foreign_wrote`` that only a job's
+    wake reads (``background_tasks.wake_follows_chat_mode``), unless *creator_sent*:
+    the turn is a live send from the chat's verified creator
+    (``background_tasks.creator_vouches``).
     """
     is_background = background or actor in _BACKGROUND_TURN_ACTORS
     others = getattr(slot, "_others_wrote", False) is True
@@ -298,19 +352,110 @@ def note_turn_opener(
         slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
     if not slot._turn_mode_opener and not is_background:
         slot._others_wrote = True
+        if not creator_sent:
+            mark_wake_foreign(slot)
 
 
-def note_steer(slot: Any, *, loop_wake: bool) -> None:
+def mark_wake_foreign(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
+
+    Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
+    read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
+    the next boot reads the chat marked. Never raises.
+    """
+    slot._wake_mark_restored = False
+    # Counted even when the chat is marked already, so a clear that began before
+    # this write never erases it (:func:`clear_wake_foreign`'s *since*).
+    slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
+    if getattr(slot, "_wake_foreign_wrote", False) is True:
+        return
+    slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def wake_foreign_writes(slot: Any) -> int:
+    """How many times :func:`mark_wake_foreign` ran on *slot*. Never raises."""
+    count = getattr(slot, "_wake_foreign_writes", 0)
+    return count if isinstance(count, int) else 0
+
+
+def clear_wake_foreign(slot: Any, *, since: int | None = None) -> None:
+    """Clear *slot*'s job-wake mark (``_wake_foreign_wrote``): a person vouched for it.
+
+    Called only for the owner's own Trust or YOLO pick on the chat itself, or a
+    "Trust this worker" press on the Crew card of the worker's clean, verified creator.
+    With *since* (:func:`wake_foreign_writes` read when the pick began), a foreign
+    write made after that keeps the mark. The deny-rule mark (``_others_wrote``)
+    stays. A later foreign write marks the chat again. A change schedules a
+    kept-grant record write. Never raises.
+    """
+    if since is not None and wake_foreign_writes(slot) != since:
+        return
+    slot._wake_mark_restored = False
+    if getattr(slot, "_wake_foreign_wrote", False) is not True:
+        return
+    slot._wake_foreign_wrote = False
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
+    """Whether steered text that is not the owner's marks the chat's wake (``_wake_foreign_wrote``).
+
+    Any text but a live steer from the chat's verified creator (*creator_sent*) or a
+    loop wake does. A loop wake does only under the Shared Crew preview, where a
+    teammate can arm the loop: the deny-rule mark (``_others_wrote``) a restored chat
+    starts with is not the wake's.
+    """
+    if creator_sent:
+        return False
+    return not loop_wake or not _crew_is_owners_alone()
+
+
+def note_steer(
+    slot: Any, *, loop_wake: bool, state: Any = None, creator_sent: bool = False
+) -> None:
     """Record text that is not the owner's steered into *slot*'s running turn.
 
     It ends the turn's chat mode (``_turn_foreign_steered``) and marks the chat
     (``_others_wrote``), unless it is a loop wake that would open a turn following
     the chat's mode (:func:`note_turn_opener`): the chat is unmarked and no teammate
-    exists, since under the Shared Crew preview a teammate can arm the loop.
+    exists, since under the Shared Crew preview a teammate can arm the loop. It
+    marks ``_wake_foreign_wrote`` as :func:`steer_marks_wake` says.
+
+    With *state*, a chat whose own YOLO does not reach the narrowed turn has its
+    stored session policy re-derived at once, so the ``"auto"`` its sub-agents
+    inherit goes before the steered text can ask for a spawn.
     """
+    if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
+        mark_wake_foreign(slot)
     others = getattr(slot, "_others_wrote", False) is True
     if not loop_wake or others or not _crew_is_owners_alone():
         slot._turn_foreign_steered = slot._others_wrote = True
+        if state is not None:
+            _resync_narrowed_chat_yolo(state, slot)
+
+
+def _resync_narrowed_chat_yolo(state: Any, slot: Any) -> None:
+    """Re-derive the session policies when *slot*'s chat holds its own YOLO. Never raises."""
+    try:
+        from kiro_crew.dashboard import chat_yolo
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        if chat_yolo.live(effective_session_key(slot)):
+            sync_session_policies(state)
+    except Exception:
+        logger.warning("Could not re-derive a steered chat's session policy", exc_info=True)
 
 
 def _crew_is_owners_alone() -> bool:
@@ -429,6 +574,12 @@ def slot_deny_waivers(slot: Any, event: Any) -> frozenset[str]:
     waivers = getattr(slot, "_deny_waivers", None)
     if not waivers or not slot_may_override(slot, event):
         return frozenset()
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    if slot_asks_nobody(slot):
+        # A Bot's job turn, or a typed turn that reads one, takes no grant: the
+        # call gets its (declined) override card instead (:func:`override_offer_key`).
+        return frozenset()
     return frozenset(waivers)
 
 
@@ -464,10 +615,33 @@ def _overlay_patterns() -> "set[str] | None":
 
 
 def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
-    """The refusal key a card may offer to override for *tool_result*, else ``None``."""
-    if not slot_may_override(slot, event):
+    """The refusal key a card may offer to override for *tool_result*, else ``None``.
+
+    A Bot's job turn follows no chat mode, yet a call that would get the card
+    there gets it too: born declined (``permission_prompt``), its refusal says
+    nobody may answer it. No grant answers it (``grant_answers.grant_answering``).
+    """
+    if not slot_may_override(slot, event) and not _asks_nobody_but_eligible(slot, event):
         return None
     return unlocked_deny_key(getattr(tool_result, "tier", ""), getattr(tool_result, "reason", ""))
+
+
+def override_offer_scoped(tool_result: Any, slot: Any, event: Any) -> tuple[str, str] | None:
+    """:func:`override_offer_key` with the rule's scope stop: ``(key, stop)``, else ``None``.
+
+    Blocking: it reads governance pins and the keystone, so it runs off the loop.
+    """
+    key = override_offer_key(tool_result, slot, event)
+    return None if key is None else (key, deny_scope.rule_stop(key))
+
+
+def _asks_nobody_but_eligible(slot: Any, event: Any) -> bool:
+    """:func:`slot_may_override` but for the mode, on a Bot's turn that asks nobody."""
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    if not slot_is_owners(slot) or not slot_asks_nobody(slot):
+        return False
+    return call_may_override(event) and deny_override_enabled()
 
 
 def unlocked_deny_key(tier: str, reason: str) -> str | None:
@@ -566,8 +740,9 @@ def spawned_child_yolo_waivers(
     spawn tree started from (*root_session_key*): with a live YOLO that reaches
     that chat, a chat a person created and drives from the dashboard where no other
     work has run (``_others_wrote``), an unlocked deny rule (:func:`unlocked_deny_key`)
-    is passed. Under Normal and Trust the chat shows its override card instead
-    (``child_deny_override``). Blocking: it reads config and governance pins.
+    is passed, unless the rule's scope stop is YOLO (``deny_scope``). Under every
+    other mode the chat shows its override card instead (``child_deny_override``).
+    Blocking: it reads config, governance pins and the keystone.
     """
     if not root_session_key.startswith("dashboard:"):
         return frozenset()
@@ -586,6 +761,9 @@ def spawned_child_yolo_waivers(
         return frozenset()
     key = unlocked_deny_key(tier, reason)
     if key is None or not deny_override_enabled():
+        return frozenset()
+    # A rule whose scope stop is YOLO applies under YOLO too: the card shows.
+    if deny_scope.applies_in(deny_scope.rule_stop(key), deny_scope.STOP_YOLO):
         return frozenset()
     return frozenset({key})
 

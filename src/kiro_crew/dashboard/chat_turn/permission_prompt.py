@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.deny_override import (
     deny_key_note_label,
     deny_override_enabled,
+    hold_exact_key,
     override_decision,
 )
 from kiro_crew.dashboard.grant_answers import swept_by_yolo
@@ -40,6 +41,7 @@ from kiro_crew.dashboard.turn_dispatch import (
 from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
+from kiro_crew.security.deny_scope import applies_under_yolo
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
     is_read_only_bash,
@@ -189,6 +191,7 @@ async def _on_permission_prompt(
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
                 reason_sent=bool(_cascade_reject),
+                checkin_slot=slot,
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -453,6 +456,10 @@ async def _on_permission_prompt(
                 perm_meta["soft_confirm_exact"] = _exact
     from kiro_crew.dashboard import grant_answers
 
+    if turn._card_origin:
+        # The turn takes no auto-approval, and a later switch of the chat to Trust
+        # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
+        perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
     if ("soft_confirm" in perm_meta or _override_offer is not None) and (
         grant_answers.yolo_would_answer(
             slot, turn, event, override_card=_override_offer is not None
@@ -465,7 +472,14 @@ async def _on_permission_prompt(
     from kiro_crew.computer_use.desktop_agent import approval_declined
 
     _desktop_declined = approval_declined(session_key)
-    if tool_approval_timeout_secs() <= 0 or _desktop_declined:
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
+    from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
+
+    # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
+    # is not mirrored, relayed or waited on, and the decline is named below.
+    _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
+    if tool_approval_timeout_secs() <= 0 or _desktop_declined or _wake_unasked:
         perm_meta["resolved"] = "rejected"
     else:
         # Only a card someone can still answer gets the held notices.
@@ -513,8 +527,15 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    if _override_offer is not None:
+        # The card shows its rule key redacted; a YOLO sweep reads the stop of the
+        # rule that drew it by the exact key, kept with the future in memory only.
+        hold_exact_key(fut, _override_offer.key)
     slot.register_approval(str(event.request_id), fut, permission_row)
-    if _desktop_declined or approval_declined(session_key):
+    if _wake_unasked:
+        # Settled before any slots update, so no window ever counts it as waiting.
+        fut.set_result("rejected")
+    elif _desktop_declined or approval_declined(session_key):
         # A desktop agent request whose run is not running or paused is declined as a
         # stop declines it. Asked again here, with no await since the registration,
         # because the person's Stop may have rejected the pending approvals while
@@ -789,8 +810,14 @@ async def _on_permission_prompt(
     # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
     # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
     # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
+    from kiro_crew.dashboard import chat_yolo
+
     _yolo_covers = not (
-        state.is_yolo_active()
+        # A chat's own YOLO counts only when it is this chat's.
+        (
+            state.is_yolo_active()
+            and (chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or state.yolo_reaches(slot))
+        )
         or not yolo_policy_permits()
         or turn._no_auto_approve
         or not event.child_unconditional_grant_eligible
@@ -798,7 +825,17 @@ async def _on_permission_prompt(
     _unattended_wait = slot.unattended
     _approval_card: str | None = None
     try:
-        if fut.done():
+        if _wake_unasked:
+            # Declined with no await, so no answer can land while the approval is
+            # registered; the linked thread is told after the rejection is sent.
+            logger.warning("Declining approval for %r: a Bot's job wake turn", _log_title)
+            _approval_card = _bg_tasks.WAKE_DECLINE_NOTICE
+            _host_deny_cause = DENY_CAUSE_BOT_WAKE_NO_ASKER
+            _host_deny_reason = _bg_tasks.WAKE_DECLINE_REASON
+            if _override_offer is not None:
+                # A deny-rule override card: the host decline names the rule's refusal too.
+                _host_deny_reason += f" (a rule also refused it: {_override_offer.reason})"
+        elif fut.done():
             outcome = fut.result()  # answered during the Slack post; see above
         elif _approval_window <= 0:
             # Too little of the turn left to both wait and report.
@@ -1101,7 +1138,16 @@ async def _on_permission_prompt(
             deny_cause=_host_deny_cause,
             host_ended=bool(_host_cancelled or _host_stopped),
         )
-    if _override_offer is not None and (outcome != "approved" or not deny_override_enabled()):
+    if (
+        _override_offer is not None
+        and not _wake_unasked
+        and (
+            outcome != "approved"
+            or not deny_override_enabled()
+            # Turning YOLO on answered it, but the rule is now at the YOLO stop.
+            or (_swept_by_yolo and await asyncio.to_thread(applies_under_yolo, _override_offer.key))
+        )
+    ):
         # Declined, timed out, answered by anything but an override click, or
         # agent.deny_override turned off while the card was showing: the
         # call is refused as the policy refusal it was, never as a person's
@@ -1114,6 +1160,10 @@ async def _on_permission_prompt(
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False
+        from kiro_crew.dashboard import mode_scope
+
+        # On disk before the approved call runs; a refused write raises the not-saved notice.
+        await mode_scope.record_or_notify(state)
         # A Kiro Workflows step that asked under this chat's previous mode is
         # judged again. The answer approves this one request and no other held
         # call, the chat's own or a step's.
@@ -1354,6 +1404,7 @@ async def _on_permission_prompt(
                 [],
                 cause=_host_deny_cause,
                 reason_sent=bool(_host_reason),
+                checkin_slot=slot,
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User
@@ -1398,6 +1449,12 @@ async def _on_permission_prompt(
         else:
             _reject_label = tool_row("refused", f"{_safe_reject_title} (rejected)")
         slot.append("tool", _reject_label, "msg msg-tool")
+        if _wake_unasked:
+            # After the rejection is on the wire: the Bot's linked thread hears it too.
+            await _bg_tasks.tell_linked_thread(state, slot, session_key)
+            # No batch cascade: each later card of the batch is born declined too,
+            # with its own decline and notice, an override card's included.
+            return _Flow.CONTINUE
         # NOTE: Do NOT append to _refusal_reasons here.
         # This is an interactive user denial — the user chose to reject
         # the tool. Refusal-recovery is only for system-side blocks —

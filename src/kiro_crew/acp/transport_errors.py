@@ -82,9 +82,11 @@ from kiro_crew.acp.runtime_models import (
     resolve_pin_spelling_on,
 )
 from kiro_crew.acp.structured_error_data import (
+    CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
     _error_kind_from_frame,
     frame_is_unknown_session,
+    frame_names_authentication_failure,
     provider_data_text,
     structured_data_prose,
 )
@@ -141,7 +143,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
 )
-from kiro_crew.acp.usage_limit_window import kiro_window_limit as _kiro_window_limit
+from kiro_crew.acp.usage_limit_window import is_kiro_limit as _is_kiro_limit
 from kiro_crew.acp.user_rate_limit_errors import (
     USER_RATE_LIMIT_TEXT,
     is_user_rate_limit,
@@ -159,9 +161,7 @@ from kiro_crew.sandbox import (
     sandbox_init_remediation,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-if TYPE_CHECKING:
-    from kiro_crew.usage_limit_contract import UsageWindow
+from kiro_crew.usage_limit_pause import request_usage_refresh
 
 # Logged under the ACP client's name: these are the client's diagnostics, and operator
 # log filters and level settings key on that name.
@@ -229,9 +229,9 @@ class AcpError(Exception):
         # "resets ..." clause at raise time. ``None`` when the frame names no clause
         # :func:`kiro_crew.limit_reset.parse_limit_reset` reads.
         self.usage_limit_reset_at: float | None = None
-        # Which Kiro window that limit is (``acp/usage_limit_window.py``); ``None``
-        # unless the ``usage_limit_windows`` preview is on and the harness is Kiro's.
-        self.usage_limit_window: UsageWindow | None = None
+        # Whether that limit is Kiro's own (``acp/usage_limit_window.py``): its reset
+        # may then come from the next GetUsageLimits reading's spent window.
+        self.kiro_usage_limit: bool = False
         # Structural-rejection tag, set by :func:`_raise_acp_error` when the raw
         # frame says the request shape is deterministic: malformed request, or
         # an unsupported image already embedded in the conversation. Unlike a
@@ -344,7 +344,13 @@ class AcpProcessDied(AcpError):  # noqa: N818
     An ambiguous death is never transient: a retry ladder that re-sends on a
     transient verdict would replay exactly the prompt that may have run, so the
     verdict is pinned False rather than left to the message's wording.
+
+    ``scope_start_refused`` is the client's twin of ``AcpRuntimeDead``'s: the
+    process exited during scope admission while the user manager was not up
+    (``acp.user_manager_exit``). Set only by the client's ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False, **kwargs: object) -> None:
         # Forward transient/code to AcpError so AcpRegistrationRateLimited (which
@@ -1043,7 +1049,7 @@ def _format_acp_error_worded(
         # Bedrock model alias resolved to a version that is currently
         # unavailable (capacity throttle, region rollout in progress,
         # deprecated, etc.).
-        elif _RE_USAGE_LIMIT.search(haystack) or _kiro_window_limit(error, backend):
+        elif _RE_USAGE_LIMIT.search(haystack) or _is_kiro_limit(error, backend):
             # Plan allowance exhausted. Quote the provider's own sentence rather
             # than paraphrasing it: it is the authoritative statement of WHICH
             # limit was hit, and the CLI shows exactly this, so the dashboard
@@ -1170,6 +1176,10 @@ def _format_acp_error_worded(
                 "Bedrock InvokeModel access."
                 f"{req_id_suffix}"
             )
+        elif frame_names_authentication_failure(error):
+            # The provider named the refused credential: its own prose is the remedy.
+            detail = str(error.get("message", "") or "").removeprefix("Internal error: ")
+            formatted = CREDENTIALS_REFUSED_TEXT.format(detail=detail) + req_id_suffix
         elif _is_session_expired(haystack):
             # Session expiry (401/403, or prose saying as much) — distinct from
             # the Bedrock credential errors above. Switching models cannot
@@ -1393,7 +1403,7 @@ def _raise_acp_error(
     if gateway_error is not None:
         raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
-    kiro_limit = _kiro_window_limit(error, backend)  # None unless the preview is on
+    kiro_limit = _is_kiro_limit(error, backend)
     # Detect prompt-busy from the raw error (before formatting rewrites it)
     raw_data = ""
     if isinstance(error, dict):
@@ -1424,7 +1434,7 @@ def _raise_acp_error(
         err = AcpError(
             formatted,
             # A Kiro limit the shared pattern misses is as terminal as one it matches.
-            transient=kiro_limit is None and _is_transient_raw_error(error, available_models),
+            transient=not kiro_limit and _is_transient_raw_error(error, available_models),
             user_worded=worded,
         )
     err.raw_detail = raw_detail
@@ -1519,10 +1529,10 @@ def _raise_acp_error(
     # happens to carry a 401/403 is not a Kiro sign-in problem. The card is gated on
     # a harness signing in through Crew (harness parity H6); the Kiro CLI harness
     # gets kiro-cli's commands, any other only ``sign_in_needed`` and its own remedy.
-    limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit is not None
+    limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit
     err.sign_in_needed = (
         not rejected
-        and _is_session_expired(raw_data)
+        and (_is_session_expired(raw_data) or frame_names_authentication_failure(error))
         and not _RE_AUTH.search(raw_data)
         and not limit_frame
     )
@@ -1535,11 +1545,11 @@ def _raise_acp_error(
     # two tags are exclusive and the row's kind is unambiguous.
     if limit_frame and not _model_is_unentitled(raw_data_field, available_models):
         err.usage_limit = True
-        if kiro_limit is None:
-            err.usage_limit_reset_at = parse_limit_reset(raw_data)
-        else:
-            err.usage_limit_reset_at = kiro_limit.reset_at
-            err.usage_limit_window = kiro_limit.window
+        err.usage_limit_reset_at = parse_limit_reset(raw_data)
+        if kiro_limit:
+            # The 402 names no window and no reset: the next usage reading does.
+            err.kiro_usage_limit = True
+            request_usage_refresh()
     # A stale-credential answer, read from the structured field (not the prose),
     # recycles the process instead of retrying it. Pinned non-transient: the
     # prose ends in "try again", and a retry would re-ask the one process that
@@ -1547,6 +1557,9 @@ def _raise_acp_error(
     # for a harness that loads its own credentials (harness parity H6).
     if _error_kind_from_frame(error) == "cloud_credential_error":
         err.credential_reload = True
+        err.transient = False
+    if frame_names_authentication_failure(error):
+        # Terminal as ``-32000`` is: a retry re-sends the credential the provider refused.
         err.transient = False
     err.session_unknown = frame_is_unknown_session(error)
     raise err

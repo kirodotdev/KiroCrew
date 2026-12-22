@@ -135,7 +135,7 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
         return _soul_refusal("no Bot for this slug", "member_not_found", status=404)
     if _member_names_for_slug(cfg, slug) != [member]:
         return _soul_refusal(
-            "multiple Bots share this slug; the Soul would be ambiguous",
+            "multiple Bots share this slug; the Focus would be ambiguous",
             "soul_slug_ambiguous",
             status=409,
         )
@@ -175,7 +175,7 @@ async def api_member_soul_put(request: web.Request) -> web.Response:
         )
     except OSError:
         _soul_logger.warning("member soul write failed for %r", slug, exc_info=True)
-        return _soul_refusal("could not save the Soul", "soul_write_failed", status=500)
+        return _soul_refusal("could not save the Focus", "soul_write_failed", status=500)
     _soul_audit(request, "members.soul.write", slug)
     # A warm thread injected its member section at session start; flag it so the
     # next turn re-injects the section with the new Soul, and the reply-style frame

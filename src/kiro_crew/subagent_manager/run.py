@@ -1039,12 +1039,17 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
-        from kiro_crew.dashboard.child_deny_override import spawned_child_session_waivers
+        from kiro_crew.dashboard.child_deny_override import (
+            auto_rests_on_chat_yolo,
+            spawned_child_chat_yolo,
+            spawned_child_session_waivers,
+        )
         from kiro_crew.dashboard.deny_override import (
             SPAWN_DASHBOARD_STATE,
             SPAWN_FOLLOWS_CHAT_MODE,
             spawned_child_deny_pass,
         )
+        from kiro_crew.messaging import owner_grants
         from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
@@ -1056,6 +1061,8 @@ class RunEventCoordinator(ManagerComponent):
             # Read once, in the run's own task, which copied the spawn's value. A
             # member started from the queue was set False when it was admitted.
             info._deny_follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
+        # A non-owner's steer ends an "auto" that rests on the owner's grants.
+        parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
 
@@ -1065,11 +1072,15 @@ class RunEventCoordinator(ManagerComponent):
                 "Callable[[SubagentInfo], Callable[[LLMEvent], Awaitable[bool]]]",
                 manager._on_tool_approval_factory,
             )
-            return factory(info)
+            approve = factory(info)
+            return lambda event: owner_grants.asked_about(
+                owner_grants.withheld_of(info), approve(event)
+            )
 
         def _ask_parent(event: LLMEvent) -> Awaitable[object]:
             approve = cast("ToolApprovalCallback", manager._on_tool_approval)
-            return approve(event, ask_key)
+            # The approver reads this run's mark (``owner_grants.asking_run_withheld``).
+            return owner_grants.asked_about(owner_grants.withheld_of(info), approve(event, ask_key))
 
         def _ask_for_child(event: LLMEvent) -> Awaitable[object]:
             if manager._on_tool_approval_factory:
@@ -1080,6 +1091,22 @@ class RunEventCoordinator(ManagerComponent):
         # ``permission_mode`` deny of ``trust`` does not end it.
         _hooks = manager._ctx_builder.hooks if manager._ctx_builder else None
         _trust_gated = not (_hooks is not None and _hooks.auto_approve_subagent_tools is True)
+        # The chat whose own YOLO keeps the inherited "auto": the lineage's root.
+        from .turn_session import yolo_session_of
+
+        _parent_key = yolo_session_of(info._approval_lineage, info.parent_session_key or "")
+        # The live YOLO of the chat the spawn tree started from, read per request.
+        _chat_yolo = functools.partial(
+            spawned_child_chat_yolo,
+            info.root_session_key or info.parent_session_key or "",
+            info,
+            state=SPAWN_DASHBOARD_STATE.get(),
+        )
+        _chat_yolo_only = functools.partial(
+            auto_rests_on_chat_yolo,
+            info.root_session_key or info.parent_session_key or "",
+            state=SPAWN_DASHBOARD_STATE.get(),
+        )
         return Policy(
             gate=HookGate(consult),
             audit=SelAudit(rows, on_refusal_failure="answer", sel=sel, log=log),
@@ -1099,7 +1126,14 @@ class RunEventCoordinator(ManagerComponent):
             ),
             grants=(
                 GATE_GRANT,
-                ParentPolicyAuto(parent_policy, parent_revoked, trust_gated=_trust_gated),
+                ParentPolicyAuto(
+                    parent_policy,
+                    parent_revoked,
+                    trust_gated=_trust_gated,
+                    session=_parent_key,
+                    chat_yolo=_chat_yolo,
+                    chat_yolo_only=_chat_yolo_only,
+                ),
             ),
             responders=(
                 CallbackResponder(
@@ -1119,7 +1153,14 @@ class RunEventCoordinator(ManagerComponent):
                 # For such a child the unconditional grant is tried BEFORE the
                 # gate's (identity-keyed) one.
                 grants=(
-                    ParentPolicyAuto(parent_policy, parent_revoked, trust_gated=_trust_gated),
+                    ParentPolicyAuto(
+                        parent_policy,
+                        parent_revoked,
+                        trust_gated=_trust_gated,
+                        session=_parent_key,
+                        chat_yolo=_chat_yolo,
+                        chat_yolo_only=_chat_yolo_only,
+                    ),
                     GATE_GRANT,
                 ),
                 unattended=Refusal.host(
@@ -1144,6 +1185,7 @@ class RunEventCoordinator(ManagerComponent):
             soft_confirm=soft_confirm_person_drives(
                 info.root_session_key or info.parent_session_key or ""
             ),
+            chat_yolo=_chat_yolo,
             # Under a live YOLO of the chat the spawn tree started from, an unlocked
             # deny rule is passed once (``tool_permission._deny_rule_pass``).
             deny_pass=functools.partial(

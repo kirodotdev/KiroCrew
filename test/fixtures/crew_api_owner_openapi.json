@@ -359,6 +359,74 @@
         }
       }
     },
+    "/v1/crew/owner/cards": {
+      "get": {
+        "operationId": "get_v1_crew_owner_cards",
+        "summary": "The change cards that wait and those finished in the last 24 hours, as GET /api/cards/pending returns them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/cards/pending",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"in": "query", "name": "slot", "required": false, "schema": {"type": "string", "maxLength": 256}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The cards",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCardList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/cards/{card_id}/decision": {
+      "post": {
+        "operationId": "post_v1_crew_owner_cards_card_id_decision",
+        "summary": "Apply, undo or dismiss one change card; apply and undo run the card's plan through the routes it names",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"in": "path", "name": "card_id", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCardDecision"}}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The card after the decision",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCard"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/artifacts": {
       "get": {
         "operationId": "get_v1_crew_owner_artifacts",
@@ -454,6 +522,142 @@
           "401": {"$ref": "#/components/responses/Error"},
           "403": {"$ref": "#/components/responses/Error"},
           "404": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug",
+        "summary": "One Bot's row, as GET /api/members answers it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/members",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The Bot's roster row",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotConfig"}}}
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug",
+        "summary": "Register a Bot by name, as POST /api/agents does, once",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/agents",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The Bot was already there; nothing was written",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRegistered"}}}
+          },
+          "201": {
+            "description": "Created",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRegistered"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_bots_slug",
+        "summary": "Change a Bot's configuration, as PUT /api/agents/{name} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotConfigSaved"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug",
+        "summary": "Remove a Bot, as DELETE /api/agents/{name} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/agents/{name}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRemoved"}}}
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/avatar": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_avatar",
+        "summary": "Stage a Bot's picture, as POST /api/agents/{name}/avatar does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/agents/{name}/avatar",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Staged",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotAvatarStaged"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
         }
       }
     },
@@ -746,6 +950,7 @@
           "requested_scopes": {"type": "array", "items": {"type": "string"}},
           "requested_bots": {"type": "array", "items": {"type": "string"}, "description": "The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list."},
           "requested_entitlements": {"type": "array", "items": {"type": "string"}, "description": "The entitlements the app asked for; empty when it asked for none."},
+          "requested_workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The work folders the app asked for; empty when it asked for none."},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer"},
           "decided_at": {"type": ["integer", "null"]},
@@ -769,6 +974,7 @@
           "granted_memory_global": {"type": "boolean", "description": "Only when approved; whether the owner turned on the Global memory switch"},
           "granted_bots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet."},
           "granted_entitlements": {"type": "array", "items": {"type": "string"}, "description": "Only when approved: the entitlements the owner gave, which may be none."},
+          "granted_workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved: the work folders the owner gave, which may be none."},
           "grant_id": {"type": ["string", "null"], "pattern": "^grt_", "description": "Set once the app redeemed its code"}
         }
       },
@@ -837,6 +1043,8 @@
               "at": {"type": "integer"}
             }
           },
+          "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The requests the grant may make in any 60 seconds: 600, or fewer when the owner lowered it"},
+          "workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The work folders the owner gave a local grant."},
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
         }
@@ -879,9 +1087,11 @@
         "type": "object",
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "Only status, bots and entitlements are served; quota, wake_limits, monitor and notify_per_hour answer 422",
+        "description": "Only status, bots, entitlements and rate_limit_per_minute are served; quota, wake_limits, monitor and notify_per_hour answer 422",
         "properties": {
           "status": {"const": "paused"},
+          "rate_limit_per_minute": {"type": "integer", "minimum": 1, "maximum": 600, "description": "The grant's requests in any 60 seconds from its next request; may be set back up to 600, never above. Any other value is 400 invalid_request."},
+          "workspace_roots": {"type": "array", "items": {"type": "string"}, "description": "The new full list; it may only drop work folders the grant holds."},
           "entitlements": {"type": "array", "items": {"type": "string"}, "description": "The new full list; it may only drop entitlements the grant holds."},
           "bots": {
             "type": "object",
@@ -1086,6 +1296,35 @@
           "projections": {"type": "object"}
         }
       },
+      "OwnerCardList": {
+        "type": "object",
+        "required": ["cards"],
+        "properties": {
+          "cards": {"type": "array", "items": {"$ref": "#/components/schemas/OwnerCard"}}
+        }
+      },
+      "OwnerCard": {
+        "type": "object",
+        "required": ["id", "kind", "revision", "status", "plan"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string"},
+          "revision": {"type": "integer"},
+          "status": {
+            "enum": ["pending", "applying", "applied", "partial", "failed", "cancelled", "expired", "undone"]
+          },
+          "plan": {"type": "object", "required": ["apply"]}
+        }
+      },
+      "OwnerCardDecision": {
+        "type": "object",
+        "required": ["decision"],
+        "additionalProperties": false,
+        "properties": {
+          "decision": {"enum": ["apply", "undo", "dismiss"]},
+          "revision": {"type": ["integer", "null"], "minimum": 0}
+        }
+      },
       "OwnerArtifactList": {
         "type": "object",
         "required": ["artifacts", "output_cap"],
@@ -1109,6 +1348,27 @@
           "slug": {"type": "string"},
           "versions": {"type": "array", "items": {"type": "integer"}}
         }
+      },
+      "OwnerBotConfig": {
+        "type": "object",
+        "required": ["name", "slug"],
+        "properties": {"name": {"type": "string"}, "slug": {"type": "string"}, "model": {"type": "string"}, "approval_mode": {"type": "string"}}
+      },
+      "OwnerBotRegistered": {
+        "type": "object",
+        "required": ["created", "name", "slug"],
+        "properties": {"created": {"type": "boolean"}, "name": {"type": "string"}, "slug": {"type": "string"}, "member_id": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}}}
+      },
+      "OwnerBotConfigSaved": {
+        "type": "object",
+        "required": ["ok", "name"],
+        "properties": {"ok": {"type": "boolean"}, "name": {"type": "string"}, "memory_store": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}}}
+      },
+      "OwnerBotRemoved": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+      "OwnerBotAvatarStaged": {
+        "type": "object",
+        "required": ["ok", "staged"],
+        "properties": {"ok": {"type": "boolean"}, "staged": {"type": "boolean"}, "token": {"type": "string"}}
       },
       "OwnerBotGoals": {
         "type": "object",

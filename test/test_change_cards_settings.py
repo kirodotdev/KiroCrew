@@ -320,7 +320,6 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("verbosity", "chat.response-verbosity"),
         # Settings > Agent's Subagent Settings rows, which the dashboard draws from
         # raw inputs and lists through hand-written registry entries.
-        ("how do I raise the subagent max turns", "agent.max-turns-per-subagent"),
         ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )

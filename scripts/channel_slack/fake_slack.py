@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 BOT_USER = "UBOT"
+#: The workspace ``auth.test`` reports.
+TEAM = "TFAKE"
 
 
 def fake_request(base: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -264,7 +266,7 @@ class FakeSlack:
             self.ephemeral.append({"channel": a["channel"], "user": a["user"], "text": a["text"]})
             return {"ok": True}
         if method == "auth.test":
-            return {"ok": True, "user_id": BOT_USER}
+            return {"ok": True, "user_id": BOT_USER, "team_id": TEAM}
         if method in ("agents.sessions.setStatus", "agents.sessions.rename"):
             self.sessions.append({"method": method, **a})
             return {"ok": True}

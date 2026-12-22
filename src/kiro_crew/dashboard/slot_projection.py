@@ -814,6 +814,9 @@ class SlotProjection:
             "trust": slot._trust,
             "trust_scope": live_trust_scope(slot),
             "trust_reads": slot._trust_reads,
+            # The chat's own YOLO (``chat_yolo``): -1 until shutdown, 0 when off.
+            "chat_yolo_remaining_secs": chat_yolo_remaining(slot),
+            "mode_own_pick": slot._mode_own_pick,
             "trusted_patterns_count": len(slot._trusted_patterns),
             "slack_linked": slot._slack_linked,
             "slack_channel": slot._slack_channel,
@@ -880,3 +883,17 @@ class SlotProjection:
             # or ``None`` for every other session. Counts and fixed words only.
             "work_aggregate": getattr(slot, "_work_aggregate", None),
         }
+
+
+def chat_yolo_remaining(slot: Any) -> int:
+    """Seconds left on *slot*'s own YOLO where it reaches the chat; 0 when it does not."""
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import slot_is_owners
+
+    try:
+        if not slot_is_owners(slot):
+            return 0
+        return chat_yolo.remaining_secs(effective_session_key(slot))
+    except Exception:
+        return 0

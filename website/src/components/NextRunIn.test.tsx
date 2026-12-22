@@ -13,6 +13,15 @@ describe('fmtNextRunIn', () => {
     expect(fmtNextRunIn(IN_52M, T0 + 60_000)).toBe('in 51m')
   })
 
+  it('rounds an offset of an hour or more to the nearest unit, and keeps whole minutes', () => {
+    const at = (secs: number) => fmtNextRunIn(T0 / 1000 + secs, T0)
+    expect(at(2 * 86400 + 23 * 3600)).toBe('in 3d')
+    expect(at(2 * 86400 + 11 * 3600)).toBe('in 2d')
+    expect(at(23 * 3600 + 40 * 60)).toBe('in 1d')
+    expect(at(2 * 3600 + 59 * 60)).toBe('in 3h')
+    expect(at(59 * 60 + 40)).toBe('in 59m')
+  })
+
   it('says now once the run is due, and a dash when there is none', () => {
     expect(fmtNextRunIn(IN_52M, IN_52M * 1000)).toBe('now')
     expect(fmtNextRunIn(IN_52M, IN_52M * 1000 + 5000)).toBe('now')

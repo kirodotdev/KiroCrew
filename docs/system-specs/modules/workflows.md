@@ -390,8 +390,10 @@ class Budget(Protocol):
     def remaining(self) -> float
 ```
 
-`total` is a **HARD ceiling, not advisory**. The concrete `context.Budget` adds
-`would_exceed(cost=0)` and `charge(cost)`:
+`Budget` itself is a hard ceiling on what is charged to it, but nothing charges it
+today, so a `budget_total` above 0 does not stop a run: a run that passes it is
+warned once and keeps going (see the open question below). The concrete
+`context.Budget` adds `would_exceed(cost=0)` and `charge(cost)`:
 
 - `remaining()` is `math.inf` when `total is None`, else `max(0, total - spent)`.
   A script that returns or records that value gets `null` in the run record
@@ -413,8 +415,9 @@ same terminal path; `parallel` and `pipeline` pass it on rather than resolving i
 `None`.
 
 > Open question: nothing in the shipped engine calls `Budget.charge()`. The
-> ceiling is enforced (`would_exceed` before each call), but `spent()` stays 0 and
-> `remaining()` stays at `total`, so a script's `ctx.budget.remaining()`-based
+> runner checks `would_exceed` before each call, but `spent()` stays 0 and
+> `remaining()` stays at `total`, so that check trips only for a total of 0 or
+> less, a script's `ctx.budget.remaining()`-based
 > early-stop never trips and no `budget_update` event is ever emitted. Wiring
 > per-call token cost into `charge()` is the missing half.
 >
@@ -822,7 +825,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
-| Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
+| Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
@@ -1682,7 +1685,9 @@ stops in the same place. A reply counts as cut off when its turn ended with ACP
 stop reason `max_tokens`, even when the script validates, or when it fails to
 parse because it ends mid-construct: a bracket or triple-quoted string still
 open at end of input, or a syntax error on its last line
-(`_ends_mid_construct`). When every attempt fails,
+(`_ends_mid_construct`). A bracket counts only when closing the open brackets at
+the end finishes the script or its last line; a closer missing on an earlier line
+of a complete script is a mistake to fix. When every attempt fails,
 the result's `errors` keeps each attempt's errors, prefixed `attempt N/3:`, so
 the failed run shows what every attempt hit rather than only the last. Because
 that list is stored and served verbatim as the run's error, each attempt
@@ -1691,7 +1696,10 @@ retains at most `_AUTHOR_ERRORS_PER_ATTEMPT` errors, each cut to
 rest; the retry prompt still receives every error in full.
 `_strip_fence` peels only the opening fence line and a trailing fence,
 never splitting on every ``` , because a literal triple backtick inside the
-script body would otherwise truncate it mid-statement.
+script body would otherwise truncate it mid-statement. When what that leaves
+does not parse, a reply with a sentence before its opening fence or after its
+closing fence reads as its first fenced block, ending at the first later line
+holding only `` ``` `` that leaves a script that parses.
 
 Before generation, authoring searches the saved global definition library and
 supplies up to three relevant local examples. The model may adapt one and declare
@@ -1954,6 +1962,71 @@ caller class:
   loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
   govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
   the same way.
+- **A start the model asks for** (an `X-Internal-Secret` caller on the four launch
+  routes: the `workflow_run` and `workflow_rerun_subtree` tools) is held to the
+  sub-agent spawn ladder while the gateway's approval mode
+  (`DashboardState.gateway_approval_mode`: `--approval`, else
+  `agent.approval_mode`, which `service_boot` passes to `start_dashboard` and
+  `start_api_server`; each sets it on its state as soon as it builds it, before its
+  runner serves a request) is `interactive` or `reads`
+  (`dashboard/handlers/workflow_start_ask.model_start_refusal`). It runs after the
+  route's body, memory-scope and folder checks and before admission reserves
+  capacity. The rungs are `subagent_manager/admission/start_rungs.admitting_rung`,
+  the ones `spawn_impl` climbs, read on the caller's own `X-Session-Key` with
+  `deny_override.SPAWN_FOLLOWS_CHAT_MODE` set and the owner's-grants mark read as
+  `POST /api/spawn` reads them (when the request arrives,
+  `workflow_start_ask.read_arrival`), and the lineage root `spawn_impl` derives
+  (`start_rungs.lineage_root`: a `subagent:` caller's line starts at its live
+  record's root): YOLO, a trusted session (an `auto` approval policy, which a cron
+  job set to `auto` gives its session), `hooks.auto_approve_subagent_spawn`. A start
+  a non-owner's channel turn asks for (`messaging.owner_grants.dispatch_withheld`)
+  climbs none of the three, and its prompt is asked under that mark
+  (`owner_grants.asked_about`), so the approver's YOLO and Trust answers skip it, as
+  for its spawn. Past them, one prompt through
+  the manager's `_on_spawn_approval` with request id `workflow:<hex>` and title
+  `workflow_run(<preview>)` or `workflow_rerun_subtree(<preview>)`
+  (`spawn_preview.spawn_approval_reason`: redacted, screened, clipped); the Telegram
+  and Discord cards read that call and ask "Approve workflow start?"
+  (`spawn_approval_delivery.prompt_heading`). The preview is
+  what would run (the source, the intent, `/workflow <ref> [input]`, or the run and
+  call to rerun from with any edited source), followed by ` args=<JSON>` when the
+  body carries a non-empty `args` object, since the routes hand it to the run and a
+  task plan with no `input` takes `args.input`; the suffix is inside the one
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  CRLF in that text as a line break before it calls the helper, and a lone carriage
+  return still hides the text. A step session (`wf:`, `wf-pool:`,
+  `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card
+  shows in the chat that started the run, and that
+  chat's Trust answers it, as its spawns' cards do. The prompt stays open as long as a spawn's does (the callback's
+  own window). The wait holds no MCP worker: the start is parked in
+  `workflow_start_ask._PARKED` under its request id, and the route answers
+  `202 {"code": "workflow_start_pending", "approval": <id>}` as soon as the prompt has
+  started (that first request comes from the MCP dispatch worker, so it waits on no
+  person; a prompt the callback decided before its first wait answers in it).
+  The tool's parked step (`mcp_tools/workflows._StartStep`, a `DeferredTool`) posts the
+  same body again with `approval: <id>`; each of those waits one `ASK_WAIT_SLICE_SECS`
+  slice, and the route answers pending until the prompt is decided, and on a yes runs that request
+  on to admission and start, so its own checks run again; the approval is spent
+  then. A parked start is bound to the asking session, the route and a hash of the
+  start's own fields: any other collect, a second collect, or one after a restart
+  answers 403 `workflow_start_not_approved`. `withdraw: true` with the id (the
+  step's `cancel`) drops it and cancels the prompt. A body carrying `approval` or
+  `withdraw` is answered from `_PARKED` before the mode is read, so under any mode
+  an id the process does not hold answers 403 and a collect or a withdrawal never
+  starts a run of its own. A decided start nobody collects
+  is dropped after `START_ASK_KEEP_SECS`. At most `MAX_PARKED_STARTS` (64) starts are
+  parked at once, open or decided and not yet collected; checked after the last
+  await before the insert, so concurrent starts cannot pass it, a start that would
+  park past it answers 429 `workflow_start_busy` with a warning in the operator log, and the
+  parked ones stay collectable and withdrawable. A denial, a host decline, a failed
+  callback, a cancelled prompt, no manager or no callback answers 403
+  `workflow_start_not_approved`, and `SpawnApprovalUnreachable` answers 403
+  `workflow_start_unanswerable`. Neither reply names a setting; the operator log
+  line does. An approved
+  start is admitted and run like any other, and its steps keep their own approval
+  policy. Under `auto` and `yolo` a start without those two fields, and for every
+  dashboard-user and app caller any start, returns from the check at once. Pinned by `test/test_workflow_start_ask.py` and, through
+  the launch routes, `test/test_workflow_start_ask_routes.py`.
 - **App-owned callers** are refused on every workflow route that runs
   `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
   `dashboard_user_required` and an error that says why: an app token, and an
@@ -2040,7 +2113,12 @@ A rerun keeps the fallback `title` and `folder` its run was launched with, so a
 rerun whose chat slot is gone lands in the same titled, filed slot as the run it
 repeats.
 
-When the originating chat slot is gone at delivery (the common case for a
+The originating chat slot is the open tab showing the run's session: the key's
+fold (`dashboard_slot_key`), or the published tab name when that is an open Task
+Runner result chat (`task-review-<token>`). A `workflow-<run>` result tab is not
+an originating chat and never receives a second run's result; the lookup keeps
+the fold for its key, so a second run mints its own `workflow-<run_id>` tab. When
+the originating chat slot is gone at delivery (the common case for a
 webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 `inject_workflow_result` falls back to a dedicated `workflow-<run_id>` slot
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
@@ -2328,7 +2406,21 @@ write, so a subagent cannot inherit an ancestor session and inject completion
 into the parent's chat. Saved-definition, ad-hoc `source` and `intent` runs all
 refuse before HTTP when strict identity is unavailable, even if the lenient
 resolver finds an ancestor session. Authoring, cancellation and subtree reruns
-use the same strict identity rule. `workflow_status` reports the same
+use the same strict identity rule. When a start route answers
+`workflow_start_pending` (the start asks a person first, HTTP surface), the three
+`workflow_run` spellings and `workflow_rerun_subtree` return a `DeferredTool`
+(`_StartStep`, phase `waiting_for_approval`) that collects it one slice per step
+with the same body plus `approval`, so no MCP worker waits on the person; each
+step sends its collect first and its keepalive after, so a cancel that lands during
+the keepalive is seen before another collect. A cancelled call withdraws the
+prompt, and six failed round-trips in a row end the call and withdraw it; a call
+sends at most one withdraw, and a cancel sends it from a short-lived thread, so the
+dispatch loop's thread waits on it only when no thread can start. A call that loses a round-trip's reply
+and then, with no pending answer since, ends without a start (refused, giving up,
+or abandoned by the tool server) says the outcome is unknown and points at
+`workflow_list`, since the lost reply may have started the run, and so does a call
+whose first post's reply is lost; a pending answer proves nothing started, so a
+refusal after one stands. `workflow_status` reports the same
 `agent_error_count` and `partial_result_count` the `[Workflow completion event]`
 reports, each appended only when it is a positive integer and naming the
 `workflow_result` field that holds the detail, so a `finished` run whose agent
@@ -2399,6 +2491,15 @@ event log via `sel().log_tool_invocation` with `source="workflow"`,
 
 `result_hash` is a 16-hex-char sha256 prefix of the JSON-serialized result, never
 the raw data.
+
+The start check above writes one more row per decision, before any run exists:
+`source="workflow"`, `tool_name` `workflow_run` or `workflow_rerun_subtree`, the
+caller's session as identity, and `outcome` `auto_approved_workflow_start`
+(`metadata.reason` is the rung: `yolo`, `parent_trusted`, `tool_calls_gated`),
+`approved_workflow_start`, or `rejected_workflow_start` (`reason` `denied`,
+`withdrawn`, `approval_undeliverable`, `approval_failed`,
+`no_approval_mechanism`, `too_many_pending`). A decision the host made with nobody asked reads
+`host:<cause>` (`HostSpawnDecision.cause`) instead of `approved` or `denied`.
 
 The sink is injectable (`audit=`), and every sink is wrapped by
 `_guarded_audit` so a **raising** sink can never break a run: `_default_audit`

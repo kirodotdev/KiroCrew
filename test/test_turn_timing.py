@@ -33,6 +33,13 @@ _FIELDS = (
     "pre_claim_ms",
     "claim_ms",
     "build_prompt_ms",
+    "dispatch_prep_ms",
+    "build_admission_ms",
+    "replay_ms",
+    "inputs_ms",
+    "prewarm_ms",
+    "context_build_ms",
+    "build_finish_ms",
     "dispatch_gates_ms",
     "first_event_ms",
     "first_visible_ms",
@@ -145,6 +152,33 @@ async def test_runner_turn_logs_one_line_with_every_field(tmp_path, timing_on, m
 
 
 @pytest.mark.asyncio
+async def test_a_runner_turn_slow_to_prepare_writes_its_line_with_the_flag_off(
+    tmp_path, slow_lines, monkeypatch, caplog
+):
+    import kiro_crew.memory_startup as memory_startup
+
+    clock, lines = slow_lines
+    state, client = _runner_state(tmp_path)
+    _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi"), _complete()])
+    real_wait = memory_startup.wait_for_memory_preparation
+
+    async def held_wait(task, **kw):
+        clock.now += turn_timing.SLOW_PREPARATION_SECS + 1.0
+        return await real_wait(task, **kw)
+
+    monkeypatch.setattr(memory_startup, "wait_for_memory_preparation", held_wait)
+
+    await _drive(state, _slot())
+
+    (line,) = lines()
+    assert line["outcome"] == "visible"
+    assert line["reached_provider"] is True
+    assert line["spans_s"]["memory_wait"] == turn_timing.SLOW_PREPARATION_SECS + 1.0
+    assert line["is_new"] is True
+    assert _lines(caplog) == []
+
+
+@pytest.mark.asyncio
 async def test_a_nested_prompts_get_turn_records_nothing_into_the_outer_line(
     tmp_path, timing_on, monkeypatch
 ):
@@ -229,6 +263,261 @@ async def test_a_task_the_turn_starts_does_not_record_into_the_turn(timing_on):
     fields = _fields(_lines(timing_on)[0])
     assert fields["spawn_admission_wait_ms"] == "100.0"
     assert fields["spawn_init_ms"] == "-"
+
+
+class _FakeClock:
+    """``turn_timing``'s clock: it moves only when a test moves it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def slow_lines(monkeypatch, caplog):
+    """The flag OFF, a fake clock, and the turn-anomaly lines the turn wrote."""
+    from kiro_crew.tracing import turn_anomalies
+
+    monkeypatch.setattr(turn_timing, "ENABLED", False)
+    clock = _FakeClock()
+    monkeypatch.setattr(turn_timing, "time", clock)
+    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
+    caplog.set_level(logging.WARNING, logger=turn_anomalies.__name__)
+    turn_anomalies.reset_for_testing()
+    prefix = turn_anomalies.TAG + " "
+
+    def lines() -> list[dict]:
+        # Preparation lines only: a stream anomaly is a different clock's verdict.
+        parsed = [
+            json.loads(r.getMessage()[len(prefix) :])
+            for r in caplog.records
+            if r.name == turn_anomalies.__name__
+        ]
+        return [line for line in parsed if line.get("stage") == "preparation"]
+
+    yield clock, lines
+    turn_anomalies.reset_for_testing()
+
+
+_PREPARATION_MARKS = (
+    "admit_start",
+    "memory_ready",
+    "dispatch_lock",
+    "claim_start",
+    "claim_end",
+    "dispatch_prep_done",
+    "build_admitted",
+    "replay_built",
+    "store_ready",
+    "prewarmed",
+    "context_built",
+    "prompt_built",
+)
+
+
+async def _prepare(clock: _FakeClock, slow_after: str = "", seconds: float = 0.0) -> None:
+    """Walk a turn's preparation marks, spending *seconds* just before *slow_after*."""
+    turn_timing.ensure("chat-1", "runner")
+    for name in _PREPARATION_MARKS:
+        if name == slow_after:
+            clock.now += seconds
+        turn_timing.mark(name)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_preparation_writes_a_turn_anomaly_line_with_the_flag_off(slow_lines, caplog):
+    clock, lines = slow_lines
+    await _prepare(clock, slow_after="context_built", seconds=turn_timing.SLOW_PREPARATION_SECS)
+    turn_timing.emit("no_visible")
+
+    (line,) = lines()
+    assert line["reasons"] == ["slow_preparation"]
+    assert line["stage"] == "preparation"
+    assert line["slot"] == "chat-1"
+    assert line["outcome"] == "no_visible"
+    # The stream never opened, so the whole turn was preparation.
+    assert line["reached_provider"] is False
+    assert line["preparation_s"] == turn_timing.SLOW_PREPARATION_SECS
+    # The line names the step: the context build held the time.
+    assert line["spans_s"]["context_build"] == turn_timing.SLOW_PREPARATION_SECS
+    assert line["spans_s"]["build_prompt"] == turn_timing.SLOW_PREPARATION_SECS
+    assert line["spans_s"]["replay"] == 0.0
+    # A span the turn never reached is left out, not reported as zero.
+    assert "dispatch_gates" not in line["spans_s"]
+    # The flag still owns the per-turn line.
+    assert _lines(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_a_preparation_under_the_threshold_writes_nothing(slow_lines):
+    clock, lines = slow_lines
+    await _prepare(clock, slow_after="claim_end", seconds=turn_timing.SLOW_PREPARATION_SECS - 0.1)
+    turn_timing.emit("no_visible")
+    assert lines() == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_turn_whose_stream_opened_in_time_is_not_a_slow_preparation(slow_lines):
+    # Preparation ends when the stream opens: a long model turn after it is the
+    # stream anomaly's business, not this line's.
+    clock, lines = slow_lines
+    await _prepare(clock)
+    turn_timing.mark("stream_open")
+    clock.now += 10 * turn_timing.SLOW_PREPARATION_SECS
+    turn_timing.mark("first_event")
+    turn_timing.emit("visible")
+    assert lines() == []
+
+
+@pytest.mark.asyncio
+async def test_a_slow_preparation_that_reached_the_provider_reports_its_waits(slow_lines):
+    clock, lines = slow_lines
+    turn_timing.ensure("chat-1", "runner")
+    turn_timing.mark("claim_start")
+    start_priority.notify_start_queue(
+        logging.getLogger("test"), None, 45000.0, start_priority.START_QUEUE_ADMISSION
+    )
+    turn_timing.phase("spawn_init", 50000.0)
+    clock.now += 70.0
+    turn_timing.mark("claim_end")
+    turn_timing.mark("stream_open")
+    turn_timing.emit("visible")
+
+    (line,) = lines()
+    assert line["reached_provider"] is True
+    assert line["outcome"] == "visible"
+    assert line["preparation_s"] == 70.0
+    assert line["spans_s"]["claim"] == 70.0
+    assert line["waits_s"] == {"spawn_admission_wait": 45.0}
+    assert line["phases_s"] == {"spawn_init": 50.0}
+
+
+def _expand_prompts_get(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner._resolve_prompt_mention",
+        lambda message, project_dir: ("expanded prompt body", "ok", ""),
+    )
+
+
+async def _slow_stream(clock: _FakeClock, seconds: float):
+    """The model's reply, which takes *seconds* after the stream opens."""
+    yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi")
+    clock.now += seconds
+    yield _complete()
+
+
+@pytest.mark.asyncio
+async def test_a_prompts_get_turn_whose_reply_runs_a_minute_is_not_a_slow_preparation(
+    tmp_path, slow_lines, monkeypatch
+):
+    # ``/prompts get`` ends its outer turn at the slash gate after a nested turn
+    # streamed the reply. The outer record never opened a stream of its own, so
+    # the nested turn's stream opening has to end its preparation.
+    clock, lines = slow_lines
+    state, client = _runner_state(tmp_path)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **k: _slow_stream(clock, turn_timing.SLOW_PREPARATION_SECS + 1.0)
+    )
+    _expand_prompts_get(monkeypatch)
+
+    await _drive(state, _slot(), "/prompts get demo")
+
+    assert client.stream.call_count == 1, "the nested turn never reached the provider"
+    assert lines() == []
+
+
+@pytest.mark.asyncio
+async def test_a_prompts_get_turn_whose_nested_turn_stalls_before_its_stream_writes_its_line(
+    tmp_path, slow_lines, monkeypatch
+):
+    clock, lines = slow_lines
+    state, client = _runner_state(tmp_path)
+    _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi"), _complete()])
+    _expand_prompts_get(monkeypatch)
+    real_wait = memory_startup_mod.wait_for_memory_preparation
+
+    async def held_nested_wait(task, **kw):
+        clock.now += turn_timing.SLOW_PREPARATION_SECS + 1.0
+        return await real_wait(task, **kw)
+
+    monkeypatch.setattr(memory_startup_mod, "wait_for_memory_preparation", held_nested_wait)
+
+    await _drive(state, _slot(), "/prompts get demo")
+
+    (line,) = lines()
+    assert line["outcome"] == "ended_at_slash_gate"
+    assert line["reached_provider"] is True
+    assert line["preparation_s"] == turn_timing.SLOW_PREPARATION_SECS + 1.0
+
+
+@pytest.mark.asyncio
+async def test_an_untimed_turn_in_another_task_never_ends_a_records_preparation(slow_lines):
+    clock, lines = slow_lines
+    turn_timing.ensure("chat-1", "runner")
+
+    async def other_turn():
+        # A turn started from this task inherits its context, record included.
+        hidden = turn_timing.suspend()
+        turn_timing.mark_hidden(hidden, "stream_open")
+        turn_timing.resume(hidden)
+
+    await asyncio.create_task(other_turn())
+    clock.now += turn_timing.SLOW_PREPARATION_SECS
+    turn_timing.emit("no_visible")
+
+    (line,) = lines()
+    assert line["reached_provider"] is False
+    assert line["preparation_s"] == turn_timing.SLOW_PREPARATION_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_structured_monitor_wake_slow_to_prepare_writes_its_line(
+    tmp_path, slow_lines, monkeypatch
+):
+    # A structured wake runs at depth 1 in its own task, with its monitor's hook
+    # (``nudge_dashboard_fire``); nothing outer times it, so it opens its own record.
+    from chat_runner_coverage_helpers import _quiet_sel, _settle
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.monitoring.completion import MonitorCompletionHook
+
+    async def no_record(_completion) -> None:
+        return None
+
+    clock, lines = slow_lines
+    state, client = _runner_state(tmp_path)
+    _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="hi"), _complete()])
+    real_wait = memory_startup_mod.wait_for_memory_preparation
+
+    async def held_wait(task, **kw):
+        clock.now += turn_timing.SLOW_PREPARATION_SECS + 1.0
+        return await real_wait(task, **kw)
+
+    monkeypatch.setattr(memory_startup_mod, "wait_for_memory_preparation", held_wait)
+    slot = _slot()
+    slot._empty_response_retries = 2
+
+    with _quiet_sel():
+        await chat_runner._run_chat(
+            state,
+            slot,
+            "[patrol] read the ledger",
+            _prompt_depth=1,
+            monitor_completion=MonitorCompletionHook("loop-1", "fp-1", no_record),
+            _directive_self_wake=True,
+            _directive_loop_id="loop-1",
+            _text_injected=True,
+        )
+    await _settle(slot)
+
+    (line,) = lines()
+    assert line["origin"] == "monitor"
+    # The wake has no TTFT clock, and its reply still closes the record as seen.
+    assert line["outcome"] == "visible"
+    assert line["reached_provider"] is True
+    assert line["spans_s"]["memory_wait"] == turn_timing.SLOW_PREPARATION_SECS + 1.0
 
 
 @pytest.mark.parametrize("enabled", [False, True])

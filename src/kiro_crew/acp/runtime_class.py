@@ -457,6 +457,12 @@ class AcpRuntime:
         # most one sign-in runs at a time and its URL goes to the session that
         # started it -- see begin_mcp_sign_in.
         self._mcp_sign_in: tuple[str, str] | None = None
+        # The token of the hold that sign-in keeps the server's saved sign-in
+        # apart from the vault under (``SecretStorageServer.keep_apart``), set by
+        # the session's offer after ``begin_mcp_sign_in`` accepts and taken by that
+        # attempt's task, which releases the hold when the attempt ends; None for
+        # a sign-in that keeps nothing apart.
+        self._mcp_sign_in_apart: int | None = None
         # MCP re-attempts in flight on this process, as (session_id,
         # server_name): a reset without startOAuth for a server that failed
         # for want of a credential or lost its connection -- see
@@ -664,10 +670,10 @@ class AcpRuntime:
         # never outlives the init scope whose progress it describes (see
         # _stage_init_frame).
         self._session_inits_in_flight = 0
-        # Per session id whose ``session/load`` is in flight with
-        # ``require_replay``: how many replayed-turn frames the engine sent
-        # before answering. The reader loop counts them; load_session reads the
-        # count to tell a restored conversation from a freshly created record.
+        # Per session id whose ``session/load`` is in flight: how many
+        # replayed-turn frames the engine sent before answering. The reader loop
+        # counts them; load_session reads the count to tell a restored
+        # conversation from a freshly created record.
         self._load_replay_frames: dict[str, int] = {}
         # The engine's re-sent catalogs, one copy shared by every queued frame
         # (``frame_payload_sharing``).

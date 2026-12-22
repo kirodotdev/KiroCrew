@@ -11,7 +11,7 @@ send and create bindings.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -72,6 +72,32 @@ async def _subagents_attached_response(
             status=409,
         )
     return None
+
+
+def _background_jobs_response(provider: object) -> web.Response | None:
+    """409 while a KAS background job of *provider*'s live session runs, else None.
+
+    A session reset ends the KAS session, which stops the job, and the turn its end
+    would start never arrives. *provider* is what ``state.sessions.get_provider``
+    answered for the session the caller resets: a job of a session already retired
+    is not counted, since no reset can stop it. The reset itself re-reads the same
+    count in its lock hold (``SessionManager.reset``'s ``refuse_if``).
+    """
+    from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+    jobs = provider_running_jobs(provider)
+    if not jobs:
+        return None
+    return web.json_response(
+        {
+            "error": "a background job is running in this chat; "
+            "stop it or wait for it to end, then switch",
+            # The code the work ledger's ``done`` refusal and the session close answer.
+            "code": "background_jobs_running",
+            "jobs": jobs,
+        },
+        status=409,
+    )
 
 
 async def _subagents_attached_detail(
@@ -137,8 +163,12 @@ async def _reset_slot_session_or_warn(
     session_key: str,
     *,
     switch_kind: str,
+    refuse_if: Callable[[], bool] | None = None,
 ) -> bool | None:
     """:func:`_reset_slot_session` for the commit-before-reset switch handlers.
+
+    *refuse_if* forwards to :func:`_reset_slot_session`: a synchronous predicate the
+    reset reads in its pop's lock hold, declining (``False``) when it answers true.
 
     Returns the reset verdict, or ``None`` when the teardown RAISED after the
     session pop. The model and workspace handlers commit the new setting
@@ -192,7 +222,9 @@ async def _reset_slot_session_or_warn(
         # one of them ends up without one.
         await _test_interleave("switch:post_commit")
     try:
-        return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+        return await _reset_slot_session(
+            state, slot, session_key, skip_if_busy=True, refuse_if=refuse_if
+        )
     except Exception:
         if (
             prior_provider is not None
@@ -220,8 +252,12 @@ async def _record_explicit_agent_selection(
     config: KiroCrewConfig,
     memory_mode: str = "persistent",
     app: str = "",
+    created_at: str = "",
 ) -> SelectionChange | None:
-    """Capture the admitted choice and drain publication before cancellation."""
+    """Capture the admitted choice and drain publication before cancellation.
+
+    *created_at* is the creation time a record this write creates carries.
+    """
     from kiro_crew.execution_context import (
         ExecutionContext,
         MemoryStoreRef,
@@ -255,6 +291,7 @@ async def _record_explicit_agent_selection(
             bindings,
             replace=True,
             memory_mode=memory_mode,
+            created_at=created_at,
         )
     )
     cancelled: asyncio.CancelledError | None = None

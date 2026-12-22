@@ -206,9 +206,8 @@ pinned by a test in that PR:
   background memory gate, the KAS sign-out mapping, the cancellation shield,
   the spec-refusal cooldown and KAS's MCP subsystem switched off
   (`knowledge/llm_pool_session.py`, knowledge spec §3).
-- It passes the gates every KAS spawn passes: `await_kas_floor_verdict`
-  and, in LTS, `refuse_unstartable_kas`, both called on the background
-  runtime's spawn path in `session_background.py`.
+- It passes the gate every KAS spawn passes in LTS, `refuse_unstartable_kas`,
+  called on the background runtime's spawn path in `session_background.py`.
 - It runs under the operator's `agent.sandbox` tier, the one `AcpWorker`
   applies (`_get_sandbox_mode`), and is retired when that setting is tightened
   past the tier it was spawned at, as the background runtime is

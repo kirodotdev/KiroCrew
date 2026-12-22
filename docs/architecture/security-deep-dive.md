@@ -638,6 +638,15 @@ rejects with 403 plus a SEL event. The sole exemption is the three liveness
 probes, whose handlers compensate by stripping build-identity fields unless the
 caller is direct-local, so a rebound request learns only the liveness bit.
 
+A Crew API (`/v1/`) request that sends `Authorization: Bearer` and no access or
+refresh cookie skips the Origin check: a page on another site cannot set that
+header, and token auth judges the request by the bearer alone, never a cookie.
+So an app server on another machine behind an authenticated ingress, which sends
+no `Origin`, is judged by its token. A request with a session cookie keeps the
+Origin check whether or not it also sends a bearer, and `/api/` is unchanged.
+So does a request on the direct tailnet listener or the SSM listener, or one a
+relay delivered: those paths admit by their own identity, not by the bearer.
+
 ### Slack
 
 Deny-by-default owner lock: socket mode refuses to connect without an owner id,
@@ -712,10 +721,11 @@ different lifetime depending on which surface enabled it is unpredictable for th
 operator without buying any security.
 
 The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except that Trust leaves
-the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+turn, YOLO and an owner-set "Trust all tools" answer confirm-only MCP asks with
+no card and no count limit, and a mode above a deny rule's scope stop answers its
+override card the same way; a rule turned on with no stop stops at Trust, so by
+default only a live YOLO answers it
+([2026-12-15](../decisions/2026-12-15-each-deny-rule-has-a-scope-stop-and-trust-shows-its-card-by-default.md)).
 A live YOLO also answers the override card for the chat's sub-agents and its
 background turns, while Trust leaves those cards to a person
 ([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
@@ -899,7 +909,7 @@ default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
 the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
 copy in the package, so once adopted that tree is their only code. What holds
 it today is the tool approval prompt, which a new dashboard chat shows by
-default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+default (`dashboard.default_approval_mode` `off`, which opens it on Normal) and an auto-approving mode
 does not; the built-in denied-command rules ship off, and none of them covers a
 write into this tree. An operator can make the tree read-only to a
 sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
@@ -1085,7 +1095,9 @@ open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
 server,
 `tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
 prints a tmux server's pid (the socket names are the files in that directory;
-where the gateway could not make the directory, it is tmux's own choice,
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
 `$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
 `/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
 `screen -ls` lists screen's sessions. On Linux with systemd,

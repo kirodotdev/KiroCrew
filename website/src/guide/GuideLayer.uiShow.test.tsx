@@ -986,8 +986,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     await waitFor(() => expect((screen.getByTestId('guide-next') as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByTestId('guide-next'))
   }
-  /** Each stop after the first is entered with Continue, as in any multi-action guide. */
-  const clickContinue = async () => { fireEvent.click(await screen.findByTestId('guide-continue')) }
   const FOCUS = 'This is where you hide everything but the chat.'
   const BELL = 'This is where I tell you what I finished.'
   const tour = (over: Partial<Guide> = {}) => guide({ actions: [show('shell.focus-mode', FOCUS), show('shell.notifications', BELL)], ...over })
@@ -1022,7 +1020,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.queryByTestId('guide-step-note')).toBeNull()
     expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
     await clickNext()
-    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
     expect(screen.getByText(i18nT('app.notifications'))).toBeTruthy()
     expect(screen.getByTestId('guide-next').textContent).toBe(i18nT('components.meetCrewmatesFlow.done'))
@@ -1039,7 +1036,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     fireEvent.click(screen.getByTestId('focus'))
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1), { timeout: 4000 })
     expect(writes('/api/guide/progress')[0].body).toMatchObject({ action_index: 0, step_index: 0, outcome: 'observed' })
-    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
     await untilPressWatched()
     fireEvent.click(screen.getByTestId('bell'))
@@ -1112,11 +1108,11 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
       expect(screen.queryByText(i18next.t('components.guideLayer.step_ui_show_here', { label }))).toBeNull()
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.guideLayer.next'))
       await clickNext()
-      await clickContinue()
       await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(ZH_BELL))
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.meetCrewmatesFlow.done'))
     } finally {
-      await i18next.changeLanguage('en')
+      // The guide is still mounted and redraws in the restored language.
+      await act(async () => { await i18next.changeLanguage('en') })
     }
   })
 
@@ -1503,7 +1499,8 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
     // The tracker's own clock: its ticks and bounds are advanced, never slept through.
     beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }) })
     afterEach(() => { vi.useRealTimers() })
-    const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+    // Awaited, so what a tick sets off (the page's observers, a report to the gateway) lands inside act too.
+    const pass = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
 
     it('the Uninstall step is held to the app picked: another app\'s menu is never its target', () => {
       const r = resolveGuideAction({ ...show('apps.library.tile-uninstall'), params: { location_id: 'apps.library.tile-uninstall', pick: 'Command Bar' } })
@@ -1564,7 +1561,7 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       renderGuide('/apps/library', <><LibraryHost /><svg data-ui-location="apps.library.tile-uninstall" data-guide-pick-of="Command Bar" data-guide-pick="Command Bar" ref={box({ top: 900, left: 40, width: 120, height: 28 }) as never}><rect width="10" height="10" /></svg></>)
       fireEvent.click(await screen.findByTestId('guide-start'))
       expect(await screen.findByText(L('select_app'))).toBeTruthy()
-      pass(GUIDE_TRACK_TICK_MS * 4)
+      await pass(GUIDE_TRACK_TICK_MS * 4)
       expect(outlineTop()).toBe('106px')
     })
 
@@ -1580,7 +1577,7 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       await waitFor(() => expect(outlineTop()).toBe('396px'))
       // Closed: the step it depends on no longer holds, so the guide walks back to it.
       fireEvent.click(screen.getByTestId('menu-Command Bar'))
-      for (let i = 0; i < 4 && now().step_index !== 0; i++) { pass(GUIDE_EARLIER_STEP_WAIT_MS); await act(async () => { await Promise.resolve() }) }
+      for (let i = 0; i < 4 && now().step_index !== 0; i++) await pass(GUIDE_EARLIER_STEP_WAIT_MS)
       await waitFor(() => expect(now().step_index).toBe(0))
       expect(outcomes()).toEqual(['observed', 'target_missing', 'target_found'])
       expect(writes('/api/guide/progress')[2].body).toMatchObject({ resume_step_index: 0 })
@@ -1589,7 +1586,7 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       fireEvent.click(screen.getByTestId('menu-Secretary'))
       expect(await screen.findByTestId('uninstall-Secretary')).toBeTruthy()
       for (let i = 0; i < 8; i++) {
-        pass(GUIDE_TARGET_WAIT_MS / 4)
+        await pass(GUIDE_TARGET_WAIT_MS / 4)
         expect(outlineTop()).not.toBe('596px')
       }
       expect(outlineTop()).toBe('106px')
@@ -1647,7 +1644,7 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
       fireEvent.click(screen.getByTestId('uninstall-Command Bar'))
       await waitFor(() => expect(screen.queryByTestId('uninstall-Command Bar')).toBeNull())
       expect(screen.getByRole('dialog')).toBeTruthy()
-      for (let i = 0; i < 6; i++) pass(GUIDE_TARGET_WAIT_MS / 4)
+      for (let i = 0; i < 6; i++) await pass(GUIDE_TARGET_WAIT_MS / 4)
       // Waited out well past every missing bound: never missing, never back.
       expect(outcomes()).toEqual(['observed'])
       expect(now().step_index).toBe(1)
@@ -1665,7 +1662,7 @@ describe('ui.show phase 3: selection steps, gates and the mid-guide re-plan', ()
     it('backing out of the confirm returns to the step, which walks back to the choice: never stuck', async () => {
       const now = await pressUninstall()
       fireEvent.click(screen.getByTestId('cancel-uninstall'))
-      for (let i = 0; i < 4 && now().step_index !== 0; i++) { pass(GUIDE_EARLIER_STEP_WAIT_MS); await act(async () => { await Promise.resolve() }) }
+      for (let i = 0; i < 4 && now().step_index !== 0; i++) await pass(GUIDE_EARLIER_STEP_WAIT_MS)
       await waitFor(() => expect(now().step_index).toBe(0))
       expect(outcomes()).toEqual(['observed', 'target_missing', 'target_found'])
       expect(await screen.findByText(L('select_app'))).toBeTruthy()

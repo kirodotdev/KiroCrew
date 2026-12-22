@@ -1086,6 +1086,7 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_CREWS_MAX,
     _PENDING_CLOSE_MEMO,
     _PENDING_CLOSE_MEMO_LOCK,
     _PENDING_CLOSE_MEMO_MAX,
@@ -1351,6 +1352,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         coerce_retired_bindings,
         discussion_problem,
         merge_deliverables,
+        merge_peer_deliverables,
         verdict_after_report,
         work_event_id,
         worker_statuses,

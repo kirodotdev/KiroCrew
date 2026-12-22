@@ -367,10 +367,10 @@ def remember_namespace_launcher(
     Called by the agent spawn with the pid it created, the argv ``wrap_argv``
     returned and the cleanup path ``wrap_argv`` returned beside it. Records only
     when that path is a launcher script the wrap just generated AND the argv runs
-    exactly it (``<this interpreter> -I -S <that script> ...``). Both values come
-    from the wrap's own return, never from a configured command: an argv token
-    that merely looks like a launcher name, with no generated script behind it,
-    records nothing.
+    exactly it (``<this interpreter> -I -S <that script> ...``, the interpreter head
+    being ``supervised_tree.running_interpreter_prefix()``). Both values come from the
+    wrap's own return, never from a configured command: an argv token that merely
+    looks like a launcher name, with no generated script behind it, records nothing.
 
     Entries whose process is gone or replaced are dropped on each call, so the
     record stays as small as the live set. Never raises: a spawn must not fail on
@@ -385,7 +385,7 @@ def remember_namespace_launcher(
         ):
             return
         expected = [
-            supervised_tree.running_interpreter_path(),
+            *supervised_tree.running_interpreter_prefix(),
             *_LAUNCHER_INTERPRETER_FLAGS,
             launcher_script,
         ]
@@ -878,8 +878,7 @@ def sandboxed_spawn_argv(
     #
     # It describes the TREE, not each process in it, and this function is not limited
     # to non-harness argv: ``is_kiro_cli`` exists precisely so a DELEGATING spawn can
-    # route here, and callers do (a pod child probe, an unattended fix-authoring
-    # agent). Since the marker is inherited, a harness can carry it without being tool
+    # route here, and callers do (an unattended fix-authoring agent). Since the marker is inherited, a harness can carry it without being tool
     # work, so the reconciler's exclusion requires this marker AND a non-harness argv0
     # -- see ``runtime_reconcile.RuntimeReconciler._unowned``. Stamping it here is
     # therefore safe for any argv: it never decides an exclusion on its own.

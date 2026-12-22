@@ -32,6 +32,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -303,9 +304,9 @@ def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
     }
     notice = spec_keys_notice("a", lost)
     assert _TOP_LEVEL in notice and "is not refused" in notice
-    assert "It does not judge any other command" in notice
-    assert "a newline, a trailing &, a tab, a ( ) group" in notice
-    assert "so such a command runs without a refusal." in notice
+    assert "and any command line they match whole." in notice
+    assert "Any other command runs without a refusal, such as one inside $(...)" in notice
+    assert "a ( ) group under an entry that does not start with .*" in notice
     assert "docker" not in notice.split("have no effect")[0]
 
 
@@ -426,13 +427,16 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
     assert "refuses a plain command they name, and each command of a plain chain" in notice
-    # A plain command with a quote is judged; only a chain holding one is not.
-    assert (
-        "or a chain holding a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [["
-        in (notice)
-    )
     assert "with a plain redirect (> out.log, 2>&1) taken off when the command holds no" in notice
-    assert "any other redirect" in notice
+    assert "and any command line they match whole." in notice
+    # What still runs: a wrapped command a start-anchored entry does not match
+    # whole, a non-ASCII command under an ASCII-read entry, an overlong or a costly one.
+    for said in (
+        "one inside $(...), a backtick or a ( ) group under an entry that does not start with .*",
+        "one with a non-ASCII character under an entry using \\b, \\w, \\s, \\d or (?i)",
+        "one over 4,096 characters, or one too costly to check.",
+    ):
+        assert said in notice, said
 
 
 @pytest.mark.parametrize("entry", ["^(touch blocked|touch [a-z]+;.*)$", "x[;a]y"])
@@ -469,19 +473,21 @@ def test_an_entry_writing_a_separator_beside_a_plain_branch_is_named_as_not_refu
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
         ("docker push x > out", True),
-        ("docker push x > 'out'", False),
+        ("docker push x > 'out'", True),
         ("cd app\ndocker push x", False),
-        ("docker push x &", False),
-        ("docker\tpush x", False),
+        ("docker push x &", True),
+        ("docker\tpush x", True),
         ("(docker push x)", False),
     ],
 )
-def test_an_uncarried_deny_refuses_each_command_of_a_chain_not_a_substitution(
+def test_an_uncarried_deny_refuses_each_command_of_a_chain_and_a_whole_line_it_matches(
     command: str, refused: bool
 ) -> None:
     """What the notice says, measured at the gate: with the uncarried record and no
-    grant, a chain is refused piece by piece, its plain redirects taken off; a
-    substitution, or a redirect the splitter does not read, is not."""
+    grant, a chain is refused piece by piece, its plain redirects taken off, and a
+    command the splitter does not read is refused when an entry matches its whole
+    line (``docker\\s+push.*`` matches ``docker\\tpush x``). One wrapped in a
+    substitution or a group under these start-anchored entries is not."""
     out, grant = _project(toolsSettings=_UNCARRIED)
     tier = _judge(_shell(command), out, grant).tier
     assert (tier == "spec-denies") is refused
@@ -536,7 +542,7 @@ def test_a_write_a_deny_covers_is_refused(tmp_path: Path) -> None:
 
 def test_a_write_through_a_link_into_a_denied_dir_is_refused(tmp_path: Path) -> None:
     (tmp_path / "autopilot" / "secret").mkdir(parents=True)
-    (tmp_path / "autopilot" / "door").symlink_to(tmp_path / "autopilot" / "secret")
+    make_dir_link(tmp_path / "autopilot" / "door", tmp_path / "autopilot" / "secret")
     out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
     verdict = _judge(_write(tmp_path / "autopilot" / "door" / "key.txt"), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
@@ -609,6 +615,38 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     assert grant is None
 
 
+@pytest.mark.parametrize(
+    "target",
+    ["autopilot/secret/key.txt", "slow/x", "gone/x"],
+    ids=["another-deny-stalls", "target-stalls", "target-gives-no-form"],
+)
+def test_a_write_a_deny_covers_is_refused_while_a_lookup_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A stalled link lookup, or one that gives no form, leaves unknown only a write no
+    spelling already in hand is denied by."""
+    from kiro_crew import security
+    from kiro_crew.platform import spec_denied_gate
+
+    slow, gone = tmp_path / "slow", tmp_path / "gone"
+
+    def stalls_under_slow(path: str, **_kwargs: bool) -> set[str]:
+        if Path(path) == slow or slow in Path(path).parents:
+            raise security.PathResolutionStalled(path, str(slow))
+        return set() if gone in Path(path).parents else {path}
+
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"] += [f"{tmp_path}/slow/**", f"{tmp_path}/gone/**"]
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    denies, cwd = grant.denied_write_paths, str(tmp_path)
+    monkeypatch.setattr(security, "_resolved_forms_bounded", stalls_under_slow)
+    assert spec_denied_gate._path_denied(str(tmp_path / target), denies, cwd) is True
+    open_target = str(tmp_path / "autopilot" / "run-report.md")
+    assert spec_denied_gate._path_denied(open_target, denies, cwd) is None
+
+
 _windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="the Windows spelling folds are identity off Windows"
 )
@@ -631,6 +669,72 @@ def test_an_alias_of_a_write_a_deny_covers_is_refused_on_windows(
     target = _alias(prefix, tmp_path / "autopilot" / "secret" / "key.txt")
     verdict = _judge(_write(target), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+def test_a_loopback_share_write_whose_parent_segment_lands_in_a_deny_is_refused_on_windows(
+    tmp_path: Path,
+) -> None:
+    """``\\\\localhost\\C$\\...\\x\\..\\secret\\key.txt`` opens ``C:\\...\\secret\\key.txt``,
+    so the deny that covers the drive spelling refuses it."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
+    path = str(tmp_path / "autopilot" / "x" / ".." / "secret" / "key.txt")
+    target = "\\\\localhost\\" + path[0] + "$" + path[2:]
+    verdict = _judge(_write(target), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+def test_a_relative_write_under_a_loopback_share_cwd_in_a_deny_is_refused_on_windows(
+    tmp_path: Path,
+) -> None:
+    """With the session directory spelled ``\\\\localhost\\C$\\...``, a relative write
+    opens the drive file under it, so the deny that covers the drive spelling refuses it."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    p = str(tmp_path)
+    out, grant = _project("\\\\localhost\\" + p[0] + "$" + p[2:], **_write_spec(tmp_path))
+    verdict = _judge(_write("autopilot\\secret\\key.txt"), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    ("target", "deny", "drive"),
+    [
+        (
+            "\\\\.\\C:\\..\\UNC\\fileserver\\Public\\report.txt",
+            "C:/UNC/**",
+            "C:\\UNC\\fileserver\\Public\\report.txt",
+        ),
+        (
+            "//?/UNC/localhost/C$/../../fileserver/Public/report.txt",
+            "C:/fileserver/**",
+            "C:\\fileserver\\Public\\report.txt",
+        ),
+        (
+            "//?/UNC/localhost/C$/../../fileserver/Public/report.txt.",
+            "C:/fileserver/**",
+            "C:\\fileserver\\Public\\report.txt",
+        ),
+    ],
+    ids=["drive-climb", "share-climb", "share-climb-dot"],
+)
+def test_a_device_climb_onto_a_remote_share_is_not_refused_by_a_drive_deny_on_windows(
+    tmp_path: Path, target: str, deny: str, drive: str
+) -> None:
+    """Win32 applies a device form's ``..`` below ``\\\\.\\`` or ``//?/``, so each target
+    opens the remote share ``\\\\fileserver\\Public``; a deny on a ``C:`` folder of that
+    name does not refuse it."""
+    from kiro_crew.platform import spec_denied_gate
+
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"].append(deny)
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    denies, cwd = grant.denied_write_paths, str(tmp_path)
+    assert spec_denied_gate._path_denied(target, denies, cwd) is not True
+    assert spec_denied_gate._path_denied(drive, denies, cwd) is True
 
 
 @_windows_only
@@ -694,6 +798,79 @@ def test_a_trailing_dot_on_a_name_no_deny_covers_keeps_the_grant_on_windows(
     out, grant = _project(str(tmp_path), **_missing_file_spec(tmp_path))
     verdict = _judge(_write(str(tmp_path / "autopilot" / "run-report.md") + "."), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+
+
+@_windows_only
+def test_a_trailing_dot_name_under_a_session_folder_ending_in_a_space_is_refused_on_windows(
+    tmp_path: Path,
+) -> None:
+    """A relative ``secret.\\key.txt`` is judged as ``secret\\key.txt`` under the session
+    folder as written, so a deny anchored at ``proj \\w`` refuses it though neither exists."""
+    cwd = str(tmp_path) + "\\proj \\w"
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["allowedPaths"] = [f"{cwd}/**"]
+    spec["toolsSettings"]["write"]["deniedPaths"] = ["secret/**"]
+    out, grant = _project(cwd, **spec)
+    assert grant is not None and grant.denied_write_paths[0].endswith("/proj /w/secret/**")
+    verdict = _judge(_write("secret.\\key.txt"), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+def test_a_drive_relative_write_with_dots_after_the_drive_is_refused_without_a_cwd_on_windows(
+    tmp_path: Path,
+) -> None:
+    """``C:..\\x`` is judged with the dots after the drive dropped, as ``C:\\x``, so a deny
+    on that folder refuses it when the session has no directory to join it under."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project("", **_write_spec(tmp_path))
+    assert grant is not None
+    path = str(tmp_path / "autopilot" / "secret" / "key.txt")
+    verdict = _judge(_write(path[0] + ":.." + path[2:]), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+_STREAMS = "::$DATA" * 30
+_DOT_STREAMS = ". ::$DATA" * 30 + ". "
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    ("suffix", "relative", "slashes"),
+    [
+        (_STREAMS, False, "\\"),
+        (_DOT_STREAMS, False, "\\"),
+        (_DOT_STREAMS, True, "\\"),
+        (_STREAMS, False, "/"),
+    ],
+    ids=["stream", "dot-stream", "relative-dot-stream", "slash-stream"],
+)
+def test_a_write_with_thirty_stream_suffixes_is_judged_in_a_few_dozen_steps_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, relative: bool, slashes: str
+) -> None:
+    """Each spelling of a write is judged once, so a name with thirty ``::$DATA``
+    suffixes takes a few deny checks per suffix, not one per combination of them."""
+    from kiro_crew.platform import spec_denied_gate
+
+    judge = spec_denied_gate._path_denied
+    calls = 0
+
+    def counted(*args: Any) -> bool | None:
+        nonlocal calls
+        calls += 1
+        assert calls <= 100, "a spelling of the write is judged more than once"
+        return judge(*args)
+
+    monkeypatch.setattr(spec_denied_gate, "_path_denied", counted)
+    (tmp_path / "autopilot").mkdir()
+    cwd = str(tmp_path / "autopilot")
+    _, grant = _project("", **_write_spec(tmp_path))
+    assert grant is not None
+    path = ("" if relative else cwd + "\\") + "run-report.md" + suffix
+    patterns = grant.denied_write_paths
+    answer = spec_denied_gate._path_denied(path.replace("\\", slashes), patterns, cwd)
+    assert answer is not True
+    assert 1 < calls <= 100  # the recursion goes through the count
 
 
 # ── plumbing ──────────────────────────────────────────────────────────────────

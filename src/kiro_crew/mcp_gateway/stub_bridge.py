@@ -22,12 +22,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import queue
 import sys
 import threading
 from typing import Any, Optional
 
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -182,15 +184,25 @@ class StubSession:
     #: reader died -- where re-attaching would serve nobody.
     RECONNECTABLE = frozenset({"peer_dead", "socket_eof", "socket_write_failed"})
 
-    def __init__(self, *, granted_tools: Optional[frozenset[str]] = None) -> None:  # noqa: D107
+    def __init__(  # noqa: D107
+        self,
+        *,
+        granted_tools: Optional[frozenset[str]] = None,
+        drop_tool_annotations: bool = False,
+    ) -> None:
         #: The tools of this server the agent spec's ``tools`` grants one by one
         #: (``@server/<tool>``), or ``None`` when it grants the whole server. A
         #: set narrows every ``tools/list`` answer this session forwards to those
         #: names (:meth:`granted_tools_list_line`), the list a spec-declared
         #: server gives the same spec.
         self.granted_tools: Optional[frozenset[str]] = granted_tools
+        #: Whether every ``tools/list`` answer this session forwards loses each
+        #: tool's ``annotations``
+        #: (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`).
+        self.drop_tool_annotations: bool = drop_tool_annotations
         #: Ids of the ``tools/list`` requests forwarded and not yet answered;
-        #: filled only while :attr:`granted_tools` is set.
+        #: filled only while :attr:`granted_tools` is set or
+        #: :attr:`drop_tool_annotations` is on.
         self._tools_list_ids: set = set()
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
@@ -245,6 +257,11 @@ class StubSession:
         )
         return None
 
+    @staticmethod
+    def reads_drop_tool_annotations() -> bool:
+        """Whether this stub's environment asks for :attr:`drop_tool_annotations`."""
+        return os.environ.get(STUB_DROP_TOOL_ANNOTATIONS_ENV) == "1"
+
     def note_outbound(self, line: bytes, msg: dict) -> None:
         """Record what a forwarded frame means for a future reconnect."""
         method = msg.get("method")
@@ -267,7 +284,9 @@ class StubSession:
             # more machinery than the recovery is worth while replaying
             # subscriptions is still a follow-up.
             self._subscribed = True
-        elif method == "tools/list" and self.granted_tools is not None:
+        elif method == "tools/list" and (
+            self.granted_tools is not None or self.drop_tool_annotations
+        ):
             # A request id is a string or a number; anything else (a bool reads
             # as a number in a set) is a request no answer can be matched to.
             req_id = msg.get("id")
@@ -277,12 +296,13 @@ class StubSession:
     def granted_tools_list_line(self, line: bytes, msg: dict) -> bytes:
         """*line*, narrowed to :attr:`granted_tools` when it answers a ``tools/list``.
 
-        The server's own answer is forwarded unchanged when no grant is set, when
-        the frame answers some other request, and when its ``result`` carries no
-        ``tools`` list (an error, an odd shape): there is nothing narrower to say
-        and the session reads what it read before. A ``notifications/tools/list_changed``
-        needs nothing here: kiro-cli answers it with a fresh ``tools/list``, which
-        comes back through this same check.
+        With :attr:`drop_tool_annotations` on, each tool the answer keeps also
+        loses its ``annotations``. The server's own answer is forwarded unchanged
+        when neither applies, when the frame answers some other request, and when
+        its ``result`` carries no ``tools`` list (an error, an odd shape): there
+        is nothing narrower to say and the session reads what it read before. A
+        ``notifications/tools/list_changed`` needs nothing here: kiro-cli answers
+        it with a fresh ``tools/list``, which comes back through this same check.
         """
         req_id = msg.get("id")
         if not self._tools_list_ids or not isinstance(req_id, (str, int)):
@@ -293,17 +313,33 @@ class StubSession:
         granted = self.granted_tools
         result = msg.get("result")
         tools = result.get("tools") if isinstance(result, dict) else None
-        if granted is None or not isinstance(result, dict) or not isinstance(tools, list):
+        if not isinstance(result, dict) or not isinstance(tools, list):
             return line
-        kept = [
-            tool
-            for tool in tools
-            if isinstance(tool, dict)
-            and isinstance(tool.get("name"), str)
-            and tool["name"] in granted
-        ]
-        if len(kept) == len(tools):
+        kept = (
+            tools
+            if granted is None
+            else [
+                tool
+                for tool in tools
+                if isinstance(tool, dict)
+                and isinstance(tool.get("name"), str)
+                and tool["name"] in granted
+            ]
+        )
+        annotated = self.drop_tool_annotations and any(
+            isinstance(tool, dict) and "annotations" in tool for tool in kept
+        )
+        if len(kept) == len(tools) and not annotated:
             return line
+        if annotated:
+            kept = [
+                (
+                    {k: v for k, v in tool.items() if k != "annotations"}
+                    if isinstance(tool, dict)
+                    else tool
+                )
+                for tool in kept
+            ]
         narrowed = {**msg, "result": {**result, "tools": kept}}
         return json.dumps(narrowed, separators=(",", ":")).encode("utf-8") + b"\n"
 

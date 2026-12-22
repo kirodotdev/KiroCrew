@@ -116,12 +116,12 @@ def apply_limits(
     self._user_max_concurrent = max(1, int(max_concurrent))
     self._max_concurrent = self._clamp_effective_cap()
     try:
-        self._default_turn_limit = int(agent.subagent_max_turns)
+        timeout = int(agent.subagent_timeout_secs)
+        self._default_timeout = timeout if timeout > 0 else _TIMEOUT_SECS
     except (TypeError, ValueError):
         pass
     try:
-        timeout = int(agent.subagent_timeout_secs)
-        self._default_timeout = timeout if timeout > 0 else _TIMEOUT_SECS
+        self._default_max_credits = max(0.0, float(agent.subagent_max_credits))
     except (TypeError, ValueError):
         pass
     try:

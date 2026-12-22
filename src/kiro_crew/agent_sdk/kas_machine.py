@@ -1,7 +1,6 @@
 """KAS machine mode: Crew's own engine reads a host-issued token file itself.
 
-``agent.kas_auth`` says who gives the engine on Crew's own bundle
-(``agent.kas_bundle``) its credential:
+``agent.kas_auth`` says who gives Crew's own engine its credential:
 
 - ``acp-callback``, the default: the engine asks Crew over ACP and Crew answers
   from its own sign-in.
@@ -18,8 +17,7 @@ Machine mode is honoured only while the ``crew_client`` feature preview is on
 It has no default service and no default token file. A missing or non-https
 endpoint or a missing region refuses the spawn (``machine_cell_missing``) instead of
 letting the engine choose its own default host, and an unset or unusable token path
-refuses it too (``machine_token_missing``). It runs on ``agent.kas_bundle`` only,
-because kiro-cli's relay has no machine mode (``machine_route_not_bundle``).
+refuses it too (``machine_token_missing``).
 
 The settings a spawn ran under travel on its spawn plan to the runtime
 (``SpawnPlan.machine_auth`` -> ``AcpRuntime._kas_machine_auth``), so a live session
@@ -46,13 +44,6 @@ CREW_CLIENT_PREVIEW = "crew_client"
 
 MACHINE_CELL_MISSING = "machine_cell_missing"
 MACHINE_TOKEN_MISSING = "machine_token_missing"
-MACHINE_ROUTE_NOT_BUNDLE = "machine_route_not_bundle"
-
-#: Why a machine-mode spawn is refused off ``agent.kas_bundle``.
-RELAY_REFUSAL = (
-    f"{MACHINE_ROUTE_NOT_BUNDLE}: machine mode runs only on Kiro Crew's own engine "
-    "bundle; set agent.kas_bundle to true"
-)
 
 #: The engine's own classes for a refused machine credential, as its errors name
 #: them (``data.errorType``, or the text).
@@ -401,15 +392,6 @@ def raise_turn_error(
         refused.raw_detail = raw_error_detail(error)
         # No cause chain: the sign-in tags on *err* must not reach any reader.
         raise refused from None
-
-
-def spawn_selects_bundle() -> bool:
-    """``agent.kas_bundle`` through the reader ``KasHarness.resolve_spawn`` uses
-    (``acp/harness/kas.py`` ``_bundle_route_selected``), for callers outside the ACP
-    layer, so the turn gate and the spawn cannot drift. Blocking; may raise."""
-    from kiro_crew.acp.harness.kas import _bundle_route_selected
-
-    return _bundle_route_selected()
 
 
 def person_vault_fenced() -> bool:

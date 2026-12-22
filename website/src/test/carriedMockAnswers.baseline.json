@@ -1235,7 +1235,6 @@
       "bridge!.open"
     ],
     "src/test/FirstRunHarnessSetup.test.tsx": [
-      "api.kiroPrerequisite",
       "api.patchConfig"
     ],
     "src/test/ForkSlashCommand.test.tsx": [

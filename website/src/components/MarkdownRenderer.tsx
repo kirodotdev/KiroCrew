@@ -13,7 +13,6 @@ import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBo
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
-import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
 import remarkLinkPreviewText from '../linkPreview/remarkLinkPreviewText'
@@ -37,7 +36,8 @@ import { useLinkMeta, type LinkMeta } from '../lib/linkMeta'
 import { LinkChip, LinkCard } from './LinkPreview'
 import { parseSourceLinkUrl, forgeChipLabel, type PullRequestLink } from '../utils/pullRequestLinks'
 import { JiraHostsCtx } from '../lib/jiraHosts'
-import { rearmConfigScanBudget } from '../utils/autolinkRules'
+import { autolinkRulesGeneration, configScanBudgetExhausted, rearmConfigScanBudget } from '../utils/autolinkRules'
+import { parseMarkdown } from './markdown/parseCache'
 import JiraLogo from './icons/JiraLogo'
 import SourceProviderMark from './SourceProviderMark'
 import DiffBlock from './DiffBlock'
@@ -92,7 +92,7 @@ import {
   type SessionActions,
 } from './markdown/contexts'
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
-import { artifactSlugFromHref, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
+import { artifactSlugFromHref, authoredLinkLabel, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
 import { openInternalLink } from '../utils/internalNav'
 import { ClosedSessionNotice } from './markdown/ClosedSessionNotice'
@@ -538,7 +538,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (target && meta) {
     return keep(
-      <LinkChip meta={meta} href={target}>
+      <LinkChip meta={meta} href={target} authored={authoredLinkLabel(textOf(children), target)}>
         <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
       </LinkChip>,
     )
@@ -568,6 +568,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
         <FilePathMenu
           filePath={pathResolution.path}
           kind={pathMenuKind ?? undefined}
+          line={pathResolution.line}
           disabled={!pathMenuKind}
           onFileOpen={actions.onFileOpen && pathMenuKind ? () => activatePath(pathResolution.path, pathMenuKind, false, actions, reveal.onError, pathResolution.line, pathResolution.endLine) : undefined}
           onFolderOpen={actions.onFolderOpen}
@@ -712,7 +713,7 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
       />
     )
   }
-  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} />
+  if (unfurl && meta) return <LinkCard meta={meta} href={unfurl} authored={authoredLinkLabel(sole?.text, unfurl)} />
   // A paragraph holding a session reference draws a slot right after itself,
   // where that reference's closed-session notice renders (`ClosedSessionNotice`
   // portals into it). Below the paragraph, the notice leaves the sentence whole
@@ -1051,16 +1052,19 @@ const STREAMING_LINK_HOLD: RedactionMarkers = Object.freeze({
  * One parse of a block's prepared text. react-markdown parses again on every
  * render, and the streaming tail block renders on every animation frame, so
  * this is memoized on what the parse reads: the text, the plugin switches and
- * the redaction records. A frame that leaves all of them alone skips the parse.
+ * the redaction records. A frame that leaves all of them alone skips the parse,
+ * and a block that mounts again reuses it through `parseMarkdown` (./markdown/parseCache).
  * The gates that change without the text (`live`, `typing`, link unfurl) reach
  * the rendered elements through the contexts MarkdownBlock provides.
  */
 const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smooth, softBreaks, markers }: { text: string; sourcePos?: boolean; glow?: boolean; smooth?: boolean; softBreaks?: boolean; markers?: RedactionMarkers }) {
-  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
+  const languageGen = useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Parse again once KaTeX lands, only where the text may hold math.
-  useSyncExternalStore(mayHoldMath(text) ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
+  const math = mayHoldMath(text)
+  const katexGen = useSyncExternalStore(math ? subscribeKatex : noSubscribe, katexGeneration, katexGeneration)
   // A change to an app's text patterns moves this context, which re-parses.
-  const textPreviews = useContext(TextPreviewsCtx) > 0 && !sourcePos
+  const previewsGen = useContext(TextPreviewsCtx)
+  const textPreviews = previewsGen > 0 && !sourcePos
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
   // Streaming tail block only (see MarkdownRenderer's `glow` prop):
   //   - in immediate mode: append the glow plugin for trailing-word shimmer;
@@ -1086,11 +1090,23 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // an earlier position would let a later plugin read `div` where it expects the
   // block itself.
   rehypePlugins = [...rehypePlugins, rehypeContentDirection, rehypeStableRootKeys]
-  return (
-    <ReactMarkdown remarkPlugins={textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS)} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={MD_COMPONENTS}>
-      {text}
-    </ReactMarkdown>
-  )
+  // Only blocks that can mount again with the same text are shared. Not the
+  // streaming tail (new text every frame), not a block with redaction records
+  // (per-message records), and not a source-position document (the file panel,
+  // where every keystroke of an edit is a new text and nothing remounts).
+  const cacheKey = glow || markers || sourcePos
+    ? null
+    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}:${text}`
+  // Not kept: a parse that ran out of the operator link rules' scan budget
+  // (some text left unlinked), and math parsed before KaTeX loaded (that parse
+  // is what starts a KaTeX retry, so the next mount must run it again).
+  return parseMarkdown(cacheKey, () => !configScanBudgetExhausted() && !(math && katexGen === 0), {
+    remarkPlugins: textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
+    rehypePlugins,
+    urlTransform,
+    components: MD_COMPONENTS,
+    children: text,
+  })
 })
 
 const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLine, glow, smooth, softBreaks, live, typing, unfurl, markers }: { content: string; sourcePos?: boolean; startLine?: number; glow?: boolean; smooth?: boolean; softBreaks?: boolean; live?: boolean; typing?: boolean; unfurl?: boolean; markers?: RedactionMarkers }) {

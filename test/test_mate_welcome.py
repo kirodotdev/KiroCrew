@@ -359,6 +359,8 @@ class TestHiddenKickoff:
                     "_mirror_reply_only": False,
                     # Unmarked: a welcome kickoff is not known automation, so it chimes.
                     "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
                 },
             )
         ]
@@ -393,6 +395,8 @@ class TestHiddenKickoff:
                     "_mirror_reply_only": False,
                     # Unmarked: a welcome kickoff is not known automation, so it chimes.
                     "_sound_automation": None,
+                    # Not a check-in: no self-apply list skips a card in it.
+                    "_goal_checkin": False,
                 },
             )
         ]

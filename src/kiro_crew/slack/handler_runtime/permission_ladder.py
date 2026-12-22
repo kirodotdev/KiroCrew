@@ -81,6 +81,20 @@ if TYPE_CHECKING:
     )
 
 
+def _yolo_for(turn: Any, session_key: str) -> bool:
+    """A live YOLO for this turn: the gateway's, or its channel's own (``/yolo on``
+    there while YOLO is per chat), read per request so a lapse stops it mid-turn."""
+    from kiro_crew.dashboard import chat_yolo
+
+    if is_yolo_mode():
+        return True
+    try:
+        sessions = turn.sessions
+    except (AttributeError, UnboundLocalError):
+        return False
+    return chat_yolo.slack_channel_live(sessions, session_key)
+
+
 def _batch_refusal_outcome(client, request_id):
     """``(outcome, metadata)`` for a Slack SEL row when ``approve_tool`` answered
     ``False``: the batch write guard's own labels when it refused this request
@@ -199,6 +213,18 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
+    from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+
+    if getattr(turn, "_wake", False) is True or provider_wake_request(
+        client, event.request_id, session_key
+    ):
+        # A turn a background job's end started: no message opened it, so nobody it
+        # answers to can approve. Every ask is refused (``slack.wake_turns``), also
+        # each one a typed prompt reads because its drain took that turn over; the
+        # prompt's own asks run the ladder below.
+        from kiro_crew.slack import wake_turns
+
+        return await wake_turns.deny_unopened_approval(turn, client, event)
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
@@ -208,7 +234,7 @@ async def _answer_permission_request(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
+    ) + await person_ask.held_phrases(event, soft_confirm=not _yolo_for(turn, session_key))
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
@@ -387,7 +413,7 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = is_yolo_mode()
+    _yolo_now = _yolo_for(turn, session_key)
     if is_shared_listed(turn.user_id):
         from kiro_crew.slack import thread_trust
 

@@ -20,10 +20,95 @@ _CUT_OFF_SYNTAX_MARKERS = (
     "unterminated triple-quoted string",
     "unexpected EOF",
 )
+# The marker above for an open bracket, and the closer for each opener.
+_NEVER_CLOSED = " was never closed"
+_CLOSER_OF = {"(": ")", "[": "]", "{": "}"}
+# CPython refuses brackets nested deeper than 200, so no source needs more closers.
+_MAX_CLOSERS = 200
+# ``validate.MAX_SCRIPT_BYTES``: ``validate`` refuses a longer script (in UTF-8
+# bytes) before it parses it, so the fence search does not parse one either (this
+# leaf imports no sibling; a test pins the two equal).
+_MAX_PARSED_BYTES = 262144
+# How many closing fences after the opening one are tried as the block's end.
+_MAX_FENCE_TRIES = 16
 
 
 def _strip_fence(text: str) -> str:
-    """Strip a leading/trailing ``` fence if the model wrapped the script."""
+    """Strip a leading/trailing ``` fence if the model wrapped the script.
+
+    When what that leaves does not parse, a reply with a sentence before its
+    opening fence or after its closing fence yields its fenced block instead
+    (``_fenced_block``). A reply the plain peel leaves parsing is returned as is.
+    """
+    peeled = _peel_fence(text)
+    if _too_long(text) or _parses(peeled):
+        return peeled
+    block = _fenced_block(text)
+    return peeled if block is None else block
+
+
+def _too_long(text: str) -> bool:
+    try:
+        return len(text.encode("utf-8")) > _MAX_PARSED_BYTES
+    except UnicodeEncodeError:
+        return True  # validate refuses an unpaired surrogate with its own error
+
+
+def _parses(source: str) -> bool:
+    try:
+        ast.parse(source)
+    except (SyntaxError, RecursionError, MemoryError, ValueError):
+        return False
+    return True
+
+
+def _is_opening_fence(line: str) -> bool:
+    """``` on a line of its own, with an optional language word after it."""
+    rest = line.strip()
+    if not rest.startswith("```"):
+        return False
+    return all(char.isalnum() or char in "_+.-" for char in rest[3:].lstrip())
+
+
+def _fenced_block(text: str) -> str | None:
+    """The script inside the reply's first fenced block, when prose sits around it.
+
+    The block ends at the first later bare ``` line, or the reply's end, that
+    leaves a script that parses. Failing that, after a lead-in it ends at the
+    last bare ``` line (a script string may hold one), else at the end of the
+    reply (cut off before its closing fence), so ``validate`` reports the
+    script's own error.
+    A first fence line whose info string this does not read, a fence line after
+    a triple quote (inside an unfenced script's string), an empty block, and a
+    reply that opens with its fence and has no such block all give None, so the
+    plain peel stands.
+    """
+    lines = text.strip().split("\n")
+    opening = next((i for i, line in enumerate(lines) if line.strip().startswith("```")), None)
+    if opening is None or not _is_opening_fence(lines[opening]):
+        return None  # no fence, or one this does not read (its closer is no opener)
+    lead_in = "\n".join(lines[:opening])
+    if '"""' in lead_in or "'''" in lead_in:
+        return None
+    closings = [j for j in range(opening + 1, len(lines)) if lines[j].strip() == "```"]
+
+    def body(end: int) -> str:
+        return "\n".join(lines[opening + 1 : end]).strip() + "\n"
+
+    # shortcut: only the first _MAX_FENCE_TRIES closing fences (and the reply's
+    # end) are parsed, so a reply of thousands of bare fence lines costs a few
+    # parses; raise it if real replies put the script after more blocks.
+    for end in closings[:_MAX_FENCE_TRIES] + [len(lines)]:
+        candidate = body(end)
+        if candidate.strip() and _parses(candidate):
+            return candidate
+    if opening == 0:
+        return None
+    last = body(closings[-1] if closings else len(lines))
+    return last if last.strip() else None
+
+
+def _peel_fence(text: str) -> str:
     t = text.strip()
     if t.startswith("```"):
         # Peel ONLY the opening-fence line and the trailing fence — never split
@@ -43,6 +128,37 @@ def _strip_fence(text: str) -> str:
     return t.strip() + "\n"
 
 
+def _closing_brackets_end_it(source: str) -> bool:
+    """True when closing the brackets left open finishes ``source``, or its last line.
+
+    CPython says a bracket "was never closed" both for a reply cut off inside it
+    and for a complete script with one closer missing on an earlier line, where
+    every later line is read as inside the bracket. Only the cut-off one is fixed
+    by adding the missing closers at its end (after dropping a part-written last
+    line); the other still fails before its last line, so it is a plain mistake.
+    """
+    lines = source.rstrip().splitlines()
+    for body in (source.rstrip(), "\n".join(lines[:-1])):
+        closers = ""
+        for _ in range(_MAX_CLOSERS):
+            try:
+                ast.parse(body + "\n" + closers)
+            except SyntaxError as exc:
+                msg = exc.msg or ""
+                if msg.endswith(_NEVER_CLOSED) and msg[1:2] in _CLOSER_OF:
+                    closers += _CLOSER_OF[msg[1]]
+                    continue
+                if any(marker in msg for marker in _CUT_OFF_SYNTAX_MARKERS) or (
+                    exc.lineno is not None and exc.lineno >= len(lines)
+                ):
+                    return True
+                break
+            except (RecursionError, MemoryError, ValueError):
+                return True
+            return True
+    return False
+
+
 def _ends_mid_construct(source: str, errors: list[str]) -> bool:
     """True when ``source`` failed to parse because it stops mid-construct.
 
@@ -56,6 +172,8 @@ def _ends_mid_construct(source: str, errors: list[str]) -> bool:
     try:
         ast.parse(source)
     except SyntaxError as exc:
+        if (exc.msg or "").endswith(_NEVER_CLOSED):
+            return _closing_brackets_end_it(source)
         if any(marker in (exc.msg or "") for marker in _CUT_OFF_SYNTAX_MARKERS):
             return True
         last_line = len(source.rstrip().splitlines())

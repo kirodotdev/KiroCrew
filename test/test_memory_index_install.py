@@ -239,6 +239,7 @@ def test_the_harness_switch_skips_the_install(monkeypatch) -> None:
     asyncio.run(mii.ensure(_State(), _cfg("on")))
 
     install.assert_not_awaited()
+    assert store_index._backend_installs == 0
 
 
 def test_a_harness_gateway_never_installs_into_the_test_interpreter(monkeypatch, tmp_path) -> None:

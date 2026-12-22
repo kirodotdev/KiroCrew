@@ -42,7 +42,7 @@ import threading
 import types
 import warnings
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.platform_compat_native import IS_WINDOWS
@@ -385,6 +385,49 @@ if not IS_WINDOWS:
         # do that for a loop from a factory, so the factory does.
         asyncio.set_event_loop(loop)
         return loop
+
+
+class _ProgramOnlyRepr(str):
+    """A command line whose ``repr`` is its program alone.
+
+    In debug mode asyncio's subprocess transport logs the ``repr`` of a whole line but
+    only the head of an argv, so this keeps a line's arguments, which can hold a
+    credential, out of that log as well.
+    """
+
+    program: str = ""
+
+    def __repr__(self) -> str:
+        return repr(self.program)
+
+
+async def create_subprocess_command_line(
+    command_line: str,
+    *,
+    program: str,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    limit: int,
+    **kwargs: Any,
+) -> asyncio.subprocess.Process:
+    """``asyncio.create_subprocess_exec`` for one whole Windows command line.
+
+    ``create_subprocess_exec`` joins its argv with ``subprocess.list2cmdline``, whose
+    ``\\"`` ``cmd.exe`` does not read, so a line already written for its program
+    (``shell_quoting.WindowsCommandLine``) goes to the running loop's subprocess
+    transport as it is, which hands a ``str`` to ``CreateProcess`` unchanged. On the
+    gateway's loop the child is built off the loop like every other spawn. The
+    transport's debug log names only *program*, as an argv start's names its head.
+    """
+    args = _ProgramOnlyRepr(command_line)
+    args.program = program
+    loop = asyncio.get_running_loop()
+    protocol = asyncio.subprocess.SubprocessStreamProtocol(limit=limit, loop=loop)
+    transport = await cast(Any, loop)._make_subprocess_transport(
+        protocol, args, False, stdin, stdout, stderr, 0, **kwargs
+    )
+    return asyncio.subprocess.Process(transport, protocol, loop)
 
 
 def gateway_loop_factory() -> Callable[[], asyncio.AbstractEventLoop] | None:

@@ -31,6 +31,7 @@ from kiro_crew.dashboard.state import (
 )
 from kiro_crew.history import append_if_absent_off_loop
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_surface import dashboard_tab_name
 
 logger = logging.getLogger(__name__)
 
@@ -191,13 +192,21 @@ def _slot_key_from_session(session_key: str) -> str:
     A chat-launched run carries the session key of the chat that launched it,
     which for a channel-born tab is the channel's own key — so the slot name
     comes from the live tab rather than from stripping a ``dashboard:`` prefix
-    such a key never had.
+    such a key never had. An open Task Runner result chat is named apart from
+    the key's fold, so its published tab name (``dashboard_tab_name``) is used.
+    A ``workflow-<run>`` result tab is never an originating chat: it shows one
+    closed chat's run result, so the lookup keeps the fold for its key and a
+    second run mints its own ``workflow-<run_id>`` tab.
 
     A key that names no tab (a cron/legacy session, an already-bare slot key) is
     returned as-is: the caller looks it up and routes to the ``workflow-<id>``
     fallback slot on a miss.
     """
-    return dashboard_slot_key(session_key) or session_key
+    fold = dashboard_slot_key(session_key) or session_key
+    published = dashboard_tab_name(session_key)
+    if published and not (published.startswith("workflow-") and published != fold):
+        return published
+    return fold
 
 
 def inject_workflow_result(

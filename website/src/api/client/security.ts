@@ -63,7 +63,28 @@ export interface DeniedCommandRule {
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'
+  /** The rule's scope stop: it applies from Normal up to this mode; 'off' when it
+   *  is off. Optional so an older gateway's response still type-checks. */
+  scope?: DenyScopeStop
+  /** True when the rule has no override card (a floor, a pin, a self-guard or
+   *  overlay rule): it refuses in every mode and has no stop to move. */
+  scope_fixed?: boolean
+  /** The lowest stop the organization's policy lets the rule sit at while it is
+   *  on ('normal' when the policy sets none); Off stays open. */
+  scope_min?: DenyScopeStop
+  /** For each stop, the `scope` this row shows once "Set all rules" moved every
+   *  rule there: a rule sharing a pattern shows the strictest of them. Optional:
+   *  an older gateway omits it. */
+  scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  /** For each stop, whether a policy minimum sets the stop `scope_after` names
+   *  for it, read the way the gate reads every rule the pattern names. Optional:
+   *  an older gateway omits it. */
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
+
+/** A rule's scope stop, lowest first: the order of the Settings slider. */
+export const DENY_SCOPE_STOPS = ['off', 'normal', 'approve_for_me', 'trust', 'yolo'] as const
+export type DenyScopeStop = typeof DENY_SCOPE_STOPS[number]
 
 /** A user-authored denied-command pattern. */
 export interface DeniedUserRule {
@@ -76,6 +97,12 @@ export interface DeniedUserRule {
   /** True when the gate checks this pattern only within the first 2,000
    *  characters of a command. Optional: an older gateway omits it. */
   capped?: boolean
+  /** As on DeniedCommandRule. */
+  scope?: DenyScopeStop
+  scope_fixed?: boolean
+  scope_min?: DenyScopeStop
+  scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */
@@ -617,6 +644,9 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
+    /** Move the named rules to *scope*; with no ids, every rule with a stop. */
+    setDeniedCommandScope: (scope: DenyScopeStop, ids?: string[]) =>
+      patch('/api/security/denied-commands/scope', ids ? { scope, ids } : { scope }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>
       patch('/api/security/denied-commands/disable-all', { value }).then(j) as Promise<DeniedCommandsData>,
     addUserDeniedCommand: (pattern: string, note = '') =>

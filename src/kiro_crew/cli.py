@@ -40,6 +40,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -222,8 +223,11 @@ def _project_dir_file() -> Path:
     return config_dir() / "project_dir"
 
 
-def _ensure_node(proj_dir: str = "") -> bool:
+def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
     """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
+
+    On POSIX a set *stop* ends the script's tree and answers False with no second
+    probe: the gateway start waiting on this thread was cancelled.
 
     Skipped on Windows: ``bash`` there resolves to WSL's launcher
     (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
@@ -244,31 +248,36 @@ def _ensure_node(proj_dir: str = "") -> bool:
             script = candidate
             break
     if not script:
-        return _node_ok()
+        return _node_ok(stop=stop)
     try:
-        result = subprocess.run(
+        # In the caller's process group, so a Ctrl-C or hang-up still reaches the
+        # script; a timeout or a set ``stop`` also ends what it started.
+        result = platform_compat.run_stopping_own_tree_on_timeout(
             ["bash", str(script)],
             timeout=120,
             capture_output=False,
+            stop=stop,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
-        return _node_ok()
+        return False if stop is not None and stop.is_set() else _node_ok(stop=stop)
 
 
-def _node_ok() -> bool:
+def _node_ok(*, stop: threading.Event | None = None) -> bool:
     """Check that a node of the supported MAJOR is on PATH.
 
     The answer gates the ensure-node repair at gateway boot and stays major-only,
     so the full floor adds no boot-time install. A node of that major but below
     the full ``MIN_NODE_VERSION`` still passes and logs a warning naming the exact
-    required version and how to update.
+    required version and how to update. A set *stop* ends ``node -v`` as its
+    timeout does.
     """
     node = shutil.which("node")
     if not node:
         return False
     try:
-        node_ver = subprocess.run(
+        # A timeout or a set ``stop`` also ends what a shim started, not only the shim.
+        node_ver = platform_compat.run_stopping_own_tree_on_timeout(
             # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
             # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
             # ``CreateProcess`` extends a bare name with ``.exe`` only and would
@@ -278,6 +287,7 @@ def _node_ok() -> bool:
             # node writes UTF-8 to a pipe on every OS, whatever the locale.
             **UTF8_TEXT,
             timeout=5,
+            stop=stop,
         )
         version = parse_node_version(node_ver.stdout)
         if version is None:
@@ -1094,8 +1104,8 @@ def main() -> None:
         finally:  # doctor ends in sys.exit(1) when it found an issue
             print_doctor_held_back_line()
     elif args.command == "ledger-sweep":
-        # Lazy on purpose, through ``importlib`` like ``secrets`` above: the
-        # store modules behind the sweep are not part of the CLI's start-up cost.
+        # Lazy on purpose, through ``importlib``: the store modules behind the
+        # sweep are not part of the CLI's start-up cost.
         importlib.import_module("kiro_crew.ledger_sweep").run_command(
             purge=args.purge,
             older_than_days=args.older_than_days,
@@ -1248,7 +1258,7 @@ def main() -> None:
 
         _security(args)
     elif args.command == "tailnet":
-        from kiro_crew.cli_commands import _tailnet
+        from kiro_crew.cli_commands_tailnet import _tailnet
 
         _tailnet(args)
     elif args.command == "project-settings":
@@ -1260,7 +1270,7 @@ def main() -> None:
 
         _remote_control(args)
     elif args.command == "telemetry":
-        from kiro_crew.cli_commands import _telemetry
+        from kiro_crew.cli_commands_telemetry import _telemetry
 
         _telemetry(args)
     elif args.command == "policy":
@@ -1272,15 +1282,11 @@ def main() -> None:
 
         sys.exit(knowledge_command(args))
     elif args.command == "secrets":
-        # Dispatch through the module-level `importlib` rather than a
-        # function-local `from kiro_crew.cli_commands import …`: the latter trips
-        # the `top-level-imports` lint, while a module-scope import of
-        # `cli_commands` is deliberately avoided (it costs ~556 ms
-        # on every CLI start). `importlib.import_module` keeps the load lazy AND
-        # satisfies the linter.
-        importlib.import_module("kiro_crew.cli_commands")._handle_secrets(args)
+        from kiro_crew.cli_commands_secrets import _handle_secrets
+
+        _handle_secrets(args)
     elif args.command == "pod":
-        from kiro_crew.cli_commands import _pod
+        from kiro_crew.cli_commands_pod import _pod
 
         _pod(args)
     elif args.command == "update":
@@ -1470,8 +1476,9 @@ def main() -> None:
 # ~549 ms (it pulls ``slack.gateway``), and the MCP stdio servers
 # (``kirocrew mcp-core`` / ``mcp-cron`` / ``mcp-computer``) — which dispatch
 # through this module and hold its imports RESIDENT for their whole lifetime —
-# need neither. Every name from those two modules is imported inside the one
-# ``main()`` dispatch branch that uses it. ``test_cli_lazy_imports.py`` ratchets
+# need neither. Every name from ``cli_server`` or a ``cli_commands_*`` owner is
+# imported inside the one ``main()`` dispatch branch that uses it, and no branch
+# imports the ``cli_commands`` facade. ``test_cli_lazy_imports.py`` ratchets
 # this: a new module-scope import that reaches them fails the suite.
 from kiro_crew import cli_parser_admin, cli_parser_agent, cli_parser_gateway  # noqa: E402
 from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402

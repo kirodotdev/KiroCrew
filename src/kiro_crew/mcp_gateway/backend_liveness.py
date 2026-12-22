@@ -16,7 +16,7 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``stdin``.
+``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
@@ -98,6 +99,10 @@ PROGRESS_WEDGE_CEILING_SECS = 900.0
 # the last lines, where a traceback names its cause, can still be unread when
 # the death is seen. Bounded because a forked child can hold the pipe open.
 _STDERR_DRAIN_WAIT_SECS = 0.5
+
+# Pause between drains of an exited root's tree. A failure after shutdown's timeout
+# schedules no retry, so the stop can outlast that timeout by one pause and one pass.
+_EXITED_TREE_RETRY_SECS = 0.05
 
 
 def _is_heartbeat_id(msg_id: Any) -> bool:
@@ -357,9 +362,10 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     Returns one of:
 
     * ``"gone"``   -- the OS has already reaped the subprocess
-      (``process.returncode is not None``), or a liveness ping write hit
-      a broken pipe. Marked dead; every attached stub receives a
-      synthetic error via :meth:`_broadcast_backend_gone`.
+      (``process.returncode is not None``), a liveness ping write hit
+      a broken pipe, or a backend with nothing in flight has a closing
+      stdin. Marked dead; every request still waiting gets a synthetic
+      error via :meth:`_broadcast_backend_gone`.
     * ``"idle"``   -- no stubs attached (``refcount == 0``). LEFT ALONE:
       the idle-sweep owns eviction of these on its own timer. Recycling
       idle-but-healthy backends here would over-reap them, killing
@@ -371,11 +377,12 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
       of ping freshness. Shared backends (kirocrew-core) host long tools
       like ``wait`` (60-1800s) and ``spawn_sub_agents``; recycling them on
       request age alone kills healthy-but-slow backends.
-    * ``"alive"``  -- everything else. A best-effort JSON-RPC ``ping`` is
-      written under the reserved :data:`HEARTBEAT_PING_ID`; the response is
-      swallowed in :meth:`_route_backend_line`. A failed ping write
-      (broken pipe) is itself a liveness failure and downgrades to
-      ``"gone"``.
+    * ``"alive"``  -- everything else. While a request is in flight a
+      best-effort JSON-RPC ``ping`` is written under the reserved
+      :data:`HEARTBEAT_PING_ID`; the response is swallowed in
+      :meth:`_route_backend_line`. A failed ping write (broken pipe) is
+      itself a liveness failure and downgrades to ``"gone"``. A backend
+      with nothing in flight and an open stdin is sent nothing.
     """
     # 1. Process already reaped by the OS.
     if self.process.returncode is not None:
@@ -489,7 +496,17 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     if self._warned_slow_ids:
         self._warned_slow_ids &= set(self._pending_requests.keys())
 
-    # 4. Alive: probe with a reserved-id ping.
+    # 4. Alive: probe with a reserved-id ping, only while a request is in
+    # flight (the wedge rule above reads the reply only then). An idle backend
+    # gets no traffic: a server that answers an expired sign-in by starting a
+    # new one would otherwise do it on every sweep. A closed stdin is read off
+    # the transport, with nothing written.
+    if not self._pending_requests:
+        if self.stdin.is_closing():
+            self._dead_reason = "heartbeat found stdin closed"
+            await self._broadcast_backend_gone(self._dead_reason)
+            return "gone"
+        return "alive"
     try:
         await _write_json_line(
             self.stdin,
@@ -634,6 +651,44 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     # death. An eviction drops the backend right after this,
                     # before the heartbeat could name it.
                     await self._report_backend_exit(f"exit rc={self.process.returncode}")
+                if platform_compat.IS_WINDOWS and self.start_id is not None:
+                    # Windows has no process group to outlive the root, so the
+                    # children it left (npx's cmd.exe and node) are reached only
+                    # from the root's process object, which asyncio still holds
+                    # while they keep a pipe open. Pinned to start_id, so a
+                    # reused pid is never signalled; POSIX is unchanged.
+                    deadline = time.monotonic() + timeout
+                    while True:
+                        try:
+                            drained = await asyncio.to_thread(
+                                platform_compat.kill_process_tree_pinned,
+                                self.process.pid,
+                                self.start_id,
+                                platform_compat.SIGKILL,
+                            )
+                        except (OSError, ValueError) as exc:
+                            # OSError: a tree the drain could not confirm gone;
+                            # ValueError: one of its pid or handle checks refused.
+                            # A failed pass keeps its pinned handles, so the next
+                            # call on this identity resumes from them.
+                            failure = str(exc)
+                        else:
+                            # False with no pin pending: an unverified root, left
+                            # untouched. With one: retiring its tracking raised.
+                            if drained or not platform_compat.windows_tree_cleanup_pending(
+                                self.process.pid, self.start_id
+                            ):
+                                break
+                            failure = "the tree ended but retiring its tracking failed"
+                        if time.monotonic() >= deadline:
+                            logger.warning(
+                                "backend pid=%s exited; cleaning up the processes it left "
+                                "did not complete: %s",
+                                self.process.pid,
+                                failure,
+                            )
+                            break
+                        await asyncio.sleep(_EXITED_TREE_RETRY_SECS)
             finally:
                 await self._cancel_background_tasks()
             return

@@ -2,7 +2,7 @@
 
 A worker grill settles one costly choice fast. Two or three sub-agents talk it through in short turns, a moderator worker runs them, and the owner only steers the direction. It ends in a brief, never in questions: facts are settled by evidence, agreed points stand, and the moderator picks each taste choice by its recommendation and says so.
 
-It runs only while the `worker_grill` feature preview is on, which is when your turn carries the "Worker grill preview is on" paragraph. Then it replaces the skill's unasked debate offer; the formal debate in `worker-debate.md` stays for when the owner names one.
+It runs when your turn carries the "Worker grill" paragraph, which a conductor's dashboard turn carries outside the LTS edition. Then it replaces the skill's unasked debate offer; the formal debate in `worker-debate.md` stays for when the owner names one.
 
 ## The conductor's part
 
@@ -26,7 +26,7 @@ It runs only while the `worker_grill` feature preview is on, which is when your 
 You are the moderator. You do not take a side.
 
 1. **Thread.** Write `thread.md`: the question, must, skip, each participant's name and stance, `direction v1` (the owner's words), and the time cap. Save it with `artifact_save` and keep its link. Every round appends to it. Before round 1, send one `work_report status=progress` with the `discussion` field of step 5 (`phase` `talking`, `round` 1), so the Board shows the grill from the start.
-2. **Rounds.** Each round, run all participants at once with `spawn_sub_agents`, on the same model. Give each its name, its stance, the whole `thread.md` text and this rule: answer the latest points in at most 5 sentences; a fact carries a `path:line` or the command output that shows it; say "no new point" when you have none. Append each reply under its name, then update the artifact.
+2. **Rounds.** Each round, run all participants at once with `spawn_sub_agents`, on the same model. Give each its name, its stance, the whole `thread.md` text and this rule: answer the latest points; a fact carries a `path:line` or the command output that shows it; say "no new point" when you have none. Append each reply under its name, then update the artifact.
 3. **Deep check.** When one fact is disputed and would change the conclusion, start one `spawn_run` to check it, and keep the talk going on the other points. Paste its finding into `thread.md` when it returns.
 4. **Direction.** A direction the conductor relays is read at the start of the next round. Add it as `direction v2` (and so on) and tell the participants.
 5. **Report each round.** `work_report status=progress`, with a `discussion` field: `phase` (`talking`, `checking` or `done`), `round`, `minutes`, `direction`, `agreed` (at most 8), `disputed` (at most 5, each a point and the sides), `checking` (at most 3), `recent` (at most 6, each who and text), `rounds` and `thread` (the artifact link). `rounds` is the talk so far, oldest first: one `{round, lines}` a round, each line one participant's `{who, text}` saying in at most 120 characters what they argued or conceded (at most 4 lines a round, 6 rounds). The Board shows it in place, so keep each line short and plain. Send the whole object every time; the newest replaces the last. Put the agreed and disputed points in `summary` too.

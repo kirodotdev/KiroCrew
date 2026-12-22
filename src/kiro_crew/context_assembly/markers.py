@@ -340,6 +340,9 @@ _MEMBER_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*YOUR\s*GOALS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*\]", re.IGNORECASE),
+    # The Focus header is YOUR FOCUS, so a bare [focus] in an owner's text is left alone.
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*CREW\s*LOG\b", re.IGNORECASE),
@@ -486,6 +489,21 @@ def neutralize_user_action_command_close(text: str) -> str:
     """*text* with every look-alike ``>>>end of command`` closer neutralized."""
     spans = _marker_spans(text, (_USER_ACTION_COMMAND_CLOSE_RE,), drop_controls=True)
     return _apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED)
+
+
+# The fence ``terminal_line`` mints around the output of a command the user ran in a
+# terminal tab (``dashboard.terminal_run_output``). Output is anything a program
+# printed, so both closers of that line are scrubbed from it, as is every prompt
+# boundary marker (:func:`neutralize_untrusted_text`).
+_USER_ACTION_OUTPUT_CLOSE_RE = _fence_marker_regex(">>>END_OF_TERMINAL_OUTPUT")
+
+
+def neutralize_user_action_output(text: str) -> str:
+    """*text* (a terminal's output) with no closer of its note and no boundary marker."""
+    spans = _marker_spans(
+        text, (_USER_ACTION_OUTPUT_CLOSE_RE, _USER_ACTION_COMMAND_CLOSE_RE), drop_controls=True
+    )
+    return neutralize_untrusted_text(_apply_marker_spans(text, spans, _THREAD_FENCE_NEUTRALIZED))
 
 
 # Frames ``memory_provider.render`` mints around provider text, and the opener of

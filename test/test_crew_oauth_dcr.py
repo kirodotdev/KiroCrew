@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import re
 import urllib.parse
 
 import pytest
+from cryptography.exceptions import InvalidTag
 
 from kiro_crew.connections import crew_oauth, crew_oauth_dcr, registry
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
 from kiro_crew.connections.crew_oauth_dcr import ClientStore
+from kiro_crew.secrets import SecretVault
 from kiro_crew.testing.clock import ManualClock
 
 STRIPE_MCP = "https://mcp.stripe.com"
@@ -205,6 +208,65 @@ def test_a_moved_redirect_registers_again_and_drops_the_old_pair(vendor, tmp_pat
     assert TokenStore().read("stripe") is None
 
 
+def _seal_under_another_key(tmp_path, name: str) -> None:
+    """Put *name* into the vault at *tmp_path* as another install's vault sealed it."""
+    SecretVault(tmp_path / "other").set_sync(name, "sealed elsewhere")
+    theirs = json.loads((tmp_path / "other" / ".vault" / "secrets.enc").read_text())
+    path = tmp_path / ".vault" / "secrets.enc"
+    ours = json.loads(path.read_text())
+    ours["entries"][name] = theirs["entries"][name]
+    path.write_text(json.dumps(ours))
+
+
+def test_a_registration_that_does_not_decrypt_is_replaced_on_connect(vendor, tmp_path):
+    """A stored client sealed under another key is registered again; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    TokenStore().replace("stripe", Tokens("a", "r", None, ""))
+    _seal_under_another_key(tmp_path, crew_oauth_dcr.client_entry_name("stripe"))
+    try:
+        plan = asyncio.run(crew_oauth_dcr.prepare("stripe"))
+    except InvalidTag:
+        pytest.fail("Connect stopped on the stored client that does not decrypt")
+    assert len(_registered(vendor)) == 1
+    assert ClientStore().read("stripe")[0] == plan.client
+    assert TokenStore().read("stripe") is None
+    assert vault.get("OTHER_SECRET").reveal() == "opens"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [lambda entry: {**entry, "nonce": "not hex"}, lambda entry: None],
+    ids=["nonce-not-hex", "not-an-object"],
+)
+def test_a_malformed_registration_is_replaced_on_connect(vendor, tmp_path, damage):
+    """A stored client whose nonce is not hex, or that is not an object, is registered again."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    asyncio.run(crew_oauth_dcr.prepare("stripe"))
+    path = tmp_path / ".vault" / "secrets.enc"
+    doc = json.loads(path.read_text())
+    name = crew_oauth_dcr.client_entry_name("stripe")
+    doc["entries"][name] = damage(doc["entries"][name])
+    path.write_text(json.dumps(doc))
+    plan = asyncio.run(crew_oauth_dcr.prepare("stripe"))
+    assert len(_registered(vendor)) == 2
+    assert ClientStore().read("stripe")[0] == plan.client
+    assert vault.get("OTHER_SECRET").reveal() == "opens"
+
+
+def test_a_vault_key_that_opens_no_entry_keeps_the_registration_and_raises(vendor, tmp_path):
+    """A wrong key is one fix (restore it) for every entry, never a reason to register again."""
+    asyncio.run(crew_oauth_dcr.prepare("stripe"))
+    (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
+    before = (tmp_path / ".vault" / "secrets.enc").read_bytes()
+    with pytest.raises(Exception) as err:
+        asyncio.run(crew_oauth_dcr.prepare("stripe"))
+    assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
+    assert (tmp_path / ".vault" / "secrets.enc").read_bytes() == before
+    assert len(_registered(vendor)) == 1
+
+
 # --- refresh, revoke, iss ------------------------------------------------------
 
 
@@ -219,7 +281,7 @@ def test_invalid_client_forgets_the_registration_so_the_next_connect_registers(v
         (401, {"error": "invalid_client"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert err.value.code == "needs_auth"
     assert ClientStore().read("stripe") == (None, None)
     assert TokenStore().read("stripe") is None
@@ -255,7 +317,7 @@ def test_invalid_grant_is_needs_auth_and_keeps_client_and_pair(vendor):
         (400, {"error": "invalid_grant"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert err.value.code == "needs_auth"
     assert ClientStore().read("stripe")[0] is not None
     assert TokenStore().read("stripe") is not None
@@ -266,7 +328,7 @@ def test_a_refresh_sends_resource_and_commits_the_new_pair(vendor):
     vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
         (200, {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}, "")
     ]
-    assert asyncio.run(crew_oauth.access_token("stripe", force=True)) == "a2"
+    assert asyncio.run(crew_oauth.access_grant("stripe", force=True))[0] == "a2"
     form = vendor.calls[-1][2]
     assert form["resource"] == STRIPE_MCP and form["client_id"] == "cid-1"
     assert TokenStore().read("stripe")[0].refresh == "r2"
@@ -313,7 +375,7 @@ def test_dcr_error_text_from_the_vendor_is_sanitized(vendor):
         (400, {"error": "bad\nforged line\x1b[31m", "error_description": "free text"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", err.value.code)
 
 
@@ -346,7 +408,7 @@ def test_a_ticktick_grant_without_refresh_is_served_to_its_expiry(vendor, monkey
     _ticktick(vendor, 1_000.0)
     # 60 s before expiry, inside the refresh skew: still served, the vendor untouched.
     ManualClock(start=940.0).install(monkeypatch, crew_oauth)
-    assert asyncio.run(crew_oauth.access_token("ticktick")) == "a"
+    assert asyncio.run(crew_oauth.access_grant("ticktick"))[0] == "a"
     assert not any(c[1] == TT_TOKEN for c in vendor.calls)
 
 
@@ -354,7 +416,7 @@ def test_an_expired_ticktick_grant_is_needs_auth_and_reads_not_connected(vendor,
     _ticktick(vendor, 1_000.0)
     ManualClock(start=1_000.0).install(monkeypatch, crew_oauth)
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("ticktick"))
+        asyncio.run(crew_oauth.access_grant("ticktick"))
     assert err.value.code == "needs_auth"
     assert not any(c[1] == TT_TOKEN for c in vendor.calls)
     # The card falls back to Connect; the next Connect reuses the client.

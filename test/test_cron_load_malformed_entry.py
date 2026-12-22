@@ -713,6 +713,7 @@ _NUMERIC_FIELD_DEFAULTS = {
     "last_failure_at": 0.0,
     "secret_env_pending_ts": 0.0,
     "last_retry_run_ts": 0.0,
+    "crew_api_run_at": 0.0,
     "run_generation": 0,
     "user_pause_generation": 0,
     "consecutive_dupes": 0,

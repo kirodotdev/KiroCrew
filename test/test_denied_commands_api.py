@@ -34,7 +34,7 @@ from kiro_crew.dashboard.handlers.security import (
     build_denied_commands_snapshot,
     count_effective_denied_commands,
 )
-from kiro_crew.security import BUILTIN_DENIED_RULES
+from kiro_crew.security import BUILTIN_DENIED_RULES, deny_scope
 
 # Number of built-in rules. Derived so catalog additions don't require editing
 # every count assertion below. Every rule ships off; ``_ALL_ON`` is the keystone
@@ -155,6 +155,15 @@ def test_snapshot_shape_and_defaults(home: Path):
         # Discriminates a shipped rule from one contributed through the
         # ``denied_rules`` seam; see test_denied_rule_seam.py.
         "source",
+        # The rule's scope stop, whether it has one and the policy's minimum for
+        # it, and the stop it shows after Set all rules to each stop and whether
+        # a policy minimum sets it; see
+        # test_deny_scope.py and test_deny_rule_min_stop.py.
+        "scope",
+        "scope_fixed",
+        "scope_min",
+        "scope_after",
+        "scope_after_held",
     }
     # Every built-in rule ships off; only the floor rows render on.
     assert b["enabled"] is False
@@ -468,7 +477,18 @@ async def test_user_add_with_note_persists_and_surfaces_in_snapshot(config_file:
         added = (await resp.json())["user_added"][0]
     # The snapshot is an allowlist REBUILD, not a passthrough — a key missing
     # from it is stored on disk but invisible to the Settings row.
-    assert set(added.keys()) == {"id", "pattern", "enabled", "note", "capped"}
+    assert set(added.keys()) == {
+        "id",
+        "pattern",
+        "enabled",
+        "note",
+        "capped",
+        "scope",
+        "scope_fixed",
+        "scope_min",
+        "scope_after",
+        "scope_after_held",
+    }
     assert added["note"] == "use --dry-run instead"
     persisted = _read_hooks(config_file)["user_added"][0]
     assert persisted == {
@@ -819,7 +839,18 @@ async def test_user_edit_replaces_pattern_and_note_in_place(config_file: Path, m
         "note": "use a scoped path",
     }
     # ``capped`` is computed for the listed row and never stored.
-    assert edited == [{**expected, "capped": False}]
+    assert edited == [
+        {
+            **expected,
+            "capped": False,
+            "scope": "off",
+            "scope_fixed": False,
+            "scope_min": "normal",
+            # Off stays off for every pick but Off itself, which turns it off too.
+            "scope_after": {stop: "off" for stop in deny_scope.STOPS},
+            "scope_after_held": {stop: False for stop in deny_scope.STOPS},
+        }
+    ]
     assert _read_hooks(config_file)["user_added"] == [expected]
     audited = mock_sel.log_api_access.call_args.kwargs["resources"]
     assert audited == f'{rid}={{"note": "use a scoped path", "pattern": "rm -rf /tmp/mine"}}'

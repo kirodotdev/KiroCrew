@@ -43,6 +43,8 @@ class TestOrphanHomes:
             (c.pod_root / n).mkdir(parents=True)
         (c.pod_root / ".e2e-artifacts").mkdir()  # dot dirs are not pods
         monkeypatch.setattr(rt, "active_names", lambda cc: {"running"})
+        # systemd shows the orphan's unit gone, so the text `ls` offers its reclaim line.
+        monkeypatch.setattr(rt, "unit_state", lambda cc, n: ("inactive", 0))
         return c
 
     def test_reported_on_linux(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

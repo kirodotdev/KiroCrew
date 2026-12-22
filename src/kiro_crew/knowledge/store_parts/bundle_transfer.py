@@ -20,6 +20,16 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
+from kiro_crew.knowledge.audience import (
+    GLOBAL_ONLY,
+    UNKNOWN_WRITER,
+    _has_text_writers,
+    normalize_audience,
+    outside_reserved_space,
+    scope_for,
+    visible_entities,
+)
 from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
@@ -31,6 +41,8 @@ from kiro_crew.knowledge.store_parts.source_rows import (
 )
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
@@ -50,6 +62,86 @@ class KnowledgeBundleError(ValueError):
 # Named by the path callers import it from: a traceback renders a raised class as
 # ``module.qualname``, so this module's name must not reach it.
 KnowledgeBundleError.__module__ = "kiro_crew.knowledge.store"
+
+#: Where a bundle carries the sources that are for one bot. A release that
+#: predates per-bot audiences reads ``sources`` only, and refuses a bundle whose
+#: document or location names a source that list does not carry. So an export
+#: holding one bot's documents is refused there whole, instead of restored with
+#: no audience, which that release reads as Global.
+BOT_SOURCES_KEY = "bot_sources"
+#: Where a bundle carries the entity rows a Global reader may not read whole:
+#: one only a bot's documents name, or one whose text a bot's document wrote.
+#: That release ignores this key, so it restores the first not at all and the
+#: second with its name and type only; ``entity_text_writers``, which says
+#: whose text it is, means nothing to it.
+BOT_ENTITIES_KEY = "bot_entities"
+#: The one refusal for a bundle that names a source or an item it does not carry,
+#: or a source whose uri this library holds for other readers. One text, naming no
+#: uri or audience, so a caller cannot tell from the refusal whether a source it
+#: may not read is here.
+NOT_IN_BUNDLE = "it names an item or a source that is not in it"
+
+
+def split_bot_sources(bundle: dict, db: sqlite3.Connection) -> dict:
+    """*bundle* (an export) with what is for one bot moved where an older release never reads it.
+
+    Its sources for one bot go under :data:`BOT_SOURCES_KEY`; each entity row a
+    Global reader of *db* may not read whole goes under :data:`BOT_ENTITIES_KEY`,
+    leaving in ``entities`` only the name and type of one that reader may see.
+    """
+    out = dict(bundle)
+    sources = bundle.get("sources")
+    if isinstance(sources, list):
+        bots = [s for s in sources if isinstance(s, dict) and normalize_audience(s.get("audience"))]
+        if bots:
+            out["sources"] = [s for s in sources if not any(s is b for b in bots)]
+            out[BOT_SOURCES_KEY] = bots
+    entities = bundle.get("entities")
+    if isinstance(entities, list) and entities:
+        clean = visible_entities(db, scope_for(GLOBAL_ONLY))
+        kept, held = [], []
+        for ent in entities:
+            seen = clean.get(str(ent.get("id"))) if isinstance(ent, dict) else True
+            if seen is True:
+                kept.append(ent)
+                continue
+            held.append(ent)
+            if seen is False:
+                kept.append({**ent, "description": None, "aliases": "[]"})
+        if held:
+            out["entities"] = kept
+            out[BOT_ENTITIES_KEY] = held
+    return out
+
+
+def join_bot_sources(bundle: dict) -> dict:
+    """*bundle* with :data:`BOT_SOURCES_KEY` and :data:`BOT_ENTITIES_KEY` read back, before any check.
+
+    A held entity row replaces the bare one of the same id. A value of the wrong
+    shape is left in ``sources`` or ``entities``, where the bundle checks refuse
+    it as they refuse a malformed list.
+    """
+    out = dict(bundle)
+    if BOT_SOURCES_KEY in bundle:
+        bots, sources = out.pop(BOT_SOURCES_KEY), bundle.get("sources", [])
+        if isinstance(bots, list) and isinstance(sources, list):
+            out["sources"] = [*sources, *bots]
+        else:
+            out["sources"] = bots if isinstance(sources, list) else sources
+    if BOT_ENTITIES_KEY in bundle:
+        held, entities = out.pop(BOT_ENTITIES_KEY), bundle.get("entities", [])
+        if isinstance(held, list) and isinstance(entities, list):
+            # String ids only: any other id is left for the bundle checks to refuse.
+            ids = {e["id"] for e in held if isinstance(e, dict) and isinstance(e.get("id"), str)}
+            bare = [
+                e
+                for e in entities
+                if not (isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] in ids)
+            ]
+            out["entities"] = [*bare, *held]
+        else:
+            out["entities"] = held if isinstance(entities, list) else entities
+    return out
 
 
 def _validated_json_column(
@@ -186,6 +278,85 @@ def _bundle_item_group(value: object) -> list[str]:
 BUNDLE_STATE_KEY_COL: dict[str, str] = dict(_DOC_STATE_KEY_COL)
 
 
+def _text_writer_rows(db, entity_ids: set[str] | None = None) -> list[dict]:
+    """The ``entity_text_writers`` rows of *entity_ids* (every entity when None).
+
+    They travel with the entities: a restore cannot tell from the mentions it
+    carries whose documents wrote an entity's text (knowledge/audience.py).
+    """
+    if not _has_text_writers(db):
+        return []
+    rows = db.execute(
+        "SELECT entity_id, audience FROM entity_text_writers ORDER BY entity_id, audience"
+    ).fetchall()
+    return [
+        {"entity_id": r[0], "audience": r[1]}
+        for r in rows
+        if entity_ids is None or r[0] in entity_ids
+    ]
+
+
+def _bundle_text_writers(bundle: dict) -> dict[str, set[str]]:
+    """The writer audiences a bundle records per entity id.
+
+    A bundle is untrusted input: a row whose audience is not text this store can
+    bind is no record, and the entity falls back to :func:`_mention_writers`.
+    """
+    out: dict[str, set[str]] = {}
+    rows = bundle.get("entity_text_writers")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
+            continue
+        value = row.get("audience")
+        if not isinstance(value, str):
+            continue
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        writer = value if value == UNKNOWN_WRITER else normalize_audience(value) or ""
+        out.setdefault(row["entity_id"], set()).add(writer)
+    return out
+
+
+def _mention_writers(bundle: dict) -> dict[str, str]:
+    """Per entity id, the writer audience its text gets from the bundle's own mentions.
+
+    For a bundle that records no writer: ``''`` (Global) when every bundle source
+    holding a document that mentions the entity is Global (a document in no source
+    counts as Global), else
+    :data:`UNKNOWN_WRITER` (a bot-only holder, or a holder the bundle cannot name).
+    An entity no mention names is absent, and reads as unknown too.
+    """
+
+    def _rows(key: str) -> list[dict]:
+        rows = bundle.get(key)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    audiences = {s.get("id"): normalize_audience(s.get("audience")) for s in _rows("sources")}
+    holders: dict[object, list[object]] = {}
+    for item in _rows("items"):
+        holders[item.get("id")] = [item["source_id"]] if item.get("source_id") else []
+    for loc in _rows("source_locations"):
+        if loc.get("item_id") in holders:
+            holders[loc["item_id"]].append(loc.get("source_id"))
+    out: dict[str, str] = {}
+    for m in _rows("mentions"):
+        entity_id = m.get("entity_id")
+        if not isinstance(entity_id, str):
+            continue
+        # A document the bundle carries in no source is Global, as the live library
+        # reads one; a mention of a document the bundle does not carry is unknown.
+        item_id = m.get("item_id")
+        sources = holders[item_id] if item_id in holders else [None]
+        globals_only = all(sid in audiences and audiences[sid] is None for sid in sources)
+        if not globals_only or out.get(entity_id) == UNKNOWN_WRITER:
+            out[entity_id] = UNKNOWN_WRITER
+        else:
+            out[entity_id] = ""
+    return out
+
+
 def export_item(self: KnowledgeStore, item_id) -> dict:
     item = self.get_item(item_id)
     if not item:
@@ -243,6 +414,7 @@ def export_item(self: KnowledgeStore, item_id) -> dict:
         "relations": relations,
         "source_locations": locations,
         "mentions": mentions,
+        "entity_text_writers": _text_writer_rows(self.db, entity_id_set),
     }
 
 
@@ -367,6 +539,7 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
         ],
         "source_locations": source_locations,
         "mentions": mentions,
+        "entity_text_writers": _text_writer_rows(self.db),
         # Ownership travels with the content. These rows are what make an
         # imported item manageable at all.
         **state_tables,
@@ -374,6 +547,7 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
 
 
 def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
+    bundle = join_bot_sources(bundle)
     items_imported = 0
     items_refused = 0
     entities_created = 0
@@ -423,7 +597,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             return None
         mapped = source_id_map.get(raw) if isinstance(raw, str) else None
         if mapped is None:
-            raise KnowledgeBundleError(f"'{field}' names a source this bundle does not carry")
+            raise KnowledgeBundleError(NOT_IN_BUNDLE)
         return mapped
 
     self.db.execute("BEGIN IMMEDIATE")
@@ -536,6 +710,16 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 raise KnowledgeBundleError(
                     "'sources.created_at' must be valid UTF-8 text"
                 ) from None
+            # A row at an address only another reader may hold (a bot's own
+            # Auto-added row or upload, or Global's Auto-added row) moves to an
+            # address of its own audience, keeping its documents: left there it
+            # would sit where that reader's next add looks and refuse it every
+            # time. A restore is never refused for it, so a backup holding an
+            # older Global upload named ``bot/...`` restores whole.
+            safe_uri = outside_reserved_space(claimed_uri, normalize_audience(src.get("audience")))
+            if safe_uri != claimed_uri:
+                src = {**src, "uri": safe_uri}
+                claimed_uri = safe_uri
             # One id may name only one uri. ``sources.id`` is a PRIMARY KEY, so no
             # export produces two entries sharing one; accepting them would let the
             # later entry overwrite the earlier one's place in the map and file the
@@ -561,8 +745,14 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             # Resolve by uri first, because the uri is the source's identity
             # across stores while the id is local to whichever store minted it.
             local = self.db.execute(
-                "SELECT id FROM sources WHERE uri = ?", (src["uri"],)
+                "SELECT id, audience FROM sources WHERE uri = ?", (src["uri"],)
             ).fetchone()
+            if local is not None and normalize_audience(local["audience"]) != normalize_audience(
+                src.get("audience")
+            ):
+                # The same uri here is for other readers. Filing the bundle's
+                # documents under it would show one audience's text to another.
+                raise KnowledgeBundleError(NOT_IN_BUNDLE)
             if local is None:
                 target_id = src["id"]
                 if self.db.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone():
@@ -584,9 +774,13 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 # store's SQLite driver raises a class the endpoint's arms do not
                 # name), so it surfaces as a server error; that is a worse ANSWER
                 # than a 400 and a far better OUTCOME than silent misfiling.
+                # The audience travels with the row: a source for one bot must not
+                # arrive Global. An id this store has no bot for is read by the
+                # owner alone, the safe side.
                 self.db.execute(
                     "INSERT INTO sources (id, name, source_type, uri, properties, "
-                    "sync_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "sync_status, audience, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         target_id,
                         src["name"],
@@ -594,6 +788,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                         src["uri"],
                         _without_sync_status(props_text),
                         self._initial_status_or_default(restored),
+                        normalize_audience(src.get("audience")),
                         src.get("created_at", now),
                         now,
                     ),
@@ -616,6 +811,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         # authority to replace or delete it.
         inserted_items: set[str] = set()
         inserted_entities: set[str] = set()
+        entities_with_text: set[str] = set()
         bundle_entity_refs: set[str] = set()
         live_entity_refs: set[str] = set()
         # An account-bound source holds no items: it is queried live and
@@ -730,8 +926,11 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             if cursor.rowcount > 0:
                 entities_created += 1
                 inserted_entities.add(ent["id"])
+                aliases = json.loads(aliases_text)
+                if ent.get("description") or aliases:
+                    entities_with_text.add(ent["id"])
                 # Same transaction as the row, like every alias writer.
-                index_entity_aliases(self.db, ent["id"], json.loads(aliases_text))
+                index_entity_aliases(self.db, ent["id"], aliases)
         # Every row below points at an item by foreign key, so one naming an item
         # this import withheld has nothing to attach to. Skipping such a row keeps
         # the rest of an otherwise valid bundle: leaving it in makes the constraint
@@ -801,6 +1000,20 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 "VALUES (?, ?, ?, ?)",
                 (m["item_id"], m["entity_id"], m.get("context"), m.get("created_at", now)),
             )
+        # An entity this import made gets the writer audiences its bundle recorded
+        # (knowledge/audience.py). Text with no record, from a bundle made before
+        # the record travelled, takes them from the bundle's own mentions.
+        bundle_writers = _bundle_text_writers(bundle)
+        mention_writers = _mention_writers(bundle)
+        for entity_id in sorted(inserted_entities):
+            writers = bundle_writers.get(entity_id, set())
+            if not writers and entity_id in entities_with_text:
+                writers = {mention_writers.get(entity_id, UNKNOWN_WRITER)}
+            for writer in sorted(writers):
+                self.db.execute(
+                    "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) VALUES (?, ?)",
+                    (entity_id, writer),
+                )
         state_rows_imported, dropped_state_rows = self._import_bundle_state(
             bundle, source_id_map, inserted_items, now
         )
@@ -828,7 +1041,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             entities_created -= 1
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self._load_graph()
     return {

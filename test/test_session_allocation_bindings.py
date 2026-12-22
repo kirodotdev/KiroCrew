@@ -121,7 +121,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "forget_starting_agent": ("function", False, "d02e096bed1e", "facade"),
     "get_agent": ("function", False, "f1d40e624ae4", "facade"),
     "get_agent_selection": ("function", False, "b3496bff0391", "facade"),
-    "get_approval_policy": ("function", False, "f1d40e624ae4", "facade"),
+    "get_approval_policy": ("function", False, "141a6e1d84bc", "facade"),
     "get_or_create": ("function", True, "667b2ff4b8ad", "get_or_create"),
     "get_pid": ("function", False, "1290edeed1b6", "facade"),
     "get_provider": ("function", False, "c66f77f7d253", "facade"),

@@ -48,7 +48,7 @@ if TYPE_CHECKING:
         _is_host_search_builtin_call,
         _normalize_tool_name,
         _note_title_only_grant_pattern,
-        _search_deny_target,
+        _search_deny_targets,
         _tool_matches,
         audit_bash_exfiltration,
         builtin_names,
@@ -910,8 +910,7 @@ def _tier_search_target(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     (ratcheted in the tests), so a built-in's only possible hit is the incidental
     one this tier exists to drop.
     """
-    targets = (_search_deny_target(facts.call.raw_params, trim=t) for t in (True, False))
-    for search_target in filter(None, dict.fromkeys(targets)):
+    for search_target in _search_deny_targets(facts.call.raw_params):
         reason = facts.authority.is_denied_synthesized_target(
             search_target,
             facts.manager.operator_denied_regexes(),
@@ -1043,7 +1042,11 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         shell_command=shell_command,
     )
     if gov_reason:
-        return ToolHookResult.deny_policy(gov_reason)
+        return ToolHookResult.deny_policy(
+            gov_reason,
+            layer=getattr(gov_reason, "layer", ""),
+            bind=getattr(gov_reason, "bind", ""),
+        )
     return None
 
 
@@ -1461,7 +1464,7 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
         _resolved_forms_bounded,
     )
 
-    expanded = _fold_same_file_alias(os.path.expanduser(target))
+    expanded = _fold_same_file_alias(os.path.expanduser(target), loopback=False)
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

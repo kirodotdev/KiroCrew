@@ -287,12 +287,16 @@ describe('ArtifactPanel', () => {
       // Non-fullscreen drops the body's card chrome so a markdown artifact
       // matches a markdown FILE in the same panel.
       expect(body.getAttribute('data-flush')).toBe('true')
-      expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)
+      // The name switches in the urgent render; the body reads a deferred value
+      // (useDeferredValue in ArtifactPanel), so the live text lands one render later.
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
     })
 
     it('keeps the body read-only — the change handler is a no-op', async () => {
       renderPanel()
       await screen.findByText(NAME)
+      // The body shows the live text one deferred render after the name (see above).
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
       fireEvent.click(screen.getByRole('button', { name: 'attempt body edit' }))
       // No writer is wired up, so the content is unchanged and nothing throws.
       expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)

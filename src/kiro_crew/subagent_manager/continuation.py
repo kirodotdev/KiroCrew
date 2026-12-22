@@ -1428,17 +1428,35 @@ class ContinuationCoordinator(ManagerComponent):
         # inside its deadline. Polling is already this watcher's ownership
         # model; shutdown cancels the manager-owned task, and a terminal run
         # needs no capture to dispatch.
-        while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
+        # A captured deadline can be 0 (none), so the capture's own mark is read beside
+        # the value: waiting on a nonzero value alone would start this clock at once
+        # while the default is 0, ahead of a run that captures a deadline set meanwhile.
+        while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
         # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
         started = time.monotonic()
-        while (
-            time.monotonic() < started + (info.timeout_secs or self._manager._default_timeout) + 300
-        ):
+        finished_at: float | None = None
+        expired = False
+        while True:
             if info.done and info.id not in self._manager._tasks:
                 break
+            now = time.monotonic()
+            grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
+            if info.done and finished_at is None:
+                finished_at = now
+            # A run with a deadline is given it plus the grace. A run with none is
+            # waited for as long as it runs (the watcher is manager-owned and
+            # ``cancel_all()`` ends it); once it is done its teardown gets the same
+            # grace, so a task entry that is never popped cannot keep the watcher.
+            window = info.timeout_secs
+            if window:
+                expired = now >= started + window + grace
+            elif finished_at is not None:
+                expired = now >= finished_at + grace
+            if expired:
+                break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        else:
+        if expired:
             dropped = list(info.pending_followups)
             logger.warning(
                 "follow_up watcher for %s timed out before the run completed — "
@@ -1526,6 +1544,10 @@ class ContinuationCoordinator(ManagerComponent):
         # sleep between busy attempts settles with the last refusal, which releases the
         # claim, so a later retry of the followed-up run is not refused for nothing.
         raised = False
+        from kiro_crew.messaging import owner_grants
+
+        # A follow-up a non-owner's turn steered in keeps the run's mark.
+        withheld = owner_grants.DISPATCH_WITHHELD.set(owner_grants.withheld_of(info))
         try:
             # Finalization may hold the conversation for a beat after the task is
             # popped (shielded report); retry a bounded number of times.
@@ -1556,6 +1578,7 @@ class ContinuationCoordinator(ManagerComponent):
                     break
                 await asyncio.sleep(self._manager._FOLLOWUP_BUSY_RETRY_SECS)
         finally:
+            owner_grants.DISPATCH_WITHHELD.reset(withheld)
             if followed is not None:
                 # Held only when the claim above was granted; a refused claim is its holder's.
                 self._manager._settle_continuation(info.id, followed, child, raised=raised)

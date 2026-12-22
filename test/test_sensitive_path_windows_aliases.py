@@ -22,6 +22,7 @@ import ntpath
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -236,6 +237,374 @@ def test_a_bare_volume_folds_to_the_drive_root(volume: str) -> None:
     assert security.path_contains_sensitive(volume, base_dir=r"C:\work")
 
 
+def _loopback_shares(path: str) -> list[str]:
+    """The loopback administrative-share spellings of a ``C:\\...`` path."""
+    rest = path[len("C:\\") :]
+    back = [
+        "\\\\localhost\\C$\\",
+        "\\\\127.0.0.1\\c$\\",
+        "\\\\?\\UNC\\localhost\\C$\\",
+        "\\\\.\\UNC\\LOCALHOST\\C$\\",
+        "\\??\\UNC\\localhost\\C$\\",
+        # Win32 normalizes a ``\\.\`` form below ``\\.\``: these climb back onto ``C$``.
+        "\\\\.\\UNC\\localhost\\C$\\..\\C$\\",
+        "\\\\.\\UNC\\localhost\\C$\\..\\..\\..\\UNC\\localhost\\C$\\",
+        # A redirector provider name before the host (Win32 roots the path at it and the
+        # host, so ``..`` climbs back from another drive), and other notations of a
+        # loopback host.
+        "\\\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\;lanmanredirector\\127.0.0.1\\c$\\",
+        "\\\\?\\UNC\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\.\\UNC\\;LanmanRedirector\\;Z:0000000000012345\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\localhost\\D$\\..\\C$\\",
+        "//;LanmanRedirector/;Z:0000000000012345/localhost/D$/../C$.\\",
+        "\\\\;LanmanRedirector\\;LanmanRedirector\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\;Z:00000000000003e7\\localhost\\C$\\..\\..\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\[::1]\\C$\\",
+        "\\\\;LanmanRedirector\\\\localhost\\C$\\",
+        "\\\\;LanmanRedirector\\;Kc\\localhost\\C$\\",
+        "\\\\0::1\\C$\\",
+        "\\\\[0:0::1]\\C$\\",
+        "\\\\--1.ipv6-literal.net.\\C$\\",
+        "\\\\[::1]\\C$\\",
+        "\\\\?\\UNC\\[::1]\\C$\\",
+        "\\\\0:0:0:0:0:0:0:1\\C$\\",
+        "\\\\--1.IPV6-LITERAL.NET\\C$\\",
+        "\\\\0-0-0-0-0-0-0-1.ipv6-literal.net\\C$\\",
+        "\\\\127.000.000.001\\C$\\",
+        "\\\\localhost.\\C$\\",
+        "\\\\127.0.0.1.\\C$\\",
+    ]
+    return [prefix + rest for prefix in back] + ["//localhost/C$/" + rest.replace("\\", "/")]
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _loopback_shares(CRED) + _loopback_shares(LEAF))
+def test_a_loopback_admin_share_spelling_is_refused(path: str) -> None:
+    assert security.is_sensitive_path(path)
+    assert security.is_sensitive_canonical_path(path)
+    assert security.sensitive_path_refusal(path) is not None
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _loopback_shares(HOME))
+def test_the_contains_gate_refuses_a_loopback_admin_share_root(path: str) -> None:
+    assert security.path_contains_sensitive(path)
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("share", ["\\\\localhost\\C$", "\\\\127.0.0.1\\C$\\", "//localhost/c$"])
+def test_a_bare_loopback_admin_share_folds_to_the_drive_root(share: str) -> None:
+    assert security.paths._fold_windows_alias(share) == "C:\\"
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"\\fileserver\C$\Users\alice\.aws\credentials",  # another host's drive
+        r"\\?\UNC\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\localhost\share\Users\alice\.aws\credentials",  # not a drive share
+        r"\\localhost.evil.example\C$\Users\alice\.aws\credentials",
+        r"\\127.0.0.1.evil.example\C$\Users\alice\.aws\credentials",
+        r"\\.\UNC\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\[2001:db8::1]\C$\Users\alice\.aws\credentials",
+        r"\\2001-db8--1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\[localhost]\C$\Users\alice\.aws\credentials",
+        r"\\0x7f000001.evil.example\C$\Users\alice\.aws\credentials",
+        # IPv4 notations Windows does not open as an address, and an IPv4-mapped one.
+        r"\\127.1\C$\Users\alice\.aws\credentials",
+        r"\\0x7f000001\C$\Users\alice\.aws\credentials",
+        r"\\2130706433\C$\Users\alice\.aws\credentials",
+        r"\\::ffff:127.0.0.1\C$\Users\alice\.aws\credentials",
+        r"\\[127.0.0.1]\C$\Users\alice\.aws\credentials",
+        # Zones, and provider names other than the SMB redirector's: Windows opens none.
+        r"\\::1%1\C$\Users\alice\.aws\credentials",
+        r"\\--1s1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\[--1.ipv6-literal.net]\C$\Users\alice\.aws\credentials",
+        r"\\--ffff-7f00-1.ipv6-literal.net\C$\Users\alice\.aws\credentials",
+        r"\\;WebDavRedirector\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;KcNoSuchProvider\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;Csc\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;Z:00000000000003e7\localhost\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\;A\;B\localhost\C$\Users\alice\.aws\credentials",
+        # Win32 roots ``\\;LanmanRedirector\<name>`` at those two names: these ``..`` end on
+        # no drive of this machine.
+        r"\\;LanmanRedirector\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
+        r"\\;LanmanRedirector\;Z:0\localhost\C$\..\..\fileserver\C$\Users\alice\.aws\credentials",
+        "\\\\localhost\\\u017f$\\Users\\alice\\.aws\\credentials",  # long s, not a drive letter
+        "\\\\localhost\\\u212a$\\Users\\alice\\.aws\\credentials",  # Kelvin sign, not K
+    ],
+)
+def test_other_shares_stay_lexical_and_unfolded(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    resolved: list[str] = []
+    monkeypatch.setattr(security.paths, "_resolved_spellings", lambda e: resolved.append(e) or {e})
+    assert security.paths._fold_windows_alias(path) == path
+    assert not security.is_sensitive_path(path)
+    assert not security.path_contains_sensitive(path)
+    assert resolved == []  # a share is never resolved, so its host is never reached
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _loopback_shares(HOME + r"\proj\a.txt"))
+def test_an_ordinary_file_behind_a_loopback_share_stays_allowed(path: str) -> None:
+    assert not security.is_sensitive_path(path)
+
+
+@pytest.mark.parametrize(
+    "share", ["\\\\?\\UNC\\[::1]\\C$", "\\\\?\\UNC\\;LanmanRedirector\\127.0.0.1\\C$"]
+)
+def test_a_link_to_a_loopback_share_spelling_is_judged_as_the_drive_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, share: str
+) -> None:
+    """``D:\\lnk`` links to the home through *share*: the path it resolves to is folded too."""
+    _enter_windows(monkeypatch, tmp_path)
+
+    def through_link(e: str) -> set[str]:
+        return {ntpath.normpath(e.replace("D:\\lnk", share + HOME[2:], 1))}
+
+    monkeypatch.setattr(security.paths, "_resolved_spellings", through_link)
+    assert security.is_sensitive_path("D:\\lnk" + CRED[len(HOME) :])
+    assert not security.is_sensitive_path("D:\\lnk\\proj\\a.txt")
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("prefix", ["\\\\.\\UNC\\localhost\\C$\\", "//?/UNC/127.0.0.1/C$/"])
+def test_a_device_share_name_ending_in_dots_is_judged_as_the_drive_file(prefix: str) -> None:
+    # Win32 drops a final name's trailing dots, so these open the drive files below.
+    rest = len("C:\\")
+    assert security.paths._fold_windows_alias(prefix + "w\\n..") == "C:\\w\\n.."
+    assert security.is_sensitive_path(prefix + CRED[rest:] + "..")
+    assert not security.is_sensitive_path(prefix + HOME[rest:] + "\\proj\\notes..")
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("base", _loopback_shares(HOME))
+def test_a_relative_path_under_a_loopback_share_base_dir_is_refused(base: str) -> None:
+    assert security.is_sensitive_path(r".aws\credentials", base_dir=base)
+    assert security.sensitive_path_refusal(r".docker\config.json", base_dir=base) is not None
+    assert not security.is_sensitive_path(r"proj\a.txt", base_dir=base)
+
+
+def _enter_windows_with_a_share_home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> str:
+    share = "\\\\localhost\\C$\\" + HOME[len("C:\\") :]
+    _enter_windows(monkeypatch, tmp_path)
+    security.paths.os.environ.update(HOME=share, USERPROFILE=share)
+    monkeypatch.setattr(security.paths, "Path", _windows_path_class(share))
+    return share
+
+
+def test_a_share_spelled_home_still_refuses_a_relative_path_under_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """A home spelled as the share is matched as written: base_dir's own join stays a candidate."""
+    share = _enter_windows_with_a_share_home(monkeypatch, tmp_path)
+    assert security.is_sensitive_path(r".aws\credentials", base_dir=share)
+
+
+@pytest.mark.parametrize(
+    "rest", [r"\.aws.\credentials", r"\.aws \credentials", r"\.docker\config.json::$DATA"]
+)
+def test_a_share_spelled_home_refuses_its_trimmed_and_stream_spellings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, rest: str
+) -> None:
+    """The namespace-only fold and trim of each form stay candidates beside the loopback ones."""
+    share = _enter_windows_with_a_share_home(monkeypatch, tmp_path)
+    assert security.is_sensitive_path(share + rest)
+
+
+def test_a_share_spelled_home_refuses_an_nt_unc_spelling_that_resolves_to_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Win32 resolves an NT ``UNC`` spelling to the share, so its unfolded form is resolved too."""
+    share = _enter_windows_with_a_share_home(monkeypatch, tmp_path)
+
+    def to_share(e: str) -> set[str]:
+        return {ntpath.normpath(e.replace("\\??\\UNC\\", "\\\\", 1))}
+
+    monkeypatch.setattr(security.paths, "_resolved_spellings", to_share)
+    assert security.is_sensitive_path("\\??\\UNC\\" + share[2:] + r"\.aws\credentials")
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _loopback_shares(CRED))
+def test_without_the_fold_a_loopback_share_is_allowed(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Mutation check: the loopback fold is what refuses these spellings."""
+    monkeypatch.setattr(security.paths, "_fold_windows_alias", lambda p: p)
+    assert not security.is_sensitive_path(path)
+
+
+#: Stand-ins for this machine's own names and addresses (``paths_resolver._own_share_hosts``).
+OWN_HOSTS = frozenset(
+    {"MYHOST", "myhost", "myhost.corp.example", "10.1.2.3", "fd00::5", "fd00--5.ipv6-literal.net"}
+    | {"\u0414\u041e\u041c-PC", "fe80::5", "fe80::5%7"}  # non-ASCII letters; a link-local one
+)
+
+
+def _own_host_shares(path: str) -> list[str]:
+    """Spellings of a ``C:\\...`` path on a drive share named through this machine's own names."""
+    rest = path[len("C:\\") :]
+    back = [
+        "\\\\MYHOST\\C$\\",
+        "\\\\myhost\\c$\\",
+        "\\\\MyHost.Corp.Example\\C$\\",
+        "\\\\10.1.2.3\\C$\\",
+        "\\\\fd00::5\\C$\\",
+        "\\\\fd00--5.ipv6-literal.net\\C$\\",
+        "\\\\?\\UNC\\MYHOST\\C$\\",
+        "\\\\.\\UNC\\myhost\\C$\\",
+        "\\??\\UNC\\10.1.2.3\\C$\\",
+        "\\\\.\\UNC\\MYHOST\\C$\\..\\C$\\",
+        "\\\\;LanmanRedirector\\MYHOST\\C$\\",
+        "\\\\myhost.\\C$\\",
+        "\\\\\u0414\u041e\u041c-pc\\C$\\",  # its ASCII letters in any case
+        "\\\\[fd00:0:0:0:0:0:0:5]\\C$\\",
+        "\\\\fd00-0-0-0-0-0-0-5.ipv6-literal.net\\C$\\",
+        "\\\\fd00::5%3\\C$\\",  # with a zone
+        "\\\\fd00--5s3.ipv6-literal.net\\C$\\",
+        "\\\\fe80--5s7.ipv6-literal.net\\C$\\",  # a link-local one with its own zone
+        "\\\\fe80--5s07.ipv6-literal.net\\C$\\",  # Windows reads the zone as a number
+        "\\\\fe80::5%0\\C$\\",  # zone 0 is no zone
+    ]
+    return [prefix + rest for prefix in back] + ["//myhost/C$/" + rest.replace("\\", "/")]
+
+
+@pytest.fixture
+def own_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+        security.paths, "_own_share_hosts", lambda: OWN_HOSTS, raising=False
+    )
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(CRED) + _own_host_shares(LEAF))
+def test_a_share_named_through_this_machines_own_name_is_refused(path: str) -> None:
+    assert security.is_sensitive_path(path)
+    assert security.is_sensitive_canonical_path(path)
+    assert security.sensitive_path_refusal(path) is not None
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(HOME))
+def test_the_contains_gate_refuses_an_own_name_share_root(path: str) -> None:
+    assert security.path_contains_sensitive(path)
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize("path", _own_host_shares(HOME + r"\proj\a.txt"))
+def test_an_ordinary_file_behind_an_own_name_share_stays_allowed(path: str) -> None:
+    assert not security.is_sensitive_path(path)
+
+
+@pytest.mark.usefixtures("windows")
+def test_a_host_name_holding_unc_is_not_a_verbatim_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    r"""Win32 stops the ``..`` of ``\\DUNCAN-PC\C$\..\x`` at the share root and opens
+    ``C:\x``: only a ``\\?\UNC\`` or ``\??\UNC\`` prefix makes a share path verbatim."""
+    from kiro_crew.security import paths_resolver
+
+    monkeypatch.setattr(  # raising=False: the name is new, and prove.py runs this on the base
+        security.paths, "_own_share_hosts", lambda: frozenset({"DUNCAN-PC"}), raising=False
+    )
+    path = "\\\\DUNCAN-PC\\C$\\..\\" + CRED[len("C:\\") :]
+    assert security.is_sensitive_path(path)
+    assert security.sensitive_path_refusal(path) is not None
+    assert paths_resolver._fold_loopback_admin_share(r"\\DUNCAN-PC\C$\..\x") == "C:\\..\\x"
+
+
+@pytest.mark.usefixtures("windows", "own_hosts")
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"\\myhost.evil.example\C$\Users\alice\.aws\credentials",
+        r"\\myhostx\C$\Users\alice\.aws\credentials",
+        r"\\10.1.2.30\C$\Users\alice\.aws\credentials",
+        r"\\fd00::50\C$\Users\alice\.aws\credentials",
+        r"\\10.1.515\C$\Users\alice\.aws\credentials",
+        r"\\010.001.002.003\C$\Users\alice\.aws\credentials",  # padded: not opened
+        "\\\\\u0434\u043e\u043c-pc\\C$\\Users\\alice\\.aws\\credentials",  # other letters
+        r"\\;LanmanRedirector\myhostx\C$\Users\alice\.aws\credentials",
+        r"\\myhost\share\Users\alice\.aws\credentials",
+        r"\\fe80--5s12.ipv6-literal.net\C$\Users\alice\.aws\credentials",  # another link
+        r"\\fe80::5%12\C$\Users\alice\.aws\credentials",
+    ],
+)
+def test_a_name_that_is_not_this_machines_stays_lexical(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    resolved: list[str] = []
+    monkeypatch.setattr(security.paths, "_resolved_spellings", lambda e: resolved.append(e) or {e})
+    assert security.paths._fold_windows_alias(path) == path
+    assert not security.is_sensitive_path(path)
+    assert resolved == []
+
+
+@pytest.mark.usefixtures("windows")
+@pytest.mark.parametrize("path", _own_host_shares(CRED))
+def test_without_this_machines_own_names_their_shares_are_allowed(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Mutation check: this machine's own names are what refuse these spellings."""
+    monkeypatch.setattr(security.paths, "_own_share_hosts", frozenset, raising=False)
+    assert not security.is_sensitive_path(path)
+
+
+def test_this_machines_share_hosts_are_the_names_and_addresses_it_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.security import argv_floor_hosts, host_addresses, paths_resolver
+
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="win32"))
+    seed = frozenset({"myhost", "10.1.2.3", "fd00::5"})
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_seed", lambda: seed)
+    monkeypatch.setattr(
+        host_addresses, "_windows_computer_names", lambda: {"MYHOST", "myhost.corp"}
+    )
+    monkeypatch.setattr(
+        host_addresses, "_windows_interface_addresses", lambda: {"fd00::5", "fe80::5%7"}
+    )
+    assert paths_resolver._own_share_hosts.__wrapped__() == {
+        "myhost",
+        "10.1.2.3",
+        "fd00::5",
+        "MYHOST",
+        "myhost.corp",
+        "fe80::5%7",
+    }
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="linux"))
+    assert paths_resolver._own_share_hosts.__wrapped__() == frozenset()
+
+
+@pytest.mark.usefixtures("windows")
+def test_the_own_host_warm_reads_the_share_hosts_a_later_check_folds_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway's own-host warm reads this machine's share hosts once, and a path
+    check after it folds an own-name share from that set without reading them again."""
+    from kiro_crew.security import argv_floor_hosts, host_addresses, paths_resolver
+
+    reads: list[str] = []
+    # raising=False: these names are new, and prove.py runs this on the base
+    monkeypatch.setattr(paths_resolver, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_names", frozenset)
+    monkeypatch.setattr(
+        argv_floor_hosts, "_own_host_seed", lambda: reads.append("seed") or frozenset({"myhost"})
+    )
+    monkeypatch.setattr(
+        host_addresses,
+        "_windows_computer_names",
+        lambda: reads.append("names") or {"MYHOST"},
+        raising=False,
+    )
+    argv_floor_hosts.warm_own_host_names()
+    assert sorted(reads) == ["names", "seed"]
+    assert paths_resolver._own_share_hosts.cache_info().currsize == 1
+    assert security.is_sensitive_path("\\\\MYHOST\\C$\\" + CRED[len("C:\\") :])
+    assert sorted(reads) == ["names", "seed"]
+
+
 @pytest.mark.usefixtures("windows")
 def test_the_raw_spelling_stays_a_candidate() -> None:
     raw = "\\\\?\\" + LEAF
@@ -278,6 +647,7 @@ def test_without_the_fold_the_alias_spellings_are_allowed(
 ) -> None:
     """Mutation check: the fold is what refuses these, not some other candidate."""
     monkeypatch.setattr(security.paths, "_fold_windows_alias", lambda p: p)
+    monkeypatch.setattr(security.paths, "_fold_windows_namespace", lambda p: p)
     assert not security.is_sensitive_path(path)
 
 
@@ -301,7 +671,14 @@ def test_the_fake_windows_home_never_reaches_the_process(
 
 
 @pytest.mark.parametrize(
-    "name", ["\\\\?\\x", "\\\\?\\C:\\Users\\a\\.aws\\credentials", "notes::$DATA", "a.json::$DATA"]
+    "name",
+    [
+        "\\\\?\\x",
+        "\\\\?\\C:\\Users\\a\\.aws\\credentials",
+        "\\\\localhost\\C$\\Users\\a\\.aws\\credentials",
+        "notes::$DATA",
+        "a.json::$DATA",
+    ],
 )
 def test_posix_spellings_are_not_folded(
     monkeypatch: pytest.MonkeyPatch, tmp_path, name: str

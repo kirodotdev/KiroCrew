@@ -66,6 +66,16 @@ vi.mock('../api/client', async (importOriginal) => {
       kirocrewConfig: vi.fn().mockImplementation(() => Promise.resolve(mocks.config ?? {})),
       sessionsSearch: vi.fn().mockResolvedValue({ sessions: [] }),
       setPinnedOrder: vi.fn(async (keys: string[]) => ({ ok: true, order: keys })),
+      // A pinned move outside Manual switches the sort, which a re-read keeps,
+      // and seeds the unpinned rows' order on screen.
+      setManualOrder: vi.fn(async (body: { keys?: string[] }) => ({ ok: true, order: body.keys ?? [], rev: 1 })),
+      patchConfig: vi.fn(async (path: string, value: unknown) => {
+        if (path === 'dashboard.session_sort') {
+          const config = (mocks.config ?? {}) as { dashboard?: Record<string, unknown> }
+          mocks.config = { ...config, dashboard: { ...config.dashboard, session_sort: value } }
+        }
+        return { ok: true }
+      }),
     },
   }
 })
@@ -274,8 +284,8 @@ describe('ChatSidebar – sidebar row order is held during a dnd-kit drag', () =
     expect(order(SLOTS_REORDERED)).toEqual(['chat-c', 'chat-a', 'chat-b'])
   })
 
-  it('reorders only pinned rows and keeps that order under Created: newest', async () => {
-    mocks.config = { dashboard: { session_sort: 'created-desc' } }
+  it('reorders only pinned rows and keeps that order under Manual', async () => {
+    mocks.config = { dashboard: { session_sort: 'manual' } }
     const pinnedSlots = [
       slot('chat-a', TITLE_A, '2026-03-01T00:00:00Z', true),
       slot('chat-b', TITLE_B, '2026-02-01T00:00:00Z', true),
@@ -298,13 +308,41 @@ describe('ChatSidebar – sidebar row order is held during a dnd-kit drag', () =
       })
     })
 
-    await waitFor(() => expect(vi.mocked(api.setPinnedOrder).mock.calls.at(-1)?.slice(0, 2)).toEqual([['chat-b', 'chat-a'], false]))
+    await waitFor(() => expect(vi.mocked(api.setPinnedOrder).mock.calls.filter(([, onlyIfUnset]) => !onlyIfUnset).at(-1)?.slice(0, 2)).toEqual([['chat-b', 'chat-a'], false]))
     rerenderFromStore()
     expect(renderedOrder()).toEqual([TITLE_B, TITLE_A, TITLE_C])
     expect(screen.getAllByTestId('pinned-session-divider')).toHaveLength(1)
   })
 
-  it('shows the insertion line while a pinned row is over another pinned row', () => {
+  it('under Created: newest moves a pinned row in the order drawn without Undo', async () => {
+    mocks.config = { dashboard: { session_sort: 'created-desc' } }
+    const pinnedSlots = [
+      slot('chat-a', TITLE_A, '2026-03-01T00:00:00Z', true),
+      slot('chat-b', TITLE_B, '2026-02-01T00:00:00Z', true),
+      slot('chat-c', TITLE_C, '2026-04-01T00:00:00Z'),
+    ]
+    const { rerenderFromStore } = renderSidebar(pinnedSlots)
+    expect(renderedOrder()).toEqual([TITLE_A, TITLE_B, TITLE_C])
+    act(() => {
+      dnd.active = { id: 'session:chat-a' }
+      dnd.handlers.onDragStart!({
+        active: { id: 'session:chat-a', data: { current: { type: 'session', key: 'chat-a', pinned: true, container: 'root' } } },
+      })
+      dnd.active = null
+      dnd.handlers.onDragEnd!({
+        active: { id: 'session:chat-a', data: { current: { type: 'session', key: 'chat-a', pinned: true, container: 'root' } } },
+        over: { id: 'pinned-session:list:chat-b', data: { current: { type: 'pinned-session', key: 'chat-b', container: 'root' } } },
+      })
+    })
+    await waitFor(() => expect(vi.mocked(api.setPinnedOrder).mock.calls.filter(([, onlyIfUnset]) => !onlyIfUnset).at(-1)?.slice(0, 2)).toEqual([['chat-b', 'chat-a'], false]))
+    expect(api.patchConfig).toHaveBeenCalledWith('dashboard.session_sort', 'manual')
+    expect(screen.queryByTestId('manual-sort-undo')).toBeNull()
+    rerenderFromStore()
+    expect(renderedOrder()).toEqual([TITLE_B, TITLE_A, TITLE_C])
+  })
+
+  it.each(['manual', 'date-desc'])('shows the insertion line while a pinned row is over another pinned row (%s)', sort => {
+    mocks.config = { dashboard: { session_sort: sort } }
     renderSidebar([
       slot('chat-a', TITLE_A, '2026-03-01T00:00:00Z', true),
       slot('chat-b', TITLE_B, '2026-02-01T00:00:00Z', true),
@@ -320,7 +358,26 @@ describe('ChatSidebar – sidebar row order is held during a dnd-kit drag', () =
     expect(screen.getByTestId('pinned-session-insertion')).toBeTruthy()
   })
 
-  it('moves a focused pinned row with Alt+ArrowUp and leaves unpinned rows automatic', async () => {
+  // Outside Manual a pin dropped there is placed by the sort, so no line says where.
+  it.each([['manual', true], ['date-desc', false]])('an unpinned row over a pinned row shows the joining line only under Manual (%s)', (sort, shown) => {
+    mocks.config = { dashboard: { session_sort: sort } }
+    renderSidebar([
+      slot('chat-a', TITLE_A, '2026-03-01T00:00:00Z', true),
+      slot('chat-b', TITLE_B, '2026-02-01T00:00:00Z', true),
+      slot('chat-c', TITLE_C, '2026-01-01T00:00:00Z'),
+    ])
+    dnd.overId = 'pinned-session:list:chat-b'
+    dnd.active = { id: 'session:chat-c' }
+    act(() => {
+      dnd.handlers.onDragStart!({
+        active: { id: 'session:chat-c', data: { current: { type: 'session', key: 'chat-c', pinned: false, container: 'root' } } },
+      })
+    })
+    expect(!!screen.queryByTestId('pinned-session-insertion')).toBe(shown)
+  })
+
+  it.each(['manual', 'date-desc'])('moves a focused pinned row with Alt+ArrowUp (%s)', async sort => {
+    mocks.config = { dashboard: { session_sort: sort } }
     const { rerenderFromStore } = renderSidebar([
       slot('chat-a', TITLE_A, '2026-03-01T00:00:00Z', true),
       slot('chat-b', TITLE_B, '2026-02-01T00:00:00Z', true),
@@ -329,7 +386,7 @@ describe('ChatSidebar – sidebar row order is held during a dnd-kit drag', () =
     const row = screen.getByText(TITLE_B).closest('[data-session-row]') as HTMLElement
     expect(row.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp Alt+ArrowDown')
     fireEvent.keyDown(row, { key: 'ArrowUp', altKey: true })
-    await waitFor(() => expect(vi.mocked(api.setPinnedOrder).mock.calls.at(-1)?.slice(0, 2)).toEqual([['chat-b', 'chat-a'], false]))
+    await waitFor(() => expect(vi.mocked(api.setPinnedOrder).mock.calls.filter(([, onlyIfUnset]) => !onlyIfUnset).at(-1)?.slice(0, 2)).toEqual([['chat-b', 'chat-a'], false]))
     rerenderFromStore()
     expect(renderedOrder()).toEqual([TITLE_B, TITLE_A, TITLE_C])
   })

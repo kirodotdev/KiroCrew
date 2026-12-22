@@ -55,6 +55,9 @@ _LADDERS: dict[str, tuple[str, ...]] = {
     "dashboard/crew_api_unattended.py": (
         "test_crew_api_unattended.py::test_a_kas_plan_approval_on_a_listed_tool_is_left_to_the_owner",
     ),
+    "dashboard/crew_api_structured_output.py": (
+        "test_crew_api_responses_json_schema.py::test_a_kas_plan_approval_is_left_to_the_owner",
+    ),
 }
 
 #: Webhook turns, task decomposition and eval runs read an organisation's ``ask``

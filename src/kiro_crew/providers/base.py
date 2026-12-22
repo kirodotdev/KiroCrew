@@ -148,6 +148,9 @@ class LLMProvider(ABC):
     #: it all the same (rule: ``acp.mcp_start_wait.person_waits``). A provider
     #: that resumes nothing never reads it.
     focus_resume: bool = False
+    #: Milliseconds per step of this provider's last successful start, for a start
+    #: that times its steps (the kiro path's phase map, ``_start_kiro_runtime``).
+    start_phases: dict[str, float] | None = None
     #: True when the session layer starts this provider for background work (a
     #: task run's own process); its unshared ACP runtime is then built
     #: ``background_qos`` (``kiro_crew.windows_background_qos``).

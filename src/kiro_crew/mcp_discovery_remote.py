@@ -33,7 +33,7 @@ from kiro_crew.mcp_discovery_probe_state import (
     downgrade_protocol_version,
     negotiated_protocol_version,
 )
-from kiro_crew.mcp_discovery_server_info import McpServerInfo
+from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
 from kiro_crew.mcp_grant_kas import kas_grant_observed
@@ -343,8 +343,26 @@ async def _runtime_grant_present(
     return None
 
 
-async def _record_grant_presence(server: McpServerInfo) -> None:
-    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+async def _record_crew_custody(server: McpServerInfo) -> bool:
+    """Set the Crew-held sign-in fields when Crew holds *server*'s sign-in; whether it does.
+
+    Read whatever the handshake answered: a server that admits an anonymous
+    handshake and asks for OAuth only on tool calls still has its grant refused
+    by the provider, and only this record says so. A failed read leaves the
+    fields unset and returns False, so it never changes the probe's own result.
+    """
+    try:
+        return await _read_crew_custody(server)
+    except Exception:  # noqa: BLE001 -- a custody read never decides the probe status
+        server.auth_crew_held = False
+        server.auth_grant_present = None
+        server.auth_grant_refused = False
+        # By server NAME only: the url can carry a credential.
+        logger.debug("MCP probe [%s]: Crew sign-in custody not read", server.name, exc_info=True)
+        return False
+
+
+async def _read_crew_custody(server: McpServerInfo) -> bool:
     from kiro_crew.connections import crew_oauth
 
     # The owner key first: an owner server named for a yielding card's slug also
@@ -358,11 +376,21 @@ async def _record_grant_presence(server: McpServerInfo) -> None:
     )
     if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
         key = server.name
-    if key:
-        # Crew serves this server to KAS chats through its proxy, so kiro-cli's
-        # cache and the KAS vault are not where its grant lives.
-        server.auth_crew_held = True
-        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+    if not key:
+        return False
+    # Crew serves this server to KAS chats through its proxy, so kiro-cli's
+    # cache and the KAS vault are not where its grant lives.
+    server.auth_crew_held = True
+    server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+    server.auth_grant_refused = await asyncio.to_thread(
+        crew_grant_refused, key, server.auth_grant_present
+    )
+    return True
+
+
+async def _record_grant_presence(server: McpServerInfo) -> None:
+    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+    if await _record_crew_custody(server):
         return
     server.auth_grant_present = await _runtime_grant_present(
         server.url, server.name, has_headers=bool(server.headers)
@@ -387,6 +415,7 @@ async def _probe_remote(
     server.auth_challenge = False
     server.auth_grant_present = None
     server.auth_crew_held = False
+    server.auth_grant_refused = False
     # ``headers`` maps header names to values. A hand-edited entry can hold a
     # string such as ``"Authorization: Bearer ..."`` or a list there instead,
     # and the request below reads it by name, so without this the error would be
@@ -564,6 +593,10 @@ async def _probe_remote(
                     # badge certifies "tools usable", so this is a failed probe.
                     server.status = "error"
                     server.error = f"tools/list: HTTP {resp.status}"
+                    if _needs_authorization(resp.status, resp.headers, hdrs):
+                        # A server that asks for OAuth only on tool calls: a
+                        # refused Crew-held grant offers Sign in again here too.
+                        await _record_crew_custody(server)
                     _cache_probe(server)
                     return server
                 data = await _read_jsonrpc_response(resp)
@@ -590,6 +623,7 @@ async def _probe_remote(
                 ]
 
         server.status = "ok"
+        await _record_crew_custody(server)
     except UnfurlRejected as exc:
         # Refused by the SSRF vet before contact. Logged by server NAME, never
         # the url: a user-typed url can carry a credential in its userinfo or

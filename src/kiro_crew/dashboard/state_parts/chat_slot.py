@@ -36,6 +36,7 @@ from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
@@ -130,6 +131,7 @@ class _ChatSlot:
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
+        "_mode_own_pick",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -154,6 +156,7 @@ class _ChatSlot:
         "_detail_render_lock",
         "_live_thinking",
         "_last_stop_reason",
+        "_billed_usage",
         "_created_by",
         "_attribution",
         "_participants",
@@ -325,6 +328,7 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -335,6 +339,7 @@ class _ChatSlot:
         "_disk_older_count",
         "_disk_older_generation",
         "_disk_older_durable_count",
+        "_disk_older_rotated_rows",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -395,13 +400,18 @@ class _ChatSlot:
         "_turn_foreign_steered",
         "_turn_mode_opener",
         "_others_wrote",
+        "_wake_foreign_wrote",
+        "_wake_mark_restored",
+        "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
         "_steer_admissions",
@@ -528,6 +538,7 @@ class _ChatSlot:
     _summary_turn_mark: int
     _summary_turn_generation: int
     _last_stop_reason: str
+    _billed_usage: TurnUsage | None
     _created_by: str
     _attribution: Any
     _participants: list[dict[str, Any]]
@@ -589,6 +600,7 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_copy_end_mid: str | None
     fork_point_mid: str | None
     fork_point_ts: str | None
     fork_direction: str | None
@@ -662,6 +674,7 @@ class _ChatSlot:
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
+    _mode_own_pick: bool
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -671,7 +684,7 @@ class _ChatSlot:
     _deny_waivers: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str
@@ -820,6 +833,9 @@ class _ChatSlot:
     _turn_foreign_steered: bool
     _turn_mode_opener: bool
     _others_wrote: bool
+    _wake_foreign_wrote: bool
+    _wake_mark_restored: bool
+    _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
@@ -827,12 +843,16 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
+    _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool
     # The ACP session of a turn KAS started for a background job, else "": its
     # reply row names why (``agent_started.agent_origin_meta``).
     _turn_kas_wake_sid: str
+    # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
+    _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -894,6 +914,7 @@ class _ChatSlot:
     _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
+    _disk_older_rotated_rows: int
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
@@ -965,6 +986,19 @@ class _ChatSlot:
         # file", not "deleted and recreated". Empty means the
         # observation predates this field; the guards then keep prior behavior.
         self._disk_meta_key: str = ""
+
+    @property
+    def created_at_for_new_record(self) -> str:
+        """``created_at`` while this slot has never seen its transcript on disk, else "".
+
+        A record the slot's agent selection creates carries it, so a new chat has one
+        creation time. Once the slot has seen its file, that file's time is the
+        identity the delete guards compare, and a record recreated after a delete
+        must not take it back.
+        """
+        if self._disk_meta_created_at or self._disk_meta_observed:
+            return ""
+        return self.created_at
 
     @property
     def project(self) -> str:

@@ -210,6 +210,14 @@ describe('attachOsc52Copy', () => {
     expect(t.write).not.toHaveBeenCalled()
   })
 
+  it.each([['\x04', false], ['\r', false], ['\x17', true]])('closes the window on closeWindowFor(%j) only for a key that ends a command', (data, applied) => {
+    const t = setup()
+    t.press('y', { key: 'y' })
+    t.handle.closeWindowFor(data)
+    t.send(`c;${b64('copied')}`)
+    expect(t.write).toHaveBeenCalledTimes(applied ? 1 : 0)
+  })
+
   it('ignores a pointer release on another element while the program tracks the mouse', () => {
     const t = setup()
     t.setMouseMode('any')

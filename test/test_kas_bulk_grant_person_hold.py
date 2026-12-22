@@ -27,6 +27,7 @@ from chat_mode_security_helpers import (  # noqa: F401 -- fixtures are requested
 )
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -104,6 +105,8 @@ def _background_approver(state, monkeypatch):
 async def test_a_bulk_grant_answers_a_waiting_background_plan_handoff(
     state, grant, monkeypatch
 ) -> None:
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     # Given: a cron's plan handoff its auto-approve rule left to the person, beside a
     # call only a person may approve
     approve = _background_approver(state, monkeypatch)
@@ -204,6 +207,8 @@ def _client(event):
 async def test_a_bulk_grant_answers_a_waiting_channel_plan_handoff(
     state, grant, _floor_monkeypatch
 ) -> None:
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    _floor_monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.channel import _stream_task
 
     # Given: two agent channel cards waiting, a plan handoff and an ordinary request

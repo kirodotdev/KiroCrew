@@ -53,6 +53,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     # Fields first set by a member an owner module defines, declared so the class names them.
     _claude_shipped_restrictions: frozenset[tuple[str, str]]
     _claude_shipped_hold: Any
+    _claude_seed_denies_left_out: frozenset[str]
+    _claude_seed_denies_left_out_pending: frozenset[str]
     _claude_project_hold_by_hold: bool
     _adopted_substitute_model: str
 
@@ -89,6 +91,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_asks: tuple[str, ...] = ()
         # Whether those held limits cover MCP, so the session runs strictMcpConfig.
         self._claude_held_mcp = False
+        # The agent's own spec prompt for the envelope's systemPrompt, resolved off
+        # the loop before each envelope (_prepare_claude_own_prompt); "" for none.
+        self._claude_own_prompt = ""
         # Project-file holds are read off-loop before each session envelope.
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
@@ -135,6 +140,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # starts pass them in --settings; kept for the client's life
         # (client_claude_mode_seams._start_again_with_settings_in_flag).
         self._claude_settings_in_flag = False
+        # Whether the last envelope's settings could go over stdin and fit the argv
+        # budget whole, and whether Claude Code refused a resume's settings over stdin,
+        # so its later starts pass settings that fit in --settings and send the rest
+        # over stdin; kept for the client's life (client_claude_mode_seams._initialize_session).
+        self._claude_sent_settings_fit_argv = False
+        self._claude_whole_settings_in_flag = False
+        # Whether the last envelope's inline settings, with Crew's own seed carried for
+        # a held repository-root file, were past the budget only because of Crew's own
+        # file asks (_claude_session_meta).
+        self._claude_own_asks_past_budget = False
         # Whether the last session envelope sent left the project tier in, so
         # Claude Code loads the project's own memory files (_claude_session_meta).
         self._claude_project_memory_loaded = False
@@ -476,6 +491,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     )
     _prepare_claude_side_read_denies = _client_claude_session._prepare_claude_side_read_denies
     _prepare_claude_held_asks = _client_claude_session._prepare_claude_held_asks
+    _prepare_claude_own_prompt = _client_claude_session._prepare_claude_own_prompt
     _claude_session_meta = _client_claude_session._claude_session_meta
     _claude_session_excludes_local = _client_claude_starting_mode._claude_session_excludes_local
     _claude_set_mode = _client_claude_starting_mode._claude_set_mode
@@ -522,6 +538,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _push_model_config_option = _client_claude_mode_seams._push_model_config_option
     ensure_ready = _client_claude_mode_seams.ensure_ready
     _initialize_session = _client_claude_mode_seams._initialize_session
+    _wait_for_response = _client_claude_mode_seams._wait_for_response
     _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
     _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed

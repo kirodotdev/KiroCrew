@@ -427,16 +427,30 @@ def take_stop_cut_by_update_ordered() -> list[str]:
 
 
 def take_intent_ordered() -> list[str]:
-    """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once."""
+    """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once.
+
+    A record too old to resume is still deleted; when it names chats, a warning gives how many,
+    its age and the limit.
+    """
     path = intent_path()
     record = _read(path)
     if record is None:
         return []
     path.unlink(missing_ok=True)
     mtime, raw = record
-    if not record_resumes(mtime):
+    names = list(dict.fromkeys(_names(raw)))
+    now = time.time()
+    if not record_resumes(mtime, now=now):
+        if names:
+            logger.warning(
+                "Resume after restart: %d chat(s) not resumed: the restart's record is "
+                "%d min old, over the %d min limit",
+                len(names),
+                (now - mtime) // 60,
+                _INTENT_MAX_AGE_SECS // 60,
+            )
         return []
-    return list(dict.fromkeys(_names(raw)))
+    return names
 
 
 def take_intent() -> frozenset[str]:

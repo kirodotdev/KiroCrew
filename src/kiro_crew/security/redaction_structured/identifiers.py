@@ -176,7 +176,9 @@ def _decoded_key(raw: str) -> str:
                 out.append(int(pair, 16))
                 i += 3
                 continue
-        out += b" " if ch == "+" else ch.encode("utf-8")
+        # ``surrogatepass``: text decoded from bytes that are not UTF-8 holds lone
+        # surrogates, and a key is only compared, never written.
+        out += b" " if ch == "+" else ch.encode("utf-8", "surrogatepass")
         i += 1
     return ascii_lower(out.decode("utf-8", "replace"))
 

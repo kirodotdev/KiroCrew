@@ -1,9 +1,9 @@
 """``kiro_crew.cli_commands`` keeps the patch seams and the surface the one module had.
 
 ``kiro_crew.cli_commands`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the
-``cli_commands_<command>`` owners in its ``_OWNERS``. It keeps the ``tailnet``,
-``telemetry``, ``secrets`` and ``pod`` handlers and its whole import block; callers,
-tests and documents reach every other handler as ``kiro_crew.cli_commands.<name>``.
+``cli_commands_<command>`` owners in its ``_OWNERS``. It keeps its whole import block
+and no handler; callers, tests and documents reach every handler as
+``kiro_crew.cli_commands.<name>``.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules.
 These tests pin what is particular to this one: every name the test trees patch through
@@ -46,30 +46,17 @@ SHARED_FACADE_CHECKS = (
 )
 
 FACADE = "kiro_crew.cli_commands"
-OWNERS = tuple(
-    f"kiro_crew.cli_commands_{name}"
-    for name in (
-        "workspace",
-        "memory",
-        "gateway_api",
-        "app",
-        "agent",
-        "cron",
-        "security",
-        "eval",
-        "learn",
-        "secrets",
-        "usage",
-    )
-)
+#: The facade's own owner list: every check below runs over each owner it names.
+OWNERS = tuple(cli_commands._OWNERS)
+assert OWNERS, "the facade names no owner"
 
 #: Names the test trees are known to patch through the facade, one or more per kind of
 #: seam: an import only owners read (``sel``, ``CronService``), an
 #: owner helper another owner function calls (``_internal_secret``, ``_gateway_send``,
 #: ``_locked_config_write``, ``_markdown_memory_store``), an owner constant, a module or
-#: class rebound on the module (``importlib``, ``Path``), and names only the facade's own
-#: handlers read (``beacon``, ``_marker_port``). The scan below must find all of them, so
-#: a scanner that stops matching goes red instead of passing over nothing.
+#: class rebound on the module (``importlib``, ``Path``), and names only the telemetry and
+#: tailnet owners read (``beacon``, ``_marker_port``). The scan below must find all of them,
+#: so a scanner that stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS = frozenset(
     {
         "sel",
@@ -378,17 +365,9 @@ def test_the_facade_imports_exactly_its_frozen_inventory() -> None:
 
 
 def test_every_function_local_import_in_the_facade_is_read() -> None:
-    source = _source(cli_commands)
-    tree = ast.parse(source)
-    local = [
-        node
-        for fn in ast.walk(tree)
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for node in ast.walk(fn)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-    ]
-    assert local, "the facade's handlers import nothing locally -- the scan went blind"
-    assert unread_local_imports(source) == []
+    # The facade holds no handler, so it may define no function to scan; the planted
+    # case below runs the same scan over its source plus one function and must fail.
+    assert unread_local_imports(_source(cli_commands)) == []
 
 
 def test_the_local_import_check_reports_a_planted_unread_import() -> None:

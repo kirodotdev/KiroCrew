@@ -813,6 +813,56 @@
 
   function txt(v) { return typeof v === 'string' && v.trim() ? v.trim() : null; }
   function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  //: A task's pull request as text, or null. The fold writes `pr` as an INT (the
+  //: `work_report` tool's `pr` is an integer), which `txt` alone reads as absent;
+  //: a non-empty string is read as text. 0 is the fold's "not a number", not a PR.
+  function prText(v) {
+    if (typeof v === 'number') return isFinite(v) && v > 0 && v % 1 === 0 ? String(v) : null;
+    return txt(v);
+  }
+  //: The PR number a `ci.pr` or a task's `pr` names, for matching the two: the
+  //: helper passes on whatever it was given (`123`, `#123`, a pull URL).
+  function prKey(v) {
+    var s = prText(v);
+    if (!s) return null;
+    var m = /^#?(\d+)$/.exec(s) || /\/pull\/(\d+)\/?(?:[?#].*)?$/.exec(s);
+    return m ? String(parseInt(m[1], 10)) : s;
+  }
+  function pullUrl(v) {
+    var s = prText(v);
+    var m = s && /^(https?:\/\/[^?#]*\/pull\/\d+)\/?(?:[?#].*)?$/i.exec(s);
+    return m ? m[1].toLowerCase() : null;
+  }
+  //: How many tasks on the page, across every board, *keep* returns true for.
+  function countTasks(keep) {
+    var n = 0, list = streams();
+    for (var i = 0; i < list.length; i++) {
+      var tasks = tasksOf(list[i]);
+      for (var j = 0; j < tasks.length; j++) if (keep(tasks[j])) n++;
+    }
+    return n;
+  }
+  //: Whether the page left any board or task out, so a count over it proves nothing.
+  function pageOmits() {
+    if ((num(fields().omitted) || 0) > 0) return true;
+    return streams().some(function (s) { return (num(s.tasks_omitted) || 0) > 0; });
+  }
+  //: Whether the `ci` board is this task's PR: the same pull URL, or else the same
+  //: number. A board whose `checks` name tasks (the helper's `--item`) is only for
+  //: those; an id repeats across boards only on a rebuilt board's copy of the task,
+  //: which carries the same PR. A board naming no task needs the only task with that
+  //: number on a page that left none out, because a bare number names no repository.
+  function boardIsFor(board, t) {
+    var ids = Object.keys(board.checks);
+    if (ids.length && ids.indexOf(txt(t.item_id) || '') < 0) return false;
+    var a = pullUrl(board.pr), b = pullUrl(t.pr);
+    if (a && b) return a === b;
+    var key = prKey(t.pr);
+    if (!key || prKey(board.pr) !== key) return false;
+    if (ids.length) return true;
+    if (pageOmits()) return false;
+    return countTasks(function (x) { return prKey(x.pr) === key; }) === 1;
+  }
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -1053,12 +1103,15 @@
   }
 
   //: One task's build counts, or null. Read by `item_id` because that is the only
-  //: identifier the fold guarantees is stable across a render.
+  //: identifier the fold guarantees is stable across a render, and only when the
+  //: board's PR is this task's (`boardIsFor`): a task whose worker reported a new PR
+  //: keeps its id, and an id repeats across boards. A board naming no PR keeps them.
   function checksOf(t) {
     var board = ciBoard();
     if (!board) return null;
     var row = board.checks[txt(t.item_id) || ''];
     if (!row || typeof row !== 'object') return null;
+    if (board.pr && !boardIsFor(board, t)) return null;
     var pass = num(row.pass), fail = num(row.fail), running = num(row.running);
     if (pass === null && fail === null && running === null) return null;
     return { pass: pass || 0, fail: fail || 0, running: running || 0 };
@@ -1085,14 +1138,20 @@
     return null;
   }
 
+  //: The PR chip's words (its PR and its build mark), which the row draws.
+  function chipText(t) {
+    var chip = prChip(t);
+    return chip ? chip.textContent : null;
+  }
+
   //: What a row DRAWS, as one string. Only the drawn values: a row whose credits
   //: moved in the sixth decimal looks identical to a reader, and flashing it would
   //: teach them to ignore the mark.
   function rowDigest(t) {
     return [
-      txt(t.state), txt(t.status), txt(t.verdict), txt(t.summary), txt(t.pr),
+      txt(t.state), txt(t.status), txt(t.verdict), txt(t.summary), prText(t.pr),
       fmtCr(credits(t)), fmtDur(t.duration_ms), txt(t.last_report_at),
-      txt(t.decision), num(t.events_seen),
+      txt(t.decision), num(t.events_seen), chipText(t),
     ].join('\u0001');
   }
 
@@ -1702,7 +1761,7 @@
   //: is not a failure. Drawing both as red spends a reader's attention deciding
   //: which kind of red it is, every time.
   function prChip(t) {
-    var pr = txt(t.pr);
+    var pr = prText(t.pr);
     if (!pr) return null;
     var label = /^\d+$/.test(pr) ? 'PR ' + pr : pr;
     var c = checksOf(t);
@@ -3154,7 +3213,7 @@
     //: finished task wants the thing it produced; a blank area there reads as a
     //: page that failed rather than as work that has not landed.
     var out = [];
-    if (txt(t.pr)) out.push(i18n('pull_request') + ' ' + txt(t.pr));
+    if (prText(t.pr)) out.push(i18n('pull_request') + ' ' + prText(t.pr));
     if (txt(t.state) === 'accepted') out.push(i18n('accepted_by'));
     body.appendChild(section(i18n('dr_result'), out.join(' \u00b7 '), i18n('dr_result_empty')));
 
@@ -3192,7 +3251,7 @@
     var sec = el('div', 'pr-dr-sec');
     sec.appendChild(el('div', 'pr-dr-k', i18n('dr_lanes')));
     var board = ciBoard();
-    var mine = board && txt(board.pr) && txt(board.pr) === txt(t.pr) ? redLanes(board) : [];
+    var mine = board && boardIsFor(board, t) ? redLanes(board) : [];
     if (!mine.length) {
       var c = checksOf(t);
       sec.appendChild(el('div', 'pr-dr-none', c && c.fail === 0 && c.pass > 0

@@ -123,7 +123,7 @@ def test_the_editor_opens_what_is_in_force_not_a_swapped_file(
 
     def edit(path: Path) -> None:
         opened.append(json.loads(path.read_text(encoding="utf-8"))["agent"]["bot_name"])
-        _edit_subagent_timeout(path, 900)
+        _edit_chat_turn_timeout(path, 900)
 
     _install_editor(monkeypatch, edit)
 
@@ -224,25 +224,25 @@ class _EditorInterruptedAtTheTerminal:
         self.returncode = -9
 
 
-def _edit_subagent_timeout(path: Path, value: int) -> None:
+def _edit_chat_turn_timeout(path: Path, value: int) -> None:
     doc = json.loads(path.read_text(encoding="utf-8"))
-    doc.setdefault("agent", {})["subagent_timeout_secs"] = value
+    doc.setdefault("agent", {})["chat_turn_timeout_secs"] = value
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 
 def test_an_edited_old_default_is_kept_on_the_next_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1800 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
-    _install_editor(monkeypatch, lambda p: _edit_subagent_timeout(p, 1800))
+    # 7200 is the old default of an ``auto_adopt`` row, which a load adopts away unless acked.
+    _install_editor(monkeypatch, lambda p: _edit_chat_turn_timeout(p, 7200))
 
     try:
         _run_edit()
     except SystemExit as exc:
         assert exc.code in (0, None)
 
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
-    assert KiroCrewConfig.load().agent.subagent_timeout_secs == 1800
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
+    assert KiroCrewConfig.load().agent.chat_turn_timeout_secs == 7200
 
 
 def test_an_unchanged_copy_says_the_editor_must_wait(

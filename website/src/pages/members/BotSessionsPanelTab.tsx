@@ -9,17 +9,19 @@
  * thread on the left stays where it is. Back or Escape returns to the list.
  *
  * Which session is open is the host's state (`openKey`), kept per Bot, so it
- * survives a switch to the Dashboard tab and back, and the Profile card can open
- * a session here. The Dashboard tab never learns about it.
+ * survives a switch to the Dashboard tab and back, and the Profile card or a
+ * session link (`?session=`) can open a session here. The Dashboard tab never
+ * learns about it.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle, ChevronDown, ChevronLeft, ExternalLink } from 'lucide-react'
 import ChatPane from '../../components/ChatPane'
+import type { CapabilityFix } from '../chat/ErrorCard'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
-import { isTerminalApprovalRefusal } from '../../api/apiError'
+import { apiErrorCode, isTerminalApprovalRefusal } from '../../api/apiError'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
@@ -39,7 +41,7 @@ import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
 import { Btn } from '../../components/ui'
-import MateSessionsList, { MateSessionRecap, useMateSessionWorkers } from './MateSessionsList'
+import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
 import { useSlotActivity } from './useSlotActivity'
 
 export interface BotSessionsPanelTabProps {
@@ -65,27 +67,78 @@ export interface BotSessionsPanelTabProps {
   /** A row whose session is browsing now offers Live, which opens that live
    *  view big in the panel's Preview tab. */
   onWatchBrowser?: (key: string) => void
+  /** The session a link names (`?session=`): opened once the server says it is
+   *  one of this Bot's sessions; the list says so when the server says it is not. */
+  linkKey?: string | null
+  /** The link is done with: answered, or a session the person opened came first. */
+  onLinkSettled?: () => void
+  /** An error card's fix that opens a bot's settings (`ChatPaneProps.onOpenCapabilities`). */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }
 
-export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser }: BotSessionsPanelTabProps) {
+export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
   const { t } = useTranslation()
+  // Read only while a link waits; the list and the open session share this answer.
+  const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
+  const listedLink = !!linkKey && workers.some(w => w.key === linkKey)
+  // A key the list does not name is asked of its own recap route: the list leaves
+  // out closed sessions past its page and its read can fail, while the recap
+  // answers for the Bot's whole tree. Asked once a read in flight has answered,
+  // since it may name a session closed since the cached one.
+  const recap = useQuery({
+    queryKey: mateRecapQueryKey(root, linkKey || ''),
+    queryFn: () => api.crewWorkerRecap(root, linkKey || ''),
+    enabled: !!linkKey && !listedLink && slotsLoaded && !listed.isPending && !listed.isFetching,
+    staleTime: 0,
+    refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
+  })
+  // Only a read this link made answers it: a cached recap may predate the session's deletion.
+  const fresh = recap.isFetchedAfterMount
+  const linked = listedLink || (!!linkKey && fresh && recap.isSuccess)
+  // Only the server's own answer says the key is not this Bot's; any other
+  // failure keeps the link waiting, with the list and a notice on screen.
+  const notTheBots = !linked && !!linkKey && fresh && apiErrorCode(recap.error) === 'not_a_worker'
+  const linkFailed = !linked && !!linkKey && fresh && recap.isError && !notTheBots
+  const [linkMissed, setLinkMissed] = useState(false)
+  // A new link retires the last one's notice; declared first, so an answer known in the same commit still shows.
+  useEffect(() => { if (linkKey) setLinkMissed(false) }, [linkKey])
+  useEffect(() => {
+    if (!linkKey) return
+    // A session the person opened while the link waited stands.
+    if (openKey && openKey !== linkKey) { onLinkSettled?.(); return }
+    if (!linked && !notTheBots) return
+    if (linked) onOpenKey(linkKey)
+    setLinkMissed(notTheBots)
+    onLinkSettled?.()
+  }, [linkKey, openKey, linked, notTheBots, onOpenKey, onLinkSettled])
+  // The notice answers the link only until a session opens.
+  useEffect(() => { if (openKey) setLinkMissed(false) }, [openKey])
   if (openKey) {
     return (
       <BotSessionView key={openKey} root={root} mateName={mateName} sessionKey={openKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
-        onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} />
+        onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} onOpenCapabilities={onOpenCapabilities} />
     )
   }
+  const linkNotice = (
+    <>
+      {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
+      {linkMissed && <ErrorNotice variant="inline" testId="bot-sessions-link-missed" message={t('pages.membersPage.sessions_panel_link_missed', { name: mateName })} onDismiss={() => setLinkMissed(false)} />}
+      {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
+      {linkFailed && <ErrorNotice variant="inline" testId="bot-sessions-link-failed" message={t('pages.membersPage.sessions_panel_link_failed')} />}
+    </>
+  )
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3" data-testid="bot-sessions-panel">
       <MateSessionsList root={root} mateName={mateName} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
         onOpen={w => onOpenKey(w.key)} header={header}
         onWatch={onWatchBrowser ? w => onWatchBrowser(w.key) : undefined}
-        empty={<p className="m-0 text-[13px] text-muted" data-testid="bot-sessions-panel-empty">{t('pages.membersPage.sessions_panel_empty')}</p>} />
+        notice={linkNotice}
+        empty={<>{linkNotice}<p className="m-0 text-[13px] text-muted" data-testid="bot-sessions-panel-empty">{t('pages.membersPage.sessions_panel_empty')}</p></>} />
     </div>
   )
 }
 
-function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden }: {
+function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden, onOpenCapabilities }: {
   root: string
   mateName: string
   sessionKey: string
@@ -96,6 +149,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   onOpenInChat: (key: string) => void
   onPaneFocusChange?: (focused: boolean) => void
   panelHidden: boolean
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
@@ -108,7 +162,11 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   const [recapOpen, setRecapOpen] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [reopenFailed, setReopenFailed] = useState(false)
-  const title = sessionDisplayTitle({ key: sessionKey, title: worker?.title || slot?.title || '' })
+  // A closed session past the list's page is named by the recap a link read:
+  // watched, never fetched here, so the cache keeps it while the view is open.
+  const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: () => api.crewWorkerRecap(root, sessionKey), enabled: false })
+  const knownTitle = worker?.title || slot?.title || linkRecap.data?.title || ''
+  const title = sessionDisplayTitle({ key: sessionKey, title: knownTitle })
   const group = worker?.group ?? (slot ? crewWorkerGroupOfRow(slot) : undefined)
   const resultTone = wakeResultTone(worker?.wake_result)
   const remote = worker?.remote_crew
@@ -125,11 +183,10 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
     setReopenFailed(false)
     let opened = ''
     try {
-      const title = worker?.title || ''
-      const d = await api.resumeChatSlot(`dashboard_${sessionKey}`, title)
+      const d = await api.resumeChatSlot(`dashboard_${sessionKey}`, knownTitle)
       if (d.ok) {
         opened = d.key || sessionKey
-        dispatch(addSlotOptimistic({ key: opened, title: title || opened, messages: 0, running: false, mode: d.mode, surface: d.surface ?? d.mode, memory_mode: d.memory_mode }))
+        dispatch(addSlotOptimistic({ key: opened, title: knownTitle || opened, messages: 0, running: false, mode: d.mode, surface: d.surface ?? d.mode, memory_mode: d.memory_mode }))
         dispatch(updateSlot({ key: opened, mode: d.mode, surface: d.surface ?? d.mode }))
       }
     } catch { /* said below */ }
@@ -219,6 +276,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
       <RunInTerminalScope.Provider value={terminalScope}>
         <ChatPane slotKey={sessionKey} frameless focused={claimsKeys || undefined} pushToTalk={claimsKeys}
           historyKnown={slot.messages > 0}
+          onOpenCapabilities={onOpenCapabilities}
           onFocus={() => setPaneFocused(true)} />
       </RunInTerminalScope.Provider>
     )

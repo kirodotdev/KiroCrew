@@ -25,7 +25,7 @@ from chat_test_helpers import _make_state
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 from token_auth_helpers import clear_nonces  # noqa: F401 -- the autouse fixture registers by import
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
@@ -519,7 +519,9 @@ async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) 
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log) -> None:
+async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -> None:
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.safety_override import safety_override
 
     async with TestClient(TestServer(_app(state, "ssm"))) as client:

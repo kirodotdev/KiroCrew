@@ -27,19 +27,28 @@ import asyncio
 import importlib
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.dashboard.deny_override import (
+    DENY_OVERRIDE_KEY_SHOWN_AS,
+    DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
     deny_override_enabled,
     live_dashboard_state,
+    override_card_stop,
     slot_is_owners,
     unlocked_deny_key,
 )
+from kiro_crew.security import deny_scope
 from kiro_crew.security.deny_waiver import deny_key_description
 from kiro_crew.trust_patterns import extract_bash_command
 
 logger = logging.getLogger(__name__)
+
+#: The card field that carries the rule's scope stop into the coordinator record
+#: (``deny_override_*`` fields are copied there), read when YOLO is turned on.
+DENY_OVERRIDE_STOP_KEY = "deny_override_stop"
 
 
 def _root_chat(root_session_key: str, state: Any = None) -> tuple[Any, Any]:
@@ -60,6 +69,82 @@ def _root_chat(root_session_key: str, state: Any = None) -> tuple[Any, Any]:
     if getattr(slot, "_others_wrote", False) is True:
         return None, None
     return state, slot
+
+
+def auto_rests_on_chat_yolo(root_session_key: str, *, state: Any = None) -> bool:
+    """Whether a stored ``"auto"`` under chat *root_session_key* can rest on its own YOLO only.
+
+    True while that chat holds a live per-chat YOLO, no gateway grant is on, and
+    the chat holds no Trust of its own (``_trust``, a scoped trust): then the
+    ``"auto"`` reaches only a run whose spawn tree started from a turn that follows
+    the chat's mode (:func:`spawned_child_chat_yolo`). A root slot that cannot be
+    read while that YOLO is live answers True, so the origin check still applies.
+    Any error: True. A memory read.
+    """
+    try:
+        if not root_session_key.startswith("dashboard:"):
+            return False
+        from kiro_crew.dashboard import chat_yolo
+
+        if not chat_yolo.live(root_session_key):
+            return False
+        from kiro_crew.safety_override import safety_override
+
+        if safety_override().has_grant():
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+        state = live_dashboard_state(state)
+        get_slot = getattr(state, "get_slot", None)
+        slot = get_slot(dashboard_slot_key(root_session_key)) if callable(get_slot) else None
+        if slot is None:
+            return True
+        from kiro_crew.dashboard.slot_projection import live_trust_scope
+
+        return not (getattr(slot, "_trust", False) is True or live_trust_scope(slot))
+    except Exception:
+        logger.debug("Could not read what a stored auto rests on", exc_info=True)
+        return True
+
+
+def spawn_not_reached_by_chat_yolo(root_session_key: str) -> bool:
+    """Whether a spawn asked for now must not start unasked on chat *root_session_key*'s "auto".
+
+    True when that "auto" rests on the chat's own YOLO alone
+    (:func:`auto_rests_on_chat_yolo`) and the spawn came from a turn that does not
+    follow the chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``: a channel's,
+    a teammate's or a cron's): that spawn asks, as the run's own calls would.
+    """
+    from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+    return not SPAWN_FOLLOWS_CHAT_MODE.get() and auto_rests_on_chat_yolo(root_session_key)
+
+
+def spawned_child_chat_yolo(root_session_key: str, info: Any, *, state: Any = None) -> bool:
+    """Whether the own YOLO of the chat a spawned run's tree started from reaches it now.
+
+    Asked per request, so a YOLO turned on after the run started reaches its next
+    call and one turned off stops it. The run follows its chat's mode
+    (``info._deny_follows_chat_mode``: never a run a cron's, a teammate's or a
+    channel's turn started), the root is a dashboard chat a person drives with no
+    other work in it (:func:`_root_chat`), and that chat's YOLO reaches its slot
+    (``effective_mode.chat_yolo_reaches``). An unknown root, or any error: False.
+    """
+    try:
+        if getattr(info, "_deny_follows_chat_mode", False) is not True:
+            return False
+        # Nor a run a non-owner's channel turn reached (``messaging.owner_grants``).
+        if getattr(info, "_owner_grants_withheld", False) is True:
+            return False
+        _, slot = _root_chat(root_session_key, state)
+        if slot is None:
+            return False
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        return chat_yolo_reaches(slot)
+    except Exception:
+        logger.debug("Could not read the root chat's own YOLO", exc_info=True)
+        return False
 
 
 def _offered_key(tier: str, reason: str) -> str | None:
@@ -96,9 +181,13 @@ async def spawned_child_override(
     key = await asyncio.to_thread(_offered_key, tier, reason)
     if key is None:
         return frozenset()
-    scope, by = await _ask_owner(state, slot, ask, key, reason, watch)
+    stop = await asyncio.to_thread(deny_scope.rule_stop, key)
+    scope, by = await _ask_owner(state, slot, ask, key, reason, watch, stop)
     if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
         # Rejected, expired, or the switch went off while the card showed.
+        return frozenset()
+    if by == "yolo" and await asyncio.to_thread(deny_scope.applies_under_yolo, key):
+        # Turning YOLO on answered it, but the rule is now at the YOLO stop.
         return frozenset()
 
     def _commit() -> bool:
@@ -142,26 +231,78 @@ async def spawned_child_session_waivers(
     return waivers
 
 
-def yolo_would_pass(state: Any, record: Any) -> bool:
+def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None = None) -> bool:
     """Whether a live YOLO would have drawn no card for the coordinator override *record*.
 
     The card's chat is one a person created and drives from the dashboard, no
-    other work reached it, and a live YOLO reaches it: the conditions of the
-    spawned child's YOLO pass (``deny_override.spawned_child_yolo_waivers``).
-    Blocking: it reads config.
+    other work reached it, a live YOLO reaches it, and the scope stop of the rule
+    that drew the card is below YOLO: as saved now (*stop_of*, ``deny_scope.rule_stops_now``
+    read off the loop by the caller; ``deny_override.override_card_stop``), else as
+    recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`,
+    YOLO when the record has none). These are the conditions of the spawned child's
+    YOLO pass (``deny_override.spawned_child_yolo_waivers``). Blocking: it reads config.
     """
+    record = record or {}
     get_slot = getattr(state, "get_slot", None)
-    key = str((record or {}).get("slot") or "")
+    key = str(record.get("slot") or "")
     slot = get_slot(key) if callable(get_slot) and key else None
     if slot is None or not slot_is_owners(slot) or getattr(slot, "_others_wrote", False) is True:
         return False
     if not (state.is_yolo_active() and state.yolo_reaches(slot)):
         return False
+    # The rule's stop as saved now when the caller read it (*stop_of*), else the
+    # one recorded when the card was drawn. The answer's own re-check
+    # (:func:`spawned_child_override`) reads the saved stop again off the loop.
+    if stop_of is not None:
+        stop = override_card_stop(
+            stop_of,
+            state._approval_futures.get(str(record.get("id") or "")),
+            str(record.get(DENY_OVERRIDE_META_KEY) or ""),
+            shown=bool(record.get(DENY_OVERRIDE_KEY_SHOWN_AS)),
+        )
+    else:
+        stop = str(record.get(DENY_OVERRIDE_STOP_KEY) or deny_scope.STOP_YOLO)
+    if deny_scope.applies_in(stop, deny_scope.STOP_YOLO):
+        return False
     return deny_override_enabled()
 
 
+def sweep_yolo_override_cards(
+    state: Any, audit: Any, *, session: str = "", stop_of: Callable[..., str] | None = None
+) -> None:
+    """Allow once every waiting sub-agent override card a live YOLO would not have drawn.
+
+    Run when YOLO is turned on: for the whole gateway (*session* empty), or for
+    one chat's own YOLO, where only the cards of the chat whose session is
+    *session* are answered. *audit* is called with each card id answered. *stop_of*
+    is each rule's stop as saved now (:func:`yolo_would_pass`). The run judges each
+    call again (``resolve_state_override``).
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+    from kiro_crew.dashboard.interaction_coordinator import (
+        ApprovalCoordinator,
+        is_override_record,
+    )
+
+    for aid in list(state._approval_futures):
+        fut = state._approval_futures.get(aid)
+        record = state._pending_approvals.get(aid) or {}
+        if fut is None or fut.done() or not is_override_record(record):
+            continue
+        if session:
+            get_slot = getattr(state, "get_slot", None)
+            slot = get_slot(str(record.get("slot") or "")) if callable(get_slot) else None
+            if slot is None or effective_session_key(slot) != session:
+                continue
+        if yolo_would_pass(state, record, stop_of) and ApprovalCoordinator.resolve_state_override(
+            state, aid, DENY_OVERRIDE_ONCE, by="yolo"
+        ):
+            audit(aid)
+
+
 async def _ask_owner(
-    state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any
+    state: Any, slot: Any, ask: Any, key: str, reason: str, watch: Any, stop: str
 ) -> tuple[str, str]:
     """Show the override card in *slot*; ``(scope, answered by)``, or ``("", "")``."""
     # Through the chat runner, the one importer of its owners (it serves their
@@ -179,6 +320,11 @@ async def _ask_owner(
     command = extract_bash_command(getattr(ask.event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
+    # The rule's scope stop, read by :func:`yolo_would_pass`.
+    card[DENY_OVERRIDE_STOP_KEY] = stop
+    # The exact refusal key: the coordinator keeps it with the card's future in memory
+    # only, never on the record (``deny_override.hold_exact_key``).
+    card["key"] = key
     # A request id is counted per connection, so it recurs across runs.
     approval_id = f"{ask.request_id}-{uuid.uuid4().hex[:12]}"
     token = watch.opened(ask) if watch is not None else None

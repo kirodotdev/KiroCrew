@@ -1061,9 +1061,7 @@ class SessionAllocationService:
 
             if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
                 harness = getattr(runtime, "_harness", None)
-                engine = getattr(harness, "bundle_engine_version", "") or getattr(
-                    harness, "relay_engine_version", ""
-                )
+                engine = getattr(harness, "bundle_engine_version", "")
                 if host_is_registry_governed() or not engine_shares_chats(
                     engine if isinstance(engine, str) else None
                 ):
@@ -1693,13 +1691,28 @@ class SessionAllocationService:
             return None
         return session.provider.is_process_alive()
 
-    def get_approval_policy(self, key: str) -> str:
-        session = self._sessions.get(self._owner._fold_key(key))
+    def get_approval_policy(self, key: str, *, yolo_session: str = "") -> str:
+        """*key*'s stored policy, ``""`` for an ``"auto"`` nothing keeps any more.
+
+        *yolo_session* names the chat whose own YOLO also keeps it (a sub-agent's
+        lineage root, ``turn_session.yolo_session_of``); empty adds none.
+        """
+        folded = self._owner._fold_key(key)
+        session = self._sessions.get(folded)
         policy = session.approval_policy if session else ""
         if policy == "auto":
             from kiro_crew.approval_mode_policy import stored_auto_permitted
+            from kiro_crew.dashboard import chat_yolo
 
-            if not stored_auto_permitted():
+            # The lineage root's refusal is a veto: a sub-agent's own "auto" came
+            # from that chat, so its Trust fallback must not outlive the root's.
+            if yolo_session and chat_yolo.refuses_auto(yolo_session):
+                return ""
+            if not (
+                stored_auto_permitted(folded)
+                or (key != folded and stored_auto_permitted(key))
+                or (yolo_session and stored_auto_permitted(yolo_session))
+            ):
                 return ""
         return policy
 

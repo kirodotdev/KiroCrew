@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import _process_group_supervisor, platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import children, spawn
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -477,8 +476,14 @@ def test_the_launch_runs_the_supervisor_with_a_control_pipe_only_the_handle_hold
     assert prepared == [
         (["tool", "--flag"], "strict", False, {"extra_hidden_dirs": ("hidden-dir",)})
     ]
-    assert argv[:4] == (sys.executable, "-I", "-c", children._SUPERVISOR_CODE)
-    assert argv[4:] == (
+    assert argv[:5] == (
+        supervised_tree.supervisor_interpreter(),
+        "-I",
+        "-S",
+        "-c",
+        children._SUPERVISOR_CODE,
+    )
+    assert argv[5:] == (
         "--reap-survivors",
         f"--control-fd={read_end}",
         "--stop-grace=0",
@@ -522,7 +527,7 @@ def test_a_relative_program_reaches_the_supervisor_as_the_path_exec_would_take(
     async def scenario():
         _proc, control, _job, _cleanup = await _launch(cwd=cwd)
         os.close(control)
-        return created[0][7], os.getcwd()
+        return created[0][8], os.getcwd()
 
     program, here = _run(scenario())
     assert os.path.isabs(program)
@@ -543,7 +548,7 @@ def test_a_relative_program_resolves_against_an_absolute_working_directory(
     async def scenario():
         _proc, control, _job, _cleanup = await _launch(cwd=str(tmp_path))
         os.close(control)
-        return created[0][7]
+        return created[0][8]
 
     assert _run(scenario()) == os.path.join(str(tmp_path), "./x")
 

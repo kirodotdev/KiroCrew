@@ -22,6 +22,7 @@ import TruncatedText from './TruncatedText'
 import { canPickFolderNatively, hasNativeFolderPicker } from '../lib/electron'
 import { isMac } from '../utils/platform'
 import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
+import { editorFileUrl } from '../utils/remoteEditorUrl'
 
 /** Extract the target file path from unified-diff header lines.
  *
@@ -104,18 +105,9 @@ const ROOTLESS_ABS_RE = /^(home|Users|tmp|var|opt|workplace)\//
 
 const basename = pathBasename
 
-/** `path` as the `vscode://file` link the desktop app opens after asking
- *  (`electron/external-scheme.js`). Each segment is percent-encoded, `!'()*`
- *  included, so a space or `(` stays inside that link's path characters. A
- *  drive path goes as `/C:/<path>`, `/`-separated with the drive bare: the
- *  only drive form that link check takes. */
+/** `editorFileUrl` for VS Code, the editor a modifier-click in a diff opens. */
 export function vscodeFileUrl(path: string, line?: number): string {
-  const drive = WINDOWS_ABS_PATH_RE.test(path) ? `/${path.slice(0, 2)}` : ''
-  const rest = drive ? path.slice(2).replace(/\\/g, '/') : path
-  const encoded = rest.split('/')
-    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/')
-  return `vscode://file${drive}${encoded}${line === undefined ? '' : `:${line}`}`
+  return editorFileUrl('vscode', path, line)
 }
 
 /** On a click with the platform's primary modifier (Cmd on macOS, Ctrl

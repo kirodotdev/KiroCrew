@@ -1,6 +1,7 @@
 name: GPT 6.1 Review
 
-# Second AI reviewer using OpenAI GPT-6.2 Sol via Amazon Bedrock (Mantle).
+# Second AI reviewer using OpenAI GPT-6.2 Astra via Amazon Bedrock (Mantle),
+# falling back to GPT-6.2 Sol when Astra fails for capacity or throttling.
 # Runs alongside claude-review.yml to provide a second independent perspective.
 # Runs the Codex CLI directly with model_provider = amazon-bedrock; the CLI
 # authenticates to Bedrock with the OIDC role's SigV4 credentials via the AWS
@@ -257,6 +258,9 @@ jobs:
           if [ -n "$actor" ] && [ -n "$source" ]; then
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
+            # Line 3 of the record names an agent sign-off and the person it acted for.
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -347,10 +351,87 @@ jobs:
           # pass fails closed with no verdict.
           cat > "$HOME/.codex/config.toml" <<'EOF'
           model_provider = "amazon-bedrock"
-          model = "openai.gpt-6.2-sol"
+          model = "openai.gpt-6.2-astra"
           model_reasoning_effort = "medium"
           web_search = "disabled"
           EOF
+          # The capacity fallback every GPT call in this job uses. Written here, from
+          # this workflow's own text, and sourced by each model step; the read-only
+          # review sandbox cannot rewrite it. Pinned byte-identical across the GPT
+          # lanes and exercised by test_gpt_model_fallback.py.
+          cat > "$HOME/.codex/gpt-model-fallback.sh" <<'GPT_FALLBACK_EOF'
+          # --- gpt model fallback (one copy per GPT lane; pinned by test_gpt_model_fallback.py) ---
+          # Primary review model, and the one a call falls back to when the primary
+          # fails for capacity or throttling. Any other failure keeps today's
+          # behaviour: no second call, and the pass fails closed.
+          GPT_PRIMARY_MODEL="openai.gpt-6.2-astra"
+          GPT_FALLBACK_MODEL="openai.gpt-6.2-sol"
+          GPT_CODEX_CONFIG="$HOME/.codex/config.toml"
+          GPT_MODELS_USED="$HOME/.codex/gpt-models-used"
+
+          gpt_current_model() {
+            sed -n 's/^model = "\(.*\)"$/\1/p' "$GPT_CODEX_CONFIG"
+          }
+
+          # The CLI's final line-leading ERROR in the log tail decides the retry.
+          gpt_capacity_failure() {
+            tail -c 4000 "$1" 2>/dev/null \
+              | grep -E '^ERROR: ' | tail -n 1 \
+              | grep -Eiq '(\b429\b|too many requests|too many tokens|throttl|rate limit|\b503\b|service ?unavailable|model ?not ?ready|at capacity|overloaded|insufficient capacity)'
+          }
+
+          # Point the CLI config at the fallback model. Returns 1 when the config is
+          # not on the primary, so a job falls back at most once.
+          gpt_use_fallback_model() {
+            [ "$(gpt_current_model)" = "$GPT_PRIMARY_MODEL" ] || return 1
+            rm -f "$GPT_CODEX_CONFIG.tmp" || return 1
+            sed "s/^model = \"${GPT_PRIMARY_MODEL//./\\.}\"\$/model = \"$GPT_FALLBACK_MODEL\"/" "$GPT_CODEX_CONFIG" > "$GPT_CODEX_CONFIG.tmp" || return 1
+            mv "$GPT_CODEX_CONFIG.tmp" "$GPT_CODEX_CONFIG" || return 1
+            [ "$(gpt_current_model)" = "$GPT_FALLBACK_MODEL" ]
+          }
+
+          # Which model answered a call, for the job summary and the review comment.
+          gpt_record_model() {
+            local label="$1" fell="$2" answered="$3" line
+            line="$label: \`$(gpt_current_model)\`"
+            [ -n "$fell" ] && line="$line (fallback: \`$GPT_PRIMARY_MODEL\` hit a capacity or throttling error)"
+            [ "$answered" = "yes" ] || line="$line, no answer"
+            printf '%s\n' "$line" >> "$GPT_MODELS_USED"
+            printf -- '- GPT model, %s\n' "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+
+          # gpt_call LABEL OUTPUT LOG WALL COMMAND... shares one deadline across attempts.
+          gpt_call() {
+            local label="$1" out="$2" log="$3" wall="$4" rc fell="" answered="no"
+            local remaining deadline
+            shift 4
+            [[ "$wall" =~ ^([0-9]+)([ms]?)$ ]] || return 2
+            remaining=$((10#${BASH_REMATCH[1]}))
+            if [[ "${BASH_REMATCH[2]}" = m ]]; then remaining=$((remaining * 60)); fi
+            (( remaining > 0 )) || return 2
+            deadline=$(( $(date +%s) + remaining ))
+            while :; do
+              rm -f "$out"
+              rc=0
+              timeout "${remaining}s" "$@" 2>&1 | tee "$log" || rc=$?
+              if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+                answered="yes"
+                break
+              fi
+              [ "$rc" -ne 124 ] && gpt_capacity_failure "$log" || break
+              remaining=$(( deadline - $(date +%s) ))
+              if (( remaining >= 60 )) && gpt_use_fallback_model; then
+                echo "::warning::GPT $label: $GPT_PRIMARY_MODEL hit a capacity or throttling error (exit ${rc}); retrying once on $GPT_FALLBACK_MODEL."
+                fell="yes"
+                continue
+              fi
+              break
+            done
+            gpt_record_model "$label" "$fell" "$answered"
+            return "$rc"
+          }
+          # --- end gpt model fallback ---
+          GPT_FALLBACK_EOF
 
       # The diff the GPT reviewer starts from, written by the same base-owned
       # builder as every other lane's prefetch (whole-file deletion bodies off
@@ -772,15 +853,17 @@ jobs:
           AWS_REGION: us-east-1
         run: |
           set -uo pipefail
+          . "$HOME/.codex/gpt-model-fallback.sh"
           dir="$(mktemp -d "$RUNNER_TEMP/codex-preflight.XXXXXX")"
-          model="$(sed -n 's/^model = "\(.*\)"$/\1/p' "$HOME/.codex/config.toml")"
           rc=0
-          timeout 5m \
+          # A capacity or throttling error here moves the whole job to the
+          # fallback model before either pass starts.
+          gpt_call preflight "$dir/reply.md" "$dir/log.txt" 5m \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only --skip-git-repo-check --ephemeral -C "$dir" \
             --output-last-message "$dir/reply.md" \
-            "Reply with the single word OK and nothing else. Do not run any command." \
-            > "$dir/log.txt" 2>&1 || rc=$?
+            "Reply with the single word OK and nothing else. Do not run any command." || rc=$?
+          model="$(gpt_current_model)"
           if [ "$rc" -ne 0 ] || [ ! -s "$dir/reply.md" ]; then
             tail -c 2000 "$dir/log.txt"
             echo "::error::The review model ${model:-<unset>} did not answer a one-line preflight under this lane's role (AWS_CODEX_BEDROCK_ROLE_ARN, exit ${rc}). Check that the id is served in us-east-1 and that the role may invoke it, or revert the model change. The review passes are skipped and the gate fails closed."
@@ -840,7 +923,7 @@ jobs:
           PROMPT=$(printf '%s\n\n%s\n' "$(cat /tmp/codex-prompt.md)" \
             "DISCOVERY PASS: inspect the full current diff and report every candidate that meets the BLOCK BAR. This is candidate generation, not the final verdict.")
 
-          rm -f codex-pass-1.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # Called by path, not from PATH: exporting the bin directory
           # through $GITHUB_PATH is a run-step write to an environment
@@ -853,11 +936,13 @@ jobs:
           # checkout, so a PR cannot plant a symlink at its name) because a
           # failed pass is classified below by the provider's own words --
           # only the captured output can tell a refusal from a crash.
-          timeout "$PASS_WALL" \
+          # gpt_call removes codex-pass-1.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only \
             --output-last-message "codex-pass-1.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-1-log.txt" || rc=$?
+            "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-1.md ]; then
             # Anchored + tail-scoped on purpose: the provider emits the
             # refusal line at column 0 as the stream's final act, while an
@@ -955,15 +1040,17 @@ jobs:
               "DISCOVERY_1_END::${review_nonce}"
           )"
 
-          rm -f codex-pass-2.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # tee'd into RUNNER_TEMP for the same reason as pass 1: the captured
           # stream is what classifies a failed pass as refused vs crashed.
-          timeout "$PASS_WALL" \
+          # gpt_call removes codex-pass-2.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          gpt_call "pass 2" codex-pass-2.md "$RUNNER_TEMP/codex-pass-2-log.txt" "$PASS_WALL" \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --sandbox read-only \
             --output-last-message "codex-pass-2.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-2-log.txt" || rc=$?
+            "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-2.md ]; then
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-2-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
               echo "::warning::GPT 6.1 review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
@@ -1678,6 +1765,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           OVERRIDE_SOURCE: ${{ steps.human_override.outputs.source }}
           REFUSED: ${{ steps.gpt_pass2.outputs.refused }}
           ADJ_DECISION: ${{ steps.adj.outputs.decision }}
@@ -1691,7 +1779,7 @@ jobs:
             kind="override"
             verdict="✅ human override accepted"
             source_url="https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE"
-            sentence="Human judgment by @$OVERRIDE_ACTOR overrides the GPT 6.1 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
+            sentence="${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides the GPT 6.1 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
           elif [ "$REFUSED" = "true" ]; then
             # The provider REFUSED this diff -- a terminal state distinct from
             # "incomplete": the refusal is caused by the reviewed content, so
@@ -1747,6 +1835,10 @@ jobs:
             fi
             echo "_This comment is updated in place on each push._"
             echo ""
+            if [ -s "$HOME/.codex/gpt-models-used" ]; then
+              echo "_Model: $(paste -sd ';' "$HOME/.codex/gpt-models-used" | sed 's/;/; /g')_"
+              echo ""
+            fi
             if [ "$kind" = "blocked" ] && [ -s codex-review-output.md ]; then
               cat codex-review-output.md
             elif [ "$kind" = "clear" ] && [ -s codex-review-output.md ]; then
@@ -1767,7 +1859,12 @@ jobs:
             elif [ "$kind" = "refused" ]; then
               echo "_The refusal text is in the GPT 6.1 Review job logs. It is caused by the diff's content: re-runs have not been observed to clear this class of refusal._"
             else
-              echo "_The model was not re-run because an authorized human decision supersedes it._"
+              # Name the kind of record the resolve step read; the verdict token above stays.
+              case "$OVERRIDE_BY" in
+                "Agent sign-off"*) override_kind="an agent sign-off under a standing grant" ;;
+                *) override_kind="an authorized human decision" ;;
+              esac
+              echo "_The model was not re-run because ${override_kind} supersedes it._"
             fi
             if [ -s codex-adjudication.md ]; then
               echo
@@ -2572,12 +2669,13 @@ jobs:
           ACTOR: ${{ github.actor }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           REFUSED: ${{ steps.gpt_pass2.outputs.refused }}
           ADJ_DECISION: ${{ steps.adj.outputs.decision }}
           ADJ_NOTE: ${{ steps.adj.outputs.note }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "Human judgment by $OVERRIDE_ACTOR overrides GPT 6.1 for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.1 for $HEAD. Passing gate."
             exit 0
           fi
           if [ "$ACTOR" = "dependabot[bot]" ]; then

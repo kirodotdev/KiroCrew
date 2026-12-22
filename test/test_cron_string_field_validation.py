@@ -283,6 +283,13 @@ class TestCapAlignment:
         # from: written by register_app_crons_with_service alone, never via
         # CRON_ADD_SCHEMA or any operator update. General ID cap applies.
         "app_manifest_digest",
+        # A Crew API schedule's conv_ and resp_ ids: written by the Crew API
+        # schedule routes and their run path alone, never via CRON_ADD_SCHEMA.
+        # General ID cap applies.
+        "crew_api_conversation",
+        "crew_api_response",
+        # That run's status, written beside the resp_ id by the same run path.
+        "crew_api_status",
         # A job's project directory: set from the CLI only, never via
         # CRON_ADD_SCHEMA (MCP cron_add does not take it). General ID cap applies.
         "project_path",

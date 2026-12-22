@@ -42,7 +42,7 @@ _TRANSFORMED: frozenset[str] = frozenset(
     {
         "sandbox_allow_unsandboxed_exec",  # default is a platform probe
         "dangerously_skip_permissions",  # read through _read_skip_permissions
-        "subagent_timeout_secs",  # _subagent_timeout_from ceiling
+        "subagent_timeout_secs",  # _subagent_timeout_from floor for a positive value
         "yolo_duration",  # normalised duration string
         "max_subagents",  # 0 = auto; ceiling from SUBAGENT_AUTO_MAX_CEILING
         "acp_backend",  # normalised backend alias

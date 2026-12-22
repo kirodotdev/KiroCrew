@@ -5,7 +5,6 @@ vi.mock('../api/client', () => ({
   api: {
     chatMode: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(true),
-    yoloAck: vi.fn().mockResolvedValue({ acknowledged: false }),
     dashboardConfig: vi.fn().mockResolvedValue({ default_approval_mode: 'normal' }),
   },
 }))
@@ -55,7 +54,8 @@ function renderPicker(slotKey: string, mode = 'normal', focusedKey: string | nul
 
 const pickTrust = () => {
   fireEvent.click(screen.getByLabelText(/^Approval mode: /))
-  fireEvent.click(screen.getAllByRole('menuitem')[2])
+  // The Trust row itself, not its All chats pill.
+  fireEvent.click(screen.getAllByRole('menuitem').find(i => i.textContent === 'Trust') as HTMLElement)
 }
 
 /** Switch three different dashboard chats to Trust through the real picker. */
@@ -118,11 +118,12 @@ describe('trust default tip on the picker', () => {
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
   })
 
-  it('shows to the owner after three chats and its button opens the exact Settings row', async () => {
+  it('shows to the owner after three chats and its button opens the mode menu with the All chats pill', async () => {
     await switchThreeChats()
     expect(await screen.findByText(TITLE)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Open setting' }))
-    expect(screen.getByTestId('where').textContent).toBe('/settings/chat/sessions?highlight=chat.approval-mode-for-new-chats')
+    expect(await screen.findByTestId('approval-mode-all-chats-trust')).toBeInTheDocument()
+    expect(screen.getByTestId('where').textContent).toBe('/')
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
     expect(trustDefaultTipDue()).toBe(false)
     // It changed no setting: the only write was each chat's own mode.
