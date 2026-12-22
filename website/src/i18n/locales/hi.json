@@ -11041,7 +11041,7 @@
         "batch_restart_unstarted_other": "{{count}} कार्य आइटम शुरू होने से पहले {{productName}} रीस्टार्ट हो गया ({{reason}})। इस चैट से उन्हें फिर से शुरू करने को कहो, या क्रू बोर्ड पर उन्हें बंद करो।",
         "batch_restart_close_only_one": "{{count}} कार्य आइटम शुरू होने से पहले {{productName}} रीस्टार्ट हो गया ({{reason}})। क्रू बोर्ड पर उसे बंद करो।",
         "batch_restart_close_only_other": "{{count}} कार्य आइटम शुरू होने से पहले {{productName}} रीस्टार्ट हो गया ({{reason}})। क्रू बोर्ड पर उन्हें बंद करो।",
-        "batch_restart_reason_needs_person": "तुम्हारी मंज़ूरी चाहिए, और इस चैट में न YOLO चालू है न “सभी टूल पर भरोसा करें”",
+        "batch_restart_reason_needs_person": "तुम्हारी मंज़ूरी चाहिए, और इस चैट में न YOLO चालू है न “सभी टूल पर भरोसा”",
         "batch_restart_reason_hook": "पहले एक PreToolUse हुक चलना ज़रूरी है",
         "batch_restart_reason_denied": "इस चैट का एक नियम काम शुरू करने से रोकता है",
         "batch_restart_reason_held": "इस चैट का एक Bot नियम काम शुरू करने को किसी व्यक्ति के फ़ैसले तक रोके रखता है",
