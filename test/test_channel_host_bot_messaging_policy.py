@@ -2,8 +2,8 @@
 
 No ``channels`` rule holds its start, events or posting: only the Feature Preview
 turns it on or off, and each Bot's posting still asks its ``capabilities.messaging``
-grant. A policy that names ``bot-messaging`` under ``channels`` is logged at start
-as having no effect.
+grant. A ``channels`` policy that refuses it as a chat app, or has an entry that
+matches it, is logged at start as not limiting it.
 """
 
 from __future__ import annotations
@@ -50,7 +50,9 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 @pytest.mark.parametrize(
     ("policy", "warned"),
     [
-        (ALLOW_SLACK, False),
+        (None, False),
+        (ALLOW_SLACK, True),
+        (_policy({"mode": "allow", "allow": []}), True),
         (DENY_ALL, True),
         (_policy({"mode": "deny", "deny": ["bot-*"]}), True),
         (_policy({"mode": "deny", "deny": ["telegram", "slack-*"]}), False),
@@ -59,7 +61,9 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         (_policy({"mode": "allow", "allow": ["slack"], "deny": ["bot-messaging"]}), True),
     ],
     ids=[
+        "no-policy",
         "allow-slack",
+        "empty-allow",
         "deny-all",
         "deny-bot-star",
         "deny-others",
@@ -71,7 +75,7 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 async def test_no_channels_rule_holds_the_start(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    policy: dict[str, Any],
+    policy: dict[str, Any] | None,
     warned: bool,
 ) -> None:
     _install(policy)
@@ -79,8 +83,9 @@ async def test_no_channels_rule_holds_the_start(
         orch = await _start(monkeypatch)
     try:
         assert orch._bot_messaging_task is not None
-        said = [r for r in caplog.records if "has no effect" in r.getMessage()]
+        said = [r.getMessage() for r in caplog.records if "no longer limits" in r.getMessage()]
         assert bool(said) is warned
+        assert all("bot_messaging setting" in line for line in said)
     finally:
         await boot.stop_channel_host(orch)
 

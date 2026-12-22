@@ -9,8 +9,8 @@ Kiro bot messaging is a core feature that supports Bots: no `channels` rule
 (allow, deny or deny-all, enterprise or local) holds its start, events or
 posting; only its `bot_messaging` Feature Preview, on by default, turns it on
 or off, each Bot's posting still asks `capabilities.messaging`, and a
-`channels` entry that matches `bot-messaging` (by name or a pattern such as
-`*`) only logs a warning at start.
+`channels` policy that would have held it, or has an entry matching
+`bot-messaging`, only logs a warning at start.
 
 ## Why
 

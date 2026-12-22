@@ -34,10 +34,12 @@ HOME_RELOAD_NOTICE = (
 #: from it.
 started_with_preview = False
 
-#: Logged at start when a ``channels`` entry matches bot messaging.
+#: Logged at start when the ``channels`` policy refuses bot messaging as a chat
+#: app, or has an entry that matches it: neither limits it.
 CHANNELS_RULE_IGNORED = (
-    "bot messaging: a channels policy entry matches %r, which has no effect: bot messaging "
-    "is a built-in feature, turned on and off by the bot_messaging Feature Preview"
+    "bot messaging: the channels policy no longer limits bot messaging (%s); "
+    "it is a built-in feature: turn it on or off with the bot_messaging setting "
+    "(Settings > Developer > Feature previews) instead"
 )
 
 
@@ -59,36 +61,40 @@ def _names(ruleset: Any, member: str) -> bool:
     return allowed.permitted or not denied.permitted
 
 
-def warn_if_channels_names_it() -> bool:
-    """Log a warning when the policy (enterprise or local) or the host profile
-    has a ``channels`` members entry that matches ``bot-messaging`` (by name or by
-    a pattern such as ``*``): the entry does not do anything for it. Returns whether it warned. Never raises.
+def warn_if_channels_would_hold_it() -> bool:
+    """Log a warning when the ``channels`` policy (enterprise or local) or the host
+    profile would hold ``bot-messaging`` as a chat app (it refuses the member: a
+    deny that matches it, or an allow list, empty included, that does not), or has
+    an allow or deny entry that matches it: none of that limits bot messaging.
+    Returns whether it warned. Never raises.
     """
     from kiro_crew.channel_host import bot_messaging
 
+    member = bot_messaging.SERVER
     try:
         from kiro_crew.platform.context import current_context
+        from kiro_crew.platform.governance import resolve
         from kiro_crew.platform.governance_parts.evaluator import policy_level_control
         from kiro_crew.platform.governance_profiles import HOST_SESSION_KEY, resolve_active_scope
 
-        levels = (
-            getattr(current_context(), "governance", None),
-            resolve_active_scope(HOST_SESSION_KEY),
-        )
+        ceiling = getattr(current_context(), "governance", None)
+        profile = resolve_active_scope(HOST_SESSION_KEY)
+        decision = resolve(ceiling, profile, "channels", member)
         named = any(
             _names(
                 getattr(policy_level_control(level, "channels"), "members", None),  # type: ignore[arg-type]
-                bot_messaging.SERVER,
+                member,
             )
-            for level in levels
+            for level in (ceiling, profile)
             if level is not None
         )
     except Exception:  # noqa: BLE001 - a warning only; nothing is gated on it
         logger.debug("bot messaging: could not read the channels policy", exc_info=True)
         return False
-    if named:
-        logger.warning(CHANNELS_RULE_IGNORED, bot_messaging.SERVER)
-    return named
+    if decision.permitted and not named:
+        return False
+    logger.warning(CHANNELS_RULE_IGNORED, decision.reason or f"an entry matches {member!r}")
+    return True
 
 
 async def bot_posts_permitted(session: str, member: str) -> bool:
@@ -122,7 +128,7 @@ async def start_bot_messaging(orch: Any) -> None:
     started_with_preview = cfg is not None and preview_gate(bot_messaging.PREVIEW_NAME, cfg, logger)
     if not started_with_preview:
         return
-    await asyncio.to_thread(warn_if_channels_names_it)
+    await asyncio.to_thread(warn_if_channels_would_hold_it)
     chat = bot_messaging.BotMessaging(bot_messaging.state_root(), bot_messaging.Install())
     bot_messaging.set_running(chat)
 
