@@ -1366,6 +1366,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_success_response,
     )
     from kiro_crew.mcp_gateway.backend_liveness import (  # noqa: F401
+        _EXITED_TREE_RETRY_SECS,
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,

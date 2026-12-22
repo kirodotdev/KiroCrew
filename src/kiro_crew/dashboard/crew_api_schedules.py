@@ -196,7 +196,8 @@ def _spec(job: Any) -> dict[str, Any]:
         spec = {"at": int(job.schedule.at_ts or 0)}
     else:
         spec = {"cron": job.schedule.cron_expr or ""}
-    if job.timezone:
+    # Not the cron store's "local" alias: it names no IANA key, so an update refuses it.
+    if job.timezone and not is_local_timezone(job.timezone):
         spec["timezone"] = job.timezone
     return spec
 

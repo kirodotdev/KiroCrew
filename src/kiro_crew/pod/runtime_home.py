@@ -18,7 +18,6 @@ import os
 import stat
 import sys
 import time
-import urllib.parse
 from pathlib import Path
 
 from kiro_crew import pinned_fs, platform_compat
@@ -28,13 +27,14 @@ from kiro_crew.atomic_write import atomic_write_at
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.loosening_provenance import LEAF_CONFIG
-from kiro_crew.identity_stores import StoreMapping, store_mappings
-from kiro_crew.platform_compat import is_link_or_junction, open_file_no_reparse, pin_directory
+from kiro_crew.identity_stores import store_mappings
+from kiro_crew.platform_compat import is_link_or_junction, pin_directory
 from kiro_crew.pod import home_liveness, launchd, runtime
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.pod.runtime import PodError
 from kiro_crew.seed import SeedError
+from kiro_crew.shell_quoting import shell_quoted
 
 #: Times a pod-home ``mkdir``-then-``open`` pair is re-run when the directory THIS
 #: call created is removed between the two syscalls. There is no atomic "create
@@ -662,359 +662,150 @@ def write_pod_config(home_dir: Path, seed: str) -> None:
     )
 
 
-# Suffixes of the two-file MCP OAuth grant PAIRS under ``.aws/sso/cache``, which
-# :mod:`kiro_crew.mcp_grant` owns (``<sha256>.token.json`` /
-# ``<sha256>.registration.json``). These are the ONLY names the seeding below
-# refuses. They are per-server CREDENTIALS a Connect click mints: copying one
-# forward would let a pod boot already "Connected" to a provider nobody consented
-# to from inside it, and copying one back at teardown would leave a real grant on
-# the host after the pod that minted it is gone. Restated here rather than
-# imported at module scope because this runs on the gateway boot path; the values
-# are asserted against ``mcp_grant``'s own constants by test.
 #: The two-file MCP OAuth grant PAIRS (``<sha256>.token.json`` /
 #: ``<sha256>.registration.json``) that :mod:`kiro_crew.mcp_grant` owns are the
-#: ONLY thing a pod's ``.aws/sso/cache`` ever holds: the pod's own kiro-cli mints
-#: them there and ``pod down`` reclaims them. Nothing is copied in from the host,
-#: so no host bearer token exists in that tree for an agent shell to read.
+#: ONLY thing a pod's ``.aws/sso/cache`` ever holds, and ``pod down`` reclaims
+#: them. Nothing is copied in from the host, so no host bearer token exists in
+#: that tree for an agent shell to read.
 
 
-def _runtime_auth_store_mappings() -> tuple[StoreMapping, ...]:
-    """Source->staged mappings for the agent runtime's own identity stores.
+def _staged_sign_in_dirs(os_home: Path) -> list[Path]:
+    """Where an earlier release copied the host's kiro-cli sign-in into *os_home*.
 
-    ``test_the_agent_runtime_auth_stores_stay_visible`` pins these OUT of every
-    masking tier for a stated reason: "the agent runtime is itself spawned inside
-    this sandbox and resolves its own access token from that store, so masking it
-    would break the agent's model auth". Not masking it is only half the
-    requirement -- under the pod's remapped ``HOME`` the store has to EXIST there
-    too, which is what this staging supplies. Without it the child reaches
-    kiro-cli's own login gate no matter what else the pod home contains.
-
-    DERIVED from ``identity_stores.store_mappings`` rather than a hardcoded list,
-    the same authoritative-table discipline ``acp.client``'s env scrub uses. An
-    earlier revision hardcoded the two POSIX ``.local/share`` paths, so a macOS
-    host (``~/Library/Application Support/...``) or a host with a redirected
-    ``XDG_DATA_HOME`` staged NOTHING -- and the viability probe then ACCEPTED the
-    resulting signed-out pod, because signed-out is a legitimate boot state. The
-    table follows the env override on the SOURCE side and keeps the fixed default
-    layout on the staged side, which is exactly what a pod needs: read from
-    wherever the operator's store really is, write where the child will look.
+    That release mirrored the host's kiro-cli and amazon-q identity stores
+    (``.local/share/kiro-cli`` and its per-platform siblings) into the pod's OS
+    home at each boot, for a kiro-cli child whose ``HOME`` was remapped there. No
+    chat runs kiro-cli, so nothing in a pod reads those copies. The
+    folder names come from ``identity_stores.store_mappings``, the table that
+    staging read: ``staged_relative`` is the fixed default layout and depends on
+    neither the home nor the environment passed in.
     """
-    return store_mappings(sys.platform, Path.home(), os.environ)
+    found: list[Path] = []
+    for mapping in store_mappings(sys.platform, os_home, {}):
+        path = os_home / mapping.staged_relative
+        if path not in found:
+            found.append(path)
+    return found
 
 
-#: Runaway guard on ONE store's staging. The runtime's own identity store is small
-#: by construction, so a tree that exceeds this is a sign the layout changed rather
-#: than a case to serve; staging stops and the pod boots signed-out (loudly, via the
-#: viability probe) instead of copying an unbounded tree on every boot.
-_RUNTIME_AUTH_STORE_FILE_CAP = 512
+def _entry_absent(path: Path) -> bool | None:
+    """``True`` when *path* is missing, ``False`` when an entry is there, ``None`` when unknown.
 
-
-#: Where kiro-cli 3 unpacks its engine at a store's root (``runtime`` from 3.10). Never
-#: staged: each outgrows the cap, kiro-cli unpacks it again when absent, a partial copy fails.
-_RUNTIME_ENGINE_DIRS: tuple[str, ...] = ("kas", "runtime")
-
-
-#: Filename suffixes that make a staged file a SQLite DATABASE rather than bytes to
-#: copy. Snapshotted through the backup API (see :func:`_snapshot_sqlite_pinned`), so
-#: a live writer cannot hand the pod a torn generation.
-_SQLITE_SUFFIXES: tuple[str, ...] = (".sqlite3", ".sqlite")
-
-
-#: Sidecars a SQLite database keeps beside itself. NEVER staged: a backup already
-#: contains every committed transaction they hold, and copying them alongside a
-#: separately-copied main file is precisely what produced a mismatched set.
-_SQLITE_SIDECAR_SUFFIXES: tuple[str, ...] = ("-wal", "-shm", "-journal")
-
-
-def _is_sqlite_sidecar(name: str) -> bool:
-    """Is *name* a sidecar of a database this staging snapshots instead of copying?"""
-    for sidecar in _SQLITE_SIDECAR_SUFFIXES:
-        if name.endswith(sidecar):
-            stem = name[: -len(sidecar)]
-            if any(stem.endswith(suffix) for suffix in _SQLITE_SUFFIXES):
-                return True
+    ``os.path.lexists`` answers ``False`` for a permission or I/O error as well,
+    which would read an unreadable old copy as no copy and skip its warning.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return None
     return False
 
 
-def _snapshot_sqlite_pinned(
-    *,
-    src_dir_fd: int,
-    src_name: str,
-    dst_dir_fd: int,
-    dst_name: str,
-) -> bool:
-    """Stage ONE SQLite database as a consistent snapshot. True when it landed.
+def _remove_tree_pinned_checked(target: Path) -> bool:
+    """Remove *target* by descriptor, approved only when it is still *target*. POSIX."""
 
-    **Why not a byte copy.** The host store belongs to a LIVE kiro-cli, and a
-    WAL-mode database is a SET of files whose contents only agree at an instant.
-    Copying ``data.sqlite3`` and then its ``-wal`` with two separate reads takes
-    those files at two different times, so a checkpoint landing in between yields a
-    main file from after it and a WAL from before -- a torn snapshot whose identity
-    rows are missing or malformed, staged into the pod as if it were sign-in state.
-    Nothing in a per-file copy loop can close that window, because the window is
-    between the copies. SQLite's backup API reads the database through the engine
-    under a read transaction, so what it writes is one generation by construction,
-    and the sidecars need not be staged at all -- the result already contains every
-    committed transaction they held.
+    def _approve(root_fd: int, _tree: pinned_fs.PinnedTree) -> str | None:
+        real = pinned_fs.fd_real_path(root_fd)
+        if real is None or Path(real) != target:
+            return f"{target} is not where its name says ({real})"
+        return None
 
-    **How the pinned discipline survives an API that takes a path.** ``sqlite3``
-    opens by NAME, which is the one thing this module refuses to do on a tree it
-    does not own. The bridge is :func:`pinned_fs.fd_real_path`: both ends are opened
-    as descriptors FIRST (source ``O_NOFOLLOW`` relative to the already-validated
-    ``src_dir_fd``; destination ``O_CREAT | O_EXCL`` relative to ``dst_dir_fd``, so
-    anything sitting at that name is a plant and creation refuses it rather than
-    following it), and the path handed to ``sqlite3`` is then the KERNEL's own name
-    for the inode already held open. That name has no symlink component left to
-    swap, which is the property the descriptor discipline exists to get. Both opens
-    fail closed: no descriptor, or no readable real path, and the store is refused.
-
-    The mode is set with ``fchmod`` on the created descriptor -- before any bytes
-    are written and on the fd rather than the name -- so the file is never briefly
-    group-readable and the mode cannot land on some other inode.
-
-    **Temp-then-rename, both inside the pinned destination directory.** A backup is
-    not atomic, so an interrupted one leaves a short database that looks staged. The
-    snapshot is built at a temp name and ``os.rename``d onto the real one with BOTH
-    ``src_dir_fd`` and ``dst_dir_fd`` pinned to the same validated directory, so the
-    name a reader can see either does not exist or is a complete snapshot, and the
-    rename cannot be redirected out of the directory it was checked in. A leftover
-    temp from a killed boot is cleaned up on the next attempt: it is created
-    ``O_EXCL``, so a stale one is unlinked through the pinned fd first.
-
-    Read-only on the source (``mode=ro``), so staging a pod can never write to the
-    operator's live store.
-    """
-    from kiro_crew._sqlite_compat import sqlite3
-
-    tmp_name = f".{dst_name}.staging"
-    src_fd: int | None = None
-    dst_fd: int | None = None
     try:
-        try:
-            src_fd = os.open(
-                src_name,
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
-                dir_fd=src_dir_fd,
-            )
-        except OSError:
-            return False
-        if not stat.S_ISREG(os.fstat(src_fd).st_mode):
-            return False
-        src_real = pinned_fs.fd_real_path(src_fd)
-        if not src_real:
-            return False
-        # A stale temp from an interrupted boot would defeat O_EXCL below. Removed
-        # through the pinned fd, so the unlink cannot escape this directory.
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name, dir_fd=dst_dir_fd)
-        try:
-            dst_fd = os.open(
-                tmp_name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600,
-                dir_fd=dst_dir_fd,
-            )
-        except OSError:
-            return False
-        os.fchmod(dst_fd, 0o600)
-        dst_real = pinned_fs.fd_real_path(dst_fd)
-        if not dst_real:
-            return False
-        src_uri = f"file:{urllib.parse.quote(src_real)}?mode=ro"
-        with contextlib.closing(sqlite3.connect(src_uri, uri=True)) as source:
-            with contextlib.closing(sqlite3.connect(dst_real)) as target:
-                source.backup(target)
-        os.rename(tmp_name, dst_name, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
-        return True
-    except (OSError, sqlite3.Error):
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name, dir_fd=dst_dir_fd)
+        outcome = pinned_fs.remove_tree_pinned(
+            str(target),
+            what="stale kiro-cli sign-in copy",
+            approve=_approve,
+            refusal=PodError,
+        )
+    except (OSError, PodError):
         return False
-    finally:
-        for fd in (src_fd, dst_fd):
-            if fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
+    return outcome.removed
 
 
-#: Opens a staged file without following a link at the leaf or blocking on a FIFO.
-_STAGE_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+def _remove_by_name_windows(os_home: Path, target: Path) -> bool | None:
+    """Remove *target* by name on win32, refusing a reparse point on the way down.
 
-
-def _staged_file_mode(src_mode: int) -> int:
-    """The owner-only mode a staged file gets: ``0o700`` if the source is owner-executable.
-
-    kiro-cli runs its engine with the ``node`` binary it keeps in this store, so a
-    staged copy without owner execute makes the pod's kiro-cli exit at boot. Only
-    ``S_IXUSR`` is read from the source. Group and other bits are never granted.
+    Windows has no ``dir_fd``, so the store itself is removed by name, as
+    ``cleanup_home`` removes a whole pod home. Each level from *os_home* down to
+    *target* is screened before the level below it is looked up, so a junction
+    planted there is neither followed into another tree nor traversed by the
+    existence probe, and every level above *target* is then PINNED with
+    ``pin_directory`` (opened without ``FILE_SHARE_DELETE``, refusing a reparse
+    point) until the removal ends, so none of them can be renamed into a
+    junction between the screen and the delete. A level that cannot be pinned
+    removes nothing. ``None`` when a level is absent: there is no copy to remove.
     """
-    return 0o700 if src_mode & stat.S_IXUSR else 0o600
-
-
-def _restore_owner_exec_pinned(dst_dir_fd: int, name: str) -> None:
-    """Give owner execute back to a ``0o600`` copy that an earlier boot staged.
-
-    A restart reuses the pod's os-home and staging is create-only, so such a copy
-    would stay unrunnable on every later boot. Only a regular file with one link,
-    opened without following a link, at exactly ``0o600`` changes. Any other mode is
-    the pod's own choice. ``fchmod`` on that descriptor cannot reach another inode,
-    and the pod's bytes are never replaced. Best-effort, like the rest of staging.
-    """
-    try:
-        fd = os.open(name, _STAGE_OPEN_FLAGS, dir_fd=dst_dir_fd)
-    except OSError:
-        return
-    try:
-        st = os.fstat(fd)
-        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600:
-            os.fchmod(fd, stat.S_IRWXU)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
-def _stage_runtime_auth_store(os_home: Path, mapping: StoreMapping) -> int:
-    """Mirror one HOME-relative runtime auth store into *os_home*. Best-effort.
-
-    Same discipline as the SSO-cache staging above: every directory is created
-    through a PINNED no-follow descriptor so a link planted at any component cannot
-    redirect the copy, every level is forced to ``0o700`` and every file to
-    ``0o600``, or ``0o700`` when the source is owner-executable (see
-    :func:`_staged_file_mode`), and copies are create-only so a pod that already
-    refreshed its own credential is not clobbered. The one exception to
-    create-only is :func:`_restore_owner_exec_pinned`, which gives owner execute
-    back to an executable an earlier boot staged at ``0o600``.
-
-    A SQLite database is SNAPSHOTTED rather than copied, and its ``-wal`` / ``-shm``
-    / ``-journal`` sidecars are skipped entirely -- see
-    :func:`_snapshot_sqlite_pinned` for why a per-file copy of a live database's
-    file set cannot be consistent. Databases in a directory are handled BEFORE its
-    plain files, and a database that cannot be snapshotted REFUSES THE WHOLE STORE
-    (returns 0): the token is what the store is for, so a tree staged without it
-    would present a pod as provisioned while every agent turn failed to sign in.
-    Because ``os.walk`` is top-down and the database sits at the store root, that
-    refusal lands before anything has been staged rather than half-way through.
-
-    Returns the number of files staged. Never raises: a missing or unreadable host
-    store just means the pod boots signed-out, which the boot-time viability probe
-    reports. The whole tree is mirrored rather than a chosen filename, because this
-    store's internal layout is the runtime's own contract (kiro-cli resolves its
-    token from it through the ``dirs`` crate) and guessing a name is what made the
-    SSO-cache staging a silent no-op in an earlier revision. The engine directories,
-    :data:`_RUNTIME_ENGINE_DIRS`, are left out: kiro-cli unpacks them itself.
-    """
-    source_root = mapping.source
-    parts = mapping.staged_relative.parts
-    staged = 0
-    if not pinned_fs.supports_pinned_walk():
-        # No ``O_DIRECTORY``/``O_NOFOLLOW``/``dir_fd`` on this platform (Windows).
-        # Every write below goes through a pinned no-follow descriptor precisely
-        # because it moves sign-in material, so there is no by-name fallback to
-        # degrade to -- see ``pinned_fs.supports_pinned_walk``. Callers inside
-        # ``_seed_pod_os_home`` are already past that platform refusal; this guard
-        # is what makes the helper safe to call (and to unit-test) directly.
-        return 0
     fds: list[int] = []
     try:
-        try:
-            source_root_fd = pinned_fs.open_dir_pinned(
-                source_root, what=f"host {parts[-1]} identity store", refusal=PodError
-            )
-        except (OSError, PodError):
-            return 0  # no such store on this host; nothing to mirror
-        fds.append(source_root_fd)
-        for dirpath, dirnames, filenames in os.walk(source_root):
-            # Only this level's descriptors are used; holding every level's runs out.
-            pinned_fs.close_all(fds[1:])
-            del fds[1:]
-            rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts:
-                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
-            # Recreate this level under the pod home, pinned at every component.
-            target = os_home
-            try:
-                for label in (*parts, *rel.parts):
-                    target = target / label
-                    level_fd = pinned_fs.create_and_open_dir_pinned(
-                        target, what=f"pod auth store {label}", refusal=PodError
-                    )
-                    fds.append(level_fd)
-                    os.fchmod(level_fd, stat.S_IRWXU)
-            except (OSError, PodError):
-                dirnames[:] = []  # this subtree is unsafe or unwritable; skip it
-                continue
-            dst_dir_fd = fds[-1]
-            try:
-                src_dir_fd = pinned_fs.open_dir_pinned(
-                    Path(dirpath), what=f"host {parts[-1]} identity store", refusal=PodError
-                )
-            except (OSError, PodError):
-                dirnames[:] = []
-                continue
-            fds.append(src_dir_fd)
-            # Databases first, so a refusal happens before anything is staged.
-            names = sorted(filenames)
-            databases = [n for n in names if n.endswith(_SQLITE_SUFFIXES)]
-            for name in databases:
-                if pinned_fs.stat_at(dst_dir_fd, name) is not None:
-                    continue  # create-only, exactly like the copy path
-                if not _snapshot_sqlite_pinned(
-                    src_dir_fd=src_dir_fd,
-                    src_name=name,
-                    dst_dir_fd=dst_dir_fd,
-                    dst_name=name,
-                ):
-                    print(
-                        f"kirocrew-pod: refusing auth store {'/'.join(parts)}: "
-                        f"{name} could not be snapshotted consistently"
-                    )
-                    return 0
-                staged += 1
-            for name in names:
-                if name in databases or _is_sqlite_sidecar(name):
-                    continue
-                if staged >= _RUNTIME_AUTH_STORE_FILE_CAP:
-                    print(
-                        f"kirocrew-pod: auth store {'/'.join(parts)} exceeded "
-                        f"{_RUNTIME_AUTH_STORE_FILE_CAP} files; staging stopped"
-                    )
-                    return staged
-                # Opened here so the mode comes from the inode whose bytes are
-                # copied. copy_file_pinned takes ownership of the descriptor.
+        level = os_home
+        parts = target.relative_to(os_home).parts
+        for index, part in enumerate(parts):
+            level = level / part
+            absent = _entry_absent(level)
+            if absent:
+                return None
+            if absent is None or is_link_or_junction(level):
+                return False
+            if index < len(parts) - 1:
                 try:
-                    src_fd = os.open(name, _STAGE_OPEN_FLAGS, dir_fd=src_dir_fd)
+                    fds.append(pin_directory(level))
                 except OSError:
-                    continue
-                try:
-                    src_st = os.fstat(src_fd)
-                except OSError:
-                    os.close(src_fd)
-                    continue
-                try:
-                    copied = pinned_fs.copy_file_pinned(
-                        str(Path(dirpath) / name),
-                        src_fd=src_fd,
-                        dst_dir_fd=dst_dir_fd,
-                        dst_name=name,
-                        skip_existing=True,
-                        force_mode=_staged_file_mode(src_st.st_mode),
-                    )
-                except OSError:
-                    continue
-                # copy_file_pinned's own source screen: a source it refuses to
-                # copy cannot cause a repair either.
-                if (
-                    not copied
-                    and stat.S_ISREG(src_st.st_mode)
-                    and src_st.st_nlink == 1
-                    and src_st.st_mode & stat.S_IXUSR
-                ):
-                    _restore_owner_exec_pinned(dst_dir_fd, name)
-                staged += 1
+                    return False
+        return platform_compat.rmtree_force(target, failures=[])
     finally:
         pinned_fs.close_all(fds)
-    return staged
+
+
+def _remove_staged_sign_in_copies(os_home: Path, verified_root: str | None = None) -> None:
+    """Delete the kiro-cli sign-in copy an earlier release left in *os_home*.
+
+    Best-effort and never raises. The copy is a credential database that no
+    sandbox mask covers, so a pod home that still holds one loses it at its next
+    boot: ``pod up`` and ``pod restart`` of an existing pod both boot through
+    :func:`_seed_pod_os_home`, as does a service-manager restart. A home whose pod
+    is gone is removed whole by ``pod prune`` and ``pod down``. A copy that cannot
+    be removed is named, and the boot goes on: the pod is then no worse off than
+    under the release that made the copy.
+
+    On POSIX *verified_root* is the kernel's name for the OS home the caller
+    built and held through pinned descriptors, read from that descriptor. Every
+    path removed here is spelled from it, never from a fresh ``resolve()`` of
+    *os_home*: a name swapped to a link after the descriptors closed would carry
+    a resolve into another tree, while the pinned walk refuses that link. Without
+    it nothing is removed.
+    """
+    for target in _staged_sign_in_dirs(os_home):
+        relative = target.relative_to(os_home)
+        removed: bool | None
+        if pinned_fs.supports_pinned_tree_walk():
+            # With no kernel name for the OS home nothing is removed, and the
+            # warning is printed only when a copy is there.
+            absent = _entry_absent(Path(verified_root) / relative if verified_root else target)
+            if absent:
+                removed = None
+            elif absent is None or verified_root is None:
+                removed = False
+            else:
+                removed = _remove_tree_pinned_checked(Path(verified_root) / relative)
+        elif runtime.IS_WINDOWS:
+            removed = _remove_by_name_windows(os_home, target)
+        else:
+            removed = None if _entry_absent(target) else False
+        if removed is None:
+            continue
+        if removed:
+            print(
+                "kirocrew-pod: removed the old kiro-cli sign-in copy at "
+                f"os-home/{relative.as_posix()}"
+            )
+        else:
+            print(
+                f"kirocrew-pod: could not remove the old kiro-cli sign-in copy at {target}; "
+                "it may still hold this computer's kiro-cli sign-in. Run "
+                f"`kirocrew pod down {shell_quoted(os_home.parent.name)}` to remove the pod's whole home."
+            )
 
 
 def _pin_outermost_existing_windows(target: Path, *, what: str) -> tuple[int, Path]:
@@ -1100,8 +891,7 @@ def _seed_pod_os_home_windows(os_home: Path) -> None:
     without ``FILE_SHARE_DELETE`` and refuses to follow a reparse point, so a
     junction planted at a name fails the open rather than being pinned in its
     target's place. No level is created under a parent nothing is holding. Every
-    handle is held until the whole tree exists and the staging is finished, and
-    they are closed in one place.
+    handle is held until the whole tree exists, and they are closed in one place.
 
     The earlier order screened the ancestors by name and then walked them with
     ``mkdir(parents=True)``, taking its first pin at *os_home* itself: every level
@@ -1121,24 +911,21 @@ def _seed_pod_os_home_windows(os_home: Path) -> None:
 
     **The residual, named rather than implied.** Two things the pins do not do.
     They do not stop a same-UID process from writing INTO these directories, and
-    they do not extend past this function: the child receives ``os_home`` as a
-    path and re-resolves it at its own open. And the anchor is still LOCATED by
-    name, so a same-UID rename-swap landing in the instant before the first pin is
-    not excluded — no witness closes that, because a witness taken before the pin
-    can only be compared against itself. What the pin does exclude, from that
-    moment on, is a reparse point at any level and any rename or delete of these
-    directories or of anything above them. A pod home lives under a plane root
-    only this user can write, so the residual is the same trust domain the OS
-    already grants that user, and the same operational isolation the pod threat
-    model records -- a pod is not protection from arbitrary same-UID processes.
-    Closing it would need the child to accept a descriptor instead of a path,
-    which the kiro-cli interface does not offer.
+    they do not extend past this function: the pod gateway receives ``os_home`` as
+    a path (``KIROCREW_OS_HOME``) and re-resolves it at its own open. And the
+    anchor is still LOCATED by name, so a same-UID rename-swap landing in the
+    instant before the first pin is not excluded — no witness closes that, because
+    a witness taken before the pin can only be compared against itself. What the
+    pin does exclude, from that moment on, is a reparse point at any level and any
+    rename or delete of these directories or of anything above them. A pod home
+    lives under a plane root only this user can write, so the residual is the same
+    trust domain the OS already grants that user, and the same operational
+    isolation the pod threat model records -- a pod is not protection from
+    arbitrary same-UID processes.
 
     Raises :class:`PodError` when the tree cannot be built, and that refusal
-    aborts the boot: this directory becomes the pod child's ``HOME``, so an
-    unverified one is the machine-level grant writer the whole mechanism exists to
-    prevent. Staging the sign-in material stays best-effort, so a signed-out host
-    boots a pod that can prompt for sign-in inside it.
+    aborts the boot: the pod's MCP OAuth grants resolve under this directory, so
+    an unverified one would put them outside the pod.
     """
     _refuse_reparse_chain(os_home)
     fds: list[int] = []
@@ -1164,197 +951,53 @@ def _seed_pod_os_home_windows(os_home: Path) -> None:
                 target = target / label
                 fds.append(_pin_created_dir_windows(fds[-1], target, what=f"pod OS home {label}"))
         except OSError as exc:
-            # The directory the child would receive as HOME does not exist or is
+            # The directory the pod's grants resolve under does not exist or is
             # not ours, so this is the same fail-closed case as a refused
             # component rather than a skippable seed.
             raise PodError(f"could not build the pod OS home under {os_home}: {exc}") from exc
-        # ---- BEST-EFFORT from here: the tree is sound, only the staging can fail.
-        for mapping in _runtime_auth_store_mappings():
-            staged = _stage_runtime_auth_store_windows(os_home, mapping)
-            if staged:
-                print(
-                    f"kirocrew-pod: staged {staged} file(s) from "
-                    f"{mapping.staged_relative.as_posix()}"
-                )
-        # Nothing host-derived is staged into ``<os-home>/.aws/sso/cache`` on any
-        # platform: it is created so the pod's own kiro-cli writes its MCP OAuth
-        # grants there, and that is all it ever holds.
+        # Nothing host-derived is staged into ``<os-home>`` on any platform: the
+        # ``.aws/sso/cache`` corridor holds only the pod's own MCP OAuth grants.
+        # An old copy is removed while the pins above still hold *os_home* and
+        # its ancestors, so none of them can be renamed into a junction meanwhile.
+        _remove_staged_sign_in_copies(os_home)
     finally:
         pinned_fs.close_all(fds)
-
-
-def _stage_runtime_auth_store_windows(os_home: Path, mapping: StoreMapping) -> int:
-    """Mirror one runtime auth store into *os_home* on win32. Best-effort.
-
-    The win32 twin of :func:`_stage_runtime_auth_store`, and it keeps the two
-    properties that matter while dropping the one this platform cannot express:
-
-    * The SOURCE stays pinned. Each file is opened once and handed to
-      ``pinned_fs.copy_file_pinned`` as ``src_fd``, documented as the only pinned
-      source form here, so the bytes copied are the bytes of the inode that open
-      reached rather than of whatever the name means afterwards.
-    * Every DESTINATION is an ``O_CREAT | O_EXCL`` create under a directory this
-      function pinned, so it can only add files it created. That is also what
-      keeps the copy create-only: an occupied name is skipped, so a pod that has
-      already refreshed its own credential is never clobbered.
-    * What it cannot keep is destination ancestor pinning by ``dir_fd``. Each
-      level is created under its pinned parent and pinned itself, which blocks a
-      rename or a delete of it, and the final open is still by name.
-
-    A SQLite database is skipped along with its sidecars rather than snapshotted:
-    ``_snapshot_sqlite_pinned`` copies through ``dir_fd`` descriptors, and a
-    per-file copy of a live database's file set cannot be consistent. A store
-    whose token lives in a database therefore stages nothing and the pod boots
-    signed-out, which the boot-time viability probe reports. The engine directories,
-    :data:`_RUNTIME_ENGINE_DIRS`, are left out here too.
-
-    Returns the number of files staged, and never raises: an unreadable host
-    store just means the pod prompts for sign-in inside itself.
-    """
-    parts = mapping.staged_relative.parts
-    staged = 0
-    fds: list[int] = []
-    try:
-        source_root = mapping.source
-        if not source_root.is_dir() or pinned_fs.is_reparse_point(source_root):
-            return 0
-        for dirpath, dirnames, filenames in os.walk(source_root):
-            pinned_fs.close_all(fds)  # each level pins its own chain again
-            fds.clear()
-            # ``os.walk`` DESCENDS into a junction on this platform: a directory
-            # reparse point is just a directory to it. The file loop below screens
-            # each leaf, but a junction planted anywhere under the host's auth store
-            # would be stepped into before any leaf is reached, and its target's
-            # contents staged into the pod as though they were sign-in material.
-            # Prune here, at the entry to the body, because by the time a leaf is
-            # screened the traversal itself has already happened.
-            dirnames[:] = [d for d in dirnames if not pinned_fs.is_reparse_point(Path(dirpath) / d)]
-            rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts:
-                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
-            level_fds: list[int] = []
-            target = os_home
-            try:
-                parent_fd = pin_directory(os_home)
-            except OSError:
-                return staged
-            fds.append(parent_fd)
-            try:
-                for label in (*parts, *rel.parts):
-                    target = target / label
-                    parent_fd = _pin_created_dir_windows(
-                        parent_fd, target, what=f"pod auth store {label}"
-                    )
-                    level_fds.append(parent_fd)
-                    fds.append(parent_fd)
-            except (OSError, PodError):
-                dirnames[:] = []  # this subtree is unsafe or unwritable; skip it
-                continue
-            if not level_fds:  # pragma: no cover - parts is never empty
-                continue
-            for name in sorted(filenames):
-                if name.endswith(_SQLITE_SUFFIXES) or _is_sqlite_sidecar(name):
-                    # A live database cannot be copied file by file consistently,
-                    # and the snapshot helper needs dir_fd descriptors.
-                    continue
-                if staged >= _RUNTIME_AUTH_STORE_FILE_CAP:
-                    print(
-                        f"kirocrew-pod: auth store {'/'.join(parts)} exceeded "
-                        f"{_RUNTIME_AUTH_STORE_FILE_CAP} files; staging stopped"
-                    )
-                    return staged
-                src = Path(dirpath) / name
-                try:
-                    # NOT ``os.open(..., getattr(os, "O_NOFOLLOW", 0))``: that flag
-                    # does not exist here, so the fallback is 0 and the open FOLLOWS
-                    # a reparse point at the leaf — a control that reads as portable
-                    # and enforces nothing. Screening first and opening after is no
-                    # better: an adversary that can plant the link chooses when.
-                    # ``open_file_no_reparse`` refuses it in the SAME operation.
-                    src_fd = open_file_no_reparse(src)
-                except OSError:
-                    continue
-                try:
-                    copied = pinned_fs.copy_file_pinned(
-                        str(src),
-                        str(target / name),
-                        src_fd=src_fd,
-                        skip_existing=True,
-                        # No exec-bit rule, unlike the POSIX twin: Windows decides
-                        # executability by extension, so a staged node.exe runs at
-                        # any mode, and NTFS keeps no POSIX mode to repair.
-                        force_mode=0o600,
-                    )
-                except (OSError, ValueError):
-                    continue
-                if copied:
-                    staged += 1
-    finally:
-        pinned_fs.close_all(fds)
-    return staged
 
 
 def _seed_pod_os_home(os_home: Path) -> None:
-    """Create-only: stage the agent runtime's identity store into *os_home*.
+    """Build *os_home*, the pod's MCP OAuth grant tree, and copy nothing into it.
 
-    This is what lets a sign-in performed ONCE on the operator's real machine be
-    reused by every pod, while a pod's own MCP OAuth grants stay confined to
-    ``os_home`` -- see ``build_pod_env``'s
-    ``KIROCREW_OS_HOME`` docstring for the split this closes. The sign-in material
-    staged is the AGENT RUNTIME's own identity store
-    (``_runtime_auth_store_mappings``, derived from ``identity_stores``);
-    the ``.aws/sso/cache`` tree is CREATED empty and never populated from the host,
-    so the pod's grant corridor holds only what the pod itself mints.
+    ``build_pod_env`` exports this directory as ``KIROCREW_OS_HOME``, and
+    ``config.paths.kiro_oauth_cache_home`` resolves the pod's own MCP OAuth grants
+    (``mcp_grant``: mint, status, disconnect) under ``<os_home>/.aws/sso/cache``,
+    so a grant made in a pod stays in the pod and ``pod down`` reclaims it. The
+    tree is created EMPTY: nothing host-derived is ever copied in, kiro-cli's
+    identity store included, and :func:`_remove_staged_sign_in_copies` deletes a
+    copy of that store an earlier release left in an existing pod home.
 
     **Every component is created and opened through a PINNED no-follow
-    descriptor, never by name.** This function copies a HOST credential into a
-    tree under the pod root, and it runs again on every boot -- so a name-based
-    ``mkdir(parents=True)`` plus a by-name write would follow a symlink planted
-    at ``os-home`` (or at any component beneath it) and deposit the operator's
-    SSO token wherever that link pointed, including an agent-readable workspace.
+    descriptor, never by name.** This function runs again on every boot, so a
+    name-based ``mkdir(parents=True)`` would follow a symlink planted at
+    ``os-home`` (or at any component beneath it) and build the grant corridor
+    wherever that link pointed, including an agent-readable workspace.
     ``pinned_fs.create_and_open_dir_pinned`` refuses a link at the component it
-    creates and pins the parent chain first, and ``pinned_fs.copy_file_pinned``
-    validates the descriptor it copies rather than the name, so the inode
-    written is the inode checked. This is the same discipline
+    creates and pins the parent chain first. This is the same discipline
     ``seed_home_from_scenario`` in this module already applies to a seeded home.
 
-    Create-only and per-file: ``skip_existing`` leaves an existing destination
-    untouched (a pod that already signed in, or already refreshed its own token,
-    is not clobbered), and a missing or unreadable source token is skipped
-    rather than aborting the whole pod boot -- a signed-out host still boots a
-    pod that can prompt for sign-in inside it, which is strictly better than
-    refusing to boot at all. The staged token is forced to ``0o600`` and every
-    directory to ``0o700``, so a token never lands world-readable even if the
-    source file's own mode is looser.
-
-    **Raises PodError when the TREE ITSELF cannot be built through pinned
-    no-follow descriptors, and that refusal must abort the boot** (``boot`` does
-    exactly this). The two phases are deliberately NOT equally forgiving:
-
-    * Building the tree is MANDATORY. This directory becomes the pod child's
-      ``HOME`` (``build_pod_env`` exports it as ``KIROCREW_OS_HOME``,
-      ``acp.client._apply_pod_home_remap`` assigns it), so if a component is a
-      planted symlink the refusal here is the ONLY thing standing between the
-      pod's kiro-cli and the real host tree the link points at. An earlier
-      revision swallowed this refusal and booted anyway: nothing was written
-      through the link by THIS function, but the child then received the refused
-      path as its ``HOME`` and wrote its own MCP OAuth grants through the link --
-      turning the pod back into the machine-level grant writer this whole
-      mechanism exists to prevent. Skipping the seed is safe; booting on an
-      unverified ``HOME`` is not, so the two outcomes must not share a branch.
-    * Copying the tokens is BEST-EFFORT, unchanged. An unreadable host cache
-      (signed out, permission error, stalled mount) and an individual token that
-      cannot be copied both leave the pod booting signed-out.
+    **Raises PodError when the tree cannot be built through pinned no-follow
+    descriptors, and that refusal must abort the boot** (``boot`` does exactly
+    this). If a component is a planted symlink, booting anyway would point the
+    pod's grant reads and writes at the link's target -- the machine-level grant
+    store this tree exists to keep the pod out of. Removing an old sign-in copy,
+    by contrast, is best-effort and never aborts the boot.
 
     Every component is chmodded to ``0o700`` rather than only the leaf, so no
-    level of the path this credential lands under is group- or world-writable --
-    that is the narrowest replacement window the pinned primitives allow. The
-    residual is a genuine TOCTOU: a same-UID process can still swap a component
-    between this function returning and the child's ``exec``. Per the recorded
-    threat model a pod is operational isolation, not protection from arbitrary
-    same-UID processes, so that window is documented rather than claimed closed;
-    closing it would require handing the child a descriptor instead of a path,
-    which the kiro-cli interface does not accept.
+    level of the grant corridor is group- or world-writable -- that is the
+    narrowest replacement window the pinned primitives allow. The residual is a
+    genuine TOCTOU: a same-UID process can still swap a component between this
+    function returning and the gateway's own open. Per the recorded threat model a
+    pod is operational isolation, not protection from arbitrary same-UID
+    processes, so that window is documented rather than claimed closed.
 
     Windows reaches :func:`_seed_pod_os_home_windows` instead, which states its own
     narrower guarantee: that platform has no ``O_DIRECTORY``/``O_NOFOLLOW`` and no
@@ -1370,11 +1013,8 @@ def _seed_pod_os_home(os_home: Path) -> None:
             return
         # No O_DIRECTORY/O_NOFOLLOW on this platform, so the tree cannot be built
         # through pinned no-follow descriptors. REFUSE rather than fall back to a
-        # by-name copy: this moves a HOST credential, and an unpinned write is
-        # exactly the symlink-redirect the pinning exists to prevent. Refusing to
-        # SEED is not enough on its own, because the same unverified directory
-        # would still become the child's HOME -- so this is raised, not returned,
-        # and the boot stops.
+        # by-name build: the unverified directory would still become where the
+        # pod's grants resolve, so this is raised, not returned, and the boot stops.
         raise PodError(
             f"pod OS home {os_home} needs O_DIRECTORY/O_NOFOLLOW descriptors to be "
             "built safely and this platform provides none"
@@ -1396,41 +1036,24 @@ def _seed_pod_os_home(os_home: Path) -> None:
                     )
                 )
                 # Tighten EVERY level, not just the leaf: a group-writable
-                # ancestor is a replacement window for the credential below it.
+                # ancestor is a replacement window for the grants below it.
                 os.fchmod(fds[-1], stat.S_IRWXU)
         except OSError as exc:
-            # ENOSPC/EACCES/EIO building the tree. The directory the child would
-            # receive as HOME does not exist or is not ours, so this is the same
+            # ENOSPC/EACCES/EIO building the tree. The directory the pod's grants
+            # resolve under does not exist or is not ours, so this is the same
             # fail-closed case as a refused component, not a skippable seed.
             raise PodError(f"could not build the pod OS home under {os_home}: {exc}") from exc
-        # ---- BEST-EFFORT from here: the tree is sound, only the staging can fail.
-        # Every failure below leaves the pod booting signed-out, which is why none
-        # of them may escape as the PodError that aborts the boot.
-        #
-        # The runtime's OWN identity store comes first because it is what decides
-        # whether the child is signed in at all: kiro-cli resolves its access token
-        # from its own identity store (see ``_runtime_auth_store_mappings``), not from
-        # the SSO cache below. Staging only the cache is what left the child at
-        # kiro-cli's login gate with a readable, correctly-unmasked corridor.
-        for mapping in _runtime_auth_store_mappings():
-            staged = _stage_runtime_auth_store(os_home, mapping)
-            if staged:
-                print(
-                    f"kirocrew-pod: staged {staged} file(s) from "
-                    f"{mapping.staged_relative.as_posix()}"
-                )
-        # NOTHING host-derived is staged into `<os-home>/.aws/sso/cache`. The
-        # directory is created (above, pinned and 0o700) because the pod's own
-        # kiro-cli writes its MCP OAuth grants there, and that is ALL it ever
-        # holds. Copying the host's SSO tokens in is unsafe: the corridor that
-        # keeps the grant store writable would also make those copied HOST bearer
-        # tokens readable to any agent shell in the pod. The copy is not
-        # load-bearing -- sign-in comes from the runtime's own data store staged
-        # just above, not from this cache -- so there is no copy rather than a
-        # hidden one. Not staging the material beats masking it from the process
-        # that has to write beside it.
+        # NOTHING host-derived is staged into `<os-home>`. `.aws/sso/cache` is
+        # created (above, pinned and 0o700) for the pod's own MCP OAuth grants,
+        # and that is ALL it ever holds. Copying the host's SSO tokens or its
+        # identity store in would make host bearer tokens readable to any agent
+        # shell in the pod, so there is no copy rather than a hidden one.
+        # Read while the OS home is still pinned: the old copy's removal below is
+        # spelled from this name, not from a later resolve of *os_home*.
+        verified_root = pinned_fs.fd_real_path(fds[0])
     finally:
         pinned_fs.close_all(fds)
+    _remove_staged_sign_in_copies(os_home, verified_root)
 
 
 def resolved_pod_home(cfg: PodConfig, name: str) -> Path:
