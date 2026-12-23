@@ -29,15 +29,19 @@ type GateOptions = {
  */
 export function useApprovalModeGate(remote = false, { fetch = true, sessionKey = '' }: GateOptions = {}) {
   // Both answers explicit: an owner check that failed opens nothing, neither way.
-  const { owner, notOwner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
+  const ownerCheck = useViewerIsNotOwner(dashboardQueryClient, fetch)
+  const { owner, notOwner } = ownerCheck
   const teammateSession = useAppSelector(s => !!sessionKey && s.dashboard.slots?.find(r => r.key === sessionKey)?.teammate_session === true)
   const needed = !remote && notOwner && teammateSession
   const gate = useViewerClearsOwnerGate(dashboardQueryClient, needed && fetch)
+  // In a session, a failed owner check is a failed access check too: the controls
+  // stay closed, the surface says so, and Retry reads the check that failed.
+  const ownerCheckFailed = !remote && teammateSession && ownerCheck.failed
   return {
     can: !remote && (owner || (needed && gate.clears)),
     teammate: needed && gate.clears,
-    checkFailed: needed && gate.failed,
-    retry: gate.retry,
+    checkFailed: (needed && gate.failed) || ownerCheckFailed,
+    retry: ownerCheckFailed ? ownerCheck.retry : gate.retry,
   }
 }
 

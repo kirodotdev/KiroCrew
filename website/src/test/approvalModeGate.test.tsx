@@ -9,6 +9,9 @@ const viewer = vi.hoisted(() => ({
   owner: true,
   /** `null`: the owner check failed, so neither answer is known. */
   known: true,
+  /** The owner check failed outright (no answer, an error). */
+  ownerFailed: false,
+  ownerRetry: vi.fn(),
   enabled: [] as unknown[],
   gate: { clears: false, failed: false },
   gateEnabled: [] as unknown[],
@@ -17,7 +20,7 @@ const viewer = vi.hoisted(() => ({
 vi.mock('../hooks/sharedCrew/useSharedCrew', () => ({
   useViewerIsNotOwner: (_client: unknown, enabled: unknown) => {
     viewer.enabled.push(enabled)
-    return { owner: viewer.known && viewer.owner, notOwner: viewer.known && !viewer.owner }
+    return { owner: viewer.known && viewer.owner, notOwner: viewer.known && !viewer.owner, failed: viewer.ownerFailed, retry: viewer.ownerRetry }
   },
   useViewerClearsOwnerGate: (_client: unknown, enabled: unknown) => {
     viewer.gateEnabled.push(enabled)
@@ -34,6 +37,8 @@ import { useApprovalModeGate, useCanSetApprovalModes } from '../components/appro
 beforeEach(() => {
   viewer.owner = true
   viewer.known = true
+  viewer.ownerFailed = false
+  viewer.ownerRetry.mockReset()
   viewer.enabled = []
   viewer.gate = { clears: false, failed: false }
   viewer.gateEnabled = []
@@ -86,5 +91,18 @@ describe('useCanSetApprovalModes', () => {
     expect(result.current).toMatchObject({ can: false, checkFailed: true })
     renderHook(() => useApprovalModeGate(false))
     expect(viewer.gateEnabled).toEqual([true, false])
+  })
+
+  it('says so in a session when the owner check itself failed, and retries that check', () => {
+    viewer.known = false
+    viewer.ownerFailed = true
+    viewer.slots = [{ key: 'dashboard:1', teammate_session: true }]
+    const { result } = renderHook(() => useApprovalModeGate(false, { sessionKey: 'dashboard:1' }))
+    expect(result.current).toMatchObject({ can: false, checkFailed: true })
+    void result.current.retry()
+    expect(viewer.ownerRetry).toHaveBeenCalledTimes(1)
+    // Outside a session nothing is offered, so nothing is said.
+    const outside = renderHook(() => useApprovalModeGate(false))
+    expect(outside.result.current.checkFailed).toBe(false)
   })
 })
