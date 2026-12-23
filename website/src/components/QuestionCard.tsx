@@ -1,29 +1,14 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, memo, type RefObject } from 'react'
+import { memo } from 'react'
 import { OfflineInert } from './OfflineInert'
-import { flushSync } from 'react-dom'
-import { useImeGuard } from '../hooks/useImeGuard'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react'
 import { Glass } from './Glass'
 
 import { i18nT } from '../i18n/t'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
-import { reportUiControlClick } from '../lib/uiControlTelemetry'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-interface QuestionOption {
-  label: string
-  description?: string
-}
-
-interface Question {
-  question: string
-  header?: string
-  options: QuestionOption[]
-  multiSelect?: boolean
-  /** Only a choice answers it: the free-text box is not drawn. The gateway sets
-   *  it on a browser step's card; an agent's own question never carries it. */
-  choicesOnly?: boolean
-}
+import type { DraftAnswers } from '../utils/questionAnswers'
+import { useQuestionCard, type Question } from './useQuestionCard'
 
 interface QuestionCardProps {
   questions: Question[]
@@ -31,7 +16,7 @@ interface QuestionCardProps {
   askId?: string
   onSubmit: (answers: Record<string, string>) => void
   /** Stored answers to show again when a still-pending card remounts. */
-  draftAnswers?: Record<string, string>
+  draftAnswers?: DraftAnswers
   /** Unblock the agent with no answer, or — for a legacy card, where nothing is
    *  blocked — just take the card off screen. Always supplied by
    *  PendingQuestionCard: a card the user can neither answer nor remove sits on
@@ -43,254 +28,18 @@ interface QuestionCardProps {
   /** Surface-specific action copy; other chat callers keep the standard label. */
   submitLabel?: string
   /** Publishes the unsent answers so owners can restore them if authority disappears. */
-  onDraftChange?: (answers: Record<string, string>) => void
-}
-
-function seedDraft(questions: Question[], answers: Record<string, string> | undefined) {
-  const selections: Record<number, Set<string>> = {}
-  const customInputs: Record<number, string> = {}
-  questions.forEach((question, index) => {
-    const stored = answers && Object.hasOwn(answers, question.question) ? answers[question.question] : undefined
-    const raw = typeof stored === 'string' ? stored : ''
-    const answer = raw.trim()
-    if (!answer) return
-    const labels = new Set(question.options.map(option => option.label))
-    // A multi-select draft is stored joined with ', ', so split it back when every part is an option.
-    const parts = question.multiSelect ? answer.split(', ') : []
-    if (labels.has(answer)) {
-      selections[index] = new Set([answer])
-    } else if (parts.length > 1 && parts.every(part => labels.has(part))) {
-      selections[index] = new Set(parts)
-    } else if (!question.choicesOnly) {
-      // Keep the raw text: a draft saved mid-answer ("New ") must resume with its
-      // trailing space, or continuing to type joins the words. Submit trims.
-      customInputs[index] = raw
-    }
-  })
-  return { selections, customInputs }
+  onDraftChange?: (answers: DraftAnswers) => void
 }
 
 function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, onDraftChange, submitLabel }: QuestionCardProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const ime = useImeGuard()
   const answerLimit = askId ? ASK_MAX_ANSWER_LEN : NATIVE_MAX_ANSWER_LEN
   const charsLeftHintAt = Math.floor(answerLimit * 0.9)
-  const initialDraft = useRef<ReturnType<typeof seedDraft> | null>(null)
-  if (initialDraft.current === null) initialDraft.current = seedDraft(questions, draftAnswers)
-  const [selections, setSelections] = useState<Record<number, Set<string>>>(initialDraft.current.selections)
-  const [customInputs, setCustomInputs] = useState<Record<number, string>>(initialDraft.current.customInputs)
   const reduceMotion = useReducedMotion()
-  /* Ids for the option group's name (the question text) and its description (the
-     selection rule), so assistive technology hears which rule the options follow. */
-  const groupIdBase = useId()
-  const questionTextId = `${groupIdBase}-question`
-  const selectionRuleId = `${groupIdBase}-rule`
-  /* Which question is on screen. ONE index replaces the three mechanisms a
-     stacked card needed to stay usable — a fold-all-but-the-first on mount, an
-     auto-fold that opened the next unanswered question on every answer, and a
-     viewport cap with an inner scroller for whatever was still open. A pager is
-     bounded by construction: the card is never taller than its tallest single
-     question, so none of that is load-bearing any more.
-
-     What the stack did give away for free was review — a folded row carried its
-     own answer, so the whole card could be checked before Submit. That is not
-     free here, so it is paid for explicitly: the footer names how many questions
-     are still unanswered and jumps to the first of them. */
-  const [requestedPage, setPage] = useState(0)
-  /* Which way the last move went, so the leaving and entering questions slide
-     the same way. Not derived from the indices during render: the exiting page
-     is already gone from state by the time AnimatePresence animates it out. */
-  const [direction, setDirection] = useState(1)
-  /* All three state maps are keyed by question INDEX, which only holds while the
-     question set does. PendingQuestionCard keys this component by `ask_id` — but
-     a legacy (ask_id-less) card falls back to the slot key, so a second
-     stateless card in the same slot does NOT remount and would inherit the
-     previous card's page and picks (index 0 of a different question).
-     Compared on the whole serialized PAYLOAD, never on array identity and never
-     on the prompts alone. Identity is wrong because a websocket reconnect
-     re-dispatches the SAME still-pending card with a freshly parsed array
-     (useWebSocket's syncPendingQuestions), and treating that as a new set would
-     silently discard answers the user had already entered. Prompts alone are
-     wrong because a card can reuse a prompt with DIFFERENT options, and a
-     retained selection would then submit a label absent from the current card.
-     The payload is small (a handful of questions, each with a handful of
-     options, validated before broadcast), so serializing it per render is
-     cheaper than the class of bug either shortcut admits. */
-  const questionKey = JSON.stringify(questions)
-  const [lastKey, setLastKey] = useState(questionKey)
-  if (questionKey !== lastKey) {
-    const seeded = seedDraft(questions, draftAnswers)
-    setLastKey(questionKey)
-    setSelections(seeded.selections)
-    setCustomInputs(seeded.customInputs)
-    setPage(0)
-    setDirection(1)
-  }
-
-  /* The reset above schedules `setPage(0)`, but React finishes THIS pass with the
-     stale value, so a replacement question set that is SHORTER than the one the
-     user had paged into would index past its end and throw — from the render, so
-     it escapes to the root boundary and takes the whole shell down. That path is
-     reachable by design: a stateless card carries no `ask_id`, so the key falls
-     back to the slot and the component does not remount, and `page > 0` implies
-     an answer exists, which is exactly when the draft guard deliberately KEEPS
-     the card mounted. The crash would therefore destroy the answers the guard
-     retained it to protect. Clamped once here rather than at the index site, so
-     the requested page is unreadable downstream and every derived value —
-     `isLast`, the indicator, the arrows' disabled state, the per-question
-     selection and custom-input lookups — agrees on the same in-range page. */
-  const page = Math.max(0, Math.min(requestedPage, questions.length - 1))
-
-  /** The answer for question *i*: a typed custom answer wins over picks, mirroring
-   *  the mutual exclusion the two inputs enforce. `''` when unanswered. */
-  const answerOf = (i: number) => {
-    const custom = questions[i]?.choicesOnly ? '' : customInputs[i]?.trim()
-    if (custom) return custom
-    const selected = selections[i]
-    return selected?.size ? [...selected].join(', ') : ''
-  }
-
-  const isAnswered = (i: number) => !!answerOf(i)
-
-  /** Move to `next`, clamped, recording the direction for the slide. A no-op move
-   *  still sets direction, which is harmless and keeps the callers branch-free. */
-  const goTo = (next: number) => {
-    const clamped = Math.max(0, Math.min(questions.length - 1, next))
-    setDirection(clamped >= page ? 1 : -1)
-    setPage(clamped)
-  }
-
-  /* The corner arrows and the footer Next move the page they themselves live on,
-     and a move can take the activated control out from under its own focus: an
-     arrow that reaches its end becomes `disabled`, and the footer Next becomes
-     disabled on a page whose question is still unanswered — including the last
-     page, where React reuses its node as the Submit button, disabled until that
-     question is answered. A browser drops focus from an element that becomes
-     disabled (or leaves the document), so it falls to <body> and the next Tab
-     restarts from the top of the page — the same silent end of the keyboard walk
-     `carryFocus` exists to prevent, left open on the controls `carryFocus`
-     deliberately does not touch (they must not pull the caret into the text
-     box). Focus goes instead to the corner arrow pointing back the way the user
-     came: it is the one control guaranteed enabled on the page just reached, and
-     it keeps the user inside the card without opening anything.
-
-     The move is committed synchronously first. On a two-question card the
-     receiving arrow is itself still disabled at click time (`‹` on page 0, `›`
-     on page 1), and `focus()` on a disabled button is a no-op — the hand-off has
-     to happen after React has re-rendered the arrows, not before. */
-  const prevArrowRef = useRef<HTMLButtonElement>(null)
-  const nextArrowRef = useRef<HTMLButtonElement>(null)
-  const goToHandingFocus = (next: number, receiver: RefObject<HTMLButtonElement>) => {
-    flushSync(() => goTo(next))
-    receiver.current?.focus()
-  }
-
-  /* The page body is keyed by index, so advancing UNMOUNTS the custom-answer
-     input — and with it the focus, which falls to <body>. That silently ends the
-     keyboard walk the Enter handler exists to enable: the first Enter moves on,
-     and the second goes nowhere. Focus is carried across only when the move came
-     from the keyboard, so clicking a corner arrow does not yank the caret into a
-     text box the user never asked for.
-
-     Attached from the ENTERING input itself rather than from an effect on `page`.
-     `mode="wait"` keeps the EXITING child rendered for the whole exit, so the
-     commit that changes `page` has not mounted the replacement yet: an effect
-     there focuses the input that is about to unmount, and focus falls to <body>
-     when it goes. A callback ref runs when the replacement input mounts, which is
-     after the exit has finished. Identity is stable, so React does not detach and
-     re-attach it on unrelated renders. */
-  const carryFocus = useRef(false)
-  const bindCustomInput = useCallback((el: HTMLInputElement | null) => {
-    if (!el || !carryFocus.current) return
-    carryFocus.current = false
-    el.focus()
-  }, [])
-
-  /* AnimatePresence keeps the previous page mounted during its exit. Event
-     handlers on that retained element also keep their old render closure, so a
-     `qIdx === page` check would compare two stale values and let keyboard
-     activation through. Read the current page through a ref instead: pointer,
-     keyboard and synthetic activations from any exiting page all become no-ops. */
-  const pageRef = useRef(page)
-  pageRef.current = page
-
-  const toggleOption = (qIdx: number, label: string, multi: boolean) => {
-    if (qIdx !== pageRef.current) return
-    const wasSelected = !!selections[qIdx]?.has(label)
-    setSelections(prev => {
-      const current = prev[qIdx] || new Set<string>()
-      const next = new Set(current)
-      if (multi) {
-        if (next.has(label)) next.delete(label); else next.add(label)
-      } else {
-        next.clear()
-        if (!current.has(label)) next.add(label)
-      }
-      return { ...prev, [qIdx]: next }
-    })
-    setCustomInputs(prev => ({ ...prev, [qIdx]: '' }))
-    /* Advance to the next question that still needs an answer. Only for
-       single-select — a multi-select is not finished after one click, so
-       advancing would steal the second pick — only when the card holds more than
-       one question, and never when the click DESELECTED (the user is still
-       choosing, and jumping away would look like the deselect did something
-       else).
-
-       Auto-advance is what makes a 4-question card one gesture per question
-       instead of an answer plus a Next. It targets the next UNANSWERED question
-       rather than `page + 1`, so re-opening an earlier question to change its
-       pick returns to whatever is still outstanding instead of walking forward
-       from the middle. When nothing is outstanding the page holds still: the
-       card is complete and Submit is the only thing left to do. Answered means a
-       picked option or typed custom text, the same pair Submit reads. */
-    if (!multi && !wasSelected && questions.length > 1) {
-      const answered = (i: number) =>
-        i === qIdx ||
-        (selections[i]?.size ?? 0) > 0 ||
-        (customInputs[i] ?? '').trim() !== ''
-      const nextUnanswered = questions.findIndex((_, i) => !answered(i))
-      if (nextUnanswered !== -1) goTo(nextUnanswered)
-    }
-  }
-
-  /* The draft snapshot keeps custom text exactly as typed, so a card restored
-     after the user leaves mid-answer resumes with the same characters (including
-     a trailing space). Only the submitted map is trimmed. */
-  const currentDraftAnswers = useMemo(() => {
-    // Built from entries so any question text, `__proto__` included, stays an own key.
-    const entries: Array<[string, string]> = []
-    questions.forEach((q, i) => {
-      const custom = q.choicesOnly ? '' : customInputs[i] ?? ''
-      const selected = selections[i]
-      const answer = custom.trim() ? custom : selected?.size ? [...selected].join(', ') : ''
-      if (answer) entries.push([q.question, answer])
-    })
-    return Object.fromEntries(entries) as Record<string, string>
-  }, [questions, selections, customInputs])
-  const draftRef = useRef(onDraftChange)
-  draftRef.current = onDraftChange
-  useEffect(() => {
-    draftRef.current?.(currentDraftAnswers)
-  }, [currentDraftAnswers])
-  const handleSubmit = () => {
-    // Only whether a typed answer was used is reported, never the answer.
-    const typed = Object.values(customInputs).some(v => (v ?? '').trim() !== '')
-    reportUiControlClick(typed ? 'question_card_freetext' : 'question_card_answer')
-    onSubmit(Object.fromEntries(Object.entries(currentDraftAnswers).map(([q, a]) => [q, a.trim()])))
-  }
-
-  /* Every question must be answered before Submit unlocks. The answer map is
-     keyed by question text, so a partial submit resumes the blocked agent with
-     a map missing entries it asked for -- it cannot tell "unanswered" from
-     "never asked" and proceeds on incomplete input. A multi-question card is
-     one atomic ask, so the gate is `every`, not `some`. */
-  const allAnswered = questions.every((_, i) => isAnswered(i))
-  const unansweredCount = questions.filter((_, i) => !isAnswered(i)).length
-  const firstUnanswered = questions.findIndex((_, i) => !isAnswered(i))
-  const paged = questions.length > 1
-  const isLast = page === questions.length - 1
+  const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange })
+  const { page, direction, paged, isLast, selections, questionTextId, selectionRuleId, isAnswered, allAnswered, unansweredCount, firstUnanswered, toggleOption, prevArrowRef, nextArrowRef } = card
   // The hint is the only sign a pasted answer reached this card's cap.
-  const customLength = (customInputs[page] || '').length
+  const customLength = card.customValue.length
   const showCharsLeft = customLength >= charsLeftHintAt
   const atLimit = customLength >= answerLimit
   /* Which primary action the footer offers: Next on every question except the
@@ -305,7 +54,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
      questions out of order therefore costs a trip to the last page, which the
      corner arrows and the unanswered jump both make one click. */
   const showSubmit = isLast
-  const q = questions[page]
+  const q = card.q
   /* Off-screen questions are unmounted, so an unanswered one is invisible — and
      on a paged card Submit is disabled with nothing on screen explaining why.
      This is the replacement for the answer summaries folded rows used to carry,
@@ -376,7 +125,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   data-offline-local=""
                   ref={prevArrowRef}
                   type="button"
-                  onClick={() => (page - 1 === 0 ? goToHandingFocus(page - 1, nextArrowRef) : goTo(page - 1))}
+                  onClick={card.previous}
                   disabled={page === 0}
                   aria-label={i18nT('components.questionCard.previous_question')}
                   className="inline-flex items-center justify-center min-h-9 min-w-9 rounded-md bg-transparent border-none text-muted enabled:hover:text-text enabled:cursor-pointer disabled:opacity-30 transition-colors"
@@ -401,7 +150,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   data-offline-local=""
                   ref={nextArrowRef}
                   type="button"
-                  onClick={() => (page + 1 === questions.length - 1 ? goToHandingFocus(page + 1, prevArrowRef) : goTo(page + 1))}
+                  onClick={card.forward}
                   disabled={page === questions.length - 1}
                   aria-label={i18nT('components.questionCard.next_question')}
                   className="inline-flex items-center justify-center min-h-9 min-w-9 rounded-md bg-transparent border-none text-muted enabled:hover:text-text enabled:cursor-pointer disabled:opacity-30 transition-colors"
@@ -493,39 +242,15 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
               {!q.choicesOnly && (
                 <>
                 <input
-                  ref={bindCustomInput}
+                  ref={card.bindCustomInput}
                   type="text"
                   aria-label={i18nT('components.questionCard.custom_answer')}
                   placeholder={i18nT('components.questionCard.or_type_a_custom_answer')}
                   maxLength={answerLimit}
-                  value={customInputs[page] || ''}
-                  onChange={e => {
-                    if (page !== pageRef.current) return
-                    setCustomInputs(prev => ({ ...prev, [page]: e.target.value }))
-                    setSelections(prev => ({ ...prev, [page]: new Set() }))
-                  }}
-                  {...ime.bindComposition()}
-                  onKeyDown={e => {
-                    if (page !== pageRef.current) return
-                    if (e.key !== 'Enter') return
-                    // Rule 1: single-line input; the readiness test stays outside.
-                    if (ime.isComposing(e)) return
-                    if (busy) return
-                    /* `isLast` as well as `allAnswered`: Submit belongs at the end
-                       of the walk, and a page that renders no Submit button must
-                       not fire one from the keyboard either. Answering out of order
-                       — Q2 via the arrows, back to Q1, retype, Enter — would
-                       otherwise resume the agent from a page whose visible primary
-                       action is Next. */
-                    if (allAnswered && isLast) { handleSubmit(); return }
-                    /* Otherwise Enter means "done with this one" and moves on —
-                       but only once this question actually has an answer, so a
-                       stray Enter in an empty box cannot skip past it. */
-                    if (isAnswered(page) && !isLast) {
-                      carryFocus.current = true
-                      goTo(page + 1)
-                    }
-                  }}
+                  value={card.customValue}
+                  onChange={card.onCustomChange}
+                  {...card.composition}
+                  onKeyDown={card.onCustomKeyDown}
                   className="mt-2 w-full px-3 py-2 rounded-lg border border-border bg-bg text-text text-[13px] placeholder:text-muted focus-visible:border-accent focus:outline-hidden"
                 />
                 {/* Always mounted so the live region exists before the count lands in it. */}
@@ -563,7 +288,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                    came: the jump never lands on the page it left, so a forward
                    jump has `‹` enabled and a backward one has `›`. */
                 data-offline-local=""
-                onClick={() => goToHandingFocus(firstUnanswered, firstUnanswered > page ? prevArrowRef : nextArrowRef)}
+                onClick={card.jumpToUnanswered}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all bg-transparent text-muted underline decoration-dotted underline-offset-2 hover:text-text hover:decoration-solid border-none"
               >
                 <ChevronRight size={12} aria-hidden="true" />
@@ -586,7 +311,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
           )}
           {showSubmit ? (
             <button
-              onClick={handleSubmit}
+              onClick={card.handleSubmit}
               disabled={!allAnswered || busy}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[13px] font-medium cursor-pointer transition-all disabled:opacity-30 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
             >
@@ -608,12 +333,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                and on an answered middle page Next stays enabled under focus,
                which is what lets Enter keep walking. */
             <button
-              onClick={() => {
-                const landing = page + 1
-                const primaryDisables = landing === questions.length - 1 ? !allAnswered : !isAnswered(landing)
-                if (primaryDisables) goToHandingFocus(landing, prevArrowRef)
-                else goTo(landing)
-              }}
+              onClick={card.advance}
               disabled={busy || !isAnswered(page)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-[13px] font-medium cursor-pointer transition-all disabled:opacity-30 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
             >

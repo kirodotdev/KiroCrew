@@ -6798,7 +6798,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Backends",
-      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. The broker raises it to the number of stub_servers when that is higher, so every stubbed server can hold one backend; a lower value does not cap the pool below that. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
+      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. The broker raises it to the number of stub_servers when that is higher, so every stubbed server can hold one backend; a lower value does not cap the pool below that. When nothing is idle, only each server's newest build counts: older builds still serving chats do not take its slot. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 64,
@@ -12544,7 +12544,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session-less internal calls",
-      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes; an 'unchecked' row means the check was skipped while busy, so that caller is not yet shown clear); 'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
+      "help": "What the gateway does with an internal call that names no session and comes from a process it cannot place outside the agent sandbox. 'log' admits it and writes a security log row (one per caller and path every 10 minutes); 'enforce' refuses it. A caller whose process cannot be identified at all is refused in both. Stays 'log' until the log shows no Kiro Crew tool of this shape. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": [
         "log",

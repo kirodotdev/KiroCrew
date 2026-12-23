@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { newQueryClient } from '../../api/queryClient'
 import { createTestStore } from '../../test/helpers'
-import { endDesktopAgentPageCase, field, installBridge, mount, ready, resetDesktopAgentPageCase, shortcut, state, type } from '../../test/desktopAgentPageSetup'
+import { endDesktopAgentPageCase, field, installBridge, mount, panel, ready, resetDesktopAgentPageCase, shortcut, state, type } from '../../test/desktopAgentPageSetup'
 import { PANE_URL } from '../settings/computerUseSetup'
 import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from './useDesktopAgentPanel'
 
@@ -113,6 +113,20 @@ describe('desktop agent panel: the Permissions card', () => {
     fireEvent.click(await within(card).findByTestId('permissions-open-accessibility'))
     // The panel's window-open handler hands exactly this URL to the OS (desktop-agent-panel.test.js).
     expect(open).toHaveBeenCalledWith(PANE_URL.accessibility, '_blank', 'noopener,noreferrer')
+  })
+
+  it('keeps the empty typing face open with its card when the field loses the keys, as when Open System Settings takes them', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    mount(state('idle'))
+    await ready()
+    await screen.findByTestId('permissions-card')
+    expect(panel()).toHaveAttribute('data-view', 'pill')
+    act(() => { fireEvent.blur(field(), { relatedTarget: null }) })
+    await act(async () => {})
+    expect(panel()).toHaveAttribute('data-view', 'pill')
+    expect(screen.getByTestId('permissions-card')).toBeInTheDocument()
+    expect(field()).toBeInTheDocument()
   })
 })
 

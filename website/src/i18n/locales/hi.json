@@ -2285,7 +2285,13 @@
       "copy_user_id": "यूज़र ID कॉपी करो",
       "user_id_copied": "कॉपी हो गया",
       "user_id_copy_failed": "कॉपी नहीं हो सका",
-      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा"
+      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा",
+      "see_plans": "app.kiro.dev पर प्लान देखो",
+      "using_add_on_credits": "अतिरिक्त क्रेडिट इस्तेमाल हो रहे हैं",
+      "using_bonus_credits": "बोनस क्रेडिट इस्तेमाल हो रहे हैं",
+      "usage_limit_reached": "{{name}} पूरी हो गई। {{time}} के बाद तुम जारी रख सकते हो।",
+      "see_add_on_credits": "app.kiro.dev पर अतिरिक्त क्रेडिट देखो",
+      "other_add_on_credits": "अन्य अतिरिक्त क्रेडिट"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",
@@ -5444,6 +5450,9 @@
       "custom_answer": "कस्टम उत्तर",
       "dismiss": "खारिज करें",
       "dismiss_hint": "प्रश्न खारिज करने पर एजेंट उत्तर की प्रतीक्षा करना बंद कर देगा।",
+      "dismiss_hint_short": "खारिज करने पर एजेंट तुम्हारे उत्तर के बिना काम जारी रखेगा।",
+      "dismiss_hint_short_all_one": "खारिज करने पर एजेंट {{n}} प्रश्न छोड़कर काम जारी रखेगा।",
+      "dismiss_hint_short_all_other": "खारिज करने पर एजेंट सभी {{n}} प्रश्न छोड़कर काम जारी रखेगा।",
       "dismiss_question_without_answering": "उत्तर दिए बिना प्रश्न खारिज करें",
       "n_still_unanswered": "{{count}} अनुत्तरित",
       "next": "आगे",
@@ -21858,6 +21867,7 @@
         "apply_failed": "खुली चैट नहीं बदल सकीं। फिर से कोशिश करो।",
         "applied_not_saved_one": "{{count}} खुली चैट पर लगाया, पर {{productName}} डिफ़ॉल्ट सहेज नहीं सका।",
         "applied_not_saved_other": "{{count}} खुली चैट पर लगाया, पर {{productName}} डिफ़ॉल्ट सहेज नहीं सका।",
+        "saved_not_synced": "डिफ़ॉल्ट बदल गया, लेकिन बिजली जाने पर यह बदलाव हट सकता है।",
         "apply_changed": "किसी दूसरी विंडो ने डिफ़ॉल्ट बदल दिया। यह पेज अब वही दिखाता है।",
         "policy_fallback": "तुम्हारे संगठन की नीति {{mode}} को रोकती है, इसलिए नई चैट सामान्य पर शुरू होती हैं।",
         "gateway_yolo": "पूरे गेटवे पर YOLO चालू है, इसलिए खुली चैट उसी पर रहती हैं।"
@@ -23586,10 +23596,17 @@
       "voice_setup": "सेटिंग्स में वॉइस इनपुट सेट अप करो",
       "take_heard_words": "“{{words}}” भेजो",
       "not_sent": "नहीं भेजा गया",
+      "not_sent_dropped": "नहीं भेजा गया। भेजो न दबाने पर कुछ सेकंड में हटा दिया जाएगा।",
+      "kept_goes": "{{time}} में हटा दिया जाएगा",
+      "allow_at_end": "अनुमति देने के लिए अंत तक स्क्रोल करो",
+      "card_needs_ok": "तुम्हारी अनुमति चाहिए",
+      "card_has_question": "एक सवाल है",
+      "answer_not_sent": "तुम्हारा जवाब नहीं पहुँचा। फिर से जवाब दो।",
       "stop_listening": "सुनना बंद करो",
       "stop_voice": "ज़ोर से पढ़ना रोको",
       "listening_ended": "सुनना रुक गया",
-      "status_speaking": "ज़ोर से पढ़ा जा रहा है"
+      "status_speaking": "ज़ोर से पढ़ा जा रहा है",
+      "voice_failed": "वॉइस इनपुट विफल रहा"
     },
     "step": {
       "an_app": "किसी ऐप",

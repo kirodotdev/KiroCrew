@@ -399,8 +399,11 @@ Notable terminal (non-retryable) classes:
   `acp/usage_limit_window.is_kiro_limit` reads a frame from the Kiro family only
   (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude seat's
   "5-hour limit" is never read as Kiro's. Such a frame is a spent limit when
-  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
-  HTTP 402; the service's reason for a spent window is `WINDOW_LIMIT_EXCEEDED`),
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for a quota
+  refusal whose reason it knows; the service's reason for a spent window is
+  `WINDOW_LIMIT_EXCEEDED`, and a KAS that does not know it sends a plain `-32603`
+  with the service's sentence in `data.details`, which is a limit only when the
+  text rules below match),
   when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro sentences that
   pattern misses (an hourly limit, a "5-hour usage limit"); it is then terminal
   and takes the usage-limit wording and card, and a frame the pattern already

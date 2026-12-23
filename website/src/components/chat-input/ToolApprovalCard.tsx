@@ -14,7 +14,7 @@ import { fmtDateFields } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
-import { approvalBtnClass, approvalPrimaryBtnClass, type useToolApproval } from './approval'
+import { approvalBtnClass, approvalPrimaryBtnClass, callPayload, type useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
 import { Btn } from '../ui'
@@ -305,29 +305,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // override warning, and so leaves out of the payload.
   const shownCommand = approvalDenyRule ? approvalDenyCommand : command
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
-  // A shell call's command is already in the command box, so it is not printed
-  // again; whatever else the call carries (a working directory, a timeout) is
-  // still shown, since it changes what the command does. Any other input (a
-  // tool's arguments, a command the gateway could not give a grantable form)
-  // is shown as the transcript shows it.
-  const payload = useMemo(() => {
-    if (!approvalIsShell || !shownCommand) return approvalToolInput
-    // Input the card cannot split shows as it came, unless it is only the command.
-    const whole = approvalToolInput.trim() === shownCommand.trim() ? '' : approvalToolInput
-    try {
-      const parsed: unknown = JSON.parse(approvalToolInput)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return whole
-      // Only the `command` field, the one the gateway reads the command from,
-      // is dropped, and only when it is the string shown. Every other field
-      // stays, even one whose value happens to equal the command (a `cwd` of
-      // `make` beside `make`): it changes what the command does.
-      const rest = Object.entries(parsed).filter(([key, value]) => !(key === 'command' && typeof value === 'string' && value.trim() === shownCommand.trim()))
-      return rest.length > 0 ? JSON.stringify(Object.fromEntries(rest)) : ''
-    } catch {
-      // Not JSON: shown as it came, unless it is only the command.
-      return whole
-    }
-  }, [approvalIsShell, shownCommand, approvalToolInput])
+  const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
   // The call every Trust row and override row also approves, as shown above:
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
