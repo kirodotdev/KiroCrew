@@ -735,7 +735,12 @@ async def _start_channel_host(
 
     def listens(name: str) -> bool:
         server = host.server(name)
-        return server is not None and server.ready.is_set()
+        return (
+            server is not None
+            and server.ready.is_set()
+            and server.proc is not None
+            and server.proc.returncode is None
+        )
 
     _listens = listens
     applying = asyncio.Lock()

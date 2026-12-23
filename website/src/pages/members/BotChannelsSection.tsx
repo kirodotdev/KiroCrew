@@ -170,10 +170,10 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     queryFn: () => api.botChannels(slug, member),
     enabled: on && !!slug && !!member,
     retry: false,
-    // No event says that a connection's server started or stopped listening: ask
-    // again while the host may run one of the rows.
+    // Server liveness changes without an event, so poll while the host can run a connection.
     refetchInterval: (query) =>
-      query.state.data?.connections.some((c) => c.valid && !needsTokens(c, query.state.data?.slack_transport === 'relay'))
+      query.state.data?.connections.some((c) =>
+        c.valid && !c.denied && !c.refused && !needsTokens(c, query.state.data?.slack_transport === 'relay'))
         ? RESTART_POLL_MS
         : false,
   })

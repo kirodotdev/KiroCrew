@@ -171,6 +171,27 @@ describe('BotChannelsSection', () => {
     }
   })
 
+  it.each([
+    { denied: true },
+    { refused: 'shared_no_list', refused_bot: 'Nana' },
+  ] as const)('does not poll when the only connection is blocked (%o)', async (blocked) => {
+    vi.useFakeTimers()
+    try {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        ...SAVED, live: true,
+        connections: [{ ...SAVED.connections[0], restart_needed: false, ...blocked }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(api.botChannels).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(api.botChannels).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('restarts only this connection while a host runs, not the product', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     const live: BotChannelsRead = { ...SAVED, live: true }
