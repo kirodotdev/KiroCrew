@@ -346,7 +346,7 @@ def kept_stubs_called(runtime: Any, session_id: str) -> list[KeptStubs]:
         return []
     sessions = [session_id]
     if key := getattr(handles.get(session_id), "_session_key", ""):
-        from kiro_crew.acp.kas_mcp_session_scope import scope_owner
+        from kiro_crew.agent_sdk.kas_mcp_sessions import scope_owner
 
         if (owner := scope_owner(key)) != key:
             sessions += [s for s, h in handles.items() if getattr(h, "_session_key", "") == owner]
@@ -574,8 +574,8 @@ def _revoke_all_unnoted(runtime: Any, stubs: list[str]) -> None:
 async def _close_noted(runtime: Any, noted: list[tuple[str, Any]]) -> None:
     """Close, with its record kept, each session of *noted* that a failed start left
     registered: a resume stopped after its answer has no holder. That ends its grant too."""
-    from kiro_crew.acp.abandoned_load_fabric import close_left
-    from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SESSION_EVICTION
+    from kiro_crew.agent_sdk.kas_mcp_sessions import close_left
 
     held = getattr(runtime, "__dict__", {}).get(_SESSION_HANDLES) or {}
     if getattr(runtime, "acp_backend", None) in ACP_BACKENDS_SESSION_EVICTION:
