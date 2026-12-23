@@ -54,7 +54,8 @@ def test_a_waited_unit_goes_next_in_a_walk_already_under_way() -> None:
     assert order == [f"{unit}/{step}" for unit in ahead for step in range(2)]
 
 
-def test_off_the_walk_keeps_its_order() -> None:
+def test_off_the_walk_keeps_its_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: False)
     order = _written_order("unit-1", "unit-4")
     assert order == [f"{unit}/{step}" for unit in UNITS for step in range(2)]
 
