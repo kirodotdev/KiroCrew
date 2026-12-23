@@ -436,6 +436,7 @@ POST /api/chat/slots/{slot}/merge-back/draft
 POST /api/chat/slots/{slot}/question/answer
 POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
+POST /api/chat/slots/{slot}/start-now
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget
