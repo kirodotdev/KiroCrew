@@ -57,7 +57,6 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     """
     reconciler_started = False
     state.arm_slot_list_rebuild_deadline()
-    from kiro_crew.dashboard import mode_scope
     from kiro_crew.shared_crew.wiring import prepare_gateway
 
     await prepare_gateway(state)
@@ -138,7 +137,6 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
-        mode_scope.start_held_press(state)
         from kiro_crew.dashboard import yolo_migration
 
         # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
@@ -178,13 +176,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             )
             state._channel_slot_reconciler = _chan_reconciler  # prevent GC
             reconciler_started = True
-    except Exception:
-        # The kept modes will not come back; an All chats press waiting for them still counts.
-        mode_scope.start_held_press(state)
-        raise
     finally:
-        if mode_scope.held_press_task(state) is None:
-            mode_scope.end_press_wait(state)
         # Every pass that can rebuild an owed tab has run (or the restore raised).
         state.restoring_open_slot_keys = frozenset()
         state.owed_slot_keys_known.set()

@@ -22368,6 +22368,7 @@
         "applied_not_saved_many": "Se aplicó a {{count}} chats abiertos, pero {{productName}} no pudo guardar el valor predeterminado.",
         "applied_not_saved_other": "Se aplicó a {{count}} chats abiertos, pero {{productName}} no pudo guardar el valor predeterminado.",
         "apply_changed": "Otra ventana cambió el predeterminado. Esta página ahora lo muestra.",
+        "apply_loading": "Los chats aún se están cargando. Inténtalo de nuevo cuando la lista esté completa.",
         "policy_fallback": "La política de tu organización bloquea {{mode}}, así que los chats nuevos empiezan en Normal.",
         "gateway_yolo": "YOLO está activado para todo el gateway, así que los chats abiertos siguen en él."
       }

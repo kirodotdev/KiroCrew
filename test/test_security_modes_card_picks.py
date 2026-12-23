@@ -19,7 +19,6 @@ in the window, and after the restore has ended.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import itertools
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -294,9 +293,6 @@ KEPT = ("", "normal", "approve_for_me", "trust_reads", "trust")
 PICKS = tuple(
     itertools.product(("person", "app"), CHAIN, ("normal", "trust_reads", "trust")),
 )
-#: A press on All chats. Only a person can make one.
-PRESSES = tuple(("person", "all chats", mode) for mode in ("normal", "trust_reads", "trust"))
-
 #: Kept modes for the cases with an All chats press.
 MIXED = (
     ("trust", "", ""),
@@ -342,7 +338,7 @@ def play(tmp_path, monkeypatch):
     async def _pick(who: str, key: str, mode: str) -> None:
         if key == "all chats":
             answer = await mode_scope._press_all_chats(state, mode, None, None)
-            assert answer.status == 200
+            assert answer.status == 409
             return
         slot = state._slots[key]
         answer = await apply_approval_mode(
@@ -359,11 +355,10 @@ def play(tmp_path, monkeypatch):
         if who == "person":
             mode_scope.note_own_pick(state, slot, True)
 
-    async def _play(modes, order, picks, *, built=None, fails=False) -> list[dict[str, str]]:
+    async def _play(modes, order, picks, *, built=None) -> list[dict[str, str]]:
         """The modes after each pick and at the end. *built*: how many chats are back when
-        each pick comes; None: all come after the restore. *fails*: the restore of the
-        kept modes does not run."""
-        for name in [n for n in vars(state) if n.startswith(("_chat_trust_", "_all_chats_"))]:
+        each pick comes; None: all come after the restore."""
+        for name in [n for n in vars(state) if n.startswith("_chat_trust_")]:
             delattr(state, name)
         state._slots.clear()
         policies.clear()
@@ -376,6 +371,8 @@ def play(tmp_path, monkeypatch):
             if modes[key]
         )
         state._chat_trust_held = held
+        state.begin_slot_list_rebuild()
+        chat_trust_restart.expect_record(state)
         seen: list[dict[str, str]] = []
 
         async def _make_picks(count: int | None) -> None:
@@ -389,12 +386,9 @@ def play(tmp_path, monkeypatch):
             if key in CREATOR:
                 slot._created_by = CREATOR[key]
                 slot._posture_inherited = True
-            mode_scope.note_restored(state, slot)
             await _make_picks(count)
-        if not fails:
-            await chat_trust_restart._restore(state, held)
+        await chat_trust_restart._restore(state, held)
         setattr(state, chat_trust_restart._RESTORED_ATTR, True)
-        await mode_scope.apply_held_press(state)
         await _make_picks(None)
         seen.append(_shown())
         return seen
@@ -458,151 +452,65 @@ async def test_two_picks_in_the_window_end_no_wider_than_after_it(play, modes, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("built", [1, 2, 3])
-async def test_an_all_chats_press_in_the_window_ends_as_one_after_it(play, built) -> None:
+async def test_an_all_chats_press_in_the_window_is_refused_and_changes_nothing(play) -> None:
     for modes in MIXED:
         case = dict(zip(CHAIN, modes))
-        for press in PRESSES:
-            later = await play(case, CHAIN, (press,))
-            for order in (CHAIN, CHAIN[::-1]):
-                window = await play(case, order, (press,), built=(built,))
-                assert window[-1] == later[-1], (case, press, order)
-                assert _wider(window, later) == [], (case, press, order)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("built", [(1, 1), (1, 3), (2, 3), (3, 3)])
-@pytest.mark.parametrize("who", ["person", "app"])
-async def test_an_all_chats_press_and_a_pick_keep_their_order(play, who, built) -> None:
-    picks = [pick for pick in PICKS if pick[0] == who]
-    for modes in MIXED:
-        case = dict(zip(CHAIN, modes))
-        for press, pick in itertools.product(PRESSES, picks):
-            for pair in ((press, pick), (pick, press)):
-                if CHAIN.index(pick[1]) >= built[pair.index(pick)]:
-                    continue
-                window = await play(case, CHAIN, pair, built=built)
-                later = await play(case, CHAIN, pair)
-                assert _wider(window, later) == [], (case, pair)
-                if who == "person":
-                    # The later of the two decides in the picked chat.
-                    assert window[-1][pick[1]] == pair[1][2], (case, pair)
-
-
-@pytest.mark.asyncio
-async def test_the_last_of_two_all_chats_presses_wins(play) -> None:
-    case = dict(zip(CHAIN, ("trust", "trust_reads", "trust")))
-    for first, last in itertools.permutations(PRESSES, 2):
-        for built in ((1, 1), (1, 3), (3, 3)):
-            window = await play(case, CHAIN, (first, last), built=built)
-            assert {window[-1][key] for key in CHAIN} == {last[2]}, (first, last, built)
-
-
-@pytest.mark.asyncio
-async def test_an_all_chats_press_raises_no_chat_before_the_kept_modes_are_back(play) -> None:
-    for press in PRESSES:
-        [held, _] = await play(dict.fromkeys(CHAIN, "trust"), CHAIN, (press,), built=(3,))
-        assert {held[key] for key in CHAIN} == {"normal"}
-
-
-@pytest.mark.asyncio
-async def test_a_failed_restore_still_applies_the_press(play) -> None:
-    for press in PRESSES:
-        case = dict.fromkeys(CHAIN, "trust")
-        end = (await play(case, CHAIN, (press,), built=(2,), fails=True))[-1]
-        # The workers follow the chat that made them.
-        assert {end[key] for key in CHAIN} == {press[2]}
-
-
-@pytest.mark.asyncio
-async def test_a_press_as_the_restore_ends_wins_over_the_one_that_waited(tmp_path, play) -> None:
-    state = _make_state(tmp_path)
-    state.push_slots_update = lambda *_a, **_k: None
-    state._chat_trust_held = ()
-    slot = state._slots["lead"] = _ChatSlot("lead")
-    await mode_scope._press_all_chats(state, "trust", None, None)
-    # The step has ended, and the press that waited is not applied yet.
-    await chat_trust_restart.restore_or_report(state, ())
-    await mode_scope._press_all_chats(state, "normal", None, None)
-    await mode_scope.apply_held_press(state)
-    assert slot._trust is False
-    await mode_scope._press_all_chats(state, "trust_reads", None, None)
-    assert slot._trust_reads is True
+        [unpressed] = await play(case, CHAIN, ())
+        for mode, built in itertools.product(mode_scope.ALL_CHATS_MODES, (1, 3)):
+            window = await play(case, CHAIN, (("person", "all chats", mode),), built=(built,))
+            assert set(window[0].values()) == {"normal"}, (case, mode)
+            assert window[-1] == unpressed, (case, mode)
 
 
 def _restoring(tmp_path, *kept_trust: str):
     """A boot whose kept modes are not back yet, and the record it took."""
     state = _make_state(tmp_path)
     state.push_slots_update = lambda *_a, **_k: None
-    held = tuple(
+    state.begin_slot_list_rebuild()
+    chat_trust_restart.expect_record(state)
+    state._chat_trust_held = tuple(
         chat_trust_restart.HeldMode(key, "trust", f"dashboard:{key}", keep=True, own_pick=True)
         for key in kept_trust
     )
-    state._chat_trust_held = held
-    return state, held
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pick_meanwhile", [False, True])
-async def test_the_restore_ending_while_a_press_is_saved_does_not_outlive_it(
-    tmp_path, play, monkeypatch, pick_meanwhile: bool
-) -> None:
-    state, held = _restoring(tmp_path, "late")
-    state._slots["lead"] = _ChatSlot("lead")
-    pressed = "trust_reads" if pick_meanwhile else "normal"
-
-    async def _restore_ends_now(*_a, **_k) -> bool:
-        late = state._slots["late"] = _ChatSlot("late")
-        mode_scope.note_restored(state, late)
-        await chat_trust_restart.restore_or_report(state, held)
-        if pick_meanwhile:
-            await apply_approval_mode(
-                state,
-                mode="normal",
-                slot=late,
-                slot_key="late",
-                request_app="",
-                cron_creator="a-workflow",
-                audit_caller=lambda label: label,
-            )
-        return True
-
-    monkeypatch.setattr(mode_scope, "_write_default", _restore_ends_now)
-    await mode_scope._press_all_chats(state, pressed, None, None)
-    await mode_scope.apply_held_press(state)
-    late = state._slots["late"]
-    # A pick made after the press stays; else the press decides, not the kept Trust.
-    assert (late._trust, late._trust_reads) == (False, False)
-
-
-@pytest.mark.asyncio
-async def test_a_workflow_pick_while_the_press_lowers_the_chat_stays(
-    tmp_path, play, monkeypatch
-) -> None:
-    state, _held = _restoring(tmp_path)
     slot = state._slots["lead"] = _ChatSlot("lead")
     slot._trust = True
-    real_apply = mode_scope.apply_all_chats
+    return state, slot
 
-    async def _lower_then_workflow(*args, **kwargs) -> int:
-        applied = await real_apply(*args, **kwargs)
-        monkeypatch.setattr(mode_scope, "apply_all_chats", real_apply)
-        # Another caller's task, as a workflow step is.
-        await asyncio.create_task(
-            apply_approval_mode(
-                state,
-                mode="normal",
-                slot=slot,
-                slot_key="lead",
-                request_app="",
-                cron_creator="a-workflow",
-                audit_caller=lambda label: label,
-            ),
-            context=contextvars.Context(),
-        )
-        return applied
 
-    monkeypatch.setattr(mode_scope, "apply_all_chats", _lower_then_workflow)
-    await mode_scope._press_all_chats(state, "trust_reads", None, None)
-    await mode_scope.apply_held_press(state)
-    assert (slot._trust, slot._trust_reads) == (False, False)
+async def _press_normal(state) -> tuple[int, str]:
+    answer = await mode_scope._press_all_chats(state, "normal", None, None)
+    return answer.status, json.loads(answer.text).get("code", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["restored", "failed or stopped"])
+async def test_all_chats_works_again_once_the_restore_is_over(tmp_path, play, ends) -> None:
+    state, slot = _restoring(tmp_path)
+    assert await _press_normal(state) == (409, "chats_loading")
+    assert slot._trust is True
+    if ends == "restored":
+        await chat_trust_restart.restore_or_report(state, ())
+    else:
+        state.owed_slot_keys_known.set()  # the restore's own finally does this
+    assert await _press_normal(state) == (200, "")
+    assert slot._trust is False
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_hangs_holds_all_chats_for_ten_minutes_only(
+    tmp_path, play, monkeypatch
+) -> None:
+    state, slot = _restoring(tmp_path, "late")
+    began = state._slot_list_rebuild_began
+    clock = MagicMock(wraps=chat_trust_restart.time)
+    monkeypatch.setattr(chat_trust_restart, "time", clock)
+    clock.monotonic = lambda: began + 599
+    assert await _press_normal(state) == (409, "chats_loading")
+    assert slot._trust is True
+    clock.monotonic = lambda: began + 601
+    assert await _press_normal(state) == (200, "")
+    assert slot._trust is False
+    # A chat that comes back after the press still takes its own kept mode.
+    late = state._slots["late"] = _ChatSlot("late")
+    await chat_trust_restart.restore_or_report(state, state._chat_trust_held)
+    assert late._trust is True

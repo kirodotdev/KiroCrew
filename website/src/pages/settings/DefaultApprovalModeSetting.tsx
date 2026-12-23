@@ -135,6 +135,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         }
         setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
       }
+      else if (code === 'chats_loading') setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_loading'))
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
       else if (code === 'gateway_yolo_on') setRefusedFrame(status)
       else setApplyFailed(saveFailureText(e, i18nT('settings.chat.defaultApprovalMode.apply_failed')))

@@ -296,6 +296,17 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
+  it('says so while chats are still loading, and the switch goes back off', async () => {
+    mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'loading', '{"code":"chats_loading"}'))
+    server.mode = 'trust'
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(await screen.findByText('Chats are still loading. Try again when the list is full.')).toBeInTheDocument()
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect((await select()).value).toBe('trust')
+  })
+
   it('says so when another window changed the default since this page read it', async () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'changed', '{"code":"all_chats_changed","mode":"normal"}'))
     server.mode = 'trust'

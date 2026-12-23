@@ -12076,6 +12076,7 @@
         "applied_not_saved_one": "Applied to {{count}} open chat, but {{productName}} could not save the default.",
         "applied_not_saved_other": "Applied to {{count}} open chats, but {{productName}} could not save the default.",
         "apply_changed": "Another window changed the default. This page now shows it.",
+        "apply_loading": "Chats are still loading. Try again when the list is full.",
         "policy_fallback": "Your organization's policy blocks {{mode}}, so new chats start on Normal.",
         "gateway_yolo": "YOLO is on for the whole gateway, so open chats stay on it."
       }
