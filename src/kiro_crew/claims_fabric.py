@@ -11,6 +11,7 @@ every module that package's owners import to the ``_SESSION_OWNERS`` order.
 from __future__ import annotations
 
 import asyncio
+import logging
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -28,6 +29,12 @@ from kiro_crew.start_priority import StartPriority
 if TYPE_CHECKING:
     from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
     from kiro_crew.session import LLMProvider, SessionManager
+
+logger = logging.getLogger(__name__)
+
+#: Set on the failure of a start whose shared engine was dead when it gave up its place
+#: (``chat_share_fabric.ChatSharePlacement.abandon``). Read by :func:`get_or_create`.
+SHARED_ENGINE_DIED = "kirocrew_shared_engine_died"
 
 #: A late start's adopter, handed back with the signature it came with.
 _Adopter = TypeVar("_Adopter", bound=Callable[..., Coroutine[Any, Any, bool]])
@@ -319,7 +326,19 @@ async def get_or_create(
         person_placement=kwargs["focus_resume"],
         throttle=lambda: claim_throttle(manager, key, kwargs.get("backend_override")),
     ) as start_priority:
-        opened = await _get_or_create_held(manager, key, start_priority=start_priority, **kwargs)
+        try:
+            opened = await _get_or_create_held(
+                manager, key, start_priority=start_priority, **kwargs
+            )
+        except Exception as exc:
+            if not getattr(exc, SHARED_ENGINE_DIED, False):
+                raise
+            # The shared engine died while this session was being built on it. Nothing
+            # of the turn was sent, so start once more, as the next message would.
+            logger.warning("session %s: its shared engine died during the start; again", key)
+            opened = await _get_or_create_held(
+                manager, key, start_priority=start_priority, **kwargs
+            )
         bind_throttle(key, opened[0])
         return opened
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "59f15dc069a3"
+MAIN_BASE = "46308db5ff2a"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -304,6 +304,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_subagent_sharing", "parent_places_capped"),
         ("kiro_crew.acp.launch", "launch"),
         ("kiro_crew.acp.runtime_spawn_launch", "_engine_scope_argv"),
+        (
+            "kiro_crew.session_allocation_parts.scratch_ownership",
+            "_recorded_tree_of_own_session_tree",
+        ),
         ("kiro_crew.session_allocation_parts.joined_start", "_wait_for_joined_start"),
         ("kiro_crew.acp.runtime_spawn_launch", "_spawn_admitted"),
         ("kiro_crew.acp.runtime_spawn_launch", "_with_return_gate"),
@@ -805,6 +809,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.crew_log_attribution", "_slot_predecessor_store"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn"),
         ("kiro_crew.dashboard.chat_turn.eager_spawn", "_spawn_admitted_prefetch"),
+        ("kiro_crew.dashboard.chat_turn.permission_prompt", "_on_permission_prompt"),
         ("kiro_crew.dashboard.chat_turn.prompt_assembly", "_embed_startup_query_off_loop"),
         ("kiro_crew.dashboard.chat_turn.prompt_assembly", "_prefetch_session_memory_off_loop"),
         ("kiro_crew.dashboard.chat_turn.queue_drain", "_start_next_queued_turn"),

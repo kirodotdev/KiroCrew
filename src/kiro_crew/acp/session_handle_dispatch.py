@@ -1060,6 +1060,8 @@ async def _dispatch_events(
                     self.note_subagent_frame()
                 else:
                     self.note_tool_call_activity(_perm_event.tool_call_id)
+                if fabric and await fabric.refuse_after_stop(_perm_event):
+                    continue
                 # Before the fidelity gate: a tool the spec switched off is
                 # refused whether or not this consumer opted into the child
                 # contract, and naming that reason in the audit is more use

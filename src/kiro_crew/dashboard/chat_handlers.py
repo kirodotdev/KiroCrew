@@ -112,6 +112,7 @@ from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import send_prep as _owner_send_prep
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import slot_approve as _owner_slot_approve
 from kiro_crew.dashboard.chat_api import (
     slot_assignment_preflight as _owner_slot_assignment_preflight,
 )
@@ -297,33 +298,35 @@ from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     reload_slot_session,
 )
 from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
-    _STRICT_NATIVE_ACTIONS,
     _apply_inherited_postures,
-    _approval_target_required,
     _audit_yolo_override,
     _deny_approval_mode,
-    _deny_override_answer_refusal,
-    _deny_trust_pattern,
-    _elicitation_not_an_approval,
     _end_trust_scope,
     _end_trust_scopes,
     _get_pattern_from_pending,
-    _grant_deadline,
     _internal_session_approval_refusal,
     _is_deny_override_card,
     _pending_elicitation_ids,
     _shared_crew_teammate,
-    _state_approval_pending,
     _still_owning,
-    _strict_native_owner,
     _sweep_pending_approvals,
     api_chat_mode,
-    api_chat_slot_approve,
     apply_approval_mode,
-    bare_approval_decide_allowed,
     deny_session_approval_caller,
     finish_approval_change,
     sync_session_policies,
+)
+from kiro_crew.dashboard.chat_api.slot_approve import (  # noqa: F401
+    _STRICT_NATIVE_ACTIONS,
+    _approval_target_required,
+    _deny_override_answer_refusal,
+    _deny_trust_pattern,
+    _elicitation_not_an_approval,
+    _grant_deadline,
+    _state_approval_pending,
+    _strict_native_owner,
+    api_chat_slot_approve,
+    bare_approval_decide_allowed,
 )
 from kiro_crew.dashboard.chat_api.slot_assignment_preflight import (  # noqa: F401
     _check_new_slot_assignment,
@@ -1639,6 +1642,7 @@ _facade_compose(
         _owner_send_binding,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_approve,
         _owner_slot_assignment_preflight,
         _owner_slot_birth_project,
         _owner_slot_create,
