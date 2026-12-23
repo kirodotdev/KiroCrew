@@ -668,7 +668,6 @@ shared_crew/containment.py::_HARD_MODE_REPORT
 shared_crew/owner.py::_computer_name
 shared_crew/owner.py::_login_email
 shared_crew/people.py::_usage_source
-shared_crew/preview.py::_boot_stored
 shared_crew/tailscale_sharees.py::_cache
 shared_crew/trigger.py::_namer
 shared_crew/turn_gate.py::_UNADMITTED_RUNNING
