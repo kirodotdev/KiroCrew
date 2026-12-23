@@ -278,6 +278,4 @@ def test_an_edit_of_an_older_spelling_asks_for_a_restart_for_its_current_name(
     _edit(monkeypatch, lambda doc: doc["agent"].update({spelling: True}))
     capsys.readouterr()
     _edit(monkeypatch, lambda doc: doc["agent"].update({spelling: False}))
-    assert _restart_lines(capsys.readouterr().out) == [
-        _line("agent.dangerously_skip_permissions")
-    ]
+    assert _restart_lines(capsys.readouterr().out) == [_line("agent.dangerously_skip_permissions")]
