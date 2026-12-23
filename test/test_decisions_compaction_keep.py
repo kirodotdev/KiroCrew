@@ -22,6 +22,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.decisions import consent as consent_mod
 from kiro_crew.decisions import gate as gate_mod
+from kiro_crew.decisions import local_models
 from kiro_crew.decisions.points import compaction_keep as point
 from kiro_crew.decisions.types import Answer, Choice
 
@@ -477,6 +478,37 @@ class TestRun:
         monkeypatch.setattr(point.core, "decide", _slow)
         assert asyncio.run(point.score_compaction("sess")) is None
         assert [row["error"] for row in written] == [point.ERROR_RUN_TIMEOUT]
+
+    @pytest.mark.parametrize(
+        ("endpoint", "measured"),
+        [
+            (local_models.endpoint_for(8104), False),
+            ("http://127.0.0.1:9443/", True),
+        ],
+    )
+    def test_a_local_preset_is_sent_nothing_and_a_loopback_tunnel_still_is(
+        self, monkeypatch, endpoint, measured
+    ):
+        monkeypatch.setattr(gate_mod, "configured_endpoint", lambda *_a: endpoint)
+        monkeypatch.setattr(gate_mod, "configured_provider_model", lambda *_a: "english")
+        self._enable(monkeypatch)
+        read = {"n": 0}
+
+        def _read(_key, _before=""):
+            read["n"] += 1
+            return transcript(calls=9)
+
+        monkeypatch.setattr(point, "read_rows", _read)
+        written = self._appended(monkeypatch)
+        sent = {"n": 0}
+
+        async def _decide(_p, _state, questions, **_kw):
+            sent["n"] += 1
+            return {q.id: Answer(id=q.id, value=point.OPTION_BOTH, p=0.7) for q in questions}
+
+        monkeypatch.setattr(point.core, "decide", _decide)
+        record = asyncio.run(point.score_compaction("sess"))
+        assert (record is not None, read["n"] > 0, sent["n"] > 0, bool(written)) == (measured,) * 4
 
     def test_a_refused_row_is_never_published(self, monkeypatch):
         self._enable(monkeypatch)

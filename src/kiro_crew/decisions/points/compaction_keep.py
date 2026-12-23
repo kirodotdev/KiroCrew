@@ -121,7 +121,9 @@ from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import MARK, cut_head, cut_tail
+from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.points import as_text
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
@@ -1004,6 +1006,13 @@ async def score_compaction(
         # goes first: an unconsented machine must not read a megabyte of transcript
         # to find out it is not sending anything.
         if not await off_loop(core.is_enabled, POINT, session_key=session_key):
+            return None
+        answering = _provider.select(
+            _provider.LANE_ENDPOINT,
+            endpoint=_gate.configured_endpoint(),
+            model=_gate.configured_provider_model(None),
+        )
+        if answering.kind == _provider.KIND_LOCAL:
             return None
         return await asyncio.wait_for(
             _run(
