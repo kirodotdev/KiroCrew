@@ -893,14 +893,31 @@ def _days_left(expires_at: object) -> int | None:
     return days if 0 <= days <= _MAX_BONUS_DAYS_LEFT else None
 
 
-def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
+def _unexpired_grants(listed: object) -> list[dict]:
+    """The entries of a grant or pack list whose ``expiresAt`` has not passed.
+
+    What a user can still spend. A missing or unreadable time is not a passed one.
+    """
+    out: list[dict] = []
+    for grant in listed if isinstance(listed, list) else []:
+        if not isinstance(grant, dict):
+            continue
+        try:
+            expired = float(grant.get("expiresAt")) <= time.time()  # type: ignore[arg-type]
+        except (TypeError, ValueError, OverflowError):
+            expired = False
+        if not expired:
+            out.append(grant)
+    return out
+
+
+def _nested_bonuses(grants: object) -> list[dict[str, object]]:
     """The active bonus grants GetUsageLimits nests under the CREDIT entry (``bonuses``).
 
     Each grant names itself in ``displayName``; ``bonusCode`` is a redemption code
     and is never shown. A grant whose ``status`` is present and not ``ACTIVE`` is
     over. ``days_left`` comes from ``expiresAt`` (:func:`_days_left`).
     """
-    grants = credit.get("bonuses")
     if not isinstance(grants, list):
         return []
     out: list[dict[str, object]] = []
@@ -945,9 +962,7 @@ def _add_on_packs(listed: object) -> list[dict[str, object]]:
     dashboard shows what the sum holds beyond the listed packs.
     """
     ranked: list[tuple[tuple[int, float], dict[str, object]]] = []
-    for pack in listed if isinstance(listed, list) else []:
-        if not isinstance(pack, dict):
-            continue
+    for pack in _unexpired_grants(listed):
         used, total = _bounded(pack.get("currentUsage")), _bounded(pack.get("usageLimit"))
         if used is None or total is None or total <= 0:
             continue
@@ -990,7 +1005,7 @@ def _add_on_totals(b: dict) -> dict[str, object] | None:
     return out
 
 
-def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
+def _add_on_credits(breakdowns: list[dict], *, windows: bool) -> dict[str, object] | None:
     """The add-on credit packs of an answer, as one bar.
 
     The plan pool's own ``addOnMetadata`` totals win (:func:`_add_on_totals`); another
@@ -1002,7 +1017,9 @@ def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
 
     The packs of the first entry that lists any are summed, so a pool's entry and
     the user's share listing the same packs never count them twice; the caller
-    puts the plan pool first.
+    puts the plan pool first. For a reading of *windows* the sum is what is left to
+    spend, so a pack that has expired is not in it (:func:`_unexpired_grants`); the
+    service's own totals already count the active packs alone.
     """
     totals = _add_on_totals(breakdowns[0]) if breakdowns else None
     if totals is not None:
@@ -1012,6 +1029,8 @@ def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
         packs = b.get("overageCredits")
         if not isinstance(packs, list):
             continue
+        if windows:
+            packs = _unexpired_grants(packs)
         for p in packs:
             if not isinstance(p, dict):
                 continue
@@ -1279,18 +1298,20 @@ def _map_response(data: dict) -> dict | None:
             result["cost_usd"] = cost
 
     result.update(plan_fields(data))
-    result.update(_balance_fields(breakdowns, credit, list_packs=False))
+    result.update(_balance_fields(breakdowns, credit, windows=False))
     return result
 
 
-def _balance_fields(breakdowns: list[dict], credit: dict, *, list_packs: bool) -> dict[str, object]:
+def _balance_fields(breakdowns: list[dict], credit: dict, *, windows: bool) -> dict[str, object]:
     """The balances beside the plan pool's monthly numbers, read the same with or without them.
 
     Bonus grants, the add-on packs, the organization's shared pool and the currency
     of any money amount. A reading of usage windows carries these too
     (``kiro_usage_fields.with_windows``), so a plan with no usable monthly limit
     still shows its balances. *credit* is the plan pool :func:`_plan_pool` picked.
-    *list_packs* is false for the monthly view, which shows the packs' sum alone.
+    A reading of *windows* says which credits pay once a window is spent, so it lists
+    the packs and leaves out every grant that has expired; the monthly view shows the
+    packs' sum alone, over every grant the service lists.
     """
     result: dict[str, object] = {}
     # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
@@ -1303,7 +1324,9 @@ def _balance_fields(breakdowns: list[dict], credit: dict, *, list_packs: bool) -
     # dashboard never branches on source. Retain every bounded grant; the legacy
     # scalar fields mirror the first one for older clients.
     _bonus_markers = ("FREE_TRIAL", "FREETRIAL", "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
-    bonus_credits: list[dict[str, object]] = _nested_bonuses(credit)
+    bonus_credits: list[dict[str, object]] = _nested_bonuses(
+        _unexpired_grants(credit.get("bonuses")) if windows else credit.get("bonuses")
+    )
     for b in breakdowns:
         if len(bonus_credits) >= _MAX_BONUS_GRANTS:
             break
@@ -1341,9 +1364,9 @@ def _balance_fields(breakdowns: list[dict], credit: dict, *, list_packs: bool) -
 
     # A typed non-CREDIT quota (e.g. TOKEN) never lends its packs to the credit reading.
     others = (b for b in breakdowns if b is not credit and b.get("resourceType") in (None, "", "CREDIT"))
-    packs = _add_on_credits([credit, *others])
+    packs = _add_on_credits([credit, *others], windows=windows)
     if packs:
-        if not list_packs:
+        if not windows:
             packs.pop("packs", None)
         result["add_on_credits"] = packs
 
@@ -1557,9 +1580,7 @@ def _get_usage(
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
     pool = _plan_pool_of(body)
-    balances = (
-        _balance_fields(_breakdowns_of(body), pool, list_packs=True) if pool is not None else {}
-    )
+    balances = _balance_fields(_breakdowns_of(body), pool, windows=True) if pool is not None else {}
     mapped = with_windows(_map_response(body), body, pool, balances)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same

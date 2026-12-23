@@ -42,6 +42,18 @@ _MONTHLY_FIELDS = (
     "percentage",
     "resets",
 )
+#: The balances beside the plan (``kiro_usage_api._balance_fields``). A reading with
+#: windows takes them from its own *balances* alone, never from the monthly reading:
+#: the monthly sums also count credits that have expired.
+_BALANCE_FIELDS = (
+    "bonus_credits",
+    "bonus_used",
+    "bonus_limit",
+    "bonus_label",
+    "add_on_credits",
+    "credit_pool",
+    "currency",
+)
 #: The longest plan name published, as for the credit pool's own fields.
 _MAX_PLAN_CHARS = 100
 
@@ -134,20 +146,18 @@ def with_windows(
     *pool* is the ``usageBreakdownList`` entry the credit reading was read from (the
     plan pool), ``None`` when the answer has none. With no windows, *mapped* is
     returned unchanged. With windows, the reading keeps everything but the monthly
-    numbers, takes *balances* (the bonuses, the packs with each one listed, the shared
-    pool and the currency read beside the plan pool) and gains ``windows`` and
-    :func:`plan_options`; with windows and no credit reading, those ARE the reading.
-    No side effect: the pause rule learns the windows
-    only once the reading is published (``sessions._publish_usage``).
+    numbers and the monthly balances, takes *balances* instead (the bonuses, the packs
+    with each one listed, the shared pool and the currency read beside the plan pool)
+    and gains ``windows`` and :func:`plan_options`; with windows and no credit reading,
+    those ARE the reading. No side effect: the pause rule learns the windows only once
+    the reading is published (``sessions._publish_usage``).
     """
     windows = contract.usage_windows_of(pool, _now()) or []
     if not windows or not isinstance(data, Mapping):
         return mapped
-    base = {
-        **(mapped if mapped is not None else {"source": "api", **plan_fields(data)}),
-        **(balances or {}),
-    }
-    reading = {k: v for k, v in base.items() if k not in _MONTHLY_FIELDS}
+    base = mapped if mapped is not None else {"source": "api", **plan_fields(data)}
+    reading = {k: v for k, v in base.items() if k not in (*_MONTHLY_FIELDS, *_BALANCE_FIELDS)}
+    reading.update(balances or {})
     reading.update(plan_options(data))
     reading["windows"] = window_fields(windows)
     return reading

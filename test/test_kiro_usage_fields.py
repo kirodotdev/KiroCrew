@@ -555,6 +555,54 @@ class TestMoneyAmounts:
             (10.0, 1),
         ]
 
+    def _with_expired(self, *, live: bool, windows: bool = True):
+        """A body whose bonus and first pack ran out of time with credits unused."""
+        body = self._body(meta="nope", bonus={"status": None, "expiresAt": _NOW - 3600})
+        entry = body["usageBreakdownList"][0]
+        entry["overageCredits"] = [{"currentUsage": 0, "usageLimit": 70, "expiresAt": _NOW - 3600}]
+        if live:
+            entry["overageCredits"].append({"currentUsage": 4, "usageLimit": 10})
+            entry["overageCredits"].append(
+                {"currentUsage": 0, "usageLimit": 5, "expiresAt": _NOW + 3600}
+            )
+        if not windows:
+            del entry[contract.USAGE_WINDOWS_KEY]
+        return body
+
+    def test_expired_credits_are_not_left_to_use(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, api)
+        usage = _read(monkeypatch, self._with_expired(live=False)).usage
+        assert "windows" in usage
+        assert "add_on_credits" not in usage
+        assert "bonus_credits" not in usage
+
+    def test_every_balance_of_a_windows_reading_is_its_own(self, monkeypatch):
+        body = self._body()
+        entry = body["usageBreakdownList"][0]
+        body["usageBreakdownList"].append({**entry, "dimensionType": "POOLED"})
+        balances = api._balance_fields(body["usageBreakdownList"], entry, windows=False)
+        assert set(balances) == set(fields._BALANCE_FIELDS)
+        reading = fields.with_windows({**balances, "source": "api"}, body, entry, {})
+        assert set(reading) == {"source", "windows"}
+
+    def test_the_sum_counts_the_packs_that_have_not_expired(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, api)
+        usage = _read(monkeypatch, self._with_expired(live=True)).usage
+        assert usage["add_on_credits"] == {
+            "left": 11.0,
+            "total": 15.0,
+            "packs": [
+                {"used": 4.0, "total": 10.0},
+                {"used": 0.0, "total": 5.0, "days_left": 0},
+            ],
+        }
+
+    def test_a_monthly_reading_still_counts_every_grant_the_service_lists(self, monkeypatch):
+        ManualClock(start=_NOW).install(monkeypatch, api)
+        usage = _read(monkeypatch, self._with_expired(live=True, windows=False)).usage
+        assert usage["add_on_credits"] == {"left": 81.0, "total": 85.0}
+        assert [grant["name"] for grant in usage["bonus_credits"]] == ["Welcome bonus"]
+
     def test_the_soonest_to_expire_is_listed_when_packs_expire_on_one_day(self, monkeypatch):
         ManualClock(start=_NOW).install(monkeypatch, api)
         body = self._body(meta="nope")
