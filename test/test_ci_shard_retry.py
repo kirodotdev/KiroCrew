@@ -897,7 +897,11 @@ def test_a_retry_pass_that_did_not_report_records_each_test_as_failed_again(
     ]
 
 
-def test_a_failed_report_is_counted_the_way_pytest_counts_it() -> None:
+def test_a_failed_report_is_counted_the_way_pytest_counts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # BENCH ONLY: the Linux shard's own crash-retry flag must not reach this check.
+    monkeypatch.delenv("CI_SHARD_RETRY_CRASHED", raising=False)
     retry = RETRY._Retry(SimpleNamespace())
     plain = SimpleNamespace(failed=True, when="call", nodeid="t.py::test_a", longrepr="boom")
     retry.pytest_runtest_logreport(plain)
@@ -909,6 +913,21 @@ def test_a_failed_report_is_counted_the_way_pytest_counts_it() -> None:
     # A report outside the three phases is a crash, and is no test failure.
     retry.pytest_runtest_logreport(SimpleNamespace(failed=True, when="???", nodeid="t.py::c"))
     assert retry.crashed and retry.failed_reports == 1 and len(retry.failures) == 2
+
+
+def test_the_bench_crash_retry_stops_past_the_worker_restart_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BENCH ONLY: a crash xdist can still replace retries; one past its limit does not."""
+    monkeypatch.setenv("CI_SHARD_RETRY_CRASHED", "1")
+    retry = RETRY._Retry(SimpleNamespace())
+    for n in range(RETRY._BENCH_MAX_WORKER_RESTART):
+        retry.pytest_runtest_logreport(
+            SimpleNamespace(failed=True, when="???", nodeid=f"t.py::c{n}", longrepr="crash")
+        )
+    assert not retry.crashed
+    retry.pytest_runtest_logreport(SimpleNamespace(failed=True, when="???", nodeid="t.py::last"))
+    assert retry.crashed
 
 
 def test_a_failure_beside_the_tests_retries_nothing(runs: Runs) -> None:

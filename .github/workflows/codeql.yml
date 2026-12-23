@@ -106,11 +106,21 @@ jobs:
       contents: read
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      # BENCH ONLY: toggles from the BENCH_* repository variables, read only on the bench branch.
+      bench_codeql_size: ${{ steps.bench.outputs.BENCH_CODEQL_XL == '1' && 'xlarge' || 'large' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github
+      - name: Read the bench toggles (BENCH ONLY)
+        id: bench
+        # A repository variable, read only on the benchmark branch; '0' everywhere else.
+        env:
+          BENCH_CODEQL_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_CODEQL_XL || '0' }}
+        run: |
+          v="$BENCH_CODEQL_XL"; [ "$v" = 1 ] || v=0
+          echo "BENCH_CODEQL_XL=$v" | tee -a "$GITHUB_OUTPUT"
       - id: scope
         uses: ./.github/actions/docs-only-scope
         with:
@@ -129,7 +139,7 @@ jobs:
       vars.CODEQL_ADVANCED_SETUP == 'true' &&
       needs.docs-only.outputs.docs_only != 'true' &&
       (github.event_name != 'pull_request' ||
-       (!github.event.pull_request.draft &&
+       ((!github.event.pull_request.draft || github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench') &&
         github.event.pull_request.head.repo.full_name == github.repository))
     # The CodeBuild fleet, at `instance-size:large` rather than the default
     # compute, on an admitted actor's push or `opened`/`synchronize`
@@ -143,7 +153,7 @@ jobs:
     # fork running this workflow on its own `main` cannot reach an organization
     # runner group, so it takes the hosted image. The AWS webhook remains the
     # security boundary; this expression controls availability.
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:{2}', github.run_id, github.run_attempt, needs.docs-only.outputs.bench_codeql_size || 'large') || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # The scan, plus the 30 minutes the upload may wait for a rate-limit reset.
     timeout-minutes: 75
     env:

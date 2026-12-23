@@ -186,6 +186,8 @@ def test_all_windows_consumers_keep_output_fallback_and_matrix_names(jobs, resol
                 "matrix.os": "windows-latest",
                 "needs.changes.outputs.windows_runner": resolved,
                 "needs.changes.outputs.linux_runner_large": "linux-large",
+                # BENCH ONLY: an empty size output (off the bench branch) means large.
+                "needs.changes.outputs.bench_windows_size": "",
                 "github.run_id": "100",
                 "github.run_attempt": "2",
             }

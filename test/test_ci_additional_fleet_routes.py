@@ -393,6 +393,9 @@ _CONSUMER_OUTPUT = {
     parity._CANONICAL_CONSUMER_EXPR: "linux_runner",
     parity._CANONICAL_CONSUMER_EXPR_LARGE: "linux_runner_large",
     parity._CANONICAL_WINDOWS_CONSUMER_EXPR: "windows_runner",
+    # BENCH ONLY: the shards' size output reads `large` off the bench branch.
+    parity._CANONICAL_BENCH_LINUX_SHARD_EXPR: "linux_runner_large",
+    parity._CANONICAL_BENCH_WINDOWS_SHARD_EXPR: "windows_runner",
 }
 
 
@@ -431,6 +434,13 @@ def test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label(
     }
     context = {f"needs.changes.outputs.{k}": v for k, v in outputs.items()}
     context.update({"github.run_id": "456", "matrix.os": os_leg})
+    # BENCH ONLY: off the bench branch the shards' size output is `large`.
+    context.update(
+        {
+            "needs.changes.outputs.bench_linux_size": "large",
+            "needs.changes.outputs.bench_windows_size": "large",
+        }
+    )
     assert _evaluate(runs_on, {**context, "github.run_attempt": "1"}) == outputs[output]
     assert _evaluate(runs_on, {**context, "github.run_attempt": "3"}) == outputs[output].replace(
         "-456-1", "-456-3"

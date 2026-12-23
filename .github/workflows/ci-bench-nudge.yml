@@ -1,0 +1,38 @@
+# BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench) -- do not ship.
+# BENCH_READINESS_NUDGE=1: when every lane PR Readiness aggregates has finished
+# for this head, dispatch pr-readiness.yml instead of waiting for the sweep.
+name: CI Bench Nudge
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ci-bench-nudge-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nudge:
+    name: Bench Readiness Nudge
+    # A repository variable, read only on the benchmark branch.
+    if: github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_READINESS_NUDGE == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for the readiness lanes, then dispatch PR Readiness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/bench_readiness_nudge.sh

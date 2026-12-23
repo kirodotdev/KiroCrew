@@ -161,6 +161,11 @@ jobs:
       linux_runner: ${{ steps.runner.outputs.linux_runner }}
       linux_runner_large: ${{ steps.runner.outputs.linux_runner_large }}
       windows_runner: ${{ steps.windows-runner.outputs.windows_runner }}
+      # BENCH ONLY (crew/kirocrew-v2-test/ci-speed-bench): toggles from the
+      # BENCH_* repository variables, read only on that branch.
+      bench_crash_retry: ${{ steps.bench.outputs.BENCH_CRASH_RETRY }}
+      bench_windows_size: ${{ steps.bench.outputs.BENCH_WINDOWS_FAST == '1' && 'xlarge' || 'large' }}
+      bench_linux_size: ${{ steps.bench.outputs.BENCH_LINUX_XL == '1' && 'xlarge' || 'large' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +178,19 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+
+      - name: Read the bench toggles (BENCH ONLY)
+        id: bench
+        # Repository variables, read only on the benchmark branch; '0' everywhere else.
+        env:
+          BENCH_CRASH_RETRY: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_CRASH_RETRY || '0' }}
+          BENCH_WINDOWS_FAST: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_WINDOWS_FAST || '0' }}
+          BENCH_LINUX_XL: ${{ github.head_ref == 'crew/kirocrew-v2-test/ci-speed-bench' && github.event.pull_request.head.repo.full_name == github.repository && vars.BENCH_LINUX_XL || '0' }}
+        run: |
+          for k in BENCH_CRASH_RETRY BENCH_WINDOWS_FAST BENCH_LINUX_XL; do
+            v="${!k}"; [ "$v" = 1 ] || v=0
+            echo "$k=$v" | tee -a "$GITHUB_OUTPUT"
+          done
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -1793,7 +1811,7 @@ jobs:
     # All eight shards use large compute and the measured non-root boundary.
     # A non-admitted run executing here takes the `kirocrew-runners` group; a
     # fork's own CI, and an absent resolver output, stay on the hosted pool.
-    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:{2}', github.run_id, github.run_attempt, needs.changes.outputs.bench_linux_size || 'large') || needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}
     # Individual tests still time out at 120 seconds; this is the per-shard
     # wall-clock budget. File sharding reduces repeated collection, not test
     # coverage. On CodeBuild (admitted runs) eight shards finish in ~20 min, so
@@ -2039,6 +2057,8 @@ jobs:
           # is green only when each of them passes it. Only on `pull_request`
           # runs. Removing the CI_SHARD_RETRY line turns the retry off.
           CI_SHARD_RETRY: "1"
+          # BENCH ONLY: retry the tests of a crashed xdist worker, with worker restarts on.
+          CI_SHARD_RETRY_CRASHED: ${{ needs.changes.outputs.bench_crash_retry == '1' && '1' || '0' }}
           CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
           CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
           CI_SHARD_RETRY_SHARD: linux-${{ matrix.group }}
@@ -2054,6 +2074,8 @@ jobs:
           # fixed faulthandler_timeout: a dump of a thread still running Python
           # can segfault the worker, so it must never fire inside a test's budget.
           PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" --max-worker-restart=0 -p scripts.ci_faulthandler_budget --faulthandler-grace=30)
+          # BENCH ONLY: with the crash retry on, a later flag lets xdist replace a crashed worker.
+          if [ "${CI_SHARD_RETRY_CRASHED:-0}" = 1 ]; then PROGRESS+=(--max-worker-restart=2); fi
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
           # The shard retry is loaded by the corpus gates, the reduced run and
@@ -2352,7 +2374,7 @@ jobs:
     # `!= 'false'` keeps an absent output running the suite.
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.windows_tests != 'false' }}
     # All eight shards share the actor-gated large label; absent output is hosted.
-    runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.windows_runner || 'windows-latest' }}
+    runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:{2}', github.run_id, github.run_attempt, needs.changes.outputs.bench_windows_size || 'large') || needs.changes.outputs.windows_runner || 'windows-latest' }}
     # Retain the existing Windows budget and coverage-free run.
     timeout-minutes: 60
     strategy:
@@ -2602,6 +2624,8 @@ jobs:
           CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
           CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
           CI_SHARD_RETRY_SHARD: windows-${{ matrix.group }}
+          # BENCH ONLY: the shard's instance size; on xlarge the workers are capped below.
+          BENCH_WINDOWS_SIZE: ${{ needs.changes.outputs.bench_windows_size || 'large' }}
           CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # Written by "List the files this pull request changed". A failed test
           # in one of those files is never retried, and with no list nothing is.
@@ -2626,6 +2650,8 @@ jobs:
           mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
           by_mem=$(( (mem_mib - 2048) / 1536 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
+          # BENCH ONLY: 36 workers on the 36 vCPU / 96 GB xlarge ran the host out of memory.
+          if [ "${BENCH_WINDOWS_SIZE:-large}" = xlarge ] && [ "$WORKERS" -gt 16 ]; then WORKERS=16; fi
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
           # Host memory in use (total - available), sampled every 5s; the
