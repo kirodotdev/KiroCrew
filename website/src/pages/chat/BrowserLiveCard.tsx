@@ -179,15 +179,17 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // and keep the grown card's header (who is in control, Hand back) visible: the
   // pinned-prompt banner steps aside until the hand-back, and the card scrolls
   // out from under the title row, once now and once the grow has settled.
+  // A view-only card (a read-only transcript) takes no input, so a takeover made
+  // elsewhere moves nothing: no focus, no banner, no scroll.
   useEffect(() => {
-    if (!inControl) return
+    if (!inControl || viewOnly) return
     canvasRef.current?.focus()
     const releaseAside = holdPinnedPromptAside()
     const clear = () => { if (rootRef.current) clearTopOverlay(rootRef.current) }
     const raf = requestAnimationFrame(clear)
     const settle = setTimeout(clear, GROW_SETTLE_MS)
     return () => { cancelAnimationFrame(raf); clearTimeout(settle); releaseAside() }
-  }, [inControl])
+  }, [inControl, viewOnly])
 
   const claim = useCallback(() => { void browserLiveStore.claim(sessionKey) }, [sessionKey])
   const release = useCallback((said?: BrowserHandbackSaid) => { void browserLiveStore.release(sessionKey, said) }, [sessionKey])

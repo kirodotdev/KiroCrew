@@ -1012,6 +1012,17 @@ describe('BrowserLiveCard view-only', () => {
     cleanup()
   })
 
+  it('a takeover made elsewhere leaves the reader\'s focus where it was', () => {
+    act(() => browserLiveStore.applyEvent(ev()))
+    render(<><button data-testid="reader-control">Copy</button>{viewOnly()}</>)
+    act(() => browserLiveStore.applyFrame(frame(1)))
+    const mine = screen.getByTestId('reader-control')
+    mine.focus()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    expect(document.activeElement).toBe(mine)
+    cleanup()
+  })
+
   it('waiting_allow and login_needed offer no way to act on the browser', () => {
     act(() => browserLiveStore.applyEvent(ev({ state: 'waiting_allow' })))
     const view = render(viewOnly())
