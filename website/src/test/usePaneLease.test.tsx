@@ -28,24 +28,31 @@ describe('usePaneLease', () => {
     }), { wrapper })
     const lease = result.current
     const pings = () => win.postMessage.mock.calls.map(c => c[0]).filter(m => m?.type === 'mc-embedded-ping')
+    // A ready announcement during a pending deadline re-sends that same nonce,
+    // so what must stay bounded is the number of distinct nonces.
+    const nonces = () => new Set(pings().map(m => m.nonce))
 
-    // 200 announcements inside one check deadline: one ping, one nonce.
+    // 200 announcements inside one check deadline: one nonce.
     for (let i = 0; i < 200; i++) act(() => lease.ready('cd-1', true))
-    expect(pings()).toHaveLength(1)
+    expect(nonces().size).toBe(1)
+    // The same holds for checks (activation, the periodic timer) while it is pending.
+    for (let i = 0; i < 200; i++) act(() => lease.check('cd-1'))
+    expect(nonces().size).toBe(1)
     // Across many deadlines, each new ping replaces the last nonce.
     for (let i = 0; i < 20; i++) {
       act(() => { vi.advanceTimersByTime(5_000) })
       for (let j = 0; j < 10; j++) act(() => lease.ready('cd-1', true))
     }
     const sent = pings()
-    expect(sent.length).toBeLessThanOrEqual(21)
+    expect(nonces().size).toBeLessThanOrEqual(21)
     // An older nonce no longer counts: answering it leaves the pending deadline
-    // in place, so the next announcement still sends no new ping.
+    // in place, so the next announcement mints no new nonce.
+    const distinct = nonces().size
     act(() => {
       lease.accept('cd-1', { type: 'mc-embedded-alive', nonce: sent[0].nonce }, win as unknown as MessageEventSource)
     })
     act(() => lease.ready('cd-1', true))
-    expect(pings()).toHaveLength(sent.length)
+    expect(nonces().size).toBe(distinct)
   })
 
   it('invalidate drops the restore permission: a later answer does not revive the pane', () => {

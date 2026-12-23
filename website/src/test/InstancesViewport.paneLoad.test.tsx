@@ -1104,6 +1104,31 @@ describe('InstancesViewport pane ready lease', () => {
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
+  it('a replacement that announces ready while the old load ping is pending gets that challenge and stays ready', async () => {
+    const p = await mountReadyPane()
+    // An error document loads and never answers its ping.
+    await p.load()
+    const pending = p.lastNonce()
+    await p.advance(10_000)
+    // Its replacement announces ready before the deadline; its own iframe
+    // `load` has not fired yet. It answers only what it is sent.
+    const before = p.pings().length
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
+    })
+    const resent = p.pings().slice(before)
+    expect(resent.map(m => m.nonce)).toEqual([pending])
+    for (const m of resent) await p.alive(m.nonce)
+    await p.advance(10_000)
+    expect(p.isReady()).toBe(true)
+    // The late `load` starts a fresh challenge, which it answers too.
+    await p.load()
+    await p.alive(p.lastNonce())
+    await p.advance(5_000)
+    expect(p.isReady()).toBe(true)
+    expect(screen.queryByText(/Pane failed to load/i)).toBeNull()
+  })
+
   it('a document that keeps reloading without answering loses ready 15 s after the first unanswered load', async () => {
     const p = await mountReadyPane()
     // An error page that refreshes itself every 5 s and never answers.

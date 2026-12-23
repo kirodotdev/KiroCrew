@@ -183,6 +183,13 @@ export function usePaneLease(opts: {
           l.nonce = undefined
           l.misses = 0
         }
+        // A challenge is pending, possibly sent to the document this one
+        // replaced: send the same nonce to this document so it can answer
+        // before the deadline. The deadline is not extended.
+        if (capable && l.timer !== undefined && l.nonce !== undefined) {
+          post(id, { type: 'mc-embedded-ping', v: 1, nonce: l.nonce })
+          return
+        }
         check(id)
       },
       loaded: (id, el) => {
