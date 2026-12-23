@@ -10447,6 +10447,8 @@
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
       },
       "turnBlock": {
+        "agent_started": "由助手主动发起",
+        "agent_started_tooltip": "助手主动作答，例如它启动的后台任务完成之后。",
         "earlier_step_other": "之前的 {{count}} 个步骤",
         "folded_message_other": "{{count}} 条消息",
         "hide_earlier_steps": "隐藏之前的步骤",

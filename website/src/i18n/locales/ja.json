@@ -10447,6 +10447,8 @@
         "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
       },
       "turnBlock": {
+        "agent_started": "エージェントが開始",
+        "agent_started_tooltip": "エージェントが自ら応答しました。たとえば、開始したバックグラウンドタスクが完了したときです。",
         "earlier_step_other": "以前の {{count}} ステップ",
         "folded_message_other": "{{count}} 件のメッセージ",
         "hide_earlier_steps": "以前のステップを非表示",

@@ -10447,6 +10447,8 @@
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },
       "turnBlock": {
+        "agent_started": "에이전트가 시작함",
+        "agent_started_tooltip": "에이전트가 스스로 답했습니다. 예를 들어 시작한 백그라운드 작업이 끝난 뒤입니다.",
         "earlier_step_other": "이전 단계 {{count}}개",
         "folded_message_other": "메시지 {{count}}개",
         "hide_earlier_steps": "이전 단계 숨기기",

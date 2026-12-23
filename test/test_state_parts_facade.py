@@ -625,6 +625,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_own_mode": ("value", "''"),
     "_origin": ("value", "''"),
     "_owed_segment_cut": ("value", "None"),
+    "_owed_turn_opener": ("value", "None"),
     "_pending": ("value", "[]"),
     "_pending_consumers": ("value", "0"),
     "_pending_context": ("value", "[]"),

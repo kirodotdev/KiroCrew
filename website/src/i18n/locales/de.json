@@ -10689,6 +10689,8 @@
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
       "turnBlock": {
+        "agent_started": "Vom Agenten gestartet",
+        "agent_started_tooltip": "Der Agent hat von sich aus geantwortet, zum Beispiel nachdem eine von ihm gestartete Hintergrundaufgabe fertig war.",
         "earlier_step_one": "{{count}} früherer Schritt",
         "earlier_step_other": "{{count}} frühere Schritte",
         "folded_message_one": "{{count}} Nachricht",
