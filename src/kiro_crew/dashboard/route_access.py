@@ -93,6 +93,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
+    # The machine owner, or an app granted the routes for the mode only
+    # (handlers/pod_sign_in.py). No response carries the key.
+    ("GET", "/api/pods/sign-in"): RouteAccess("pods.sign_in.read", UNSTABLE),
+    ("POST", "/api/pods/sign-in"): RouteAccess("pods.sign_in.save", UNSTABLE),
+    ("POST", "/api/pods/sign-in/remove"): RouteAccess("pods.sign_in.remove", UNSTABLE),
     # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),

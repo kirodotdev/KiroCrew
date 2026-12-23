@@ -174,6 +174,41 @@ def test_a_bot_that_stays_on_its_old_agent_keeps_no_held_limit(
     assert "ijk" not in ledger.get(HELD_KEY, {})
 
 
+def test_a_bot_whose_hook_names_cannot_be_recorded_keeps_no_held_limit(
+    layout, persisted, monkeypatch
+):
+    """The hold is written before the names, so a names write that fails after it
+    leaves the Bot on its old agent with the hold that landed undone too."""
+    from kiro_crew import mate_restriction_carry
+    from kiro_crew.mate_held_rules import HELD_KEY
+
+    user, mates = layout
+    named = {
+        "trigger": "preToolUse",
+        "matcher": "*",
+        "action": {"type": "command", "command": "guard"},
+        "name": "guard",
+    }
+    unknown = {"execute_bash": {"fallbackAction": "deny"}}
+    _write(user, "careful", _template("careful", hooks=[named], toolsSettings=unknown))
+    cfg = _cfg(ijk=KiroCrewAgentConfig(member_id="ijk", kiro_agent="careful"))
+    persisted(cfg)
+    real = mate_restriction_carry.record_names
+
+    def disk_full(member_id, rows):
+        if rows:
+            raise OSError(28, "No space left on device")
+        real(member_id, rows)
+
+    monkeypatch.setattr(mate_restriction_carry, "record_names", disk_full)
+
+    report = migrate_existing_crewmates(cfg)
+
+    assert report.migrated == [] and "ijk" in report.repoint_failed
+    ledger = json.loads((mates.parent / "migrated.json").read_text(encoding="utf-8"))
+    assert "ijk" not in ledger.get(HELD_KEY, {})
+
+
 def test_a_bot_another_gateway_keeps_under_the_same_name_keeps_its_hold(
     layout, persisted, monkeypatch
 ):

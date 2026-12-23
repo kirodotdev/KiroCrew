@@ -9,6 +9,7 @@ against one slot.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.chat_handlers import (
     session_start_failure_streak,
 )
 from kiro_crew.dashboard.chat_utils import SESSION_START_FAILED_KIND, SYNTHETIC_RECOVERY_KIND
+from kiro_crew.dashboard.deny_override import opener_is_outside
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
@@ -866,3 +868,77 @@ class TestContinueOfACardTurn:
             assert resp.status == 200
         (entry,) = list(slot._queue)
         assert (entry.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is (True if card_row else None)
+
+
+_OUTSIDE = {"outsideText": True}
+
+
+class TestContinueKeepsWhoseRequestItIs:
+    """A Continue adds no words, so its turn takes the chat's Trust or YOLO only when the
+    request it continues did, and never when another person or an app presses it."""
+
+    @staticmethod
+    def _entry_takes_no_mode(slot) -> bool:
+        (entry,) = list(slot._queue)
+        return opener_is_outside(SimpleNamespace(_queued_entries=(entry,)))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("claims", "row_meta", "owner", "outside"),
+        [
+            ({"app": "", "user": "local-app"}, None, True, False),
+            ({"app": "", "user": "local-app"}, _OUTSIDE, False, True),
+            ({"app": "", "user": "telegram:4242"}, None, False, True),
+            ({"internal_auth": True}, None, False, False),
+            ({"internal_auth": True}, _OUTSIDE, False, True),
+        ],
+        ids=["owner", "owner_of_theirs", "another_person", "the_cli", "the_cli_of_theirs"],
+    )
+    async def test_the_route(self, _patched, claims, row_meta, owner, outside):
+        @web.middleware
+        async def _claims(request, handler):
+            for key, value in claims.items():
+                request[key] = value
+            return await handler(request)
+
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u", meta=row_meta)
+        state = _mock_state(slot)
+        state.owner_id = ""
+        app = _make_app(state)
+        app.middlewares.append(_claims)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200
+        assert self._entry_takes_no_mode(slot) is outside
+        assert slot._queue[0].get("_directive_owner_origin", False) is owner
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row_meta", [None, _OUTSIDE], ids=["the_crews", "another_persons"])
+    async def test_a_continue_no_person_pressed(self, _patched, row_meta):
+        """A usage limit that reset, or Resume all (``directive_owner_origin`` unset)."""
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u", meta=row_meta)
+        await continue_slot_turn(_mock_state(slot), slot, directive_user_origin=True)
+        assert self._entry_takes_no_mode(slot) is (row_meta is not None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("marked", [True, False])
+    async def test_a_request_the_window_no_longer_holds(self, _patched, monkeypatch, marked):
+        from kiro_crew.dashboard import card_send, prompt_above
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+
+        row = {"role": "user", "content": "do it", "meta": _OUTSIDE if marked else {}}
+        monkeypatch.setattr(card_send, "older_request_is_card", lambda *_a: False)
+        monkeypatch.setattr(
+            prompt_above, "newest_durable_prompt_before", lambda *_a, **_k: (0, row)
+        )
+        slot = _ChatSlot("s")
+        slot.append("assistant", "working on it", "msg msg-a")
+        slot._disk_older_count = slot._disk_older_durable_count = 3
+        state = _mock_state(slot)
+        state.conversation_log = object()
+        await continue_slot_turn(state, slot, directive_user_origin=True)
+        assert self._entry_takes_no_mode(slot) is marked

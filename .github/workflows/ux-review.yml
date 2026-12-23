@@ -1258,6 +1258,32 @@ jobs:
                  flag phantom claims. Visible defects: clipping, misalignment,
                  overflow, contrast failures, ghosting/translucency artifacts,
                  inconsistent spacing.
+               - Readability (a BLOCK, never a note): text a screenshot shows
+                 that a user would struggle to read is broken on its face,
+                 when the diff adds or changes that text, or the colour,
+                 theme, surface or container it sits on. Unreadable text the
+                 diff does not touch is a note. That is text faint or low in
+                 contrast against what is behind
+                 it (body text below WCAG AA, 4.5:1; large text below 3:1;
+                 a disabled control is exempt, as WCAG exempts it),
+                 text clipped or cut off by its container, and text that
+                 overlaps other text or a control. Light and dark themes count
+                 alike. Its Trigger is the screenshot, by name, and the theme
+                 or state it shows; its Outcome is the text the user cannot
+                 read. For text or a surface the diff changes, if any part of
+                 your output would call it "hard to read", "nearly
+                 unreadable", "faint" or "washed out", it is this BLOCK. The predicate is the screenshot and your own words
+                 for it, never a measured ratio, so it is read, not judged.
+               - Suspected capture artifact: a guess that a readability defect
+                 comes from the capture rather than the product (a headless
+                 browser, a missing backdrop blur, a translucent "glass"
+                 surface over nothing, a font that did not load) is neither a
+                 PASS nor a note. Keep the BLOCK and title it `unverified --
+                 blocking until re-shot`; its fix names each screenshot to
+                 re-shoot in a real browser, with its theme and state, and
+                 what the re-shot must show. A defect the evidence shows is
+                 presumed real until a re-shot shows otherwise: users run the
+                 product on real machines, not on this lane's guess.
             13. STATE-TRANSITION CONTINUITY (whenever the diff changes the
                 form or place of a PERSISTENT element the user has already
                 seen and identified — minimizes, collapses/expands, relocates,
@@ -1356,7 +1382,7 @@ jobs:
             FLOOR: a cosmetic but observable point (a wrapped label, a wording
             slip) is a note unless its outcome makes something unreadable or
             unusable.
-            The tie-breaker does NOT apply to the five below. Each is read off
+            The tie-breaker does NOT apply to the six below. Each is read off
             the evidence rather than judged, so hedging toward PASS on one
             is not caution — it is declining to report a fact:
             - An evidence gap (lens 12 or 13) on a diff that adds or changes a
@@ -1386,15 +1412,25 @@ jobs:
               promise the system will handle it, or offer an action. A reader
               who can do nothing they could not do before was given anxiety,
               not information.
+            - Text a screenshot shows that a user cannot read (lens 12
+              readability), when the diff adds or changes that text or what
+              it sits on: faint, low-contrast or washed-out text, text
+              clipped by its container, or text overlapping other text or a
+              control. A suspicion that the capture caused it does not lift
+              this exit; it makes the blocker `unverified -- blocking until
+              re-shot` (lens 12).
             FALSIFY BEFORE YOU BLOCK on any of them: quote the line of the
-            blind-read report or the diff that makes the predicate true — the
+            blind-read report or the diff, or name the screenshot (for the
+            readability exit, the screenshot is the evidence and no diff or
+            report line is needed), that makes the predicate true — the
             reader's words on that control, the two-component conditional plus
             the persistent element and the action that transforms it, the
             state already held at the render site, each of the three absent
-            halves, or — for a gap — the control or state change and the list
-            (screenshots, recordings, blind-read report) that carries no entry
-            for it. If establishing it takes judgement rather than reading, the
-            exception does not apply and the tie-breaker does.
+            halves, the screenshot by name plus the text it shows and the
+            words you use for it, or — for a gap — the control or state change
+            and the list (screenshots, recordings, blind-read report) that
+            carries no entry for it. If establishing it takes judgement rather
+            than reading, the exception does not apply and the tie-breaker does.
 
             FINAL OUTPUT (authoritative — this is your LAST message; the
             workflow captures it verbatim from the run transcript, so do NOT
