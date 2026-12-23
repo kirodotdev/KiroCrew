@@ -18,7 +18,7 @@ import type { SessionRow } from './SessionRow'
 import type { useBoardColumnMutations, useBoardColumns, useBoardFolderCollapse, useColumnMatches, useColumnPopover } from './board'
 import type { useBulkModelSwitch } from './bulkModelSwitch'
 import type { useConductorLane } from './conductor'
-import type { useFolderChatCreate, useSessionCreate } from './create'
+import type { NewChatNotice, useFolderChatCreate, useSessionCreate } from './create'
 import type { useFolderDropOps, useNativeSessionDrag, useSidebarDragHandlers, useSidebarMoveUndo } from './dnd/useSidebarDrag'
 import type { useSessionFilterState, useSessionStatusFilters } from './filters'
 import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes, useUnfiledAboveFolders } from './folders'
@@ -190,6 +190,8 @@ export interface SidebarScope {
   setFolderOfflineNotice: SetState<string>
   newChatError: string
   setNewChatError: SetState<string>
+  newChatNotice: NewChatNotice | null
+  setNewChatNotice: SetState<NewChatNotice | null>
   prStatusRefreshError: string
   setPrStatusRefreshError: SetState<string>
   remoteCrewErrorId: string

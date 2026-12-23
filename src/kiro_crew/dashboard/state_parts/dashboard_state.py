@@ -960,6 +960,7 @@ class DashboardState:
         self._bg_turns_running: int = 0
         self._bg_turns_waiting: int = 0
         self.no_crons: bool = False  # --no-crons flag: cron execution disabled
+        self.gateway_approval_mode: str = ""  # --approval, else agent.approval_mode
         self._hook_store: Any = None  # Lazy-init ScriptHookStore
         # Task refine state (background LLM spec generation)
         self._refine_status: str = "idle"  # idle, running, done, error, cancelled

@@ -1444,9 +1444,10 @@ class AcpEvent:
         reach the caches and is non-model-authored. This property isolates that
         verified-identity half so two kinds of grant can honor it: UNCONDITIONAL
         grant paths — ones whose approve decision consumes no agent-authored
-        event data (session trust-all, global YOLO, ``parent_policy=auto``,
-        per-source auto-approve) — and IDENTITY-KEYED matching paths, whose
-        matched input is this same verified identity and nothing else (the
+        event data (``parent_policy=auto``, per-source auto-approve, an app's
+        scoped grant; Trust and YOLO need neither half, see
+        ``child_unconditional_grant_eligible``) — and IDENTITY-KEYED matching
+        paths, whose matched input is this same verified identity and nothing else (the
         TrustDropdown's non-shell grant via ``approval_command``, the hook
         gate's app-own-server grant, and an ``auto_approve_tools`` pattern
         matched against ``@server/tool`` — the hook reports these with
@@ -1495,12 +1496,16 @@ class AcpEvent:
 
     @property
     def child_unconditional_grant_eligible(self) -> bool:
-        """True when an UNCONDITIONAL grant path may honor this event.
+        """True when an UNCONDITIONAL grant that is not Trust or YOLO may honor this event.
 
         An unconditional grant is one whose approve decision consumes no
-        agent-authored event data: session trust-all, global YOLO / the
-        ``--approval yolo`` override, ``parent_policy=auto``, per-source
-        auto-approve. Such a grant is eligible when the event has full
+        agent-authored event data. A chat's or job's Trust and a YOLO (the
+        ``--approval yolo`` override included) answer every child request, one
+        with neither its arguments nor a verified identity too, so they do not
+        ask this; the audit row marks such a call ``unverified_child``. The
+        others ask it: an app's scoped grant, the native-crew rung,
+        ``parent_policy=auto`` with no mode behind it, per-source auto-approve,
+        an app turn's ``auto``. Each of those is eligible when the event has full
         fidelity (``not child_low_fidelity``) OR its canonical MCP identity is
         verified (``child_mcp_identity_trusted``) — for the latter only the
         ARGUMENTS remain unverified, which the grant never reads (the same

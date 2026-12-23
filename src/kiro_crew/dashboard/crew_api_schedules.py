@@ -37,13 +37,11 @@ import json
 import logging
 import time
 import uuid
-from copy import copy
 from dataclasses import dataclass
 from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.cron_service.fields import apply_job_update
 from kiro_crew.cron_service.model import CronSchedule
 from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.cron_service.schedule import (
@@ -310,8 +308,8 @@ def _schedule_kwargs(given: Any, *, update: bool, seed: str | None = None) -> di
             )
         kwargs["every_secs"] = secs
     elif kind == "cron":
-        # Checked here, before any write: a PATCH that also pauses must not pause and
-        # then be refused by the store.
+        # Checked here rather than left to the store: this answer names schedule.cron
+        # (a store ValueError is answered with no param) and takes no @ alias the store would.
         if (
             not isinstance(value, str)
             or len(value.split()) != 5
@@ -463,31 +461,8 @@ async def _create(request: web.Request) -> web.StreamResponse:
         return await _refused(request, op, 400, "invalid_request", str(bad), param=bad.param)
     if (refusal := await _model_refusal(request, who, model)) is not None:
         return refusal
-    if conversation is not None:
-        store = request.app.get(CONVERSATIONS_KEY)
-        try:
-            record = (
-                None
-                if store is None
-                else await asyncio.to_thread(store.load, conversation, Caller(who.grant_id))
-            )
-        except OSError:
-            return await _unavailable(request, op)
-        if record is None:
-            # An unknown conversation and another caller's answer alike.
-            return await _refused(
-                request, op, 400, "invalid_request", "no such conversation", param="conversation"
-            )
-        if WORKSPACE_FIELD in record:
-            # A scheduled run does not bind the conversation's working directory.
-            return await _refused(
-                request,
-                op,
-                400,
-                "invalid_request",
-                "a conversation made with crew cannot run on a schedule",
-                param="conversation",
-            )
+    # The conversation is looked up in ``_create_now``, for a create about to run, so a
+    # keyed retry of an accepted create replays even after the conversation is deleted.
     fields = {
         "name": name,
         "model": model,
@@ -522,6 +497,31 @@ async def _create_now(
     conversation: str,
 ) -> web.Response:
     op = CREATE_OPERATION
+    if conversation:
+        store = request.app.get(CONVERSATIONS_KEY)
+        try:
+            record = (
+                None
+                if store is None
+                else await asyncio.to_thread(store.load, conversation, Caller(who.grant_id))
+            )
+        except OSError:
+            return await _unavailable(request, op)
+        if record is None:
+            # An unknown conversation and another caller's answer alike.
+            return await _refused(
+                request, op, 400, "invalid_request", "no such conversation", param="conversation"
+            )
+        if WORKSPACE_FIELD in record:
+            # A scheduled run does not bind the conversation's working directory.
+            return await _refused(
+                request,
+                op,
+                400,
+                "invalid_request",
+                "a conversation made with crew cannot run on a schedule",
+                param="conversation",
+            )
     runs = runs_of(request.app["state"])
     if runs is None:
         return await _unavailable(request, op)
@@ -600,10 +600,16 @@ async def _count_and_add(
 # ── update ──────────────────────────────────────────────────────────────────
 
 
-async def _set_active(crons: Any, job_id: str, active: bool, owner: str) -> bool:
+async def _set_active(
+    crons: Any, job_id: str, active: bool, owner: str, edits: dict[str, Any]
+) -> bool:
+    from kiro_crew.cron import CronOwnershipError
+
     try:
-        return bool(await crons.enable_job_async(job_id, enabled=active, expected_owner=owner))
-    except PermissionError:
+        return bool(
+            await crons.enable_job_async(job_id, enabled=active, expected_owner=owner, edits=edits)
+        )
+    except CronOwnershipError:
         # The job changed hands under the store's lock: not this caller's now.
         return False
 
@@ -646,18 +652,12 @@ async def _update(request: web.Request) -> web.Response:
                 return await _refused(
                     request, op, 400, "invalid_request", str(bad), param=bad.param
                 )
-        # Validate the edit before saving the pause. Save the pause before the edit
-        # so the new fields never re-arm an active job.
-        if status == "paused":
-            if kwargs:
-                apply_job_update(copy(job), kwargs, None)
-            if not await _set_active(crons, job.id, False, who.tag):
+        # One write saves the edit with the status, so a refused or failed save
+        # changes neither, and new fields never run on a job this request pauses.
+        if status is None:
+            if await crons.update_job_async(job.id, **kwargs) is None:
                 return await _not_found(request, op)
-        if kwargs:
-            changed = await crons.update_job_async(job.id, **kwargs)
-            if changed is None:
-                return await _not_found(request, op)
-        if status == "active" and not await _set_active(crons, job.id, True, who.tag):
+        elif not await _set_active(crons, job.id, status == "active", who.tag, kwargs):
             return await _not_found(request, op)
         job = await crons.get_job_async(job.id, strict=True)
     except Exception as exc:

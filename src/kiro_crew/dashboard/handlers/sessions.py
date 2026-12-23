@@ -11,9 +11,7 @@ import os
 import re
 import sys as _sys
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
-
-from kiro_crew.loop_lock import LoopBoundLock
+from typing import TYPE_CHECKING, Awaitable, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider  # noqa: F811
@@ -37,6 +35,7 @@ if TYPE_CHECKING:
         _safe_int,
         _usage_scrape_argv,
         _whoami_says_signed_out,
+        _windows_reading_is_current,
         _wrap_argv_at_configured_tier,
         _wrap_argv_whoami,
     )
@@ -202,6 +201,15 @@ if TYPE_CHECKING:
         api_sessions_memory,
     )
     from kiro_crew.dashboard.session_memory import SessionMemorySampler  # noqa: F401
+    from kiro_crew.dashboard.handlers.sessions_parts.health import (  # noqa: F401
+        _HEALTH_REFRESH_SECS,
+        _empty_health_payload,
+        _health_cache,
+        _health_cache_ts,
+        _health_lock,
+        api_sessions_health,
+        refresh_session_health,
+    )
     from kiro_crew.dashboard.handlers.sessions_parts.message_search import (  # noqa: F401
         _BAD_TIME,
         _ROW_FIELDS,
@@ -292,6 +300,7 @@ if TYPE_CHECKING:
     from kiro_crew.label_guard import is_verdict_reply  # noqa: F401
     from kiro_crew.label_guard import looks_like_prose  # noqa: F401
     from kiro_crew.llm_helpers import run_bg_oneliner  # noqa: F401
+    from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401
     from kiro_crew.mcp_discovery import sync_discovered_servers  # noqa: F401
     from kiro_crew.mcp_listing_gateway import session_listing_body  # noqa: F401
@@ -315,11 +324,12 @@ if TYPE_CHECKING:
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, usage_limit_pause
 from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.kas_machine import person_vault_fenced
+from kiro_crew.dashboard import usage_limit_refresh as _limit_refresh
 from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, plan_credit_alerts
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
@@ -371,100 +381,6 @@ from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import cgroup_scope_argv
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
-
-_health_cache: dict[str, Any] = {}
-_health_cache_ts: float = 0.0
-_health_lock = LoopBoundLock()
-_HEALTH_REFRESH_SECS = 15
-
-
-def _empty_health_payload() -> dict[str, Any]:
-    """The payload shape when nothing has been computed yet (or the compute failed)."""
-    return {
-        "stalled": {},
-        "slots": {},
-        "waiting": [],
-        "recovering": [],
-        "queued": {"available": False, "count": 0, "oldest_wait_secs": 0.0, "by_state": {}},
-        "effective_caps": {},
-        "degrade_reason": None,
-        "counts": {"running": 0, "queued": 0, "waiting": 0, "recovering": 0, "stalled": 0},
-    }
-
-
-async def refresh_session_health(state: Any) -> dict[str, Any]:
-    """Recompute the cached session-health verdict, and signal a change.
-
-    The one owner of both the cache and :data:`session_health.SESSION_HEALTH_EVENT`.
-    ``GET /api/sessions/health`` calls it to serve a request; the WS driver
-    (``dashboard/ws.py``) calls it on a timer so a verdict that moves with the
-    CLOCK -- a turn crossing the stall threshold, a queue draining -- is noticed
-    while nobody is polling. Both share the ``_HEALTH_REFRESH_SECS`` gate and the
-    single-flight lock, so N callers still cost at most one computation per
-    interval.
-
-    Returns the cached payload. Never raises: a failed computation logs, marks the
-    attempt so it is not retried per request, and leaves the previous value (or
-    the empty shape) in place.
-
-    Must be awaited ON the loop: the state snapshot walks live slot objects and
-    the signal touches WebSocket clients.
-    """
-    global _health_cache, _health_cache_ts
-    now = time.monotonic()
-    if now - _health_cache_ts > _HEALTH_REFRESH_SECS:
-        async with _health_lock:
-            # Re-check after acquiring lock (another request may have refreshed)
-            if time.monotonic() - _health_cache_ts > _HEALTH_REFRESH_SECS:
-                try:
-                    from kiro_crew.dashboard import session_health
-
-                    # ``state`` is a MagicMock in much of the suite: a missing
-                    # ``state`` yields an empty snapshot, and a store that is not
-                    # a real TaskStore fails its first read inside the
-                    # computation and reads as "unavailable" -- never an error.
-                    taskq = getattr(getattr(state, "subagents", None), "_taskq", None)
-                    snapshot = session_health.snapshot_state(state)
-                    computed = await asyncio.to_thread(
-                        session_health.compute_session_health,
-                        None,
-                        taskq=taskq,
-                        monitor=None,
-                        snapshot=snapshot,
-                    )
-                    _health_cache = computed
-                    _health_cache_ts = time.monotonic()
-                    # Back on the loop: publish only when the VERDICT moved, so a
-                    # subscriber that cannot read this endpoint still learns when
-                    # to refresh what it can read. Signal only -- no session data.
-                    session_health.publish_health_change(state, computed)
-                except Exception:
-                    logger.warning("session_health computation failed", exc_info=True)
-                    _health_cache_ts = time.monotonic()
-    payload = _empty_health_payload()
-    if isinstance(_health_cache, dict):
-        payload.update(_health_cache)
-    return payload
-
-
-async def api_sessions_health(request: web.Request) -> web.Response:
-    """GET /api/sessions/health — structured session health.
-
-    ``{stalled, slots, waiting, recovering, queued, effective_caps,
-    degrade_reason, counts, ...}`` from task rows + slot state + ACP handle
-    liveness (``dashboard/session_health.py``); the log scan is a secondary
-    evidence source only. ``stalled`` keeps its pre-structured shape
-    (``{slot_key: {reason, since_ts, ...}}``) so an older client still reads it.
-
-    The slot snapshot is taken ON the loop (it walks live slot objects), the
-    classification, store read and log tail run off it. Cached for
-    ``_HEALTH_REFRESH_SECS`` so a busy dashboard cannot turn this into a
-    per-request SQLite + file scan. The computation itself lives in
-    :func:`refresh_session_health`, shared with the WS refresh driver.
-    """
-    state = request.app.get("state") if hasattr(request.app, "get") else None
-    return web.json_response(await refresh_session_health(state))
-
 
 _usage_cache: dict[str, object] = {}
 _usage_cache_ts: float = 0.0
@@ -629,11 +545,16 @@ def _publish_usage(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_vault_fp, _vault_signin_marker
     global _usage_cache_user_id
+    if _names_account(payload):
+        # Another account's usage-limit hold ends here.
+        usage_limit_pause.note_account((vault_fp, user_id), payload.get("email"))
     _usage_cache = payload
     _usage_cache_ts = time.time()
     _usage_cache_vault_fp = vault_fp
     _usage_cache_user_id = user_id
     _vault_signin_marker = None
+    # Only a reading that passed the account checks tells the pause rule its windows.
+    usage_limit_pause.note_published_windows(payload.get("windows"))
     from kiro_crew.shared_crew.owner import set_login_email  # owner_name follows it
 
     set_login_email(payload.get("email"))
@@ -644,6 +565,7 @@ def _drop_for_account_change() -> None:
     global _usage_cache_ts
     _publish_usage({})
     _usage_cache_ts = 0.0
+    usage_limit_pause.forget_account()  # the old account's hold is not the new one's
 
 
 def _cache_vault_failure(
@@ -666,6 +588,9 @@ def _cache_vault_failure(
         _usage_cache = {**_usage_cache, "stale": True}
         _usage_cache_ts = time.time()
         return
+    if vault_fp:
+        # Known here even when the marker names no account (a key with no balance).
+        usage_limit_pause.note_account((vault_fp, None))
     unavailable: dict[str, object] = {"available": False}
     if reason is not None:
         unavailable["reason"] = reason
@@ -1332,6 +1257,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
                 "Kiro usage: sessions run on KIRO_API_KEY but kiro-cli reports its own "
                 "login; not showing the login's balance as this session's usage"
             )
+            if _usage_cache.get("reason") != _REASON_API_KEY:
+                usage_limit_pause.forget_account()  # the login's hold is not the key's
             _publish_usage({"available": False, "reason": _REASON_API_KEY})
             return None
         if skip_usage_api:
@@ -1803,6 +1730,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # spawns no kiro-cli, so the gate (whose only risk is that spawn) does not
     # apply; the verdict travels into the refresh so it cannot fall back.
     vault_owned = await _vault_owns_usage()
+    _limit_refresh.bind(request.app["state"])  # the read a Kiro 402 waits for
     if not vault_owned:
         # A claude default with no slot routed to kiro or kas runs nothing on
         # kiro-cli's sign-in, so there is no kiro-cli reading to show. Answer "no
@@ -1825,7 +1753,8 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # await between them, and _publish_usage writes both without yielding), so
     # the foreign check below judges exactly what this response serves.
     served, served_fp = _usage_cache, _usage_cache_vault_fp
-    refresh_now = account_moved
+    # A Kiro 402 since the last poll asks for a reading now (usage_limit_pause).
+    refresh_now = account_moved or usage_limit_pause.take_refresh_request()
     not_servable = await _reading_not_servable(vault_owned, served, served_fp)
     if not_servable == "foreign":
         # The cached reading belongs to another identity (an earlier Crew
@@ -1833,6 +1762,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         # loading (``{}``), not as "no reading": the new account's is on its way.
         served = {}
         refresh_now = True
+        usage_limit_pause.forget_account()  # its windows and hold are not the new account's
     elif vault_owned:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
@@ -1930,13 +1860,13 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
     return web.json_response({"usage": _usage_cache})
 
 
-# ``kiro_crew.dashboard.handlers.sessions`` stays the import path and the patch surface of
-# the session routes. This module keeps the usage refresh, whose ``kiro-cli`` spawn resolves
-# through the ACP layer, and the health and memory meters; the rest lives in the owner
-# modules below, one responsibility each, lowest layer first: the first owner that binds a
-# name answers a read of it. ``_facade_mirror`` keeps a patch whole -- a write or delete of
-# a name through this module lands in every owner that binds it, and here too when this
-# module binds it -- and no owner imports this module at run time.
+# ``kiro_crew.dashboard.handlers.sessions`` stays the import path and the patch surface
+# of the session routes. This module keeps the usage refresh, whose ``kiro-cli`` spawn
+# resolves through the ACP layer; the rest lives in the owner modules below, one
+# responsibility each, lowest layer first: the first owner that binds a name answers a
+# read of it. ``_facade_mirror`` keeps a patch whole -- a write or delete of a name
+# through this module lands in every owner that binds it, and here too when this module
+# binds it -- and no owner imports this module at run time.
 _OWNERS = (
     "kiro_crew.dashboard.handlers.sessions_parts.usage_scrape",
     "kiro_crew.dashboard.handlers.sessions_parts.vault_usage",
@@ -1951,6 +1881,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.sessions_parts.restart",
     "kiro_crew.dashboard.handlers.sessions_parts.message_search",
     "kiro_crew.dashboard.handlers.sessions_parts.memory_route",
+    "kiro_crew.dashboard.handlers.sessions_parts.health",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)

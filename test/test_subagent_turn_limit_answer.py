@@ -5,26 +5,33 @@ when its tool budget runs out first: the limit refuses the next call and ends th
 (``limit_bail``). Before that, on a harness whose steer reaches the running turn, the run
 steers one notice into the turn, ahead of the approval of the call after which three calls
 remain. The fake model below reads a steer the way kiro-cli folds one in: at its next
-inference, inside the same prompt. All in-process against a fake provider; nothing reaches
-a network.
+inference, inside the same prompt. The limit counts the calls that need approval, so a
+call that raises two requests on its one id is one of them. All in-process against a fake provider; nothing
+reaches a network.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from subagent_helpers import _mock_sessions
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp.types import AcpPromptStats
 from kiro_crew.execution_context import execution_for_store
+from kiro_crew.hook_runtime.script_hooks import ScriptHookResult
 from kiro_crew.hooks import TOOL_ALLOW, ToolHookResult
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_RESULT,
     LLMEvent,
 )
 from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -125,7 +132,7 @@ class _GatheringModel:
 
 
 def _manager_and_run(
-    *, steers_into_turn: bool, heeds: bool = True
+    *, steers_into_turn: bool, heeds: bool = True, model_cls: type[_GatheringModel] | None = None
 ) -> tuple[SubagentManager, SubagentInfo, _GatheringModel, MagicMock]:
     provider = MagicMock()
     provider.context_usage_pct = lambda: 0.0
@@ -133,7 +140,7 @@ def _manager_and_run(
     provider.last_infra_error = None
     provider.supports_steer = steers_into_turn
     provider.supports_refusal_steer = steers_into_turn
-    model = _GatheringModel(provider, heeds=heeds)
+    model = (model_cls or _GatheringModel)(provider, heeds=heeds)
     provider.stream = MagicMock(side_effect=lambda *a, **kw: model.stream())
     provider.approve_tool = AsyncMock(side_effect=model.approve_tool)
     provider.reject_tool = AsyncMock(side_effect=model.reject_tool)
@@ -228,6 +235,204 @@ async def test_a_harness_whose_steer_does_not_reach_the_turn_gets_no_notice():
     assert model.log[-2:] == [f"reject:{_TURN_LIMIT + 1}", "cancel"]
     assert info.error == f"turn_limit:{_TURN_LIMIT}"
     assert info.result == "_Partial output._"
+
+
+class _CwdAskingModel(_GatheringModel):
+    """Raises two requests for each call, on the call's one id, as KAS does for an
+    ``execute_bash`` call that passes ``cwd``: the command, then "List Directory".
+    Each call then ends on its terminal result, and the last call reuses the first
+    call's id, as a model that numbers its calls itself can."""
+
+    async def stream(self, *_a: object, **_kw: object):  # type: ignore[no-untyped-def]
+        self.log.append("prompt")
+        self.provider.last_prompt_stats = AcpPromptStats()
+        for call in range(1, _TURN_LIMIT + 2):
+            call_id = f"run_command_call_{1 if call == _TURN_LIMIT + 1 else call}"
+            for ask, title in ((1, f"echo step {call}"), (2, "List Directory")):
+                request_id = call * 10 + ask
+                yield LLMEvent(
+                    kind=EVENT_PERMISSION_REQUEST,
+                    title=title,
+                    request_id=request_id,
+                    tool_call_id=call_id,
+                    tool_name="execute_bash",
+                )
+                await asyncio.wait_for(self._answer_of(request_id).wait(), _SETTLE_SECS)
+                if request_id in self._rejected:
+                    await asyncio.wait_for(self._cancelled.wait(), _SETTLE_SECS)
+                    yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="cancelled")
+                    return
+            yield LLMEvent(kind=EVENT_TOOL_RESULT, tool_call_id=call_id, tool_status="completed")
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_asks_twice_is_one_tool_call_of_the_limit():
+    manager, info, model, _provider = _manager_and_run(
+        steers_into_turn=True, heeds=False, model_cls=_CwdAskingModel
+    )
+    await _run(manager, info)
+
+    answers = [entry for entry in model.log if entry.startswith(("approve", "reject"))]
+    assert answers == [
+        *(f"approve:{call * 10 + ask}" for call in range(1, _TURN_LIMIT + 1) for ask in (1, 2)),
+        f"reject:{(_TURN_LIMIT + 1) * 10 + 1}",
+    ], "both requests of each of the five calls run; the sixth, on a finished call's id, is cut"
+    assert model.steers == [limit_bail.turn_limit_warning(_WARNED_CALL, _TURN_LIMIT)]
+    assert (
+        model.log[model.log.index("steer") + 1] == "approve:21"
+    ), "the notice goes with the warned call's first request only"
+    assert info.error == f"turn_limit:{_TURN_LIMIT}"
+
+
+class _ChildFinishesBetweenAsksModel(_GatheringModel):
+    """Asks for its own call, then a native child's call on the same id finishes, then
+    the own call asks a second time on that id, as KAS does for ``cwd``."""
+
+    async def stream(self, *_a: object, **_kw: object):  # type: ignore[no-untyped-def]
+        self.log.append("prompt")
+        self.provider.last_prompt_stats = AcpPromptStats()
+        for request_id, title in ((1, "echo step 1"), (2, "List Directory")):
+            yield LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                title=title,
+                request_id=request_id,
+                tool_call_id="call_0",
+                tool_name="execute_bash",
+            )
+            await asyncio.wait_for(self._answer_of(request_id).wait(), _SETTLE_SECS)
+            if request_id == 1:
+                yield LLMEvent(
+                    kind=EVENT_TOOL_RESULT,
+                    tool_call_id="call_0",
+                    tool_status="completed",
+                    sub_session_id="child-session",
+                )
+        yield LLMEvent(kind=EVENT_TOOL_RESULT, tool_call_id="call_0", tool_status="completed")
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@pytest.mark.asyncio
+async def test_a_child_call_that_ends_on_the_same_id_leaves_the_own_call_open():
+    manager, info, model, _provider = _manager_and_run(
+        steers_into_turn=True, heeds=False, model_cls=_ChildFinishesBetweenAsksModel
+    )
+    await _run(manager, info)
+
+    assert model.log == ["prompt", "approve:1", "approve:2"]
+    assert info.turns == 1, "the own call's second ask adds no turn"
+    assert info.result == _ANSWER
+    assert not info.error
+
+
+class _IdAcrossPromptsModel(_GatheringModel):
+    """Asks for one call per prompt on the same id. The first prompt ends with that
+    call still open (no terminal result); a Stop hook continues the run into a
+    second prompt, whose own call reuses the id, as a harness that numbers calls per
+    response does."""
+
+    async def stream(self, *_a: object, **_kw: object):  # type: ignore[no-untyped-def]
+        self.log.append("prompt")
+        prompt = self.log.count("prompt")
+        self.provider.last_prompt_stats = AcpPromptStats()
+        yield LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title=f"echo prompt {prompt}",
+            request_id=prompt,
+            tool_call_id="call_0",
+            tool_name="execute_bash",
+        )
+        await asyncio.wait_for(self._answer_of(prompt).wait(), _SETTLE_SECS)
+        if prompt == 2:
+            yield LLMEvent(kind=EVENT_TOOL_RESULT, tool_call_id="call_0", tool_status="completed")
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@pytest.mark.asyncio
+async def test_a_new_prompt_counts_a_call_that_reuses_an_open_id_from_the_last_one():
+    manager, info, model, _provider = _manager_and_run(
+        steers_into_turn=True, heeds=False, model_cls=_IdAcrossPromptsModel
+    )
+    blocks = [
+        [
+            ScriptHookResult(
+                hook_id="gate",
+                hook_name="gate",
+                event="Stop",
+                stdout=json.dumps({"decision": "block", "reason": "run it once more"}),
+                exit_code=0,
+            )
+        ]
+    ]
+
+    async def _fire(event, *_a, **_kw):  # type: ignore[no-untyped-def]
+        return blocks.pop(0) if event == "Stop" and blocks else []
+
+    manager.hook_store = MagicMock()
+    manager.hook_store.fire = AsyncMock(side_effect=_fire)
+    await _run(manager, info)
+
+    assert [entry for entry in model.log if entry != "steer"] == [
+        "prompt",
+        "approve:1",
+        "prompt",
+        "approve:2",
+    ]
+    assert info.turns == 2, "the second prompt's call is a new call, not the first one's repeat"
+    assert not info.error
+
+
+async def _count(calls: limit_bail.OwnCalls, info: SimpleNamespace, *call_ids: str) -> int:
+    for call_id in call_ids:
+        info.turns = await calls.count(
+            None, info, info.turns, 0, LLMEvent(kind=EVENT_PERMISSION_REQUEST, tool_call_id=call_id)
+        )
+    return info.turns
+
+
+@pytest.mark.asyncio
+async def test_a_kept_call_id_is_forgotten_when_its_call_ends_or_a_prompt_begins():
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+    assert await _count(calls, info, "a", "a", "b", "", "") == 4, "an id-less ask counts alone"
+    calls.finished("a")
+    assert await _count(calls, info, "a", "b") == 5, "a finished call's id counts again"
+    calls.clear()
+    assert await _count(calls, info, "a", "b") == 7, "a new prompt counts every id again"
+
+
+@pytest.mark.asyncio
+async def test_only_the_second_ask_on_one_open_call_is_free():
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+    assert await _count(calls, info, "a", "a") == 1, "ask 1 counts the call, ask 2 is free"
+    assert await _count(calls, info, "a") == 2, "ask 3 on the same id counts"
+    assert await _count(calls, info, "a") == 3, "and so does every ask after it"
+    calls.finished("a")
+    assert await _count(calls, info, "a", "a") == 4, "a finished call's id starts over"
+
+
+@pytest.mark.asyncio
+async def test_the_first_eviction_in_a_prompt_logs_one_warning_naming_the_run(caplog):
+    calls, info = limit_bail.OwnCalls(), SimpleNamespace(id=AGENT_ID, turns=0)
+
+    def evictions() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "kiro_crew.subagent"
+            and "may now cost another turn" in record.getMessage()
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent"):
+        await _count(calls, info, *(f"a{n}" for n in range(MAX_ACTIVE_TOOL_CALLS)))
+        assert evictions() == [], "the set is full, nothing evicted yet"
+        await _count(calls, info, "first-past", "second-past")
+        assert [AGENT_ID in message for message in evictions()] == [True], "one per prompt"
+        calls.clear()
+        await _count(calls, info, *(f"b{n}" for n in range(MAX_ACTIVE_TOOL_CALLS + 1)))
+        assert len(evictions()) == 2, "a new prompt warns again"
 
 
 @pytest.mark.parametrize(

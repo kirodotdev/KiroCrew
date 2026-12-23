@@ -271,6 +271,21 @@ def enable_app(
                 error_code="grants_manifest_unreadable",
             )
         declared = _declared_grant_entries(grant_source(live))
+        # Only what the page offers can still be staged, and only what can list once
+        # approved (a revoked switch included) is taken from the owner (``tool_approval``).
+        offerable = dict(declared)
+        acceptable = dict(declared)
+        if declared.get("agentTools"):
+            from kiro_crew.apps import app_agent_tools  # noqa: PLC0415 - facade cycle
+
+            tools = app_agent_tools.tool_approval(name, live, live=True)
+            offerable["agentTools"] = (
+                [e for e in declared["agentTools"] if tools.offers(e)] if tools.third_party else []
+            )
+            if tools.third_party:
+                acceptable["agentTools"] = [
+                    e for e in declared["agentTools"] if e in tools.approvable
+                ]
         approved: dict[str, list[str]] = {}
         for family in STAGED_GRANT_FAMILIES:
             shown = {e for e in grants_consent.get(family, ()) if isinstance(e, str)}
@@ -278,10 +293,10 @@ def enable_app(
             # explicit-only family is never absent here (``_parse_approved_grants``).
             kept = list(current_grants[family] if family in current_grants else declared[family])
             kept_set = set(kept)
-            kept += [e for e in declared[family] if e in shown and e not in kept_set]
+            kept += [e for e in acceptable[family] if e in shown and e not in kept_set]
             kept_set.update(kept)
             approved[family] = kept
-            still_staged = still_staged or any(e not in kept_set for e in declared[family])
+            still_staged = still_staged or any(e not in kept_set for e in offerable[family])
         turned_on = frozenset(
             e.partition("@")[0]
             for e in approved.get("agentTools", ())

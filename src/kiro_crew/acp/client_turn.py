@@ -47,6 +47,7 @@ from kiro_crew.acp import (
     plan_checklist,
     raw_sdk_tasks,
     workflow_agent_calls,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
@@ -505,6 +506,7 @@ async def _prompt_loop(
                 lambda wait: self._read_message(timeout=wait),
                 min(remaining, _READ_TIMEOUT),
                 none_is_silence=True,
+                agent_turn_id=req_id if req_id == _AGENT_STARTED_REQUEST_ID else None,
             )
             if msg is None:
                 consecutive_empty += 1
@@ -780,6 +782,7 @@ async def _prompt_loop(
         # stops taking steers on every exit.
         if self._steering_turn_req == req_id:
             self._steering_turn_req = None
+        workflow_steer.end_turn(self)
         # Release any cooperative-stop waiter regardless of how the loop
         # ends. The callers set the precise stop reason on the clean
         # "complete" path before this runs (idempotent); on abnormal exit
@@ -1139,7 +1142,7 @@ async def _dispatch_events(
     """Shared event dispatch loop for prompts and commands."""
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
-    _draws_background = raw_sdk_tasks.begin_draw(self)
+    _draws_background = raw_sdk_tasks.begin_draw(self, prompted=req_id != _AGENT_STARTED_REQUEST_ID)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
     stats = self.last_prompt_stats

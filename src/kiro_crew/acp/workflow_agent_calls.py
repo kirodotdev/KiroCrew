@@ -29,6 +29,11 @@ batch guard does not count the call as the parent's.
 
 Only the calls a turn showed are looked for, by exact id, so a call of the parent's own
 is never settled here: its result is in the parent's transcript, which is not read.
+
+The same look learns which calls are an agent's, from the ``tool_use`` rows it passes.
+:mod:`kiro_crew.acp.workflow_steer` decides with it whether a person's message can go to
+Claude now, and :func:`next_frame` acts on that: it releases a held steer, and ends an
+agent-started turn a message waits for.
 """
 
 from __future__ import annotations
@@ -45,7 +50,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from kiro_crew.acp.claude_background_calls import newest_transcripts, open_transcript
+from kiro_crew.acp import workflow_steer
+from kiro_crew.acp.claude_background_calls import (
+    newest_transcripts,
+    open_transcript,
+    tool_use_ids,
+)
 from kiro_crew.acp.native_child_stamp import parent_tool_use
 from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
@@ -54,6 +64,7 @@ from kiro_crew.acp.types import (
     UPDATE_TOOL_CALL_UPDATE,
     JsonRpcMessage,
 )
+from kiro_crew.acp.workflow_steer import MAX_CALL_ID_BYTES
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 from kiro_crew.agent_sdk.claude_transcripts import claude_session_dir
 
@@ -63,23 +74,22 @@ logger = logging.getLogger("kiro_crew.acp.client")
 POLL_SECS = 1.0
 #: Calls watched per session. Past it the oldest is dropped, and its row says so.
 MAX_OPEN_CALLS = 1024
-#: The longest tool call id watched or matched, in UTF-8. A call with a longer one is not
-#: watched, and its row says so.
-MAX_CALL_ID_BYTES = 256
 #: Results indexed per session whose call has not opened, the oldest written dropped
 #: first. Most are of calls no turn shows, so an entry is a place in a file and holds no
-#: text.
+#: text. A dropped one is counted (:class:`_LeftOut`), and its call's row stays open.
 MAX_UNMATCHED = 4096
 #: The most read in one look, over all transcripts, the newest first. The next look reads
-#: on where it stopped. One row longer than this is passed over.
+#: on where it stopped. One row longer than this is passed over and counted.
 MAX_LOOK_BYTES = 16 << 20
-#: The newest Workflow transcripts one look considers, and keeps a read position for.
+#: The newest Workflow transcripts one look considers, and keeps a read position for. The
+#: listed ones beyond are counted.
 MAX_FILES = 256
 #: What a frame made here is stamped with, before the agent's id.
 AGENT_STAMP = "workflow-agent:"
 _RESULT_MARK = b'"tool_result"'
+_USE_MARK = b'"tool_use"'
 _RESULT_ID_RE = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]{1,%d})"' % MAX_CALL_ID_BYTES)
-#: Every how many untracked calls the log says so again, after the first.
+#: Every how many calls, results or files left out the log says so again, after the first.
 _OVERFLOW_LOG_EVERY = 100
 
 
@@ -91,6 +101,26 @@ class _RowAt(NamedTuple):
     length: int
     #: When its transcript was last written, as listed for the look that read it.
     written: float
+
+
+class _LeftOut(NamedTuple):
+    """What the bounds on the transcripts left out."""
+
+    #: Results dropped at :data:`MAX_UNMATCHED`.
+    results: int = 0
+    #: Transcripts beyond the :data:`MAX_FILES` newest; per session, the most in one look.
+    files: int = 0
+    #: Reads of :data:`MAX_LOOK_BYTES` that held no whole row.
+    rows: int = 0
+
+
+@dataclass
+class _Seen:
+    """What one look learns beside the results."""
+
+    #: The ids of the calls made in the rows it read.
+    uses: set[str] = field(default_factory=set)
+    left_out: _LeftOut = _LeftOut()
 
 
 @dataclass
@@ -117,6 +147,10 @@ class WorkflowAgentCalls:
     answer: JsonRpcMessage | None = None
     #: Calls not tracked: dropped at :data:`MAX_OPEN_CALLS`, or refused for a long id.
     overflowed: int = 0
+    #: What this session's looks left out.
+    left_out: _LeftOut = _LeftOut()
+    #: Whose calls these are, and the message that waits on them.
+    steer: workflow_steer.WorkflowSteer = field(default_factory=workflow_steer.WorkflowSteer)
 
 
 @dataclass(frozen=True)
@@ -140,6 +174,31 @@ def _untracked(calls: WorkflowAgentCalls, session_id: str, call_id: str, why: st
             MAX_CALL_ID_BYTES,
         )
     calls.ready.append(_untracked_frame(session_id, call_id, why))
+
+
+def _note_left_out(calls: WorkflowAgentCalls, session_id: str, look: _LeftOut) -> None:
+    """Count what one *look* left out. The log says it at the first and then every
+    :data:`_OVERFLOW_LOG_EVERY`, at most once per look."""
+    before = calls.left_out
+    now = _LeftOut(
+        before.results + look.results, max(before.files, look.files), before.rows + look.rows
+    )
+    calls.left_out = now
+    if any(
+        new > old and (not old or new // _OVERFLOW_LOG_EVERY > old // _OVERFLOW_LOG_EVERY)
+        for old, new in zip(before, now, strict=True)
+    ):
+        logger.warning(
+            "session %s: Workflow agents' results may be missed: %d result(s) over the %d kept, "
+            "%d transcript(s) beyond the %d newest, %d read(s) of a row over %d bytes",
+            session_id,
+            now.results,
+            MAX_UNMATCHED,
+            now.files,
+            MAX_FILES,
+            now.rows,
+            MAX_LOOK_BYTES,
+        )
 
 
 def note_frame(calls: WorkflowAgentCalls, session_id: str, msg: JsonRpcMessage) -> None:
@@ -209,6 +268,14 @@ def _row_results(row: bytes, wanted: Collection[str], agent: str) -> list[_Resul
     return found
 
 
+def _row_uses(row: bytes) -> Collection[str]:
+    """The ids of the calls one transcript row makes."""
+    try:
+        return list(tool_use_ids(json.loads(row)))
+    except (ValueError, RecursionError):
+        return []
+
+
 def _agent_id(path: str) -> str:
     return os.path.basename(path)[len("agent-") : -len(".jsonl")]
 
@@ -236,6 +303,7 @@ def find_results(
     wanted: Collection[str],
     offsets: dict[str, int],
     known: dict[str, _RowAt] | None = None,
+    seen: _Seen | None = None,
 ) -> tuple[list[_Result], dict[str, int], dict[str, _RowAt]]:
     """The results the session's Workflow transcripts hold for *wanted* calls, how far
     each transcript is read now, and where the results of other calls are.
@@ -246,9 +314,12 @@ def find_results(
     not read this time included, so one that grows again is read on from where it was
     left. Only whole rows are read, at most :data:`MAX_LOOK_BYTES` in all and the newest
     transcript first, so old ones keep no new result waiting. The rest is left for the
-    next look, as is a row still being written. Blocking file reads: call it off the
+    next look, as is a row still being written. *seen* takes the ids of the calls made in
+    the rows read now, and what the bounds left out. Blocking file reads: call it off the
     event loop.
     """
+    seen = seen or _Seen()
+    dropped = long_rows = 0
     results: list[_Result] = []
     read_to: dict[str, int] = {}
     unmatched: dict[str, _RowAt] = {}
@@ -283,11 +354,14 @@ def find_results(
         if not end and len(data) == MAX_LOOK_BYTES:
             # One row longer than a look: what is left of it parses as no row.
             read_to[path] = start + len(data)
+            long_rows += 1
             continue
         read_to[path] = start + end
         for row in data[:end].split(b"\n"):
             at = _RowAt(path, start, len(row), mtime)
             start += len(row) + 1
+            if _USE_MARK in row:
+                seen.uses.update(_row_uses(row))
             if _RESULT_MARK not in row:
                 continue
             ids = {found.decode("utf-8", "replace") for found in _RESULT_ID_RE.findall(row)}
@@ -295,7 +369,10 @@ def find_results(
                 results.extend(_row_results(row, wanted, _agent_id(path)))
             for call_id in ids.difference(wanted):
                 unmatched[call_id] = at
+        found_rows = len(unmatched)
         unmatched = _newest(unmatched)
+        dropped += found_rows - len(unmatched)
+    seen.left_out = _LeftOut(dropped, max(0, len(listed) - MAX_FILES), long_rows)
     return results, read_to, unmatched
 
 
@@ -347,30 +424,40 @@ def _find_in_session(
     wanted: Collection[str],
     offsets: dict[str, int],
     known: dict[str, _RowAt],
+    seen: _Seen,
 ) -> tuple[list[_Result], dict[str, int], dict[str, _RowAt]]:
     """:func:`find_results` for a session. Resolving *cwd* blocks too, so it runs here."""
     session_dir = claude_session_dir(session_id, cwd)
     if session_dir is None:
         return [], offsets, {}
-    return find_results(session_dir, wanted, offsets, known)
+    return find_results(session_dir, wanted, offsets, known, seen)
 
 
 async def _look(reader: Any, calls: WorkflowAgentCalls) -> None:
-    """Queue the results written since the last look; one that fails queues none."""
+    """Queue the results written since the last look, and learn which calls are an
+    agent's; one that fails does neither."""
     session_id = str(reader._session_id or "")
     known = {call: calls.unmatched[call] for call in calls.open if call in calls.unmatched}
+    seen = _Seen()
     try:
         results, calls.offsets, unmatched = await asyncio.to_thread(
             _find_in_session,
             session_id,
             _work_dir(reader),
-            set(calls.open),
+            {*calls.steer.unproven, *calls.open},
             dict(calls.offsets),
             known,
+            seen,
         )
+        proven = [*seen.uses, *(result.tool_call_id for result in results)]
+        workflow_steer.prove(calls.steer, proven, calls.open)
         # A known row was read once: one that held no result takes no room of a later look.
         kept = {call: at for call, at in calls.unmatched.items() if call not in known}
-        calls.unmatched = _newest({**kept, **unmatched})
+        merged = {**kept, **unmatched}
+        calls.unmatched = _newest(merged)
+        dropped = len(merged) - len(calls.unmatched)
+        look = seen.left_out._replace(results=seen.left_out.results + dropped)
+        _note_left_out(calls, session_id, look)
         for result in results:
             if result.tool_call_id in calls.open:
                 del calls.open[result.tool_call_id]
@@ -383,6 +470,20 @@ async def _look(reader: Any, calls: WorkflowAgentCalls) -> None:
 
 def _ran_workflow(reader: Any) -> bool:
     return any(record.workflow is not None for record in reader._raw_sdk.tasks.values())
+
+
+async def _close_stopped(reader: Any, calls: WorkflowAgentCalls) -> None:
+    """Queue the end of each call a stopped agent left with no result.
+
+    A result can be written after the last look, so one more look comes first.
+    """
+    if not workflow_steer.unanswered(reader, calls.steer, list(calls.open)):
+        return
+    await _look(reader, calls)
+    for call_id in workflow_steer.unanswered(reader, calls.steer, list(calls.open)):
+        calls.open.pop(call_id, None)
+        result = _Result(call_id, "", True, "Stopped before it returned a result.")
+        calls.ready.append(_frame(str(reader._session_id or ""), result))
 
 
 def _put_back(reader: Any, msg: JsonRpcMessage) -> None:
@@ -406,6 +507,7 @@ async def next_frame(
     timeout: float,
     *,
     none_is_silence: bool,
+    agent_turn_id: int | None = None,
 ) -> JsonRpcMessage | None:
     """The next frame of *reader*'s turn: one *read* returns, or a found result.
 
@@ -416,6 +518,12 @@ async def next_frame(
     cut into :data:`POLL_SECS` slices with a look at the transcripts between them; with
     none waiting, *read* gets *timeout* itself, so the loop's idle windows are its own.
     A response read while a call waits is returned after one more look and its results.
+
+    *agent_turn_id* is the id a turn the agent started ends under; None in any other
+    turn. In a session that ran a Workflow such a turn's wait is always cut into slices,
+    and once a person's message waits and only agents work in it, or a Stop ended the
+    Workflow (``workflow_steer.may_end``), its end is returned as soon as nothing more
+    arrives.
     """
     deadline = time.monotonic() + timeout
     remaining = timeout
@@ -423,23 +531,38 @@ async def next_frame(
         calls: WorkflowAgentCalls | None = None
         if reader.backend in ACP_BACKENDS_RAW_SDK_TASKS:
             calls = reader._raw_sdk.agent_calls
+        agent_turn = False
         watching = calls is not None and bool(calls.open) and _ran_workflow(reader)
         answer = None
         if calls is not None:
+            if agent_turn_id is not None and _ran_workflow(reader):
+                agent_turn = True
+                watching = watching or bool(calls.steer.unproven)
             due = calls.answer is None and time.monotonic() >= calls.next_poll
             if watching and due and not calls.ready:
                 await _look(reader, calls)
                 remaining = max(0.0, deadline - time.monotonic())
                 watching = bool(calls.open)
+            workflow_steer.release(reader)
+            if agent_turn:
+                await _close_stopped(reader, calls)
             if calls.ready:
                 return calls.ready.popleft()
             answer, calls.answer = calls.answer, None
-        sliced = watching and remaining > POLL_SECS
+        ending = agent_turn and calls is not None and workflow_steer.may_end(reader, calls.steer)
+        sliced = (watching or agent_turn) and remaining > POLL_SECS
         wait = POLL_SECS if sliced else remaining
+        if ending:
+            wait = min(wait, workflow_steer.QUIET_SECS)
+        elif agent_turn and calls is not None and calls.steer.stopping:
+            sliced = sliced or wait > workflow_steer.STOP_POLL_SECS
+            wait = min(wait, workflow_steer.STOP_POLL_SECS)
         started = time.monotonic()
         try:
             msg = await read(wait)
         except asyncio.TimeoutError:
+            if ending and calls is not None and workflow_steer.may_end(reader, calls.steer):
+                return workflow_steer.end_frame(reader, calls.steer, agent_turn_id or 0)
             if not sliced:
                 raise
             remaining = max(0.0, deadline - time.monotonic())
@@ -447,7 +570,11 @@ async def next_frame(
         if msg is None:
             # Before its time is up, the client's None is its own answer (a blank line,
             # the end of the stream), which the loop acts on.
-            if none_is_silence and sliced and time.monotonic() - started >= wait * 0.9:
+            silent = none_is_silence and time.monotonic() - started >= wait * 0.9
+            if silent and ending and calls is not None:
+                if workflow_steer.may_end(reader, calls.steer):
+                    return workflow_steer.end_frame(reader, calls.steer, agent_turn_id or 0)
+            if silent and sliced:
                 remaining = max(0.0, deadline - time.monotonic())
                 continue
             return None
@@ -459,4 +586,8 @@ async def next_frame(
                 await _look(reader, calls)
                 continue
             note_frame(calls, str(reader._session_id or ""), msg)
+            if agent_turn_id is not None:
+                workflow_steer.note_agent_turn_frame(
+                    calls.steer, str(reader._session_id or ""), msg
+                )
         return msg

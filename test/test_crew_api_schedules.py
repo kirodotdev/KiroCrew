@@ -137,10 +137,19 @@ class _Grants:
         return (la.REVOKED, grant_id) if grant_id not in self.rows else ("", "")
 
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
+        return self.bots_unless_paused(grant_id, now_is) or []
+
+    def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
+        if row is not None and row["status"] == la.PAUSED:
+            return None
         if row is None or row["status"] != la.ACTIVE or "bots:chat" not in row["scopes"]:
             return []
         return list(row["bots"])
+
+    def in_memory_stop(self, grant_id: str) -> str:
+        row = self.rows.get(grant_id)
+        return la.STOP_WRITTEN if row is None or row["status"] != la.ACTIVE else ""
 
     def memory_setting(self, grant_id: str) -> str:
         return "read"
@@ -448,7 +457,10 @@ async def test_a_schedule_that_changed_hands_under_the_lock_is_not_found(
     _, created = await _create(client)
 
     async def moved(*_args: Any, **_kwargs: Any) -> bool:
-        raise PermissionError("Cron job ownership violation")
+        # Read here, so the module still imports on code from before the name existed.
+        from kiro_crew.cron import CronOwnershipError
+
+        raise CronOwnershipError("Cron job ownership violation")
 
     monkeypatch.setattr(client.state.crons, "enable_job_async", moved)
     response, body = await _call(client, "PATCH", _item(created["id"]), {"status": "paused"})
@@ -547,6 +559,26 @@ async def test_a_retry_with_the_same_key_creates_one_schedule(client) -> None:
     second, two = await _create(client, headers=headers)
     assert (first.status, second.status) == (201, 201)
     assert one["id"] == two["id"]
+    assert len(client.state.crons.list_jobs(include_disabled=True)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_create_replays_after_its_conversation_is_deleted(client) -> None:
+    # The conversation is looked up only for a create about to run. Another key or no
+    # key finds it gone.
+    _, conversation = await _call(client, "POST", "/v1/conversations", {})
+    asked = {**ASK, "conversation": conversation["id"]}
+    keyed = {**_as_grant(), "Idempotency-Key": "conv-1"}
+    first, one = await _create(client, asked, headers=keyed)
+    assert first.status == 201, one
+    response, deleted = await _call(client, "DELETE", f"/v1/conversations/{conversation['id']}")
+    assert response.status == 200, deleted
+    again, two = await _create(client, asked, headers=keyed)
+    assert again.status == 201, two
+    assert two == one
+    for headers in ({**_as_grant(), "Idempotency-Key": "conv-2"}, _as_grant()):
+        response, body = await _create(client, asked, headers=headers)
+        _error(response, body, 400, "invalid_request", "conversation")
     assert len(client.state.crons.list_jobs(include_disabled=True)) == 1
 
 
@@ -1481,7 +1513,7 @@ async def test_a_refused_run_writes_a_denial_row_and_counts_no_failure(client, m
     client.grants.rows[GRANT]["bots"] = []
     assert await client.state.crons.run_job(job_id)
     client.grants.rows[GRANT]["bots"] = [BOT]
-    # A pause between the judgement and the turn's registration.
+    # A revoke or a lost Bot between the judgement and the turn's registration.
     monkeypatch.setattr(runs, "_still_runs", lambda *_args: False)
     assert await client.state.crons.run_job(job_id)
     job = client.state.crons.get_job(job_id)

@@ -19,8 +19,8 @@ Session control's caller, workspace and create checks are not touched. A grant
 reaches exactly the one Bot it names.
 
 shortcut: one chat per Bot for every conversation of the entry, resolved when the
-host starts; upgrade to one gateway-opened session per conversation and a live
-re-read of grants when the host can start and stop without a restart.
+host reads its entries (at start, and at each ``boot.apply_config``); upgrade to one
+gateway-opened session per conversation.
 """
 
 from __future__ import annotations
@@ -99,15 +99,23 @@ def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dic
     *specs* are the servers the host runs, after :func:`resolve_grants` (so a grant
     naming no Bot is gone) and the policy check (so a denied server is gone). The
     alias is the entry's ``channel_type`` (so the Bot's tools read ``slack/...``),
-    or the server name when two grants to one Bot share a type.
+    or the server name when two grants to one Bot share a type. Further collisions
+    use the server and local bot name without taking another server's alias.
     """
     out: dict[str, dict[str, dict[str, Any]]] = {}
+    reserved = {s.policy_member for s in specs} | {s.name for s in specs}
     for spec in specs:
         for b in spec.bots:
             if not b.crew_bot:
                 continue
             mine = out.setdefault(b.crew_bot, {})
             alias = spec.policy_member if spec.policy_member not in mine else spec.name
+            if alias in mine:
+                base = alias = f"{spec.name}-{b.name}"
+                suffix = 2
+                while alias in mine or alias in reserved:
+                    alias = f"{base}-{suffix}"
+                    suffix += 1
             mine[alias] = facade_entry(spec.name, b.name, home)
     return out
 
@@ -115,10 +123,10 @@ def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dic
 def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     """``{alias: facade entry}`` for every grant to the Bot named *bot*. Never raises.
 
-    Read from the running host's start-time grants (``boot.host_grants``), never the
-    live config: a grant saved since, or one the policy denied, has no server to
-    answer it, and one removed since still delivers until the restart, so its tools
-    stay with it. Matched by the Bot's exact name. Empty while no host runs.
+    Read from the grants the running host serves (``boot.host_grants``, set at its
+    start and at each ``boot.apply_config``), never the live config: a grant written
+    since, or one the policy denied, has no server to answer it yet. Matched by the
+    Bot's exact name. Empty while no host runs.
     """
     from kiro_crew.channel_host import boot
 

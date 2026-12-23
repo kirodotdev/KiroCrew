@@ -89,6 +89,7 @@ const GOVERNED_IDS = new Set([
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  'chat.default-approval-mode',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -241,6 +242,14 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: false })).toBe(false)
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: true })).toBe(true)
     expect(settingEntryOffered(otherEntry(), { ...ON, remoteControlShown: false })).toBe(true)
+  })
+
+  it('offers Default Approval Mode only through the shared approval-mode gate', () => {
+    // The row is drawn by `useCanSetApprovalModes`; a teammate's hit would land on nothing.
+    const row = entryById('chat.default-approval-mode')
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: true })).toBe(true)
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, approvalModesShown: false })).toBe(true)
   })
 
   it('withholds Show cursor motion only once Computer Use is known not to draw it', () => {
