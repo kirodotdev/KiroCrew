@@ -730,13 +730,14 @@ def chat_steering_plan(
     # (Claude Code today); Codex runs the same load but is not offered it.
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
-    switchable = via_seam and steering_off_honoured(provider_type)
+    honoured = steering_off_honoured(provider_type)
+    switchable = via_seam and honoured
     # Files Claude Code reads by itself through a memory file or a user rule that
     # resolves to them: Crew's copy is then not the only one, so no switch is offered
     # for them. With no session yet, the user rules are those one starting now would load.
     natively_read: frozenset[Path] = frozenset()
+    user_rules = claude_user_memory_files(project) if no_session and honoured else harness_loaded
     if switchable:
-        user_rules = claude_user_memory_files(project) if no_session else harness_loaded
         natively_read = _claude_memory_targets(project).union(user_rules)
     load = {resolved: kept for _display, resolved, kept in loader_documents} if via_seam else {}
     rows: list[dict[str, str]] = []
@@ -785,6 +786,12 @@ def chat_steering_plan(
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP
+        # What Crew leaves out, the session's own start still brings.
+        if reaches == REACHES_NO and target is not None and target in user_rules:
+            reaches, reason = REACHES_HARNESS, REASON_HARNESS_NATIVE
+        # Claude Code reads no ``inclusion``: a file it loads is there from the start.
+        if target is not None and target in user_rules:
+            applies = _ALWAYS
         seen.add(path)
         # Crew's load drops a stored switch-off for this file's text whichever row
         # was switched, so a row for the same file through a link reads it too.

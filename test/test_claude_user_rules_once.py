@@ -1283,6 +1283,56 @@ def test_the_panel_says_claude_code_loads_the_file(home, tmp_path):
     }
 
 
+def _verdicts(tmp_path: Path, slot: _ChatSlot, provider) -> dict[str, tuple[str, ...]]:
+    rows = chat_steering._plan_for_provider(
+        provider, slot, "main", str(tmp_path / "project"), (), PROVIDER_CLAUDE_CODE, False
+    )
+    return {
+        row["name"]: (row["applies"], row["reaches"], row["reason"], row["switch"]) for row in rows
+    }
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["live", "not-started"])
+@pytest.mark.parametrize("agent", ["", "reviewer"], ids=["default-agent", "named-agent"])
+@pytest.mark.parametrize("mode", ["manual", "auto", "fileMatch"])
+def test_the_panel_says_a_file_claude_code_loads_always_applies(home, tmp_path, mode, agent, live):
+    """Claude Code reads no ``inclusion``; Crew's own load of the other file does."""
+    text = f'---\ninclusion: {mode}\nfileMatchPattern: "*.py"\n---\n{BODY}'
+    _linked_rule(home, text)
+    _write(home / ".kiro/steering/other.md", text)
+    _write(home / ".kiro/agents/reviewer.json", json.dumps({"name": "reviewer", "resources": []}))
+    provider = _provider(tmp_path / "project") if live else None
+    rows = _verdicts(tmp_path, _ChatSlot("main", agent=agent), provider)
+    assert rows["team.md"] == (
+        "always",
+        plan.REACHES_HARNESS,
+        plan.REASON_HARNESS_NATIVE,
+        plan.SWITCH_UNAVAILABLE,
+    )
+    assert rows["other.md"][:2] == (mode, plan.REACHES_NO)
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["live", "not-started"])
+def test_the_panel_never_credits_claude_code_with_a_paths_rule(home, tmp_path, live):
+    """Claude Code loads one only when a matching file is touched."""
+    _linked_rule(home, PATHS_BODY)
+    _link(
+        home / ".claude/rules/asked.md",
+        _write(home / ".kiro/steering/asked.md", "---\npaths: ['*.py']\ninclusion: manual\n---\n"),
+    )
+    provider = _provider(tmp_path / "project") if live else None
+    assert provider is None or provider.user_memory_loaded == frozenset()
+    assert _verdicts(tmp_path, _ChatSlot("main"), provider) == {
+        "team.md": ("always", plan.REACHES_YES, "", plan.SWITCH_ON),
+        "asked.md": (
+            "manual",
+            plan.REACHES_NO,
+            plan.REASON_INCLUSION_WITHHELD,
+            plan.SWITCH_NONE,
+        ),
+    }
+
+
 def test_the_panel_keeps_the_switch_of_a_rule_linked_after_the_start(home, tmp_path):
     """Crew still sends it, so a person can still switch it off and on."""
     steering = _write(home / ".kiro/steering/team.md", BODY)

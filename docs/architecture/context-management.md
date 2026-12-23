@@ -114,7 +114,10 @@ envelope decides), `harness` where KAS (`native_steering`) or kiro-cli (while th
 workspace inherits default resources, or for a document the agent's own
 `resources` name) loads it, or where a live Claude Code session loads it whole from
 `~/.claude/rules` (row 12; a member chat included), and `no` on a harness with
-no path (`_project_steering_delivered`).
+no path (`_project_steering_delivered`). A file that session loads reads
+`always`, whatever its `inclusion` says, because Claude Code does not read that key.
+Before the first turn, such a file that Crew leaves out reads `harness` too, from the
+rules a session starting now would load.
 Where Crew writes the text it reads the writer itself, not a copy of its rules: on
 Claude Code, Codex, OpenCode and Pi (the `kirocrew` template the turn resolves) the rows come from
 `context_assembly.agent_spec.steering_resource_documents`, the one list
