@@ -144,11 +144,15 @@ def test_off_linux_nothing_is_read(
 
 
 class _Conn:
-    def __init__(self, items: list[str], secret: object, *, locked: bool = False) -> None:
+    def __init__(
+        self, items: list[str], secret: object, *, locked: bool = False, reply: object = None
+    ) -> None:
         self.calls: list[tuple[str, str, str, tuple]] = []
         self.items = items
         self.secret = secret
         self.locked = locked
+        # A whole GetSecret reply body, instead of the (oayays) struct around *secret*.
+        self.reply = reply
         self.closed = False
 
     def call(
@@ -160,6 +164,8 @@ class _Conn:
         if member == "SearchItems":
             return ([], self.items) if self.locked else (self.items, [])
         if member == "GetSecret":
+            if self.reply is not None:
+                return (self.reply,)
             return (("/s", b"", self.secret, "text/plain"),)
         return ()
 
@@ -215,6 +221,20 @@ def test_a_failing_bus_call_means_no_token(monkeypatch: pytest.MonkeyPatch) -> N
     conn.call = broken  # type: ignore[method-assign]
     _with_bus(monkeypatch, conn)
     assert _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"}) == ""
+    assert conn.closed
+
+
+@pytest.mark.parametrize("reply", [("/s", b""), 5, {"a": "b"}], ids=["short", "int", "dict"])
+def test_a_reply_of_the_wrong_shape_means_no_token(
+    monkeypatch: pytest.MonkeyPatch, reply: object
+) -> None:
+    conn = _Conn(["/item"], b"gho", reply=reply)
+    _with_bus(monkeypatch, conn)
+    try:
+        token = _REAL_KEYRING_TOKEN("github.com", {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/b"})
+    except LookupError as exc:
+        pytest.fail(f"an unreadable reply escaped as {exc!r}")
+    assert token == ""
     assert conn.closed
 
 
