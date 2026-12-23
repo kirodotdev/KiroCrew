@@ -7,6 +7,7 @@ the contract the dashboard and the edition read.
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import sys
@@ -304,6 +305,11 @@ def _scratch_site(tmp_path, *dist_names: str):
         (info / "METADATA").write_text(
             f"Metadata-Version: 2.1\nName: {name}\nVersion: 9.9.9\n", encoding="utf-8"
         )
+    # importlib.metadata caches a path's listing by its spelling and mtime. Under
+    # tmp_path_retention_policy = failed a passing case's tmp_path is removed, so the
+    # next case gets the same path, and a site made in the same clock tick has the same
+    # mtime: drop the stale listing.
+    importlib.invalidate_caches()
     return site
 
 

@@ -12,12 +12,17 @@ Every function here blocks: it reads ``config.json`` and the grant record.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
+from kiro_crew import session_mounts
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_bots import _bot_identities
 from kiro_crew.dashboard.local_authorization import BOTS_CHAT, LocalCredential
+
+#: What ``POST /v1/responses`` needs of an app credential (``crew_api_scopes``).
+RESPONSES_WRITE: Final = "responses:write"
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,8 @@ class GrantTurn:
     member_id: str
     #: The grant's memory setting: ``read``, ``read_write`` or ``none``.
     memory: str
+    #: The work folder of the turn's conversation, ``None`` for a turn with none.
+    workspace: session_mounts.SessionWorkspace | None = None
 
     @property
     def claim(self) -> str:
@@ -46,28 +53,65 @@ class TurnRefused(Exception):
         self.message = message
 
 
-def _may_run(credential: LocalCredential) -> dict[str, str | None]:
-    """The Bots *credential*'s grant may run a turn with now, each with its member id.
+def _may_run(grant_id: str, needs: str | None) -> dict[str, str | None]:
+    """The Bots grant *grant_id* may run a turn with now, each with its member id.
 
-    Empty without ``bots:chat``. Raises when the roster or the grant record cannot be
-    read: the caller answers that, and gives no Bot.
+    The one check of a grant's turn: :func:`_admit` asks it before a turn starts and
+    :func:`may_continue` while one runs. Empty when the grant does not work now, is
+    paused, its App is off, or it lost ``bots:chat`` or the scope *needs*. Raises when
+    the roster or the grant record cannot be read: the caller answers that, and gives
+    no Bot.
     """
-    if not credential.allows(BOTS_CHAT):
-        return {}
     now_is = _bot_identities(KiroCrewConfig.load())
-    names = local_authorization.gateway_local_authorization().bots_a_turn_may_run(
-        credential.grant_id, now_is
-    )
-    return {name: now_is.get(name) for name in names}
+    store = local_authorization.gateway_local_authorization()
+    if needs is not None and not store.holds_scope(grant_id, needs):
+        return {}
+    return {name: now_is.get(name) for name in store.bots_a_turn_may_run(grant_id, now_is)}
 
 
 def bots_of(credential: LocalCredential) -> list[str]:
     """The names ``GET /v1/models`` lists for *credential*, in the grant's order."""
-    return list(_may_run(credential))
+    return list(_may_run(credential.grant_id, None)) if credential.allows(BOTS_CHAT) else []
+
+
+def gives_folder(grant_id: str, workspace: session_mounts.SessionWorkspace) -> bool:
+    """Whether grant *grant_id* still gives the folder *workspace* works in. An installed
+    App's work folder is no entry of its grant and goes only with the grant, so it is
+    not asked for here. Raises when the grant record cannot be read."""
+    store = local_authorization.gateway_local_authorization()
+    if session_mounts.roots_still_given(workspace, store.workspace_roots(grant_id)):
+        return True
+    grant = store._working_grant(grant_id)
+    return grant is not None and grant.get("kind") == local_authorization.KIND_INSTALLED
+
+
+def may_continue(turn: GrantTurn) -> bool:
+    """Whether *turn*, a ``POST /v1/responses`` turn, may run on: its grant would still
+    be given a turn with the same Bot (:func:`_may_run`), and still gives the folder the
+    turn works in (:func:`gives_folder`). A background turn's lease asks this
+    (``crew_api_response_background``), and so does the sweep after an owner's change
+    (``crew_api_response_cancel``). Raises when the roster or the grant record cannot
+    be read."""
+    if turn.member_id not in _may_run(turn.grant_id, RESPONSES_WRITE).values():
+        return False
+    return turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
 
 
 def admit(credential: LocalCredential, model: str) -> GrantTurn:
-    """The turn *credential* may start with *model*, or :class:`TurnRefused`.
+    """The turn *credential* may start with *model*, or :class:`TurnRefused`. Asks no
+    scope but ``bots:chat`` of the grant: the route judged the credential's own."""
+    return _admit(credential, model, None)
+
+
+def admit_response(credential: LocalCredential, model: str) -> GrantTurn:
+    """:func:`admit` for ``POST /v1/responses``, whose scope the grant must also hold
+    now: what :func:`may_continue` asks again while the turn runs."""
+    return _admit(credential, model, RESPONSES_WRITE)
+
+
+def _admit(credential: LocalCredential, model: str, needs: str | None) -> GrantTurn:
+    """The turn *credential* may start with *model*, or :class:`TurnRefused`. *needs* is
+    the scope of the route that starts it, asked of the grant as it is now.
 
     A Bot outside the grant is answered as a name that does not exist. A record
     that cannot be read starts no turn.
@@ -75,7 +119,7 @@ def admit(credential: LocalCredential, model: str) -> GrantTurn:
     if not credential.allows(BOTS_CHAT):
         raise TurnRefused(403, "insufficient_scope", f"needs {BOTS_CHAT}")
     try:
-        allowed = _may_run(credential)
+        allowed = _may_run(credential.grant_id, needs)
         memory = local_authorization.gateway_local_authorization().memory_setting(
             credential.grant_id
         )
