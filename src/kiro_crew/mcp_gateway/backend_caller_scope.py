@@ -380,6 +380,10 @@ async def _prepare_tab(
         return await _internal_call(self, tabs_tool, arguments)
 
     ctx = _tab_context(self, session, claim=True)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        tab_tenancy_fabric.browsing(self, pending)
     listing = tab_tenancy.parse_tabs(tab_tenancy.result_text(await _tab_call({"action": "list"})))
     if not _still_wanted(self, fid, pending):
         raise _Unwanted()
@@ -392,11 +396,15 @@ async def _prepare_tab(
     name = pending.tool_name
     args = dict(pending.tool_arguments or {})
     if close_tool and name == close_tool:
+        if runtime_fabric_on():
+            mine = tab_tenancy_fabric.tabs_to_close(self, pending, listing, mine)
         for tab in sorted(mine, key=lambda t: t.index, reverse=True):
             if not _still_wanted(self, fid, pending):
                 raise _Unwanted()
             await _tab_call({"action": "close", "index": tab.index})
         state(self).tab_active.pop(ctx, None)
+        if runtime_fabric_on():
+            tab_tenancy_fabric.closed(self, pending, mine)
         await _answer_locally(
             self, fid, pending, text="### Result\nClosed this chat's browser tabs."
         )
@@ -501,6 +509,10 @@ def scope_reply(self: Backend, pending: "_PendingRequest", msg: dict[str, Any]) 
     tools = state(self).tab_tools
     if tools is not None and pending.tool_name == tools[0]:
         _note_tab_closed(self, pending, msg)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import tab_tenancy_fabric  # noqa: PLC0415 -- on only
+
+        return tab_tenancy_fabric.tell_closed(self, pending, _caller_tabs_only(self, pending, msg))
     return _caller_tabs_only(self, pending, msg)
 
 

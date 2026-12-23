@@ -404,7 +404,12 @@ stay until the backend goes. With the runtime fabric on they are closed
 (`mcp_gateway/tab_tenancy_fabric.py`) once none of the chat's connections has been
 attached for 120 s, so a config change or a move to another engine keeps its page. The
 close is the chat's own close call, made through the gate, and touches no other chat's
-tabs. It runs only where some chat has a tab, since a listing would start the browser. A
+tabs. A chat counts as having a tab from its first call on, whoever opened it: the browser
+answers the gateway's first listing by opening a tab in the default context, the first
+chat's. One that called nothing here is not closed for, since a listing would start the
+browser. A default-context tab a listing opened after that context's own chat had left is
+closed with the next chat that leaves. A chat that comes back after its tabs were closed is
+told so once, in the answer to its next call. A
 tabs tool offers no way to end a context, so an empty one stays, with its cookies, until
 the backend goes (`test_mcp_tab_close_fabric.py`).
 

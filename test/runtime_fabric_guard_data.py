@@ -408,7 +408,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L5a, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.mcp_gateway.folder_scope", "forget_session_folders"),
         ("kiro_crew.mcp_gateway.backend", "spawn_backend"),
+        ("kiro_crew.mcp_gateway.backend_caller_scope", "_prepare_tab"),
         ("kiro_crew.mcp_gateway.backend_caller_scope", "forget_stub"),
+        ("kiro_crew.mcp_gateway.backend_caller_scope", "scope_reply"),
         ("kiro_crew.mcp_gateway.backend_record", "publish"),
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
         ("kiro_crew.mcp_gateway.backend_liveness", "_broadcast_backend_gone"),
