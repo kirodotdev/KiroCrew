@@ -36,6 +36,7 @@ const ALLOWED = { can_upgrade: true, can_buy_add_ons: true }
 const read = (usage: KiroUsagePayload) => parseKiroUsagePayload({ usage }) as KiroCreditUsage
 
 beforeEach(() => {
+  vi.resetAllMocks()
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
 })
@@ -189,7 +190,7 @@ describe('a reached limit in the account popup', () => {
     ['is a teammate', async () => false],
     ['could not be checked', async () => { throw new Error('HTTP 502') }],
   ])('says the wait and offers no link when the viewer %s: it would open their own Kiro account', async (_who, ownerOk) => {
-    vi.mocked(api.viewerOwnerOk).mockClear().mockImplementationOnce(ownerOk)
+    vi.mocked(api.viewerOwnerOk).mockImplementation(ownerOk)
     open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
     const notice = await screen.findByTestId('kiro-usage-limit-reached')
     await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
