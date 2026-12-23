@@ -706,6 +706,19 @@ answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a membe
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
 
+MiMo Code 0.1.18 writes nothing of a failed model call either (#57706): signed
+out on a picked Xiaomi model, Xiaomi answers 401, MiMo Code logs it in its own
+log, and the prompt gets one `usage_update` (`used` 0) and `end_turn` with a
+`usage` whose every count is zero. MiMo Code runs on `AcpClient`, so
+`_prompt_loop`, which every read loop goes through, fails that turn
+(`acp/client_mimocode_session.raise_if_empty_turn`) when no text, thinking,
+tool-call or plan frame came before the answer. The error is non-transient and
+says the model call returned nothing; when the session is on a Xiaomi hosted
+model and the read-back found no sign-in, it carries MiMo Code's signed-out
+message and `sign_in_needed`. A turn that answered with zero usage (a refused
+tool call) and an answer with no `usage` at all (the busy-session drop) end as
+before.
+
 The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
