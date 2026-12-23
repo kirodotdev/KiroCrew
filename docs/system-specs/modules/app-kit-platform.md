@@ -18933,10 +18933,10 @@ sub-agent's whose arguments the host did not see. A critical SEL row (`source`
 the approval; one that cannot be written leaves the call to the owner's card. After that
 row the rung reads the grant, the approval and the policy again, and the transport reads,
 under its write lock and from memory only (`withdraw_if`): a pause or revoke this process
-wrote to the grant record (`LocalAuthorization.stopped_in_memory`, set as the record is
-encoded), a write of the App's record since the last read (`crew_api_grant.record_writes`,
-counted when a writer takes the App's record lock and again after its write, and
-`record_writer_active` while a writer still holds that lock),
+wrote to the grant record (`LocalAuthorization.stopped_in_memory`, from just before the record
+replaces the file, dropped if that fails), a write of the App's record since the last read
+(`crew_api_grant.record_writes`, counted when a writer takes the App's record lock and
+again after its write, and `record_writer_active` while a writer still holds that lock),
 the preview and the approval-mode policy. An approval withdrawn at either point is audited
 and left to the owner's card, so no call is approved after the gateway writes a stop. A stop
 another process writes (the CLI's own path when no gateway answers it) stops the next call,

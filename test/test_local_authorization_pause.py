@@ -237,6 +237,39 @@ def test_an_update_that_cannot_be_written_leaves_the_grant_active(store, clock):
     assert fresh.verify(tokens["access_token"]).paused is False
 
 
+@pytest.mark.parametrize("fails", ["audit", "replace"])
+def test_a_pause_that_is_not_written_is_not_stopped_in_memory(
+    store, clock, audit, monkeypatch, fails
+):
+    grant_id = _tokens(store, clock)["grant_id"]
+    if fails == "audit":
+        audit.log_api_access.side_effect = OSError("audit")
+    else:
+        monkeypatch.setattr(la, "atomic_write", Mock(side_effect=OSError("disk")))
+    with pytest.raises(OSError):
+        _pause(store, grant_id)
+    assert _record(store)["grants"][grant_id]["status"] == la.ACTIVE
+    assert store.stopped_in_memory(grant_id) is False
+    assert store.in_memory_stop(grant_id) == ""
+
+
+def test_a_pause_is_pending_in_memory_while_its_record_replaces_the_file(store, clock, monkeypatch):
+    grant_id = _tokens(store, clock)["grant_id"]
+    real = la.atomic_write
+    seen = []
+
+    def write(path, serialized, **kwargs):
+        seen.append(store.in_memory_stop(grant_id))
+        real(path, serialized, **kwargs)
+        # The file holds the pause; the write has not returned yet.
+        seen.append(store.in_memory_stop(grant_id))
+
+    monkeypatch.setattr(la, "atomic_write", write)
+    _pause(store, grant_id)
+    assert seen == [la.STOP_PENDING, la.STOP_PENDING]
+    assert store.in_memory_stop(grant_id) == la.STOP_WRITTEN
+
+
 def test_an_owner_change_needs_a_subject(store, clock):
     tokens = _tokens(store, clock)
     with pytest.raises(ValueError):
