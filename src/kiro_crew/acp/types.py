@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-import re as _re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
     PROVIDER_LABEL_ANTIGRAVITY,
@@ -141,6 +140,9 @@ from kiro_crew.agent_sdk.host_auth import (  # noqa: E402,F401 - re-exported for
 )
 from kiro_crew.rejection_reason import rejection_reason_text
 
+if TYPE_CHECKING:
+    from kiro_crew.acp.tool_call_facts import ToolCallFacts
+
 logger = logging.getLogger(__name__)
 
 # ── ACP Event Kinds ──
@@ -150,6 +152,11 @@ EVENT_THINKING_CHUNK = "thinking_chunk"
 EVENT_TOOL_CALL = "tool_call"
 EVENT_TOOL_CALL_UPDATE = "tool_call_update"
 EVENT_TOOL_RESULT = "tool_result"
+#: A ``tool_call_update`` that shows nothing new (no title, kind, input or output) but
+#: says something of the call: its status, its locations, its diffs. Carries only the
+#: call id and :attr:`AcpEvent.tool_facts`; a consumer that does not read those skips it,
+#: and one that holds text back until the next event keeps holding: it is no boundary.
+EVENT_TOOL_CALL_FACTS = "tool_call_facts"
 #: The ``tool_status`` values that mean a tool call REACHED a terminal state.
 #:
 #: One definition rather than one per site, because three sites have to agree on
@@ -828,104 +835,12 @@ def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int
     return tuple(out), len(cut)
 
 
-def _normalize_to_kebab(name: str) -> str:
-    """Convert PascalCase/camelCase to kebab-case for consistent deny matching.
-
-    ``DeleteStack`` → ``delete-stack``, ``send-command`` → ``send-command``
-    (already kebab, unchanged). This ensures the security deny globs (which are
-    authored in kebab-case, e.g. ``*delete-stack*``) match regardless of whether
-    kiro-cli or the LLM sends the AWS API PascalCase name or the CLI kebab name.
-
-    The transform is injective within the space of valid AWS operation names
-    (single-word PascalCase identifiers), so it cannot wrongly DENY a benign op
-    by colliding with a destructive one: AWS operation names are globally unique
-    per service, and the kebab form of each is equally unique.
-    """
-    # Insert hyphen before uppercase runs: "DeleteStack" → "Delete-Stack" → "delete-stack"
-    s = _re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name)
-    s = _re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", s)
-    return s.lower()
-
-
-def _command_from_tool_params(params: dict) -> str | None:
-    """Recover the verifiable command string from a shell tool's params dict.
-
-    Returns the raw command for the Bash-style ``{"command": ...}`` shape, a
-    synthesized ``aws <service> <operation> …`` line for the structured
-    kiro-cli ``use_aws`` shape, or None when neither shape is present (the
-    caller then falls back to deny-by-default).
-
-    The ``use_aws`` synthesis serializes ``parameters`` / ``positional_args``
-    into the tail so the security gate scans the FULL payload — a shell
-    command smuggled inside ``ssm send-command`` parameters (e.g.
-    ``{"commands": ["cat ~/.aws/credentials"]}``) is visible to
-    ``is_sensitive_bash_command`` / ``audit_bash_exfiltration``, and
-    destructive operations (``delete-stack``) match the built-in deny globs.
-    Both fields come from the structured tool call kiro-cli executes, not
-    from any LLM-authored display text, so they are trustworthy inputs for
-    the gate (unlike ``title``/``description``).
-
-    Security hardening (2026-08-05):
-    - **Casing normalization**: ``operation_name`` is normalized from
-      PascalCase/camelCase to kebab-case before synthesis, so the deny globs
-      (authored in kebab) match regardless of the casing kiro-cli or the LLM
-      sends. Without this, ``DeleteStack`` silently bypasses ``*delete-stack*``.
-    - **Whitespace fail-closed**: ``service_name`` and ``operation_name``
-      containing whitespace return None (deny-by-default) rather than
-      synthesizing a multi-token string that could confuse downstream parsers.
-    - **Best-effort caveat**: the serialized ``parameters`` tail uses
-      ``json.dumps`` whose escaping (``\\"``, ``\\\\``) may render embedded
-      payloads in a form the shell-text matchers were not authored for. This is
-      acceptable for a single-user tool but is not a complete smuggling defense.
-    """
-    cmd = params.get("command")
-    if isinstance(cmd, str) and cmd:
-        return cmd
-    service = params.get("service_name")
-    operation = params.get("operation_name")
-    if isinstance(service, str) and service and isinstance(operation, str) and operation:
-        # Fail-closed: reject tokens containing whitespace — a multi-token
-        # service_name or operation_name could confuse regex-based deny rules.
-        if _re.search(r"\s", service) or _re.search(r"\s", operation):
-            return None
-        # Normalize operation_name to kebab-case so deny globs match regardless
-        # of input casing (PascalCase API names like "DeleteStack" and CLI-style
-        # "delete-stack" both produce "delete-stack"). service_name is left as-is
-        # because AWS CLI services are already single lowercase tokens
-        # ("cloudformation", "s3api", "dynamodb") and normalizing them would
-        # incorrectly hyphenate ("cloud-formation") breaking deny regex matches.
-        operation_norm = _normalize_to_kebab(operation)
-        parts = ["aws", service, operation_norm]
-        region = params.get("region")
-        if isinstance(region, str) and region:
-            parts.append(f"--region {region}")
-        parameters = params.get("parameters")
-        if isinstance(parameters, dict) and parameters:
-            # The backend chooses this shape, so the encoder can be pushed past
-            # its recursion ceiling, and ``RecursionError`` is a
-            # ``RuntimeError``: unguarded it escapes into the hook gate and the
-            # skill-read note, which read this property while the turn runs, and
-            # kills the turn. The helper carries the unencodable-value arm
-            # verbatim: a value whose repr still holds the real bytes stays
-            # scannable. Imported here rather than at module scope because
-            # ``_dispatch`` imports THIS module.
-            from kiro_crew.acp._dispatch import UNSERIALISABLE_SIBLING_VALUE, _dumps_degraded
-
-            rendered = _dumps_degraded(parameters, sort_keys=True)
-            # A refusal leaves a placeholder where the payload was, and the
-            # parameters tail is the only place a smuggled command
-            # (``ssm send-command`` and its ``commands``) appears. Returning the
-            # command without it would hand the security checks a string that
-            # reads as complete, so fail closed instead: no command means the
-            # caller's deny-by-default arm refuses the call.
-            if rendered == UNSERIALISABLE_SIBLING_VALUE:
-                return None
-            parts.append(rendered)
-        positional = params.get("positional_args")
-        if isinstance(positional, list) and positional:
-            parts.append(" ".join(str(p) for p in positional))
-        return " ".join(parts)
-    return None
+# The command a shell tool's params stand for lives in its own module by size; both names
+# stay importable from here.
+from kiro_crew.acp.types_command import (  # noqa: E402,F401 - re-exported for importers
+    _command_from_tool_params,
+    _normalize_to_kebab,
+)
 
 
 @dataclass
@@ -953,6 +868,11 @@ class AcpEvent:
     tool_purpose: str = ""
     context_usage_pct: float = 0.0
     stop_reason: str = ""
+    #: The stop reason the engine itself gave this turn, on ``EVENT_COMPLETE``: its word,
+    #: with a content filter's folded to ``refusal`` as above. Empty when the engine gave
+    #: none, and when ``stop_reason`` is the gateway's own word (a timeout, a stall, a
+    #: completion it made).
+    engine_stop_reason: str = field(default="", compare=False)
     #: Set on ``EVENT_COMPLETE`` when the turn ended in a model-side refusal.
     #: ``stop_reason`` is then always ``STOP_REASON_REFUSAL`` -- the Kiro
     #: service's ``CONTENT_FILTERED`` metadata is folded onto it here so the
@@ -978,6 +898,14 @@ class AcpEvent:
     stale_idle_secs: float | None = None
     request_id: str | int = ""
     options: list[dict[str, str]] = field(default_factory=list)
+    #: The options of a permission request as the engine sent them, each ``{"id",
+    #: "kind", "label"}`` with ``None`` for a kind or label it left out. One with no kind
+    #: also has ``"read_as"``, the kind the builder answers it as, when it has one. RAW, and
+    #: for display only: ``options`` above can hold the defaults the builder puts in, this
+    #: never does. ``None`` when the engine offered none.
+    engine_options: list[dict[str, str | None]] | None = field(
+        default=None, compare=False, repr=False
+    )
     #: The offered allow ids by kind (``"once"``/``"always"``), as the builder classified them.
     offered_allow: dict[str, str] = field(default_factory=dict)
     tool_input: str = ""
@@ -1023,6 +951,12 @@ class AcpEvent:
     #: terminal state and has to be recorded as failed rather than left open and
     #: swept up later as an unknown outcome.
     tool_status: str = ""
+    #: The call's own fields as this frame gave them
+    #: (:class:`kiro_crew.acp.tool_call_facts.ToolCallFacts`), on every tool call,
+    #: update and result event built from a frame. RAW: whoever shows one redacts it.
+    #: ``None`` on an event no frame is behind (a result read back from kiro-cli's
+    #: session file).
+    tool_facts: "ToolCallFacts | None" = field(default=None, compare=False, repr=False)
     #: ``_meta.kiro.mcpApp`` on a terminal KAS ``tool_call_update``: the MCP App
     #: the call names, as KAS sent it (:mod:`kiro_crew.acp.kas_mcp_apps`), and the
     #: update's ``rawInput``, the arguments the view is initialized with.

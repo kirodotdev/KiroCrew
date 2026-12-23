@@ -139,6 +139,66 @@ def _is_link_unsupported(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) in _LINK_UNSUPPORTED_WINERRORS
 
 
+def publish_staged_once(staged: str | os.PathLike[str], dest: str | os.PathLike[str]) -> bool:
+    """Publish the fully written *staged* file at *dest*, never replacing one already there.
+
+    The publish step of the small stage-then-link writers (the beacon install
+    id, the telemetry salt, the app receipt secret, the trace namespace). Both
+    names share one directory. ``os.link`` never replaces *dest*, so racing
+    first writers converge on one value.
+
+    On a filesystem that cannot hard-link (FAT/exFAT), and only then, the
+    staged file is moved into place by an atomic no-replace rename instead,
+    once it is proven owner-only (:func:`_require_owner_only`). Any other link
+    error, a host without that rename, and Windows raise ``OSError``, so the
+    caller degrades as it would without this fallback. shortcut: Windows has
+    no fallback because the volumes there without hard links keep no access
+    lists, so a secret on one cannot be owner-only; probe FILE_PERSISTENT_ACLS
+    if such a volume with access lists becomes a supported home.
+
+    Returns True when *dest* now holds the staged bytes, False when another
+    writer published first and the caller must adopt what is on disk.
+    """
+    try:
+        os.link(staged, dest)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if not _is_link_unsupported(exc) or not platform_compat.IS_POSIX:
+            raise
+    staged_path, dest_path = Path(staged), Path(dest)
+    if staged_path.parent != dest_path.parent:
+        raise OSError(errno.EXDEV, "staged file is not beside its destination", str(dest))
+    _require_owner_only(staged_path)
+    # Follows a symlinked parent (a data home linked onto the mount): the staged
+    # file was written through the same path, so both names resolve alike.
+    dir_fd = os.open(dest_path.parent, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+    try:
+        platform_compat.rename_noreplace(
+            staged_path.name, dest_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd
+        )
+    except FileExistsError:
+        return False
+    except NotImplementedError as exc:
+        raise OSError(errno.ENOTSUP, "no atomic no-replace rename here", str(dest)) from exc
+    finally:
+        os.close(dir_fd)
+    return True
+
+
+def _require_owner_only(path: Path) -> None:
+    """Raise ``OSError`` unless *path* is now restricted to its owner (POSIX).
+
+    The callers apply their lockdown best-effort. On a FAT or exFAT mount the
+    mode comes from the mount options, so a ``chmod`` can fail or not take; a
+    secret published there anyway would be readable by other accounts.
+    """
+    platform_compat.restrict_to_owner(path)
+    if os.stat(path).st_mode & GROUP_OTHER_BITS:
+        raise PermissionError(errno.EPERM, "the mount keeps the file readable by others")
+
+
 def owner_only_opener(path: str, flags: int) -> int:
     """An ``opener=`` for :func:`open` that creates the file ``0600``.
 

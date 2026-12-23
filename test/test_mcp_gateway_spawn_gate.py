@@ -638,7 +638,7 @@ async def _noop_pump() -> None:
     return None
 
 
-def _fake_backend() -> Backend:
+def _fake_backend(**frame: Any) -> Backend:
     proc = MagicMock()
     proc.returncode = None
     proc.pid = 4242
@@ -647,7 +647,7 @@ def _fake_backend() -> Backend:
     stdin.drain = AsyncMock()
     now = time.monotonic()
     backend = Backend(
-        pool_key=PoolKey.from_register(_register_frame()),
+        pool_key=PoolKey.from_register(_register_frame(**frame)),
         process=proc,
         stdin=stdin,
         stdout=MagicMock(),
@@ -1248,7 +1248,7 @@ class TestAcquireBackendOrder:
         from kiro_crew.mcp_gateway.pool import BackendPool
 
         pool = BackendPool(max_backends=1)
-        occupant = _fake_backend()
+        occupant = _fake_backend(server_name="other")
         await pool.add(PoolKey.from_register(_register_frame(server_name="other")), occupant)
         await occupant.attach_stub("s-occupant")  # attached: not evictable
         spawned = AsyncMock()

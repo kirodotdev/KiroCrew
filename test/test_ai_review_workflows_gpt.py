@@ -47,11 +47,11 @@ class TestGptVerdictVisibility:
         # same head can never read as the override's own write.
         assert "guarded_comment_upsert() {" in script
         assert (
-            'guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.1 Review"'
+            'guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "GPT 6.2 Review"'
             ' "${RUNNER_TEMP:-/tmp}/codex-comment.md"'
         ) in script
         assert (
-            'guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.1 Review"'
+            'guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "GPT 6.2 Review"'
             ' "${RUNNER_TEMP:-/tmp}/codex-comment.md"'
         ) in script
         assert 'echo "[GPT-OVERRIDE] $HEAD"' in script
@@ -111,12 +111,12 @@ class TestGptRefusalTerminalState(
     def test_refusal_is_classified_where_rc_is_captured(self) -> None:
         workflow = _workflow("codex-review.yml")
         discovery_step = workflow[
-            workflow.index("- name: GPT 6.1 review (discovery pass)") : workflow.index(
-                "- name: GPT 6.1 review (falsification pass)"
+            workflow.index("- name: GPT 6.2 review (discovery pass)") : workflow.index(
+                "- name: GPT 6.2 review (falsification pass)"
             )
         ]
         review_step = workflow[
-            workflow.index("- name: GPT 6.1 review (falsification pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (falsification pass)") : workflow.index(
                 "- name: Redact credential shapes from review output"
             )
         ]
@@ -149,7 +149,7 @@ class TestGptRefusalTerminalState(
         # The signature is interpolated into an anchored grep pattern, so it
         # must carry the provider's line-leading prefix and stay free of
         # basic-regex metacharacters.
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         assert signature.startswith("ERROR: ")
         assert re.search(r"[.*\[\]^$\\]", signature) is None
 
@@ -159,7 +159,7 @@ class TestGptRefusalTerminalState(
         bash = _bash()
         if bash is None:
             pytest.skip("classification requires Bash")
-        step = self._pass_step("GPT 6.1 review (discovery pass)")
+        step = self._pass_step("GPT 6.2 review (discovery pass)")
         script = step["run"]
         snippet = script[script.index('if [ "$rc" -ne 0 ]') :]
         runner_temp = tmp_path / "rt"
@@ -192,7 +192,7 @@ class TestGptRefusalTerminalState(
         bash = _bash()
         if bash is None:
             pytest.skip("verdict assembly requires Bash")
-        script = _step_script(_workflow("codex-review.yml"), "GPT 6.1 review (falsification pass)")
+        script = _step_script(_workflow("codex-review.yml"), "GPT 6.2 review (falsification pass)")
         snippet = script[
             script.index("refused_passes=") : script.index("# Gate the adjudication pass below")
         ]
@@ -779,7 +779,7 @@ class TestGptModelPreflight:
         steps = self._steps()
         names = [s.get("name") for s in steps]
         at = names.index(self.STEP)
-        assert names[at + 1] == "GPT 6.1 review (discovery pass)"
+        assert names[at + 1] == "GPT 6.2 review (discovery pass)"
         assert steps[at - 1]["with"]["role-to-assume"] == (
             "${{ secrets.AWS_CODEX_BEDROCK_ROLE_ARN }}"
         )

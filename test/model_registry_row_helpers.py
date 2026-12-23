@@ -1,11 +1,11 @@
 """A model registry row with no kiro-cli id, for tests of the refusal it triggers.
 
-A shipped row for a model kiro-cli serves carries that model's ``acp`` id, so no
-shipped Claude row is one ``model_registry.lacks_acp_id`` flags. A test of what
-Kiro Crew does with such a row adds one: :func:`add_claude_only_row` copies the
-registry, adds a row whose only provider is ``claude_code`` and rebuilds the
-lookup indices into fresh dicts, so ``monkeypatch`` restores the shipped registry
-and its indices when the test ends.
+A shipped row carries an ``acp`` id only while kiro-cli serves that model, so which
+shipped rows ``model_registry.lacks_acp_id`` flags changes as kiro-cli adds models.
+A test of what Kiro Crew does with such a row adds its own instead:
+:func:`add_claude_only_row` copies the registry, adds a row whose only provider is
+``claude_code`` and rebuilds the lookup indices into fresh dicts, so ``monkeypatch``
+restores the shipped registry and its indices when the test ends.
 """
 
 from __future__ import annotations

@@ -44,11 +44,12 @@ FACADE = "kiro_crew.dashboard.handlers.sessions"
 PARTS = "kiro_crew.dashboard.handlers.sessions_parts"
 
 #: Names the test trees are known to patch through the facade, one per kind of seam: a
-#: function the facade and an owner both bind, a project import only the facade binds, a
-#: project import only owners bind, a stdlib module several members bind, a global the
-#: facade rebinds, an owner's mutable state, a helper several owners read, and owner
-#: functions and constants patched by dotted string. The scan must find all of them, so a
-#: scanner that stops matching goes red instead of passing over nothing.
+#: function one owner defines and another imports, a project import one owner binds under
+#: a name of its own, a project import several owners bind, a stdlib module several owners
+#: bind, a global an owner rebinds, an owner's mutable state, a helper several owners read,
+#: and owner functions and constants patched by dotted string. The facade binds and rebinds
+#: none of them: it keeps no code of its own. The scan must find all of them, so a scanner
+#: that stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS = frozenset(
     {
         "_fetch_whoami",

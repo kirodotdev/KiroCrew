@@ -892,6 +892,15 @@ signs them with the bound profile too. Claude Code set up for Amazon Bedrock
 Bedrock model. Under the `strict` and `cc` sandbox modes `~/.aws` is hidden from
 the agent (`cc` keeps a read-only `~/.aws/config`), so there a profile that needs
 `~/.aws/credentials` or the SSO cache does not resolve for the harness either.
+OpenCode's own credential mask exposes no file in `~/.aws`, in any sandbox mode, so do
+not rely on a profile kept there, bound here or named in `opencode.json`. On Windows,
+OpenCode can still read `~/.aws/config` while a Codex session is running, because masked
+sessions share one set of file labels.
+For Amazon Bedrock, give OpenCode a Bedrock API key instead: run `opencode auth login`
+in a terminal on the gateway host and choose Amazon Bedrock. OpenCode saves the key in
+its own `auth.json`, which stays readable to it. The key's IAM identity must allow
+`bedrock:CallWithBearerToken`, and a short-term key lasts at most 12 hours. Codex
+keeps only `~/.aws/config`; see [ACP Backend](#acp-backend).
 kiro-cli and KAS sign in with Kiro's own login, and Codex,
 OpenCode, Pi, Goose, DeepSeek, Copilot and Antigravity call whichever provider their own configuration names. Kiro
 Crew does not check whether any of them also reads `AWS_PROFILE` for its model calls.
@@ -950,8 +959,8 @@ them, so there is no enable switch here: only knobs for *which* model runs.
 | `memory.decay_rates` | Per-tag episodic recency decay rates, per day (score factor `exp(-rate * days_old)`). Keys are memory tags (case-insensitive); the reserved `default` key replaces the built-in `0.03` for memories matching no configured tag. A memory carrying several configured tags uses the slowest (smallest) rate, so a broad tag can never age out a long-retention one. `0` never ages out of retrieval ranking; `1` falls out of retrieval within about a day. Ranking only: `episodic_max_count` cap eviction (lowest importance, then oldest) still applies regardless of decay rate. Values are clamped to `0..10`; non-numeric values are ignored with a logged warning. Example below the table. | `{}` |
 | `memory.session_affinity` | V2 only. Additive boost for memories from the current conversation in recall ranking. `0` (default) = disabled; `0.10` = recommended. When a query is ambiguous, same-session episodes score higher than identically relevant episodes from other sessions. A flat lift added after recency, only to entries already admitted on relevance, so it can rank a same-session entry above one from another session that scores up to `0.10` higher. Clamped to `0..0.10`. | `0` |
 | `memory.recency_boost` | V2 only. Maximum multiplicative boost for recent memories in recall ranking, falling off hyperbolically: half at 7 days, a third at 14 days. `0` (default) = disabled, preserving the age-neutral ranking; `0.15` = a 15% boost for today's entries. A recent entry can outrank an older one that scores up to (1 + boost) times higher. Clamped to `0..1`. | `0` |
-| `memory.history_idle_hours` | Hours of inactivity before history consolidation. At least `0.5`: a smaller value is raised to it, and in `config.json` a value that is not a positive number uses the default | `3.0` |
-| `memory.history_max_days` | Days of history to retain before pruning | `365` |
+| `memory.history_idle_hours` | Hours of inactivity before history consolidation. At least `0.5`: `kirocrew config set` refuses a smaller value; in `config.json` one is raised to it, and a value that is not a positive number uses the default | `3.0` |
+| `memory.history_max_days` | Days of history to retain before pruning. `0` or more: `kirocrew config set` refuses a negative number, and in `config.json` one uses the default | `365` |
 | `memory.backup_enabled` | Periodic rotating backups of every active memory store (the default store, named V1 stores and member V2 stores); retention does not delete active memories | `true` |
 | `memory.backup_keep` | Backup copies retained per store, with a minimum of one | `7` |
 | `memory.cloud_sync_enabled` | Copy this Crew's saved memory to the signed-in Kiro account, where Kiro Files shows it and a new Crew can load it. Off, the default: nothing is sent to the account's memory or fetched from it, and this Crew cannot list or load another Crew's memory. A new Crew still takes the one load its owner chose when setting it up, and then stays off. What the account already holds stays until you delete it in Kiro Files. An administrator can forbid it in `security_policy.json` (`capabilities.memory_cloud_sync`); the account and its organization have their own memory sync switch in Kiro. Also set in Settings → Memory → **Sync memory to the Kiro account** (on the page's Settings tab) | `false` |
@@ -1181,7 +1190,9 @@ Every chat, worker and helper whose entry for that server has the same command,
 env and working directory then reaches one backend, which signs in once. It still
 restarts when the gateway restarts, when a credential file the gateway watches
 changes, or when `mcp_gateway.max_backends` is full and it is the least
-recently used idle backend.
+recently used idle backend. After the server's binary changes, new chats start
+the new build, which signs in again; the backend of the older build stays
+running, idle, until the gateway restarts or a watched credential file changes.
 
 A script cron is not covered: each of its runs still starts its own copy of the
 server (see [Script and command crons](cron-and-scheduling.md#script-and-command-crons)).

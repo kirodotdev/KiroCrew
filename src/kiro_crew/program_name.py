@@ -13,6 +13,9 @@ import ntpath
 
 
 def windows_program_name(word: str) -> str:
-    """*word* as the program Windows runs: ``git.exe``, ``Git`` and ``C:\\...\\git.exe`` are ``git``."""
+    """*word* as the program Windows runs: ``git.exe``, ``Git`` and ``C:\\...\\git.exe`` are ``git``.
+
+    A ``.com`` program runs the same way: ``C:\\...\\more.com`` is ``more``.
+    """
     name = ntpath.basename(word).casefold()
-    return name[:-4] if name.endswith(".exe") else name
+    return name[:-4] if name.endswith((".exe", ".com")) else name

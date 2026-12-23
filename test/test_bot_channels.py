@@ -231,6 +231,24 @@ class TestCatalog:
         row = bot_channels.connections_for({"slack-momo": edited}, MOMO, MOMO, tmp_path, applied)[0]
         assert row["restart_needed"] is True
 
+    def test_issue_56763_a_key_file_of_a_server_that_does_not_listen_needs_a_restart(
+        self, tmp_path
+    ):
+        # The key file of an earlier start, and a host that says the server is down.
+        entry = _entry()
+        _key_file(tmp_path)
+        applied = {"slack-momo": entry_fingerprint(entry)}
+        asked: list[str] = []
+
+        def down(server):
+            asked.append(server)
+            return False
+
+        row = bot_channels.connections_for(
+            {"slack-momo": entry}, MOMO, MOMO, tmp_path, applied, listening=down
+        )[0]
+        assert row["restart_needed"] is True and asked == ["slack-momo"]
+
     def test_an_entry_the_policy_denied_never_asks_for_a_restart(self, tmp_path):
         # No restart starts it while the channels policy denies it, so the row
         # says it is denied instead of asking for one.
@@ -813,7 +831,11 @@ class TestRoute:
                 _key_file(data_home() / boot.STATE_DIRNAME)
             return list(restart)
 
-        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+        with (
+            _Patched(),
+            patch("kiro_crew.channel_host.boot.apply_config", apply),
+            patch("kiro_crew.channel_host.boot._listens", lambda name: up["listening"]),
+        ):
             async with TestClient(TestServer(_app())) as client:
                 add = {"member": MOMO, "create": True, **_request()}
                 assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
@@ -859,10 +881,11 @@ class TestRoute:
                 assert bool((await read.json())["connections"]) is (method == "put")
 
     @pytest.mark.asyncio
-    async def test_issue_56763_a_key_file_left_behind_reads_as_connected_after_a_restart(self):
-        # Pins a known limit: the key file is all the read goes by, so one the host
-        # could not remove (a read-only folder) reads as a server that listens. A
-        # fix for that limit changes this test with it.
+    @pytest.mark.parametrize("host", ["server_down", "no_host"])
+    async def test_issue_56763_a_key_file_left_behind_never_reads_as_connected(self, host):
+        # A key file can outlive its server: a child that exited after it listened,
+        # a key folder the host could not write (it removes no old file there, and
+        # the new child's own cannot be written). The host's word decides.
         from kiro_crew.channel_host import boot
         from kiro_crew.config.paths import data_home
 
@@ -871,18 +894,25 @@ class TestRoute:
             boot.host_entries = {n: entry_fingerprint(raw) for n, raw in servers.items()}
             return list(restart)
 
-        with _Patched(), patch("kiro_crew.channel_host.boot.apply_config", apply):
+        listens = {"server_down": lambda name: False, "no_host": None}[host]
+        with (
+            _Patched(),
+            patch("kiro_crew.channel_host.boot.apply_config", apply),
+            patch("kiro_crew.channel_host.boot._listens", listens),
+        ):
             async with TestClient(TestServer(_app())) as client:
                 add = {"member": MOMO, "create": True, **_request()}
                 assert (await client.put(f"/api/members/{MOMO}/channels/slack", json=add)).ok
                 # The old start's file, with no server behind it.
                 _key_file(data_home() / boot.STATE_DIRNAME)
+                url = f"/api/members/{MOMO}/channels"
+                read = await client.get(f"{url}?member={MOMO}")
+                assert (await read.json())["connections"][0]["restart_needed"] is True
                 restart = await client.post(
-                    f"/api/members/{MOMO}/channels/restart",
-                    json={"member": MOMO, "server": "slack-momo"},
+                    f"{url}/restart", json={"member": MOMO, "server": "slack-momo"}
                 )
-                assert restart.status == 200
-                assert (await restart.json())["connections"][0]["restart_needed"] is False
+                assert restart.status == 502
+                assert (await restart.json())["code"] == "not_listening"
 
     @pytest.mark.asyncio
     async def test_a_restart_is_gated_as_a_save_is(self):

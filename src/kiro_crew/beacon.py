@@ -100,6 +100,7 @@ from typing import Callable, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, config_dir
+from kiro_crew.owner_only_files import publish_staged_once
 from kiro_crew.platform.governance_profiles import (
     GOVERNANCE_ERROR_REASON,
     governance_permits,
@@ -465,9 +466,8 @@ def install_id(*, create: bool = True) -> str:
             # is a silent no-op on Windows, leaving the id world-readable.
             with contextlib.suppress(OSError):
                 platform_compat.restrict_to_owner(tmp_path)
-            os.link(tmp_path, str(path))
-            return fresh
-        except FileExistsError:
+            if publish_staged_once(tmp_path, path):
+                return fresh
             # Lost the race — adopt the winner's id.
             existing = _read_state(path)
             return existing if _valid_id(existing) else _process_local_id("unreadable")

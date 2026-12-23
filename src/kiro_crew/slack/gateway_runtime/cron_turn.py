@@ -183,6 +183,9 @@ async def _cron_run_single(
 
     def _note_complete(ev: Any, _box: dict[str, str | None] = _turn_stop) -> None:
         _box["reason"] = str(getattr(ev, "stop_reason", "") or "")
+        if _live_run is not None:
+            _word = stop_word(getattr(ev, "engine_stop_reason", ""))
+            crew_api_chat_stream.note_stop_reason(self.dashboard_state, _live_run[0], _word)
 
     def _note_compaction(ev: Any, _box: dict[str, bool] = _turn_compaction) -> None:
         if getattr(ev, "text", "") == "completed":
@@ -204,6 +207,7 @@ async def _cron_run_single(
     _live_run: tuple[str, int] | None = None
     # Imported here: this function runs on the gateway's globals.
     from kiro_crew.dashboard import crew_api_chat_stream
+    from kiro_crew.dashboard.crew_tool_data import stop_word
     from kiro_crew.dashboard.turn_end_event import ran_result
 
     try:

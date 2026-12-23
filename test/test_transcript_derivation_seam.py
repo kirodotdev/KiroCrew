@@ -279,6 +279,7 @@ _PUBLISH_MODULES = frozenset(
         "kiro_crew/dashboard/handlers/sessions_parts/slot_teardown.py",
         "kiro_crew/dashboard/handlers/sessions_parts/summaries.py",
         "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py",
+        "kiro_crew/dashboard/handlers/sessions_parts/usage_refresh.py",
         "kiro_crew/dashboard/handlers/sessions_parts/usage_scrape.py",
         "kiro_crew/dashboard/session_export.py",
         "kiro_crew/dashboard/handlers_instances.py",

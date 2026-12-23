@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import json
 import os
@@ -771,6 +772,86 @@ async def test_a_temp_file_the_volume_cannot_create_is_a_coded_507(monkeypatch, 
 
     assert resp.status == 507
     assert json.loads(resp.body)["code"] == "transfer_disk_full"
+
+
+def _failing_writes(st, monkeypatch, suffix: str, err: int) -> None:
+    """Make every write to a temp file ending in *suffix* raise ``OSError(err)``,
+    as the kernel does when a quota, a size limit or the volume refuses it while
+    the headroom check still passes."""
+    real_open = open
+
+    class _Refusing:
+        def __init__(self, f):
+            self._f = f
+
+        def write(self, _b):
+            raise OSError(err, os.strerror(err))
+
+        def __getattr__(self, name):
+            return getattr(self._f, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._f.close()
+
+    def _open(path, mode="r", *a, **k):
+        f = real_open(path, mode, *a, **k)
+        return _Refusing(f) if "w" in mode and str(path).endswith(suffix) else f
+
+    monkeypatch.setattr(st, "open", _open, raising=False)
+    # Ample free space, so the injected write, not the host's real headroom,
+    # decides the answer.
+    monkeypatch.setattr(st, "_free_bytes", lambda _p: 1 << 62)
+
+
+_DISK_ERRNOS = [errno.ENOSPC, errno.EFBIG] + ([errno.EDQUOT] if hasattr(errno, "EDQUOT") else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("err", _DISK_ERRNOS, ids=lambda e: errno.errorcode[e])
+@pytest.mark.parametrize("gz", [False, True], ids=["plain-body", "decompressed"])
+async def test_a_write_the_disk_refuses_is_a_coded_507(monkeypatch, err, gz):
+    """The write itself failing for lack of room answers the same 507
+    as the headroom stop, not a damaged-file or dropped-upload code."""
+    import gzip as _gzip
+
+    from kiro_crew.dashboard import session_transfer as st
+
+    _failing_writes(st, monkeypatch, ".json" if gz else ".body", err)
+    if gz:
+        resp = await _run_import(
+            st, monkeypatch, None, gz=_gzip.compress(json.dumps(_valid()).encode())
+        )
+    else:
+        resp = await _run_import(st, monkeypatch, _valid())
+
+    assert resp.status == 507, resp.body
+    assert json.loads(resp.body)["code"] == "transfer_disk_full"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gz", "code"),
+    [(False, "transfer_body_unreadable"), (True, "transfer_invalid_gzip")],
+    ids=["plain-body", "decompressed"],
+)
+async def test_a_write_failing_for_another_reason_keeps_its_code(monkeypatch, gz, code):
+    import gzip as _gzip
+
+    from kiro_crew.dashboard import session_transfer as st
+
+    _failing_writes(st, monkeypatch, ".json" if gz else ".body", errno.EIO)
+    if gz:
+        resp = await _run_import(
+            st, monkeypatch, None, gz=_gzip.compress(json.dumps(_valid()).encode())
+        )
+    else:
+        resp = await _run_import(st, monkeypatch, _valid())
+
+    assert resp.status == 400, resp.body
+    assert json.loads(resp.body)["code"] == code
 
 
 @pytest.mark.parametrize(

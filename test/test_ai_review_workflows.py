@@ -279,8 +279,8 @@ class TestPrReadiness:
         # authoritative FALSIFICATION pass whose primary job is to KILL
         # candidates, not extend them. The two passes are separate STEPS so a
         # fresh Bedrock session can be minted between them.
-        assert "- name: GPT 6.1 review (discovery pass)" in workflow
-        assert "- name: GPT 6.1 review (falsification pass)" in workflow
+        assert "- name: GPT 6.2 review (discovery pass)" in workflow
+        assert "- name: GPT 6.2 review (falsification pass)" in workflow
         assert workflow.index("(discovery pass)") < workflow.index("(falsification pass)")
         assert "for pass in 1 2; do" not in workflow
         assert "for pass in 1 2 3; do" not in workflow
@@ -376,12 +376,12 @@ class TestPrReadiness:
     def test_gpt_review_uses_only_falsification_pass_for_comment_and_gate(self) -> None:
         workflow = _workflow("codex-review.yml")
         discovery_step = workflow[
-            workflow.index("- name: GPT 6.1 review (discovery pass)") : workflow.index(
-                "- name: GPT 6.1 review (falsification pass)"
+            workflow.index("- name: GPT 6.2 review (discovery pass)") : workflow.index(
+                "- name: GPT 6.2 review (falsification pass)"
             )
         ]
         review_step = workflow[
-            workflow.index("- name: GPT 6.1 review (falsification pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (falsification pass)") : workflow.index(
                 "- name: Redact credential shapes from review output"
             )
         ]
@@ -522,7 +522,7 @@ class TestPrReadiness:
         source = tmp_path / "source.md"
         source.write_bytes("AéB".encode())
 
-        for step_name in ("GPT 6.1 review (falsification pass)",):
+        for step_name in ("GPT 6.2 review (falsification pass)",):
             script = _step_script(workflow, step_name)
             function = _shell_function(script, "truncate_utf8")
             result = subprocess.run(
@@ -636,7 +636,7 @@ class TestPrReadiness:
             "issue-gate.yml|Issue Gate",
             "dynamic/github-code-scanning/codeql|CodeQL",
             "claude-review.yml|Opus 5.5 Review",
-            "codex-review.yml|GPT 6.1 Review",
+            "codex-review.yml|GPT 6.2 Review",
             "design-review.yml|Design Review",
         ):
             assert workflow_name in workflow
@@ -694,7 +694,7 @@ class TestPrReadiness:
         # the fourth is the triggering workflow (Fast Gate) whose newest run +
         # attempt defines "current".
         assert '"checkrun:Opus 5.5 Review|Opus 5.5 Review|opus-pr-|fast-gate.yml"' in workflow
-        assert '"checkrun:GPT 6.1 Review|GPT 6.1 Review|gpt-pr-|fast-gate.yml"' in workflow
+        assert '"checkrun:GPT 6.2 Review|GPT 6.2 Review|gpt-pr-|fast-gate.yml"' in workflow
         assert '"checkrun:Design Review|Design Review|design-pr-|fast-gate.yml"' in workflow
         assert '"checkrun:UX Review|UX Review|ux-pr-|fast-gate.yml"' in workflow
         # One read of the head's check-runs serves all seven lanes; the
@@ -702,7 +702,7 @@ class TestPrReadiness:
         assert "commits/$SHA/check-runs?per_page=100" in workflow
         assert "check-runs?check_name=$enc" not in workflow
         # No blanket fork skip and no maintainer-review verdict.
-        assert '"GPT 6.1 Review (fork PR)"' not in workflow
+        assert '"GPT 6.2 Review (fork PR)"' not in workflow
         assert 'state="maintainer_review"' not in workflow
         assert "AI reviews could not run" not in workflow
         # The Stage-2 fork reviewers are not in the trigger allowlist: a
@@ -710,7 +710,7 @@ class TestPrReadiness:
         # never resolves to a pull request. Their verdict lands through Fast Gate
         # and the 15-minute sweep, which re-fires by PR number.
         assert "      - Fork Opus 5.5 Review" not in workflow
-        assert "      - Fork GPT 6.1 Review" not in workflow
+        assert "      - Fork GPT 6.2 Review" not in workflow
         assert "      - Fork Internal Content Scan" not in workflow
         assert "github.event.workflow_run.event == 'workflow_run'\n" not in workflow
         # The check-run specs above are what read a fork lane's verdict, and
@@ -817,6 +817,9 @@ class TestPrReadiness:
         # silently dropping the trigger.
         approval = yaml.safe_load(_workflow("sensitive-change-review-approval.yml"))
         required.add(approval["name"])
+        # The GPT lane's name before it was renamed: a re-run of an older run
+        # keeps it, and that run's start must still hold readiness.
+        required.add("GPT 6.1 Review")
         # The one lane deliberately not subscribed: Sensitive Change Review
         # runs on `pull_request_target`, whose events readiness already hears,
         # and the re-run a comment or review requests is made with

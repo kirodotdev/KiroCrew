@@ -50,7 +50,7 @@ concurrency:
 jobs:
   claude-review:
     # Model-NAMED check on purpose: this repo names reviewers by their model
-    # ("Opus 5.5 Review", "GPT 6.1 Review") rather than by vendor/harness. Branch
+    # ("Opus 5.5 Review", "GPT 6.2 Review") rather than by vendor/harness. Branch
     # protection keys its required status check on this job name, so if the
     # --model below is bumped and this name changes with it, the required-check
     # list AND the `workflow_run.workflows:` array in pr-readiness.yml must be
@@ -283,7 +283,7 @@ jobs:
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
             # Line 3 of the record names an agent sign-off and the person it acted for.
-            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
             echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
@@ -819,7 +819,7 @@ jobs:
             if [ "$kind" = "override" ]; then
               # Name the kind of record the resolve step read; the verdict token above stays.
               case "$OVERRIDE_BY" in
-                "Agent sign-off"*) override_kind="an agent sign-off under a standing grant" ;;
+                "Agent sign-off"*) override_kind="an agent sign-off" ;;
                 *) override_kind="an authorized human decision" ;;
               esac
               echo "_Verdict recorded from ${override_kind} for commit \`$HEAD\`._"

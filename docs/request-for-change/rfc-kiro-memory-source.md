@@ -15,7 +15,7 @@ superseded-by: []
 # RFC: The Memory page shows and manages Kiro Memory as one more source
 
 **Status:** accepted. Accepted 2026-12-18 by maintainer bolichen97, who approved #55095.
-Phase 1 (read routes, no UI) is #50776, not merged yet.
+Phase 1 (read routes, no UI) is on main from #50776.
 Crew code was read on main at `17459a7d5e`.
 The Kiro agent engine (KAS) was read in the build Crew pins, `@kiro/agent`
 0.66.157 (`KAS_PIN_VERSION` in `src/kiro_crew/acp/kas_pin.py`). Its manifest
@@ -429,6 +429,8 @@ Item 12 needs a second signed-in machine. Each needs a signed-in call.
 §9.1 records the first such run: it answers items 1, 2, 4 and 9 in part, and
 shows the Phase 1 routes answer on a real engine. The items it leaves open are
 listed there with the phase whose exit must answer each.
+One run of the kit's `run_section9.sh` makes the kit's calls in order; the
+kit's README maps each item to the result field that answers it.
 
 1. A session-less `_kiro/memory/list` on kiro-cli's v3 engine, sent the
    `initialize` Crew sends: does it return memories (§8)? The same question on
@@ -557,5 +559,5 @@ counting. A direct write would skip everything above.
    do most people see the "Start a chat" line first? The §7 numbers answer this.
 3. Can the engine's `_kiro/memory/update` return `revNumber` and accept an
    expected revision? Then the stale-edit check in §6.6 closes its gap. This is
-   an engine change.
+   an engine change; engine-team issue to be filed.
 4. Kiro's docs links: is there a stable anchor for the Memories view section?

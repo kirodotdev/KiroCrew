@@ -3208,7 +3208,10 @@ to anything once there is no ceiling, so the raw stream and the decompression
 both re-read the volume's free space every `_DISK_CHECK_EVERY_CHUNKS` chunks
 (4 MiB) and stop once it is down to `_DISK_HEADROOM_BYTES` (1 GiB), answering
 `507 transfer_disk_full`; nothing is imported and the temp files are removed. A
-volume whose free space cannot be read is not gated. The temp files are created
+volume whose free space cannot be read is not gated. A write the kernel refuses
+for lack of room (`ENOSPC`, `EDQUOT` from a disk quota, `EFBIG` from a file-size
+limit), which the headroom check cannot see, answers the same `507`
+(`_is_disk_full`); any other write error keeps the body's own code. The temp files are created
 in a worker (`_new_import_temp`), never on the loop.
 
 **The parse is admitted by memory, and waits rather than refuses.** With no size

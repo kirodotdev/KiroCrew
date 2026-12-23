@@ -184,6 +184,8 @@ MONITORED_WORKFLOWS = frozenset(
         "Issue Gate",
         "PR Policy",
         "Opus 5.5 Review",
+        "GPT 6.2 Review",
+        # The name before the rename, carried by a re-run of an older run.
         "GPT 6.1 Review",
         "Design Review",
         "UX Review",

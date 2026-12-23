@@ -82,29 +82,34 @@ def walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The real walk over the fake ``/proc``, with every subprocess call counted.
 
     The seam is the ``kiro_crew.acp.client`` facade: ``_direct_children`` in
-    ``runtime_process_tree.py`` imports ``Path``, ``sys``, ``subprocess_mod`` and
-    ``platform_compat`` from it at call time. The fixture walks the top pid once
-    before handing over, so a walk that does not read these names fails here as
-    a harness break instead of as a budget's expected failure.
+    ``runtime_process_tree.py`` imports ``os``, ``sys``, ``subprocess_mod`` and
+    ``platform_compat`` from it at call time, and reads ``/proc`` through that
+    ``os``. The fixture walks the top pid once before handing over, so a walk that
+    does not read these names fails here as a harness break instead of as a
+    budget's expected failure.
     """
     from kiro_crew.acp import client as client_facade
     from kiro_crew.acp import runtime_process_tree
 
     proc, top, total = _fake_proc(tmp_path)
-    real_path = client_facade.Path
 
-    def _path(arg: object, *rest: object) -> Path:
-        text = str(arg)
-        if text.startswith("/proc/"):
-            return proc / text[len("/proc/") :]
-        return real_path(arg, *rest)
+    def _at(path: object) -> str:
+        text = os.fspath(path)
+        return str(proc / text[len("/proc/") :]) if text.startswith("/proc/") else text
 
+    fake_os = types.SimpleNamespace(
+        listdir=lambda path: os.listdir(_at(path)),
+        open=lambda path, flags: os.open(_at(path), flags),
+        read=os.read,
+        close=os.close,
+        O_RDONLY=os.O_RDONLY,
+    )
     spawns = MagicMock()
     spawns.check_output.side_effect = lambda *a, **k: b""
     spawns.run.side_effect = AssertionError("the walk ran a process")
     spawns.DEVNULL = -3
     spawns.TimeoutExpired = TimeoutError
-    monkeypatch.setattr(client_facade, "Path", _path)
+    monkeypatch.setattr(client_facade, "os", fake_os)
     monkeypatch.setattr(client_facade, "sys", types.SimpleNamespace(platform="linux"))
     monkeypatch.setattr(client_facade, "subprocess_mod", spawns)
     monkeypatch.setattr(client_facade.platform_compat, "IS_WINDOWS", False)

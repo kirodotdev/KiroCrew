@@ -42,7 +42,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.owner_only_files import restrict_file_to_owner_soft
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -171,9 +171,8 @@ def _get_telemetry_salt() -> bytes:
             os.close(tmp_fd)
             tmp_fd = -1
             restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data

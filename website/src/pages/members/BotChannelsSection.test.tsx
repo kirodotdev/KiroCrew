@@ -152,6 +152,46 @@ describe('BotChannelsSection', () => {
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
   })
 
+  it('shows a connected server waiting for restart when the next read finds it down', async () => {
+    vi.useFakeTimers()
+    try {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      const live = { ...SAVED, live: true }
+      vi.mocked(api.botChannels)
+        .mockResolvedValueOnce({ ...live, connections: [{ ...SAVED.connections[0], restart_needed: false }] })
+        .mockResolvedValue(live)
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(screen.getByText(i18nT('pages.membersPage.bot_channels_status_connected'))).toBeTruthy()
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(api.botChannels).toHaveBeenCalledTimes(2)
+      expect(screen.getByText(i18nT('pages.membersPage.bot_channels_status_apply'))).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { denied: true },
+    { refused: 'shared_no_list', refused_bot: 'Nana' },
+  ] as const)('does not poll when the only connection is blocked (%o)', async (blocked) => {
+    vi.useFakeTimers()
+    try {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        ...SAVED, live: true,
+        connections: [{ ...SAVED.connections[0], restart_needed: false, ...blocked }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(api.botChannels).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(api.botChannels).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('restarts only this connection while a host runs, not the product', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     const live: BotChannelsRead = { ...SAVED, live: true }

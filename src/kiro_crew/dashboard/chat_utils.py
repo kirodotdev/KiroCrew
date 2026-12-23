@@ -1011,6 +1011,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         safe_read_file,
     )
+    from kiro_crew.imessage.plaintext import (  # noqa: F401
+        _grapheme_boundary,
+    )
     from kiro_crew.memory_stores import (  # noqa: F401
         UnknownMemoryStore,
     )

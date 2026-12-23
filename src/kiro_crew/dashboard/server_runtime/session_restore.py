@@ -92,10 +92,12 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
+        from kiro_crew.history_first_lines import hold_first_lines
         from kiro_crew.shared_crew.host_hooks import mark_sessions_restored
 
         try:
-            with state.suspend_slots_push():
+            # Both restores and the listing between them need every first line.
+            with hold_first_lines(state.conversation_log), state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
                 restored = await chat.restore_recent_sessions_async(
                     state,

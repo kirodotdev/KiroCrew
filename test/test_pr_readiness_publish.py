@@ -679,7 +679,7 @@ def _recheck_runner(
     fork_lanes = (
         ("Internal Content Scan", "internal-content-scan-pr-"),
         ("Opus 5.5 Review", "opus-pr-"),
-        ("GPT 6.1 Review", "gpt-pr-"),
+        ("GPT 6.2 Review", "gpt-pr-"),
         ("Design Review", "design-pr-"),
         ("UX Review", "ux-pr-"),
         ("First Principles Review", "first-principles-pr-"),
@@ -879,6 +879,20 @@ def test_a_fork_review_lane_that_turned_red_publishes_failure(runner: Runner) ->
     assert result.published is not None
     assert result.published["state"] == "failure"
     assert "UX Review" in result.published["description"]
+
+
+def test_a_fork_gpt_row_from_before_the_rename_still_answers(runner: Runner) -> None:
+    """A fork head whose GPT row was posted as `GPT 6.1 Review` before the check
+    was renamed is still that lane's bound verdict, so it does not hold the publish."""
+    _recheck_runner(runner, "completed", fork=True)
+    checks = json.loads((runner.fixtures / "fork_checks.json").read_text())
+    for row in checks["check_runs"]:
+        if row["name"] == "GPT 6.2 Review":
+            row["name"] = "GPT 6.1 Review"
+    (runner.fixtures / "fork_checks.json").write_text(json.dumps(checks))
+    result = runner.run()
+    assert result.published is not None
+    assert result.published["state"] == "success"
 
 
 def test_a_sibling_pull_requests_fork_row_never_answers_for_this_one(runner: Runner) -> None:

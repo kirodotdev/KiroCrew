@@ -17,6 +17,7 @@ from redaction_structured_cases import aws_key_id
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
 import kiro_crew.dashboard.handlers.messaging as messaging
+from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_FACTS
 from kiro_crew.execution_context import execution_for_store
 from kiro_crew.providers.base import (
     EVENT_SUBAGENT_ACTIVITY,
@@ -25,7 +26,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_CALL,
     LLMEvent,
 )
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact
+from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor, redact
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_scale import SubagentEventCoalescer
 from kiro_crew.testing.synthetic_credentials import ALNUM, SAMPLE_AWS_SECRET, synth
@@ -112,6 +113,29 @@ async def test_a_managed_run_streams_its_thinking_apart_from_its_reply(
     assert ("subagent_tool" in kinds) == any(e.kind == EVENT_TOOL_CALL for e in between)
     assert info.streaming_thinking == sent
     assert info.streaming_text == "Done."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunk", [EVENT_THINKING_CHUNK, EVENT_TEXT_CHUNK])
+async def test_a_tool_calls_facts_release_no_held_text(chunk: str) -> None:
+    # They show nothing, so what the redactors hold stays held across them.
+    async def releases(*between: LLMEvent) -> int:
+        with patch.object(
+            StreamRedactor,
+            "release_at_boundary",
+            autospec=True,
+            side_effect=StreamRedactor.release_at_boundary,
+        ) as release:
+            await _run_managed(
+                [LLMEvent(kind=chunk, text="One "), *between, LLMEvent(kind=chunk, text="two.")]
+            )
+        return release.call_count
+
+    none = await releases()
+    assert await releases(LLMEvent(kind=EVENT_TOOL_CALL_FACTS, tool_call_id="c1")) == none
+    # An event that shows on the card does release it.
+    shown = LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", text="reading")
+    assert await releases(shown) > none
 
 
 _TOKEN = synth(600, ALNUM, 7)

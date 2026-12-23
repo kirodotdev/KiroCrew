@@ -280,7 +280,7 @@ jobs:
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
             # Line 3 of the record names an agent sign-off and the person it acted for.
-            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
             echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
@@ -883,7 +883,7 @@ jobs:
 
             THIS IS A UX REVIEW, NOT A CODE OR DESIGN REVIEW. The other
             automated reviewers already cover line-level correctness, security,
-            and style (Opus 5.5 / GPT 6.1), design-level problem/solution fit
+            and style (Opus 5.5 / GPT 6.2), design-level problem/solution fit
             (Design Review), whether each capability should exist at all (First
             Principles Review) and newly refused operations (Security Scope
             Review). Do NOT duplicate them: no correctness bugs, no

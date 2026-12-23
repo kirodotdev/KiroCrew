@@ -2,7 +2,8 @@
 
 Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
 tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
-structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
+structured-status frame and its wait reasons, the terminal tool-call statuses, what one frame says of a
+tool call and the statuses it can name, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
 native-child marker and the statuses its card stays open on, the notice a harness reports for the person, the mark a dashboard
@@ -71,6 +72,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpScopeAdmissionTimeout,
 )
 from kiro_crew.acp.timed_out_continuation import continue_timed_out_calls, timed_out_continuation
+from kiro_crew.acp.tool_call_facts import ACP_TOOL_STATUSES, ToolCallFacts
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -111,11 +113,14 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )
 
 __all__ = [
+    "ACP_TOOL_STATUSES",
+    "ToolCallFacts",
     "is_runtime_death",
     "is_sandbox_init_failure",
     "is_user_worded_failure",
@@ -129,6 +134,7 @@ __all__ = [
     "EVENT_TEXT_CHUNK",
     "EVENT_THINKING_CHUNK",
     "EVENT_TOOL_CALL",
+    "EVENT_TOOL_CALL_FACTS",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
     "LIMIT_STOP_REASONS",

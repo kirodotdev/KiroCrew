@@ -746,6 +746,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.session_transfer_intake import (  # noqa: F401
         _DISK_CHECK_EVERY_CHUNKS,
+        _DISK_FULL_ERRNOS,
         _DISK_HEADROOM_BYTES,
         _GZIP_MAGIC,
         _JSON_STRING,
@@ -777,6 +778,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _free_bytes,
         _gateway_memory,
         _gunzip_file,
+        _is_disk_full,
         _is_zip_file,
         _load_json_file,
         _measure_document,

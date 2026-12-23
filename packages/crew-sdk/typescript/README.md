@@ -244,7 +244,8 @@ codes are an open set: when you do not know a code, act on the status.
   errors.
 - `crew.openaiOptions()` gives the options for the stock `openai` client:
   `new OpenAI(await crew.openaiOptions())`.
-- `crew.streamEvents()` follows `GET /v1/crew/events`; `crew.resumeResponse()`
-  picks a turn's stream up again after a dropped connection.
+- `crew.streamEvents()` follows `GET /v1/crew/events`, for one conversation with
+  `{ conversation }` or, for the machine owner, one dashboard chat with `{ chat }`;
+  `crew.resumeResponse()` picks a turn's stream up again after a dropped connection.
 - The source, the OpenAPI it is generated from and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/crew-sdk).

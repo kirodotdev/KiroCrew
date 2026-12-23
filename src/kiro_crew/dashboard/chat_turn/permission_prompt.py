@@ -262,6 +262,10 @@ async def _on_permission_prompt(
     _host_cancelled = False
     # Holds a value once the owner's yes on another card answered this one.
     _by_session: list[bool] = []
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import chat_tool_data, crew_tool_data
+
+    _shown_ask = await chat_tool_data.ask(turn, event)
     perm_meta = {
         "request_id": str(event.request_id),
         "tool_call_id": event.tool_call_id or "",
@@ -555,6 +559,7 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    crew_tool_data.hold_ask(fut, _shown_ask)
     if _override_offer is not None:
         # The card shows its rule key redacted; a YOLO sweep reads the stop of the
         # rule that drew it by the exact key, kept with the future in memory only.

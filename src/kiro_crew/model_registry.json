@@ -116,6 +116,22 @@
     "aliases": ["claude-sonnet-5.5", "claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "sonnet"],
     "providers": { "claude_code": "global.anthropic.claude-sonnet-5-5[1m]", "acp": "claude-sonnet-5.5" }
   },
+  "opus-5.6-1m": {
+    "display": "Opus 5.6 (1M context)",
+    "description": "Most capable for complex, long-running work, 1M context",
+    "window": 1000000,
+    "supports_effort": true,
+    "aliases": ["claude-opus-5.6", "claude-opus-5-6", "claude-opus-5-6[1m]"],
+    "providers": { "claude_code": "global.anthropic.claude-opus-5-6[1m]" }
+  },
+  "sonnet-5.6-1m": {
+    "display": "Sonnet 5.6 (1M context)",
+    "description": "Fast and capable for everyday tasks, 1M context",
+    "window": 1000000,
+    "supports_effort": true,
+    "aliases": ["claude-sonnet-5.6", "claude-sonnet-5-6", "claude-sonnet-5-6[1m]"],
+    "providers": { "claude_code": "global.anthropic.claude-sonnet-5-6[1m]" }
+  },
   "haiku-5.5-1m": {
     "display": "Haiku 5.5 (1M context)",
     "description": "Fastest for everyday tasks, 1M context",

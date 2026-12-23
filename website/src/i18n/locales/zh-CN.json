@@ -21360,6 +21360,7 @@
         "apply_to_open_chats": "应用到已打开的聊天",
         "apply_failed": "无法更改已打开的聊天。请重试。",
         "applied_not_saved_other": "已应用到 {{count}} 个已打开的聊天，但 {{productName}} 无法保存默认模式。",
+        "saved_not_synced": "默认值已更改，但断电可能会撤销此更改。",
         "apply_changed": "另一个窗口更改了默认模式。此页面现在显示它。",
         "policy_fallback": "你的组织策略禁止{{mode}}，因此新聊天以常规模式开始。",
         "gateway_yolo": "整个网关已开启 YOLO，因此已打开的聊天保持 YOLO。"

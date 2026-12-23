@@ -85,6 +85,7 @@ from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
 )
+from kiro_crew.acp.tool_call_facts import facts_event
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -127,6 +128,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
@@ -1236,6 +1238,7 @@ async def _dispatch_events(
             reason = ""
             if isinstance(result, dict):
                 reason = result.get("stopReason", "") or ""
+            _stated = reason
             self._track_prompt_usage(result)
             if _pi_model_error is not None and reason == STOP_REASON_END_TURN:
                 await _prompt_events.aclose()
@@ -1286,6 +1289,7 @@ async def _dispatch_events(
             yield AcpEvent(
                 kind=EVENT_COMPLETE,
                 stop_reason=reason,
+                engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                 refusal=_refusal,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
@@ -1309,6 +1313,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1529,6 +1534,11 @@ async def _dispatch_events(
             if tool_refine_event:
                 await self._skill_reads.note(tool_refine_event)
                 yield tool_refine_event
+            elif not tool_event and not tool_result_event:
+                # A status or a location with nothing to show (``facts_event``).
+                _facts = facts_event((msg.params or {}).get("update") or {})
+                if _facts is not None:
+                    yield _facts
         elif action == "metadata":
             self._track_metadata(msg)
         elif action == "compaction":

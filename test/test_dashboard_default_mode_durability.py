@@ -1,4 +1,4 @@
-"""Settings acknowledges a new-chat default only after syncing its file and name."""
+"""Settings acknowledges a new-chat default as saved only after syncing its file and name."""
 
 from __future__ import annotations
 
@@ -62,9 +62,10 @@ async def test_only_a_default_mode_save_syncs_the_file_then_its_resolved_directo
 
 
 @pytest.mark.asyncio
-async def test_a_directory_sync_failure_is_audited_and_changes_no_open_chat(
+async def test_a_refused_directory_sync_reports_the_default_saved_but_unconfirmed(
     config_client_app, cfg_file, mock_sel, monkeypatch, caplog  # noqa: F811
 ):
+    from kiro_crew import kept_grants
     from kiro_crew.dashboard import mode_scope, yolo_migration
     from kiro_crew.dashboard.handlers import files as files_facade
 
@@ -75,17 +76,18 @@ async def test_a_directory_sync_failure_is_audited_and_changes_no_open_chat(
     monkeypatch.setattr(mode_scope, "apply_all_chats", apply)
     slot = {"mode": "trust"}
     config_client_app["state"]._slots = {"open": slot}
+    notify = MagicMock()
+    config_client_app["state"].notify = notify
 
     with caplog.at_level(logging.WARNING):
         async with TestClient(TestServer(config_client_app)) as client:
             response = await client.put(
                 "/api/dashboard/config", json={"default_approval_mode": "off"}
             )
-            assert response.status == 500
-            assert await response.json() == {
-                "error": "failed to save dashboard config",
-                "code": "dashboard_config_write_failed",
-            }
+            # The file was replaced before the directory sync, so the new default
+            # is in effect: saved, with its survival across a power loss unconfirmed.
+            assert response.status == 200
+            assert await response.json() == {"ok": True, "saved": False}
     sync.assert_called_once_with(cfg_file.resolve().parent)
     assert (
         json.loads(cfg_file.read_text(encoding="utf-8"))["dashboard"]["default_approval_mode"]
@@ -94,7 +96,13 @@ async def test_a_directory_sync_failure_is_audited_and_changes_no_open_chat(
     assert config_client_app["state"]._slots == {"open": {"mode": "trust"}}
     apply.assert_not_awaited()
     mock_sel.log_tool_invocation.assert_called_once_with(
-        session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+        session_key="dashboard",
+        tool_name="dashboard_config_write",
+        outcome="success",
+        error="dir_sync_refused",
+    )
+    notify.assert_called_once_with(
+        "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
     )
     assert any(
         record.levelno == logging.WARNING and "Could not sync" in record.getMessage()

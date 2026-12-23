@@ -744,12 +744,15 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
     """Run *job*, a schedule of this API, once; its summary. Sets the job's outcome.
 
     A run whose turn did not complete is ``last_status`` ``error`` and counts one
-    failure (``CronJob.record_failure``) unless a person stopped it; a run refused for
-    its grant is a policy denial (``fire_time_denied``) and counts none, and one whose
-    access is still changing never started and is retried; a skipped one leaves the
-    last run's outcome as it was (``run_skipped``). A run the cron service cancels
-    keeps a ``failed`` Response under its id, is the schedule's last run with status
-    ``error``, and re-raises the cancel."""
+    failure (``CronJob.record_failure``) unless a person stopped it or it was refused
+    before its turn was dispatched (``run_never_started``), though a recurring
+    schedule's refusal other than a busy 409 or 429 or a 500 or 503, which a retry may
+    clear, still counts one, as for a deleted conversation, so its auto-pause limit
+    stops it; a run refused for its grant is a policy denial (``fire_time_denied``) and
+    counts none, and one whose access is still changing never started and is retried; a
+    skipped one leaves the last run's outcome as it was (``run_skipped``). A run the
+    cron service cancels keeps a ``failed`` Response under its id, is the schedule's
+    last run with status ``error``, and re-raises the cancel."""
     claim = cron_svc._claims.get(job.id) if cron_svc is not None else None
     runs = runs_of(state)
     # Only the manual run that ``POST .../run`` claimed takes its promise: a scheduled
@@ -870,10 +873,22 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             if refusal.code == GRANT_PAUSED_LATE:
                 return await skipped(late=True)
             denied_late = refusal.code in (GRANT_CHANGED, POLICY_DENIED)
-            # A turn still running in its conversation, no free session, or access
-            # still changing: nothing ran.
-            never_started = refusal.status in (409, 429)
+            # Refused while ``run_never_started`` is still set, so before ``_turn``
+            # dispatched the turn: nothing ran, and it counts no failure, bar a recurring
+            # schedule's refusal other than a busy 409 or 429 (a turn still running in the
+            # conversation, the app's access still changing, no free session, or fair
+            # admission) or a 500 or 503, which a retry may clear. That one counts as a
+            # failed run, as for a deleted conversation, so its auto-pause limit stops it.
+            before_dispatch = job.run_never_started and not denied_late
+            never_started = before_dispatch and (
+                job.schedule.kind == "at" or refusal.status in (409, 429, 500, 503)
+            )
             job.run_never_started = never_started
+            # A busy one-shot stays due and is retried. Any other refusal that counted no
+            # failure parks a one-shot rather than retry it on every timer pass, and tells
+            # its owner (``cron_fire``): most never clear (a deleted conversation, a prompt
+            # too large), and a 500 or 503 is parked as well, though it may be transient.
+            job.refusal_cannot_clear = never_started and refusal.status not in (409, 429)
             refusal_message = refusal.message
             final = answering.response("failed", error=refusal_message)
             kept = False
@@ -886,6 +901,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             final["status"] != "completed"
             and never_started
             and not denied_late
+            and not job.refusal_cannot_clear
             and job.schedule.kind == "at"
             and (claim is None or claim.trigger != "manual")
         )

@@ -83,7 +83,7 @@ from kiro_crew.label_guard import (
     is_verdict_reply,
     looks_like_prose,
 )
-from kiro_crew.llm_helpers import _steer_host_deny, background_turn
+from kiro_crew.llm_helpers import BackgroundAdmissionRefused, _steer_host_deny, background_turn
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -701,6 +701,10 @@ async def maybe_auto_title(
         # claim already schedules a retry on the next exchange.
         release_claim(session_key)
         logger.debug("auto-title timed out for %s", session_key)
+        return ""
+    except BackgroundAdmissionRefused as exc:
+        release_claim(session_key)  # the next exchange retries
+        logger.warning("auto-title postponed for %s: %s", session_key, exc)
         return ""
     except Exception as exc:
         release_claim(session_key)  # allow retry on transient failure

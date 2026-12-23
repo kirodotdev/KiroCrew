@@ -232,7 +232,7 @@ def test_rebuild_does_not_evict_another_readers_metadata_entry(tmp_path):
     _rebuild(log)  # cold
 
     foreign = "slack:C0123-456"
-    log._meta_cache[foreign] = (1.0, {"_type": "metadata", "title": "foreign"})
+    log._meta_cache[foreign] = ((1, 1, 1, 1), 0, {"_type": "metadata", "title": "foreign"})
     assert log._meta_cache.get(foreign) is not None, "precondition: entry was planted"
 
     _rebuild(log)
@@ -373,14 +373,16 @@ def test_a_transient_read_failure_is_not_memoized_as_no_tab_id(tmp_path, monkeyp
     """
     log, keys = _seed(tmp_path, n=1, tab_id="aaaaaaaaaaaa")
     key = keys[0]
+    # The rebuild reads by file stem, the spelling the listing caches under.
+    stem = log._path(key).stem
     log._tab_id_by_key.clear()
-    log._meta_cache.pop(key, None)
+    log._meta_cache.pop(stem, None)
 
     real_status = log._read_metadata_status
     failing = {"on": True}
 
     def flaky_status(k, *a, **kw):
-        if failing["on"] and k == key:
+        if failing["on"] and k == stem:
             return ({}, False)  # what an exhausted-retry read returns
         return real_status(k, *a, **kw)
 

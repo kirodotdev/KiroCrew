@@ -1104,10 +1104,17 @@ class ChatSlotSDK:
             return False
         return True
 
+    @staticmethod
+    def _app_rows(rows: Any) -> list[Any]:
+        # A call's own fields are for the machine owner alone.
+        clean = _host("kiro_crew.dashboard.crew_tool_data", "rows_without_tool_data")
+        return list(clean(rows))
+
     async def transcript(self, state: Any, key: str) -> list[Any]:
         """The rows of this app's slot *key*: the live slot's, else the saved ones.
 
-        Raw rows, as the slot holds them: redact before serving them anywhere. A
+        Raw rows, as the slot holds them less what only the owner reads
+        (``dashboard/crew_tool_data.META_KEY``): redact before serving them anywhere. A
         live slot under *key* that is not this app's yields ``[]``, and so does a
         saved transcript that does not record this app as its owner. Every disk
         read runs off the event loop.
@@ -1119,7 +1126,7 @@ class ChatSlotSDK:
                 return []
             await _load_window(live)
             if getattr(live, "messages", None):
-                return list(live.messages)
+                return self._app_rows(live.messages)
         log = getattr(state, "conversation_log", None)
         if log is None:
             return []
@@ -1128,7 +1135,7 @@ class ChatSlotSDK:
         def _read() -> list[Any]:
             if self._saved_owner(state, key) != self._app:
                 return []
-            return list(log.read_messages(history_key) or [])
+            return self._app_rows(log.read_messages(history_key) or [])
 
         return await asyncio.to_thread(_read)
 

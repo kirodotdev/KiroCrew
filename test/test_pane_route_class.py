@@ -20,6 +20,7 @@ Each assertion fails on main, where the classification module does not exist.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -70,14 +71,128 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("DELETE", "/api/members/{slug}/channels/{kind}"),
         # Restarting a connection drops it for a moment: the same machine only.
         ("POST", "/api/members/{slug}/channels/restart"),
+        # Usage details are a host-owner read; CrewGoals renders in relayed panes.
+        ("GET", "/api/members/{slug}/usage"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # A Bot's definition is the host owner's write ("The Bot's definition and
+        # every other members write stay denied", instance_pane_route_class): its
+        # removal, avatar, capabilities and worker kit, and their previews, in both
+        # the plain and the proxy-safe ``b64`` spelling of the name.
+        ("DELETE", "/api/agents/{name}"),
+        ("DELETE", "/api/agents/b64/{name_b64}"),
+        ("POST", "/api/agents/{name}/avatar"),
+        ("POST", "/api/agents/b64/{name_b64}/avatar"),
+        ("PUT", "/api/agents/{name}/capabilities"),
+        ("PUT", "/api/agents/b64/{name_b64}/capabilities"),
+        ("POST", "/api/agents/{name}/capabilities/preview"),
+        ("POST", "/api/agents/b64/{name_b64}/capabilities/preview"),
+        ("PUT", "/api/agents/{name}/worker-kit"),
+        ("PUT", "/api/agents/b64/{name_b64}/worker-kit"),
+        ("POST", "/api/agents/{name}/worker-kit/preview"),
+        ("POST", "/api/agents/b64/{name_b64}/worker-kit/preview"),
+        # A Bot's goal check-in schedule, another members write.
+        ("PUT", "/api/members/{slug}/goals/schedules"),
+        # A per-tool grant widens what the remote's agents may run.
+        ("POST", "/api/security/tool-grants"),
+        ("POST", "/api/security/tool-grants/remove"),
+        # An app frame's backend call, like the ``*`` app mount the relay never reaches.
+        ("POST", "/api/apps/{name}/frames/{point}/{point_id}"),
+        # One recorded browser turn. The recordings list is allowed but this read
+        # is deny-other in the baseline, so a relayed pane lists a replay it then
+        # reads as "no recording". It stays deny-other until that is decided.
+        ("GET", "/api/browser/live/{session}/recordings/{turn_id}"),
+        # The note a terminal run leaves in the chat: a relayed pane has no terminal.
+        ("POST", "/api/chat/slots/{slot}/terminal-run"),
+        # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/chat/slots/{slot}/question/answer"),
+        # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/chat/slots/{slot}/question/dismiss"),
+        # Question steering is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/chat/slots/{slot}/question/steer"),
+        # Environment listing is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("GET", "/api/managed-environments/list"),
+        # SSH-config read is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("GET", "/api/managed-environments/ssh-config"),
+        # SSH-config write is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/managed-environments/ssh-config"),
+        # Environment adoption is baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/managed-environments/{sandbox_id}/adopt"),
+        # Environment actions are baseline deny-other, so a relayed pane gets 404 until decided.
+        ("POST", "/api/managed-environments/{sandbox_id}/{action}"),
+        # A saved avatar image read is baseline deny-other, so a relayed pane
+        # shows the generated avatar instead until decided.
+        ("GET", "/api/agents/{name}/avatar"),
+        ("GET", "/api/agents/b64/{name_b64}/avatar"),
+        # The deploy page's settings, IAM policy and account mutations stay on
+        # the host machine; its list and deploy rows are allowed separately.
+        ("GET", "/api/deploy/config"),
+        ("GET", "/api/deploy/iam-policy"),
+        ("POST", "/api/deploy/profiles"),
+        ("PUT", "/api/deploy/profiles/{name}"),
+        ("DELETE", "/api/deploy/profiles/{name}"),
+        ("POST", "/api/deploy/verify"),
+        ("POST", "/api/deploy/recall"),
+        ("POST", "/api/deploy/destroy"),
+        # Cancelling a workflow run controls work on the host machine.
+        ("POST", "/api/workflows/runs/{run_id}/cancel"),
+        # Bot messaging is owner_only (crew_api_bot_messaging) and baseline
+        # deny-other. The SPA shows it only behind its preview flag and an owner
+        # check, so a relayed pane that reads as the owner gets 404 until decided.
+        ("GET", "/v1/crew/bot-messaging/status"),
+        ("GET", "/v1/crew/bot-messaging/users"),
+        ("GET", "/v1/crew/bot-messaging/conversations"),
+        ("POST", "/v1/crew/bot-messaging/channels"),
+        ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"),
+        ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"),
+        ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"),
+        ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
+        ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
+        ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
+        (
+            "PUT",
+            "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
+            "/reactions/{name}",
+        ),
+        (
+            "DELETE",
+            "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
+            "/reactions/{name}",
+        ),
     }
 )
+
+#: SPA samples that intentionally have no dashboard route. Each entry explains
+#: why the SPA source names a path the dashboard test router cannot resolve.
+_SPA_SAMPLES_WITH_NO_ROUTE: frozenset[Route] = frozenset(
+    {
+        # The legacy autocomplete client has no registered dashboard handler.
+        ("GET", "/api/autocomplete"),
+        # Registered only on a developer build (routes/system.py); this router and
+        # the class baseline are built without developer mode, as a relay runs.
+        ("POST", "/api/update/simulate"),
+    }
+)
+
+
+def _spa_resolution_gaps(
+    samples: set[Route],
+    locations: Mapping[Route, str],
+    resolve: Callable[[str, str], Route | None],
+    allowed: frozenset[Route] = _SPA_SAMPLES_WITH_NO_ROUTE,
+) -> tuple[list[tuple[str, str, str]], list[Route]]:
+    """Unresolved produced samples and stale intentional exceptions."""
+    unresolved = sorted(
+        (method, sample, locations[(method, sample)])
+        for method, sample in samples - allowed
+        if resolve(method, sample) is None
+    )
+    stale = sorted(allowed - samples)
+    return unresolved, stale
 
 
 def _without_implied_head(routes: set[Route]) -> set[Route]:
@@ -313,7 +428,8 @@ def test_the_call_site_reader_sees_every_transport_spelling(tmp_path: Path) -> N
         "export const UPLOAD_PATH = '/api/upload/file'\n"
         "fetch(UPLOAD_PATH, { method: 'POST', body })\n"
         "const srcOf = (p: string) => `/api/file-raw?path=${encodeURIComponent(p)}`\n"
-        "// a comment naming '/api/ignored-in-comment'\n",
+        "// fetch('/api/ignored-in-comment')\n"
+        "/** fetch('/api/ignored-in-doc') */\n",
         encoding="utf-8",
     )
     (tmp_path / "client.test.ts").write_text("post('/api/ignored')\n", encoding="utf-8")
@@ -328,6 +444,121 @@ def test_the_call_site_reader_sees_every_transport_spelling(tmp_path: Path) -> N
         ("POST", "/api/upload/file"),
         ("GET", "/api/file-raw"),
     }
+
+
+def test_reader_sees_type_arguments_on_local_transport_wrapper(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "const BASE = '/api/deploy'\n"
+        "async function jget<T>(path: string): Promise<T> {\n"
+        "  return fetch(BASE + path).then(r => r.json())\n"
+        "}\n"
+        "async function jsend<T>(path: string, body: unknown, method = 'POST'): Promise<T> {\n"
+        "  return apiTransport.request(BASE + path, { method, body })\n"
+        "}\n"
+        "jget<{ item: Map<string, { value: number }> }>(`/iam-policy?tier=${tier}`)\n"
+        "jsend<{ ok: true }>('/verify', {})\n"
+        "jsend<{ ok: true }>('/profiles/name', {}, 'PUT')\n",
+        encoding="utf-8",
+    )
+    assert spa_call_sites(tmp_path) == {
+        ("GET", "/api/deploy/iam-policy"),
+        ("POST", "/api/deploy/verify"),
+        ("PUT", "/api/deploy/profiles/name"),
+    }
+
+
+def test_reader_evaluates_browser_load_expression(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "paths.ts").write_text(
+        "export function agentPath(name: string, suffix = ''): string {\n"
+        "  if (!needsProxySafePath(name)) return `/api/agents/${name}${suffix}`\n"
+        "  return `/api/agents/b64/${base64Url(name)}${suffix}`\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import { agentPath } from './paths'\n"
+        "const imageSrc = image\n"
+        "  ? (image.pendingData ?? `${agentPath(seed, '/avatar')}${image.v ? `?v=${image.v}` : ''}`)\n"
+        "  : null\n"
+        "export const View = () => <img src={ imageSrc } />\n",
+        encoding="utf-8",
+    )
+    assert spa_call_sites(tmp_path) == {
+        ("GET", "/api/agents/x1/avatar"),
+        ("GET", "/api/agents/b64/x1/avatar"),
+    }
+
+
+def test_reader_drops_a_query_opened_by_a_dynamic_helper(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "const q = (member: string) => '?member=' + encodeURIComponent(member)\n"
+        "fetch('/api/members/' + slug + '/usage' + q(member) + '&days=' + days)\n",
+        encoding="utf-8",
+    )
+    assert spa_call_sites(tmp_path) == {("GET", "/api/members/x1/usage")}
+
+
+def test_reader_keeps_a_request_whose_query_names_a_path(tmp_path: Path) -> None:
+    """A variable called ``path``, ``url`` or ``route`` in the query is a query
+    value, not a dynamic path tail, so the request is still read."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "post(`/api/files/open?path=${path}`, {})\n"
+        "fetch('/api/proxy/check?url=' + url, { method: 'DELETE' })\n"
+        "put(`/api/files/raw?x=1&route=${opts.route}`, {})\n",
+        encoding="utf-8",
+    )
+    assert spa_call_sites(tmp_path) == {
+        ("POST", "/api/files/open"),
+        ("DELETE", "/api/proxy/check"),
+        ("PUT", "/api/files/raw"),
+    }
+
+
+def test_reader_keeps_a_browser_get_beside_a_transport_call(tmp_path: Path) -> None:
+    """A URL the browser loads is a GET even when the SPA also writes that path,
+    or a transport call also consumes the builder that makes it."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "post('/api/x', body)\n"
+        "export const slotPath = (s: string) => `/api/y/${encodeURIComponent(s)}`\n"
+        "post(slotPath(s), {})\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import { slotPath } from './client'\n"
+        'export const View = () => <img src="/api/x" />\n'
+        "img.src = slotPath(s)\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert {("GET", "/api/x"), ("GET", "/api/y/x1")} <= calls, sorted(calls)
+
+
+def test_spa_resolution_gaps_fail_closed_and_reject_stale_exceptions() -> None:
+    samples = {("GET", "/api/ok"), ("GET", "/api/missing")}
+    locations = {
+        ("GET", "/api/ok"): "client.ts:1",
+        ("GET", "/api/missing"): "client.ts:2",
+    }
+
+    unresolved, stale = _spa_resolution_gaps(
+        samples,
+        locations,
+        lambda method, sample: (method, sample) if sample == "/api/ok" else None,
+        frozenset({("GET", "/api/stale")}),
+    )
+
+    assert unresolved == [("GET", "/api/missing", "client.ts:2")]
+    assert stale == [("GET", "/api/stale")]
 
 
 def test_the_reader_counts_only_real_requests(tmp_path: Path) -> None:
@@ -386,28 +617,201 @@ def test_the_reader_counts_only_real_requests(tmp_path: Path) -> None:
     assert ("POST", "/api/built/cards/x1/cancel") in spa_call_sites(tmp_path)
 
 
+#: Each way the SPA writes a path builder, and the request it must read from a
+#: call through that builder. A builder the reader cannot see hides the call's
+#: method: the path still reads as a GET where a ``return`` names it, so a POST
+#: to a deny-other route passes the classification pin and 404s in a relayed pane.
+_BUILDER_SPELLINGS: dict[str, tuple[str, tuple[str, str]]] = {
+    "function declaration": (
+        "function cardPath(id: string, verb: string): string {\n"
+        "  return `/api/built/fn/${encodeURIComponent(id)}/${verb}`\n"
+        "}\n"
+        "post(cardPath(card.id, 'cancel'), { revision })\n",
+        ("POST", "/api/built/fn/x1/cancel"),
+    ),
+    "exported function with a ternary return": (
+        "export function decidePath(target: Target, action: Action): string {\n"
+        "  return target.origin === 'coordinator'\n"
+        "    ? '/api/built/decide/' + encodeURIComponent(target.id) + '/' + action\n"
+        "    : '/api/built/slots/' + encodeURIComponent(target.slot) + '/approve'\n"
+        "}\n"
+        "post(decidePath(target, 'dismiss'), body)\n",
+        ("POST", "/api/built/decide/x1/dismiss"),
+    ),
+    "method shorthand": (
+        "const paths = {\n"
+        "  notePath(slot: string): string {\n"
+        "    return `/api/built/method/${encodeURIComponent(slot)}/note`\n"
+        "  },\n"
+        "}\n"
+        "post(paths.notePath(slot), { content })\n",
+        ("POST", "/api/built/method/x1/note"),
+    ),
+    "template held in a local variable": (
+        "export function readPath(slot: string, limit: number): string {\n"
+        "  const base = '/api/built/var/' + encodeURIComponent(slot) + '?limit=' + limit\n"
+        "  return `${base}&cursor=1`\n"
+        "}\n"
+        "del(readPath(slot, 10))\n",
+        ("DELETE", "/api/built/var/x1"),
+    ),
+    "arrow returning a concatenation": (
+        "export const slotPath = (slot: string): string => '/api/built/concat/' + encodeURIComponent(slot)\n"
+        "patch(slotPath(key), body)\n",
+        ("PATCH", "/api/built/concat/x1"),
+    ),
+    "arrow returning another builder": (
+        "const slotPath = (slot: string) => `/api/built/nested/${encodeURIComponent(slot)}`\n"
+        "const notePath = (slot: string) => `${slotPath(slot)}/note`\n"
+        "post(notePath(slot), body)\n",
+        ("POST", "/api/built/nested/x1/note"),
+    ),
+    "builder call inside a template": (
+        "function slotPath(slot: string) { return `/api/built/tpl/${encodeURIComponent(slot)}` }\n"
+        "post(`${slotPath(slot)}/stop`, {})\n",
+        ("POST", "/api/built/tpl/x1/stop"),
+    ),
+    "builder result held in a variable": (
+        "function slotPath(slot: string) { return '/api/built/held/' + encodeURIComponent(slot) }\n"
+        "const path = slotPath(slot) + '/answer'\n"
+        "post(path, body)\n",
+        ("POST", "/api/built/held/x1/answer"),
+    ),
+    "builder with a default suffix": (
+        "export function agentPath(name: string, suffix = ''): string {\n"
+        "  if (!needsProxySafePath(name)) return `/api/built/agents/${name}${suffix}`\n"
+        "  return `/api/built/agents/b64/${base64Url(name)}${suffix}`\n"
+        "}\n"
+        "put(agentPath(member, '/capabilities'), body)\n",
+        ("PUT", "/api/built/agents/x1/capabilities"),
+    ),
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_BUILDER_SPELLINGS))
+def test_the_reader_sees_every_builder_spelling(tmp_path: Path, spelling: str) -> None:
+    """A call through a path builder reads as the builder's path with the call's
+    own method, whichever way the builder is written: a function declaration
+    (exported or not), a method, a const arrow whose body is a concatenation or
+    another builder, or a body that returns through a local variable."""
+    from pane_spa_call_sites import spa_call_sites
+
+    source, expected = _BUILDER_SPELLINGS[spelling]
+    (tmp_path / "builders.ts").write_text(source, encoding="utf-8")
+    calls = spa_call_sites(tmp_path)
+    assert expected in calls, sorted(calls)
+    if expected[0] != "GET":
+        assert ("GET", expected[1]) not in calls
+
+
+def test_reader_uses_a_guarded_dynamic_path_prefix(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "images.ts").write_text(
+        "const STORED = /^assets\\/[0-9a-f]+$/\n"
+        "function src(slug: string, file: string) {\n"
+        "  return STORED.test(file) ? `/api/artifacts/${slug}/${file}` : undefined\n"
+        "}\n"
+        "fetch(src(slug, file))\n",
+        encoding="utf-8",
+    )
+    assert spa_call_sites(tmp_path) == {("GET", "/api/artifacts/x1/assets/x1")}
+
+
+def test_reader_resolves_constants_in_builder_home(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "a-builder.ts").write_text(
+        "const BASE = '/api/managed-environments'\n"
+        "export const id = (sandboxId: string) => `${BASE}/${sandboxId}`\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "z-caller.ts").write_text(
+        "import { id } from './a-builder'\n"
+        "const BASE = '/v1/crew/bot-messaging'\n"
+        "post(`${id(sandboxId)}/adopt`, {})\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert ("POST", "/api/managed-environments/x1/adopt") in calls
+    assert ("POST", "/v1/crew/bot-messaging/x1/adopt") not in calls
+
+
+def test_reader_resolves_explicitly_imported_constant(tmp_path: Path) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "base.ts").write_text("export const ROOT = '/api/imported'\n", encoding="utf-8")
+    (tmp_path / "builder.ts").write_text(
+        "import { ROOT as BASE } from './base'\n"
+        "export const id = (item: string) => `${BASE}/${item}`\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "caller.ts").write_text(
+        "import { id } from './builder'\npost(`${id(item)}/apply`, {})\n",
+        encoding="utf-8",
+    )
+    assert ("POST", "/api/imported/x1/apply") in spa_call_sites(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "annotation"),
+    [
+        ("", "'answer' | 'steer' | 'dismiss'"),
+        ("type Action = 'answer' | 'steer' | 'dismiss'\n", "Action"),
+    ],
+)
+def test_reader_expands_literal_union_parameter(
+    tmp_path: Path, declaration: str, annotation: str
+) -> None:
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "questions.ts").write_text(
+        declaration
+        + "const questionPath = '/api/chat/slots/slot/question'\n"
+        + "function send(action: "
+        + annotation
+        + ") { post(`${questionPath}/${action}`, {}) }\n",
+        encoding="utf-8",
+    )
+    assert {
+        ("POST", "/api/chat/slots/slot/question/answer"),
+        ("POST", "/api/chat/slots/slot/question/steer"),
+        ("POST", "/api/chat/slots/slot/question/dismiss"),
+    } <= spa_call_sites(tmp_path)
+
+
 @pytest.mark.asyncio
 async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: Any) -> None:
-    """Every HTTP call the SPA makes, in every transport spelling (the helpers and
-    a bare ``fetch``), resolves to a route classified ALLOW or DENY_CREDENTIAL.
-    A call that resolves to deny-other is a pane feature the relay 404s: a
-    conversation search, the session list or a status read. A call that resolves
-    to no route at all is not the relay's concern and is skipped."""
-    from pane_spa_call_sites import spa_call_sites
+    """Every HTTP call the SPA makes resolves to a live route classified ALLOW,
+    DENY_CREDENTIAL or an explicit deny-other decision. A reader sample that names
+    no route fails closed unless its exact request is a documented exception."""
+    from pane_spa_call_sites import spa_call_site_lines
     from test_dashboard_server_startup_coverage import _dashboard
 
     from kiro_crew.dashboard.instance_pane_route_class import _resolve
 
-    calls = spa_call_sites()
+    locations = spa_call_site_lines()
+    calls = set(locations)
     assert len(calls) > 300, "the SPA call-site reader found almost nothing"
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
     async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
         router = runner.app.router
-        resolved = {_resolve(router, method, sample) for method, sample in calls}
-    resolved.discard(None)
+        resolved_by_call = {call: _resolve(router, call[0], call[1]) for call in calls}
+        unresolved, stale_exceptions = _spa_resolution_gaps(
+            calls,
+            locations,
+            lambda method, sample: resolved_by_call[(method, sample)],
+        )
+    assert stale_exceptions == [], "SPA no-route exceptions no longer produced:\n" + "\n".join(
+        f"{method} {sample}" for method, sample in stale_exceptions
+    )
+    assert unresolved == [], "SPA samples that resolve to no dashboard route:\n" + "\n".join(
+        f"{method} {sample} at {location}" for method, sample, location in unresolved
+    )
+    resolved = {route for route in resolved_by_call.values() if route is not None}
     # A ``*`` mount forwards into an app's own backend, which the relay never
     # reaches by decision (it is deny-other in the baseline).
-    resolved = {route for route in resolved if route is not None and route[0] != "*"}
+    resolved = {route for route in resolved if route[0] != "*"}
     resolved -= _SPA_CALLS_DENIED_BY_DECISION
     unclassified = sorted(
         "%s %s" % route

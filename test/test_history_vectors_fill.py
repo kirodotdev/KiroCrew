@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -92,7 +93,12 @@ def _write(base: Path, key: str, *texts: str, mode: str = "persistent") -> None:
 
 def _chunk(base: Path) -> None:
     store = chunking.vector_store_for(base)
-    chunking.backfill_chunks(ConversationLog(base_dir=base), store, _TOKENIZER)
+    chunking.backfill_chunks(
+        ConversationLog(base_dir=base),
+        store,
+        _TOKENIZER,
+        budget_secs=math.inf,  # flake-ok: no budget, not a wait
+    )
     store.close()
 
 

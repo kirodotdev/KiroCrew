@@ -163,7 +163,7 @@ QUOTED = "src/kiro_crew/legacy_copy/naïve name.py"
 QUOTED_NEEDLE = "ve name.py"
 #: Deleted at the head and kept whole, one per source of the kept set.
 KEPT_DELETIONS = (
-    "src/kiro_crew/security/demo_rules.py",  # SENSITIVE_GLOBS
+    "src/kiro_crew/security/demo_rules.py",  # KEPT_BEYOND_THE_GATE_LISTS (command floor)
     "scripts/deny_diff.py",  # the SCOPE-SURFACE array only
     "src/kiro_crew/dashboard/route_access.py",  # KEPT_BEYOND_THE_GATE_LISTS
     ".github/workflows/demo-gate.yml",  # a CI gate, the same supplement
@@ -825,7 +825,7 @@ def test_the_gpt_reviewer_reads_the_prefetched_file() -> None:
     names = [str(s.get("name") or s.get("uses") or "") for s in _steps("codex-review.yml")]
     prefetch = names.index(LANE_STEPS["codex-review.yml"])
     assert prefetch < next(i for i, n in enumerate(names) if "configure-aws-credentials" in n)
-    assert prefetch < names.index("GPT 6.1 review (discovery pass)")
+    assert prefetch < names.index("GPT 6.2 review (discovery pass)")
 
 
 # ── Security Scope builds the diff in a job that holds no credential ───────────

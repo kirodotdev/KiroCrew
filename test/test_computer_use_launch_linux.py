@@ -93,6 +93,31 @@ def test_resolution_exact_prefix_ambiguous_and_near(monkeypatch: pytest.MonkeyPa
     assert "Text Editor" in err.value.near
 
 
+def test_a_miss_on_a_nixos_host_names_the_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On NixOS the apps sit in the system profile, which the catalog does not read, so
+    an empty catalog is the layout: the refusal says so instead of "not installed"."""
+    profile = tmp_path / "share" / "applications"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(launch_linux, "NIXOS_PROFILE_APPLICATIONS", str(profile))
+    with pytest.raises(ComputerUseError, match="NixOS system profile") as caught:
+        launch_linux.resolve_target("firefox", catalog=())
+    assert not isinstance(caught.value, NoSuchLaunchTarget)
+    # A catalog that holds apps (a Flatpak one) answers as before: a near miss suggests
+    # the real name, and a plain miss is "not installed".
+    catalog = (_entry("Firefox Nightly", ("/usr/bin/true",), desktop_id="nightly"),)
+    with pytest.raises(NoSuchLaunchTarget) as near:
+        launch_linux.resolve_target("ghtly", catalog=catalog)
+    assert near.value.near == "Firefox Nightly"
+    with pytest.raises(NoSuchLaunchTarget):
+        launch_linux.resolve_target("gimp-2.10", catalog=catalog)
+    # Without the profile, a miss is "not installed" as before.
+    monkeypatch.setattr(launch_linux, "NIXOS_PROFILE_APPLICATIONS", str(tmp_path / "absent"))
+    with pytest.raises(NoSuchLaunchTarget):
+        launch_linux.resolve_target("firefox", catalog=())
+
+
 def test_terminals_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(launch_linux, "secure_chain", lambda path: True)
     with pytest.raises(ComputerUseError, match="terminal"):

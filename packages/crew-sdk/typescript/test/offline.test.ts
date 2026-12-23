@@ -239,6 +239,23 @@ test('an event stream that ends in an error frame throws resync_required', async
   assert.deepEqual(seen, [4]);
 });
 
+test('streamEvents names one chat or one conversation, and refuses both without sending', async () => {
+  const { seen, fetch } = fake(() => new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  for (const options of [{ chat: 'chat 1&x', bot: ['bot_1', 'bot_2'], since: 42 }, { conversation: 'conv_1' }, undefined]) {
+    for await (const _ of crew.streamEvents(options)) void _;
+  }
+  assert.throws(() => crew.streamEvents({ conversation: 'conv_1', chat: 'chat_1' }), TypeError);
+  assert.deepEqual(
+    seen.map((request) => request.url),
+    [
+      'http://crew.test/v1/crew/events?chat=chat+1%26x&bot=bot_1&bot=bot_2&since=42',
+      'http://crew.test/v1/crew/events?conversation=conv_1',
+      'http://crew.test/v1/crew/events',
+    ],
+  );
+});
+
 test("a Responses stream's error event is yielded, not thrown", async () => {
   const text =
     'event: error\ndata: {"type":"error","sequence_number":2,"code":"internal_error","message":"engine stopped","param":null}\n\n';

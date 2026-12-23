@@ -48,8 +48,9 @@ kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  #
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
-`kirocrew pod up <name>` matches a linked worktree by its directory basename, its
-branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
+`kirocrew pod up <name>` matches a linked worktree by its directory basename, then its
+branch (`<name>` or `feat/<name>`), then an exact path, so a folder named `<name>` wins
+over another worktree whose branch is `<name>` — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
 pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
 checkout instead: PATH is resolved once to its real path, every link followed, and that
@@ -613,7 +614,10 @@ the one value written back from them is a port number the allocator validated.
 `kiro_crew.pod.runtime_boot.boot`, reached as `kiro_crew.pod.runtime.boot`). Before each start, `pod up` writes a per-instance
 drop-in that replaces the template's `ExecStart` with the resolved checkout's
 own `.venv/bin/kirocrew`; it refuses to fall back to a global install that may
-not understand the requested seed. `pod down` removes that drop-in and reloads
+not understand the requested seed. A venv whose `kirocrew` the OS cannot exec (its
+interpreter gone, no shebang, an interpreter without its execute bit) is the same
+recorded provisioning refusal as a missing venv, so the unit is not restarted into it.
+`pod down` removes that drop-in and reloads
 systemd as part of its zero-residue guarantee. `MemoryMax`/`CPUQuota` cap a
 runaway pod at 4G and 200% by default; `pod up <wt> --memory 16G --cpu 800%`
 records `MEMORY=` / `CPU=` in the pod's env file and the drop-in carries them for

@@ -171,7 +171,7 @@ Request headers:
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
 
-Response `200`: The running turn as SSE, from its first event (or after starting_after), live until the turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's output.
+Response `200`: The running turn as SSE, from its first event (or after starting_after), live until the turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's output. Amendment, 2026-12-23, proposed - each mcp_call and mcp_approval_request item carries in crew what the engine said of the call or the approval, and the terminal event's Response says in crew.stop_reason why the engine ended the turn.
 
 Response headers:
 

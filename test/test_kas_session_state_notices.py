@@ -35,6 +35,9 @@ _NOTICES = {
     },
     "_kiro/sessions/changed": {"upserted": [], "deleted": []},
     "_kiro/memory/syncStatus": {"state": "off"},
+    # KAS 0.66.179 sends it twice per session start, naming the session. Its catalog of
+    # progressive-context items is left out here: Crew reads none of it.
+    "_kiro/progressive_context/items_changed": {"sessionId": "sess-new"},
 }
 
 

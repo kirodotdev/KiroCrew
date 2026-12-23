@@ -16,12 +16,14 @@ in for it:
 
 - A named list (:data:`FORBIDDEN_AFTER_THE_FIRST_CALLS`) says which known heavy graph came
   back. It holds on every platform.
-- :data:`BASELINE_FILE` lists, per server, what is loaded then beyond the bare
-  interpreter's startup set (``site``, ``.pth`` hooks, ``sitecustomize``, which differ
-  between virtual environments, not between commits): each ``kiro_crew`` module by name,
-  and each other top-level package (``xml``, ``croniter``), since submodules of the
-  standard library and of unpinned dependencies move between releases; build and
-  private names (``_sysconfigdata_*``, ``_cython_*``, ``_uuid``) are left out. A module or package loaded now
+- :data:`BASELINE_FILE` lists, per server, what is loaded then beyond a bare ``-S``
+  interpreter's startup set: each ``kiro_crew`` module by name, and each other top-level
+  package (``xml``, ``croniter``), since submodules of the standard library and of
+  unpinned dependencies move between releases; build and private names
+  (``_sysconfigdata_*``, ``_cython_*``, ``_uuid``) are left out. The measured process
+  adds the interpreter's site directories to its hook-free ``-S`` search path; no
+  ``.pth`` import line, ``sitecustomize`` or ``usercustomize`` hook runs in it, so host
+  startup hooks cannot enter the baseline. A module or package loaded now
   that the list lacks fails, however small. A ``kiro_crew`` module the list holds that does not load
   fails too, so the list stays exact: loading fewer modules is the goal, and the change
   that does it lowers the list in the same PR (run ``--update``), the way the repository's
@@ -50,6 +52,7 @@ from __future__ import annotations
 import contextlib
 import http.server
 import json
+import site
 import socketserver
 import subprocess
 import sys
@@ -172,13 +175,19 @@ _MARK = "AFTER-FIRST-CALLS "
 #: The first id of the ``tools/call`` requests; ``initialize`` is 1 and ``tools/list`` 2.
 _FIRST_CALL_ID = 10
 
+# shortcut: a dependency reachable only through a plain .pth path line other than src is
+# not on the measured path; read .pth path lines (never import lines) if one appears.
+_SITE_DIRS = site.getsitepackages()
+
 #: ``argv`` is ``["-c", "<command>"]``, the shape the package's ``__init__`` reads to
-#: start a server without OpenSSL. A finder records who imported each module, for the
-#: failure message. The server then runs as a chat runs it: the entry, its entry
+#: start a server without OpenSSL. ``-S`` keeps startup hooks out and the probe adds the
+#: interpreter's site directories back. A finder records who imported each module, for
+#: the failure message. The server then runs as a chat runs it: the entry, its entry
 #: function and its stdio loop, which answers the requests the test writes to stdin and
 #: returns at EOF. What is loaded then is the reading.
 _PROBE = f"""
 import sys
+sys.path.extend({_SITE_DIRS!r})
 
 startup = set(sys.modules)
 importers = {{}}
@@ -321,7 +330,7 @@ def _read_all(tmp_root: Path, port: int) -> dict[str, dict]:
                     model.truncate(mcp_no_openssl.MODEL_MIN_BYTES + 1)
                 out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
                 child = subprocess.Popen(
-                    [sys.executable, "-c", _PROBE, command],
+                    [sys.executable, "-S", "-c", _PROBE, command],
                     env=_child_env(
                         tmp_path,
                         KIROCREW_PROJECT_DIR=str(tmp_path),
@@ -429,6 +438,13 @@ def gateway_port() -> Iterator[int]:
 @pytest.fixture(scope="module")
 def readings(tmp_path_factory: pytest.TempPathFactory, gateway_port: int) -> dict[str, dict]:
     return _read_all(tmp_path_factory.mktemp("after_first_calls"), gateway_port)
+
+
+def test_each_server_starts_without_startup_hooks(readings: dict[str, dict]) -> None:
+    for command, reading in readings.items():
+        assert not {"site", "sitecustomize", "usercustomize", "_virtualenv"} & set(
+            reading["startup"]
+        ), command
 
 
 def test_the_baseline_names_every_budgeted_server() -> None:

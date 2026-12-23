@@ -45,6 +45,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL_FACTS,
     AcpEvent,
 )
 
@@ -88,6 +89,9 @@ async def hold_failure_text(
     async with aclosing(events) as inner:
         try:
             async for event in inner:
+                if event.kind == EVENT_TOOL_CALL_FACTS:
+                    yield event
+                    continue
                 if held is not None:
                     released, held = held, None
                     yield released
@@ -109,13 +113,14 @@ async def hold_failure_text(
 
 
 def _says_nothing_of_the_reply(event: AcpEvent) -> bool:
-    """Whether *event* is another session's, a child's or a notice, which can come
+    """Whether *event* is another session's, a child's, a notice or a tool call's own
+    fields, which can come
     between a failed request's text and its error."""
     return (
         event.runtime_global
         or bool(event.sub_session_id)
         or event.harness_notice is not None
-        or event.kind == EVENT_SUBAGENT_LIST
+        or event.kind in (EVENT_SUBAGENT_LIST, EVENT_TOOL_CALL_FACTS)
     )
 
 

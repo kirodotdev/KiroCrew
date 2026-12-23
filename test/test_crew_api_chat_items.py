@@ -32,11 +32,14 @@ from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
 from kiro_crew.dashboard import crew_api_conversations, route_access, slot_list_pass
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
+from kiro_crew.dashboard.crew_tool_data import FIELDS
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
 OWNER = "U_HOST_OWNER"
+#: What ``crew`` of a call holds when its row keeps nothing the engine said.
+UNSAID = {name: None for name in FIELDS}
 ROUTE_KEY = ("GET", names.ITEMS_PATH)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
 _COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
@@ -198,7 +201,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": "ls",
         "output": None,
         "error": None,
-        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1"},
+        "crew": {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-1", **UNSAID},
     }
     assert {k: v for k, v in browser.items() if k != "id"} == {
         "type": "mcp_call",
@@ -207,7 +210,7 @@ async def test_the_owner_reads_the_chats_messages_in_order(world) -> None:
         "arguments": '{"op": "navigate"}',
         "output": "opened",
         "error": None,
-        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2"},
+        "crew": {"ts": "2026-12-15T10:00:05", "tool_call_id": "call-2", **UNSAID},
     }
     assert shell["id"].startswith("mcp_") and shell["id"] != browser["id"]
     assert (body["has_more"], body["first_id"], body["last_id"]) == (False, user["id"], reply["id"])
@@ -868,7 +871,7 @@ async def test_a_call_carries_its_opening_rows_time_and_its_id(world) -> None:
     ]
     _, body = await _read(world, world.chat, "order=asc")
     (call,) = [i for i in body["data"] if i["type"] == "mcp_call"]
-    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7"}
+    assert call["crew"] == {"ts": "2026-12-15T10:00:02", "tool_call_id": "call-7", **UNSAID}
     assert (call["output"], call["error"]) == ("denied", "run (rejected)")
     _valid(body)
 
@@ -885,9 +888,9 @@ async def test_a_call_that_names_no_id_carries_null(world) -> None:
     _, body = await _read(world, world.chat, "order=asc")
     calls = [i["crew"] for i in body["data"] if i["type"] == "mcp_call"]
     assert calls == [
-        {"ts": "2026-12-15T10:00:02", "tool_call_id": None},
-        {"ts": "2026-12-15T10:00:03", "tool_call_id": None},
-        {"ts": "2026-12-15T10:00:04", "tool_call_id": None},
+        {"ts": "2026-12-15T10:00:02", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:03", "tool_call_id": None, **UNSAID},
+        {"ts": "2026-12-15T10:00:04", "tool_call_id": None, **UNSAID},
     ]
     _valid(body)
 
@@ -906,7 +909,7 @@ async def test_a_row_with_no_time_carries_null(world) -> None:
     _, body = await _read(world, world.chat, "order=asc")
     assert [i["crew"] for i in body["data"]] == [
         {"ts": None},
-        {"ts": None, "tool_call_id": "call-1"},
+        {"ts": None, "tool_call_id": "call-1", **UNSAID},
         {"ts": None},
     ]
     _valid(body)

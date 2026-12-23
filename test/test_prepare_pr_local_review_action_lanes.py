@@ -305,7 +305,7 @@ HELD = [
 
 def test_lint_and_coverage_gate_reds_are_attributed_to_the_ai_review_hold():
     rollup = [
-        _row("GPT 6.1 Review"),
+        _row("GPT 6.2 Review"),
         _row("Lint Gate"),
         _row("Coverage Gate"),
         _row("Backend Lint & Type Check", "SUCCESS"),
@@ -320,9 +320,9 @@ def test_lint_and_coverage_gate_reds_are_attributed_to_the_ai_review_hold():
 @pytest.mark.parametrize(
     "rollup, annotations",
     [
-        ([_row("GPT 6.1 Review"), _row("Lint Gate"), _row("Backend Lint & Type Check")], HELD),
+        ([_row("GPT 6.2 Review"), _row("Lint Gate"), _row("Backend Lint & Type Check")], HELD),
         ([_row("Design Review"), _row("Lint Gate", "TIMED_OUT")], ["The job timed out."]),
-        ([_row("GPT 6.1 Review"), _row("Lint Gate")], None),
+        ([_row("GPT 6.2 Review"), _row("Lint Gate")], None),
         ([_row("UX Review"), _row("Coverage Gate")], HELD),
     ],
     ids=["a-lint-job-failed", "no-hold-annotation", "annotations-unreadable", "lint-gate-green"],
@@ -332,7 +332,7 @@ def test_a_red_without_the_hold_annotation_is_not_attributed_to_the_hold(rollup,
 
 
 def test_a_coverage_gate_timeout_is_not_attributed_to_the_hold():
-    rollup = [_row("GPT 6.1 Review"), _row("Lint Gate"), _row("Coverage Gate", "TIMED_OUT")]
+    rollup = [_row("GPT 6.2 Review"), _row("Lint Gate"), _row("Coverage Gate", "TIMED_OUT")]
     assert pr_status_verdict.ai_hold_gates(rollup, lambda entry: HELD) == {("Lint Gate", 7)}
 
 

@@ -50,7 +50,7 @@ const CHANNEL_FORMS: Record<string, { label: (t: TFn) => string; tokens: TokenFo
   },
 }
 
-/** How often the group asks again while a connection waits for a restart. */
+/** How often the group asks the host again which connections run. */
 const RESTART_POLL_MS = 15_000
 
 /** Whether the entry references a stored token for field *id* (`has_<id>`). */
@@ -170,10 +170,10 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     queryFn: () => api.botChannels(slug, member),
     enabled: on && !!slug && !!member,
     retry: false,
-    // A connection waiting for a restart turns Connected when the host publishes
-    // its key file, which no event announces: ask again while one waits.
+    // Server liveness changes without an event, so poll while the host can run a connection.
     refetchInterval: (query) =>
-      query.state.data?.connections.some((c) => waitsForRestart(c, query.state.data?.slack_transport === 'relay'))
+      query.state.data?.connections.some((c) =>
+        c.valid && !c.denied && !c.refused && !needsTokens(c, query.state.data?.slack_transport === 'relay'))
         ? RESTART_POLL_MS
         : false,
   })
