@@ -895,7 +895,8 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     session_key = turn.session_key
     if isinstance(exc, ChatBelowSandboxFloor):
         logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
-        turn._crew_log_error = type(exc).__name__
+        _crew_log_error = type(exc).__name__
+        turn._crew_log_error = _crew_log_error
         slot.append("error", redact(str(exc)), "msg msg-err", meta={"code": exc.code})
         # A fixed floor cannot be repaired by retrying or resetting this process.
         return
