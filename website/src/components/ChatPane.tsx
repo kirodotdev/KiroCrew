@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
-import { useOfflineQuietFor, usePaneOnline } from '../lib/offlineReading'
+import { usePaneOnline } from '../lib/offlineReading'
+import { useOutageFailure } from '../hooks/useOutageFailure'
 import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
@@ -681,9 +682,9 @@ export default function ChatPane({
     jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
     chipDefault, modelMarker,
   } = pickerModels
-  // In a pane reading offline, the page already says the link is down: a read
-  // that failed for that reason stays quiet until it is asked again.
-  const offlineQuiet = useOfflineQuietFor(selectionCapabilitiesQ.refetch)
+  // A read that failed during an outage stays quiet: the offline state already
+  // says the link is down, and the read is asked again once it is back.
+  const offlineQuiet = useOutageFailure(selectionCapabilitiesQ.isError, selectionCapabilitiesQ.errorUpdatedAt, selectionCapabilitiesQ.refetch)
   const appControls = useChatPaneSessionControls(slotKey, paneSlot, appSessionControls, installedAgents)
   // The pane header carries the same session colour as the sidebar row, read
   // from the display roster so a scope switch does not blank it.
