@@ -890,14 +890,15 @@ job wake. A teammate's Trust or YOLO pick in a session is owner-set
 from a session and reaches every plain session on the machine, the owner's and other
 teammates' too, never a Bot's or another chat that is not a session
 (`mode_scope.all_chats_plan`'s `sessions_only` checks the kind of chat, not who
-started it), and `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+started it; a maintainer's call, 2026-12-23), and the row's help says that reach to
+everyone: every open chat, yours and other people's, never a Bot's. `/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
 gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). There a teammate's
 pick stays on the page and the "Apply to open chats" switch starts off; turning it on
 is an All chats press from that session (`POST /api/chat/all-chats-mode` with the key),
 also for an unchanged default: it sets the new-chat default and applies the mode to
-those sessions, and the gateway takes it only when the named chat is a session. The
+every open plain session, the owner's and other teammates' too, and the gateway takes it only when the named chat is a session. The
 switch is drawn once the picked mode is allowed, so a pick over a stored default the
 policy blocks shows it too. The default-only write
 (`PUT /api/dashboard/config`, `default_approval_mode`) stays the machine owner's: a

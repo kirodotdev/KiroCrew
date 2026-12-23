@@ -22362,7 +22362,7 @@
       },
       "defaultApprovalMode": {
         "label": "Modo de aprobación predeterminado",
-        "description": "Los chats nuevos empiezan en este modo. Activa «Aplicar a los chats abiertos» para cambiar también tus chats abiertos, incluso los que ajustaste a mano. Los chats que no pueden usar Aprobar por mí están en Normal.",
+        "description": "Los chats nuevos empiezan en este modo. «Aplicar a los chats abiertos» cambia también todos los chats abiertos, los tuyos y los de otros, incluso los ajustados a mano. Los chats de Bot no cambian. Los chats que no pueden usar Aprobar por mí están en Normal.",
         "apply_to_open_chats": "Aplicar a los chats abiertos",
         "apply_failed": "No se pudieron cambiar los chats abiertos. Inténtalo de nuevo.",
         "applied_not_saved_one": "Se aplicó a {{count}} chat abierto, pero {{productName}} no pudo guardar el valor predeterminado.",

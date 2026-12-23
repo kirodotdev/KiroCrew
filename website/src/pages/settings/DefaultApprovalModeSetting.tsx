@@ -2,8 +2,9 @@
  * Settings ▸ Chat ▸ Sessions ▸ Default Approval Mode.
  *
  * The mode new chats start on (`dashboard.default_approval_mode`). A pick here
- * reaches new chats only. Turning on "Apply to open chats" then moves the open chats the
- * owner drives as well, a chat whose mode was picked by hand included, through
+ * reaches new chats only. Turning on "Apply to open chats" then moves every open plain
+ * chat as well, the owner's and every teammate's, a chat whose mode was picked by hand
+ * included, never a Bot's chat, through
  * the All chats route (`POST /api/chat/all-chats-mode`); a chat that cannot hold
  * Approve for me gets Normal, as the route decides. A new pick turns the switch back off.
  *
@@ -13,8 +14,8 @@
  * (`?session=`). The gateway refuses them the default alone, so their pick stays on
  * the page and the switch starts off: turning it on is an All chats press from that
  * session, also for an unchanged default. It sets the default and applies the mode to
- * every plain session on the machine, the owner's and other teammates' too. The
- * gateway checks the session.
+ * every plain session on the machine, the owner's and other teammates' too, never a
+ * Bot's chat (the row's help says so for everyone). The gateway checks the session.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
