@@ -570,20 +570,32 @@ class TestApplyConfig:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         reloaded: list[str] = []
+        may_end = asyncio.Event()
 
         async def reload(orch: Any, session_key: str) -> None:
+            await may_end.wait()
             reloaded.append(session_key)
 
         monkeypatch.setattr(boot, "_reload_chat", reload)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
         async with _running_host(monkeypatch, tmp_path, {}) as h:
-            # The child exits right after it listened: the server still reads ready,
-            # and does not listen. Its Bot's reload waits for the start after.
+            # Momo's child exits right after it listened: the server still reads
+            # ready, and does not listen. Scout's server is plainly down.
             h.exited.add("slack-momo")
-            h.save({"slack-momo": _entry([OWNER])})
+            h.down.add("slack-scout")
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
             await boot.apply_config()
-            assert reloaded == []
+            # Scout's comes up and is paid; that payment's end is where the payer
+            # looks again for a server to wait for, with Momo's child still gone.
+            h.up("slack-scout")
+            may_end.set()
+            await async_wait_until(lambda: reloaded == ["dashboard:chat-Scout"])
+            # Momo's next start listens: its reload is paid with no apply.
             h.exited.clear()
-            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Scout", "dashboard:chat-Momo"]
+            )
 
     @pytest.mark.asyncio
     async def test_a_removed_entry_stops_and_its_messages_are_held(
