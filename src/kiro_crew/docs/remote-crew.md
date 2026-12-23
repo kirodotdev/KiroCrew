@@ -119,6 +119,21 @@ and **Retry** connects it again.
 The registry file (`~/.kiro/crew/instances.json`) holds connection coordinates
 only. No key, password or token is ever written there.
 
+**From a shell.** `kirocrew remote-crew add` writes the same row as the form, for
+a script that has just launched a machine:
+
+```bash
+kirocrew remote-crew add --name "Build box" --ssm-target i-0123456789abcdef0 \
+  --aws-profile my-profile --aws-region us-east-1 --run-as ec2-user
+kirocrew remote-crew add --name "Lab" --ssh-host me@lab.example.com
+kirocrew remote-crew list
+kirocrew remote-crew update build-box --run-as jsmith
+```
+
+Reload the dashboard to see the row; it connects when you open it. `update`
+renames a crew or changes its SSM user, token TTL or remote `kirocrew` path; a
+change of host, port or transport, and removing a crew, stay in the panel.
+
 **From a link (desktop app).** A page that lists your machines can offer a
 `kirocrew://remote-crew/add?host=<ssh host>&user=<user>&port=<n>&name=<label>`
 link. Opening it brings the desktop app forward on this panel with the add form

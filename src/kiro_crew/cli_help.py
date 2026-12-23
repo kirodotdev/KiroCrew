@@ -115,6 +115,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("crew-bundle", "Package a crew into a reviewed bundle for a remote crew image"),
             ("tailnet", "Publish this dashboard on your tailnet (Tailscale)"),
             ("remote-control", "Turn personal Remote Control on or off, or see whether it is on"),
+            ("remote-crew", "List or add the remote crews this Crew opens over SSH or SSM"),
             (
                 "connected-computer",
                 "Share a folder on this computer with a remote gateway (feature preview)",

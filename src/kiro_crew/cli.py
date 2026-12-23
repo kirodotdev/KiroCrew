@@ -587,6 +587,9 @@ def main() -> None:
     from kiro_crew.remote_control.cli import register_parser as _register_remote_control
 
     _register_remote_control(sub)
+    from kiro_crew.instances.cli import register_parser as _register_remote_crew
+
+    _register_remote_crew(sub)
     cli_parser_admin.register_telemetry_parser(sub)
     from kiro_crew.project_settings_cli import register_parser as _register_project_settings
 
@@ -1269,6 +1272,10 @@ def main() -> None:
         from kiro_crew.remote_control.cli import run as _remote_control
 
         _remote_control(args)
+    elif args.command == "remote-crew":
+        from kiro_crew.instances.cli import run as _remote_crew
+
+        _remote_crew(args)
     elif args.command == "telemetry":
         from kiro_crew.cli_commands_telemetry import _telemetry
 
