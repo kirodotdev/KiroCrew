@@ -272,6 +272,12 @@ def _calls_named(msg: dict[str, Any]) -> dict[str, str]:
     return {key: str(meta[key]) for key in keys if meta.get(key) is not None}
 
 
+def _names_a_listen(msg: dict[str, Any]) -> bool:
+    from kiro_crew.mcp_gateway.backend_routing import _SUBSCRIPTION_ID_META_KEY
+
+    return _SUBSCRIPTION_ID_META_KEY in _calls_named(msg)
+
+
 def _key(req_id: Any) -> str:
     return json.dumps(req_id, sort_keys=True)
 
@@ -309,8 +315,6 @@ class PerChatCopy:
         self._starting: Any = None
         self.sessions: dict[str, "PerChatSession"] = {}
         self.init_request: Optional[dict[str, Any]] = None
-        #: This copy's own handshake answer, for one too large for the record.
-        self.handshake: Any = None
         self.initialized_seen = False
         self.log_level: Any = None
         #: Lists this chat was answered, from the record or by a copy since ended, with
@@ -416,7 +420,6 @@ class PerChatCopy:
                         raise ConnectionError(
                             str((reply.get("error") or {}).get("message") or "no handshake")
                         )
-                    self.handshake = reply["result"]
                     await asyncio.to_thread(
                         per_chat_record.note_handshake,
                         self.record_key,
@@ -508,12 +511,19 @@ class PerChatCopy:
 
         Every list it was answered (*given*) is asked again: one that differs, or that the
         server does not answer for, is announced to this copy's own sessions only, since
-        another chat's copy answers for itself. Then each
-        resource its sessions subscribed to on the connection before is subscribed again;
+        another chat's copy answers for itself. Each
+        resource its sessions subscribed to on the connection before is subscribed again,
+        behind no list or other resource: what changes before the server has it is told nobody;
         one the server now refuses keeps no holder, one it does not answer in time keeps its
         holders. Each request has its own bound. The
         chat's call that started the copy waits for this a while and then goes ahead.
         """
+        await asyncio.gather(
+            *(self._resubscribe(virtual, uri) for uri in list(self._subscribers)),
+            self._recheck_lists(virtual, given),
+        )
+
+    async def _recheck_lists(self, virtual: Any, given: dict[tuple[str, str], str]) -> None:
         for key in sorted(given):
             if self.closed or virtual.closed or self.virtual is not virtual:
                 return
@@ -523,26 +533,27 @@ class PerChatCopy:
         while self.unkept_lists and not self.closed:
             changed = _LIST_CHANGED[self.unkept_lists.pop()]
             await self.broadcast({"jsonrpc": "2.0", "method": changed})
-        for uri in list(self._subscribers):
-            if self.closed or virtual.closed or self.virtual is not virtual:
-                return
-            if uri not in self._subscribers:
-                continue  # its last holder left meanwhile
-            inner = self._next_id()
-            again = {"jsonrpc": "2.0", "id": inner, **_subscription(_SUBSCRIBE, uri)}
-            self._subscribing[inner] = uri
-            try:
-                by = time.monotonic() + _LATE_ANSWER_SECS
-                reply = await self._asked_at_start(virtual, again, by)
-                if reply is not None:
-                    await self._release_unheld(virtual, reply)
-            except ConnectionError:
-                return  # the server ended: the next start subscribes again
-            if reply is None:  # no refusal: the server may still take it, so it keeps its holders
-                logger.info("http_per_chat: %r did not answer a subscription", self.server)
-            elif "result" not in reply:
-                logger.info("http_per_chat: %r takes a subscription no more", self.server)
-                self._subscribers.pop(uri, None)
+
+    async def _resubscribe(self, virtual: Any, uri: str) -> None:
+        if self.closed or virtual.closed or self.virtual is not virtual:
+            return
+        if uri not in self._subscribers:
+            return  # its last holder left meanwhile
+        inner = self._next_id()
+        again = {"jsonrpc": "2.0", "id": inner, **_subscription(_SUBSCRIBE, uri)}
+        self._subscribing[inner] = uri
+        try:
+            by = time.monotonic() + _LATE_ANSWER_SECS
+            reply = await self._asked_at_start(virtual, again, by)
+            if reply is not None:
+                await self._release_unheld(virtual, reply)
+        except ConnectionError:
+            return  # the server ended: the next start subscribes again
+        if reply is None:  # no refusal: the server may still take it, so it keeps its holders
+            logger.info("http_per_chat: %r did not answer a subscription", self.server)
+        elif "result" not in reply:
+            logger.info("http_per_chat: %r takes a subscription no more", self.server)
+            self._subscribers.pop(uri, None)
 
     async def _recheck_list(
         self, virtual: Any, key: tuple[str, str], given: str, ask_by: float
@@ -629,13 +640,15 @@ class PerChatCopy:
             if msg.get("method") == "notifications/progress":
                 await self._progress(msg)
                 continue
+            if msg.get("method") == "notifications/resources/updated" and not _names_a_listen(msg):
+                # By its URI alone, as the daemon routes it, whatever call it says it is of.
+                await self._resource_updated(msg)
+                continue
             named = self._names_a_call(msg)
             if named is not None:
                 await _deliver(*named)
             elif _calls_named(msg) and msg.get("method") not in _LIST_CHANGED.values():
                 logger.debug("http_per_chat: %r told of a call that ended", self.server)
-            elif msg.get("method") == "notifications/resources/updated":
-                await self._resource_updated(msg)
             else:
                 await self.broadcast(msg)
 
@@ -925,7 +938,8 @@ class PerChatCopy:
             self._subscribing[inner] = uri
         self.last_activity = time.monotonic()
         try:
-            reply = await virtual.request(out)
+            asker = () if session.grant is None else (session.grant,)
+            reply = await virtual.request(out, *asker)
         except ConnectionError:
             lost = f"the MCP server {self.server!r} ended mid-call, so {OUTCOME_UNKNOWN}"
             self._note_state_lost()
@@ -1023,17 +1037,23 @@ class PerChatCopy:
         return True
 
     async def answer_from_record(self, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """The record's answer to a handshake or list request, when no copy runs."""
+        """The record's answer to a handshake or list request, when no copy runs.
+
+        A running copy's server answers its own handshake: the record may hold what
+        another chat's copy was told since, or nothing of one too large for it.
+        """
         method = str(msg.get("method"))
         params = msg.get("params")
         if method == "initialize":
             if self.init_request is None:
                 self.init_request = {k: v for k, v in msg.items() if k != "id"}
-            result = await asyncio.to_thread(
-                per_chat_record.recorded_handshake, self.record_key, method, params
-            )
-            if result is None and params == self.init_request.get("params"):
-                result = self.handshake
+            result = None
+            if self.running and params == self.init_request.get("params"):
+                result = await self._running_handshake()
+            if result is None:
+                result = await asyncio.to_thread(
+                    per_chat_record.recorded_handshake, self.record_key, method, params
+                )
         elif method in _LIST_METHODS:
             result = await asyncio.to_thread(
                 per_chat_record.recorded_list, self.record_key, method, params
@@ -1063,6 +1083,15 @@ class PerChatCopy:
         if method == "initialize":
             result = announced_handshake(result)
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
+
+    async def _running_handshake(self) -> Any:
+        """The running server's handshake answer, or ``None``. The daemon keeps it with the
+        server and answers a repeat itself (``backend_handshake._handle_initialize``)."""
+        try:
+            again = dict(self.init_request or {}, id=self._next_id())
+            return (await self.virtual.request(again)).get("result")
+        except ConnectionError:
+            return None
 
     def _note_given(self, method: str, params_json: str, digest: str) -> None:
         """Keep which answer this chat has to a list, or that it has one not kept."""
@@ -1236,6 +1265,8 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
+        #: The grant whose rule each of this session's requests is sent under.
+        self.grant: Any = None
         #: The grant's stub token: a hard stop of its session names it.
         self.stub_session_token = ""
         #: The grant's gate under the organization's sandbox rule, asked before the

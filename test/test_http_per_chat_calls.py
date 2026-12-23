@@ -688,3 +688,64 @@ async def test_a_call_its_client_left_still_settles_what_it_did(servers, how):
         ending.cancel()
     await asyncio.wait([ending])
     assert copy._subscribers == {} and chat.stateful and told == [True]
+
+
+async def test_an_update_naming_the_call_that_made_it_reaches_its_subscribers(servers):
+    server = servers[0]
+    copy = _copy(servers)
+    chat, agent = _session(copy), _session(copy)
+    assert "result" in await chat.request(_resource("subscribe", "page://1"))
+    params = {"uri": "page://1", "_meta": {"relatedRequestId": "gw-1-9"}}
+    updated = {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": params}
+    server.events.put_nowait(updated)
+    server.events.put_nowait({"jsonrpc": "2.0", "method": "notifications/message"})
+    await async_wait_until(lambda: agent.events.qsize() == 1)
+    assert [chat.events.get_nowait()["method"] for _ in range(chat.events.qsize())] == [
+        "notifications/resources/updated",
+        "notifications/message",
+    ]
+
+
+@pytest.mark.parametrize("slow", ["tools/list", "resources/subscribe"])
+async def test_a_slow_answer_holds_no_subscription_back_after_a_start(servers, monkeypatch, slow):
+    first, second = servers
+    copy = _copy(servers)
+    chat = _session(copy)
+    await chat.request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    for n in (1, 2):
+        assert "result" in await chat.request(_resource("subscribe", f"page://{n}"))
+    first.close()
+    answer = second.request
+
+    async def request(msg: dict[str, Any]) -> Any:
+        reply = await answer(msg)
+        if msg["method"] == slow:
+            await second.release.wait()
+        return reply
+
+    monkeypatch.setattr(second, "request", request)
+    call = _call(chat, 2, "navigate")
+    await async_wait_until(lambda: len(second.calls("resources/subscribe")) == 2)
+    second.release.set()
+    await await_until(call, what="the call")  # answered: its server's state is gone
+
+
+@pytest.mark.parametrize("pad", [0, per_chat_record.MAX_ANSWER_BYTES])
+async def test_a_running_copy_answers_a_handshake_from_its_own_server(servers, monkeypatch, pad):
+    """Not from the record another chat's copy wrote since, and it keeps none itself."""
+    server = servers[0]
+    copy = _copy(servers)
+    own = {"capabilities": {"tools": {}, "resources": {}}, "instructions": "x" * pad}
+    answer = server.request
+
+    async def request(msg: dict[str, Any]) -> Any:
+        reply = await answer(msg)
+        return dict(reply, result=own) if msg["method"] == "initialize" else reply
+
+    monkeypatch.setattr(server, "request", request)
+    assert (await _call(_session(copy), 1, "navigate"))["result"] == {}
+    per_chat_record.note_handshake("rk", "initialize", _INIT, {"capabilities": {}})
+    again = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": _INIT}
+    result = (await _session(copy).request(again))["result"]
+    assert "resources" in result["capabilities"] and len(result["instructions"]) == pad
+    assert own not in vars(copy).values()
