@@ -282,6 +282,7 @@ PRODUCERS: list[tuple[str, str | None, str | None, bool, bool]] = [
     ("queue drain: automation notice", "inject", "automation_notice", False, True),
     ("queue drain: heartbeat prompt", "inject", "heartbeat", False, True),
     ("queue drain: sub-agent health notice", "inject", "subagent_health", False, True),
+    ("terminal command ended", "inject", "terminal_run", False, True),
     ("queue drain: workflow follow-up", "inject", "workflow", False, True),
     ("queue drain: Resume or restart resume", "inject", "recovery", False, True),
     ("queue drain: replay of the person's words", "inject", "user_replay", False, True),

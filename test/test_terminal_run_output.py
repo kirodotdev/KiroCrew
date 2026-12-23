@@ -4,8 +4,8 @@ Pins ``dashboard.terminal_run_output`` and its route
 (``handlers/mate_terminal_run``): a run that names its tab is watched until it ends
 or the wait runs out; its exit code and output tail, cleaned, cut, scrubbed and
 fenced, go to a Bot's own thread as its ``[User action]`` line and to any other
-chat as context for its next turn, never while a turn runs. A copied run sends
-nothing, a tab of another chat is not read, and the route stays owner-only with
+chat as context a turn is then started for (``test_terminal_run_wake``). A copied
+run sends nothing and says so, a tab of another chat is not read, and the route stays owner-only with
 app tokens refused.
 """
 
@@ -23,8 +23,9 @@ from kiro_crew import members as members_mod
 from kiro_crew.dashboard import mate_thread_wakes as wakes
 from kiro_crew.dashboard import mate_user_actions as actions
 from kiro_crew.dashboard import terminal_run_output as tro
+from kiro_crew.dashboard import terminal_run_wake
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 MATE, CHAT = "member-atlas", "chat-main"
 PROMPT = b"me@host:~/proj$ "
@@ -52,6 +53,7 @@ class _Sess:
         self.run_output_accepted = False
         self.run_editor_reading = False
         self.run_editor_reading_at_next = False
+        self.run_output_typed_at = b""
         self.shell = "/bin/bash"
 
     def run(self, out: bytes) -> None:
@@ -59,6 +61,11 @@ class _Sess:
         self.run_output_from = self.output_bytes
         self.scrollback.extend(out)
         self.output_bytes += len(out)
+
+    def type_key(self) -> None:
+        """The person's first key after the command (``_write_terminal_input``)."""
+        self.run_output_next = self.output_bytes
+        self.run_output_typed_at = bytes(self.scrollback[self.run_output_from :])
 
 
 class _Notices:
@@ -112,6 +119,8 @@ def instant(monkeypatch):
     """No waiting: every poll is immediate, and the shell's foreground is scripted."""
     monkeypatch.setattr(tro, "_POLL_SECONDS", 0)
     monkeypatch.setattr(tro, "_QUIET_SECONDS", 0)
+    monkeypatch.setattr(tro, "_SLOW_POLL_SECONDS", 0)
+    monkeypatch.setattr(tro, "WATCH_SECONDS", 0)
     # The fake PTY stands for a POSIX tab on every host, Windows included.
     monkeypatch.setattr(tro.platform_compat, "IS_POSIX", True)
     script: list[bool] = []
@@ -121,6 +130,27 @@ def instant(monkeypatch):
 
     monkeypatch.setattr(tro, "_shell_in_front", front)
     return script
+
+
+@pytest.fixture(autouse=True)
+def woken(monkeypatch):
+    """The entries a turn was scheduled for (``test_terminal_run_wake`` runs it)."""
+    entries: list[dict[str, Any]] = []
+
+    def schedule(state, slot, entry, *, stop_generation):
+        entries.append(entry)
+
+    monkeypatch.setattr(terminal_run_wake, "schedule", schedule)
+    return entries
+
+
+@pytest.fixture
+def notices(monkeypatch):
+    from kiro_crew.dashboard import state as state_mod
+
+    rows = _Notices()
+    monkeypatch.setattr(state_mod, "append_and_surface", rows)
+    return rows
 
 
 @pytest.fixture
@@ -345,7 +375,7 @@ def test_a_bot_thread_hears_the_exit_code_and_output(instant, queued, kind):
 
 
 @pytest.mark.parametrize("kind", _CONTEXT_CHATS)
-def test_any_other_chat_gets_the_output_as_next_turn_context(instant, queued, kind):
+def test_any_other_chat_gets_the_output_and_a_turn(instant, queued, woken, kind):
     slot = _Slot(CHAT, mate=False, **kind)
     state = _State(slot)
     _watched(state, CHAT, b"ls\r\nREADME.md\r\n" + PROMPT)
@@ -355,6 +385,7 @@ def test_any_other_chat_gets_the_output_as_next_turn_context(instant, queued, ki
     assert queued == []
     [entry] = slot.context
     assert entry["source"] == "terminal-run" and "README.md" in entry["content"]
+    assert woken == [entry]
     assert "finished. This shell does not report exit codes" in entry["content"]
 
 
@@ -372,14 +403,67 @@ def test_a_chat_with_a_running_turn_gets_it_for_its_next_turn_at_once(instant, q
     assert "README.md" in entry["content"]
 
 
-def test_a_run_that_outlasts_the_wait_is_still_running(instant, queued, monkeypatch):
+def test_a_run_that_outlasts_the_wait_is_queued_and_starts_no_turn(
+    instant, queued, woken, monkeypatch
+):
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    _watched(state, MATE, b"npm run dev\r\nready on :5173\r\n")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    _watched(state, CHAT, b"npm run dev\r\nready on :5173\r\n")
+    instant.append(False)
+    _run(state, CHAT, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert "still running after 0 seconds" in entry["content"]
+    assert "ready on :5173" in entry["content"]
+    assert woken == [] and queued == []
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
+def test_the_end_of_a_long_run_is_delivered_once(instant, queued, woken, monkeypatch, read):
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(tro, "WATCH_SECONDS", FALLBACK_TIMEOUT_SECS)
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make\r\n\x1b[?2004l\rworking\r\n")
+    sess.run_output_accepted = True
+    instant.append(False)
+
+    async def go():
+        assert tro.start(state, CHAT, "t1", command="make", source="code_block")
+        await async_wait_until(lambda: slot.context, describe=lambda: "the still-running note")
+        if read:
+            slot.context.clear()  # the user's next message took it
+        more = b"built\r\n" + PROMPT + b"\x1b[?2004h"
+        sess.scrollback.extend(more)
+        sess.output_bytes += len(more)
+        sess.run_editor_reading = True
+        instant[:] = [True]
+        await await_until(asyncio.gather(*state._terminal_run_output_tasks), what="the watch")
+
+    asyncio.run(go())
+    assert queued == []
+    [text] = [entry["content"] for entry in slot.context]
+    assert "It finished." in text and "built" in text and "still running" not in text
+    assert woken == slot.context
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_bot_keeps_its_one_line_at_the_wait_or_the_first_key(
+    instant, queued, woken, monkeypatch, typed
+):
+    if not typed:
+        monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    slot = _Slot(MATE, mate=True)
+    state = _State(slot)
+    sess = _watched(state, MATE, b"npm run dev\r\nready on :5173\r\n")
+    if typed:
+        sess.type_key()
     instant.append(False)
     _run(state, MATE, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
-    line = queued[0][1]
-    assert "still running after 0 seconds" in line and "ready on :5173" in line
+    [(_, line)] = queued
+    assert "ready on :5173" in line
+    assert ("More was typed" if typed else "still running after 0 seconds") in line
+    assert slot.context == [] and woken == []
 
 
 def test_a_copied_command_sends_no_output(instant, queued):
@@ -393,6 +477,34 @@ def test_a_copied_command_sends_no_output(instant, queued):
     assert len(queued) == 1 and "<<<terminal output" not in queued[0][1]
     assert chat.context == []
     assert not state._terminal_sessions["t1"].run_output_claimed
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"outcome": "copied"},
+        {"outcome": "failed", "reason": "no_tab"},
+        pytest.param({"outcome": "ran", "session_id": "gone"}, id="ran-in-an-unreadable-tab"),
+    ],
+)
+def test_a_run_the_agent_cannot_read_says_so_in_the_chat(instant, queued, woken, notices, body):
+    mate, chat = _Slot(MATE, mate=True), _Slot(CHAT, mate=False)
+    state = _State(mate, chat)
+    for key in (MATE, CHAT):
+        _run(state, key, {"command": "ls", **body})
+    # The Bot hears it on its [User action] line; the chat's user reads the row.
+    assert [key for key, _ in queued] == [MATE]
+    assert [key for key, _ in notices.rows] == [CHAT]
+    assert notices.metas == [{"notice": "terminal_output_not_read"}]
+    assert woken == [] and chat.context == []
+
+
+def test_a_typed_command_nobody_can_read_says_so(instant, notices):
+    # A Windows tab, say.
+    state = _State(_Slot(CHAT, mate=False))
+    body = {"command": "ls", "outcome": "ran", "source": "composer", "session_id": "gone"}
+    _run(state, CHAT, body)
+    assert notices.metas == [{"notice": "terminal_output_not_read"}]
 
 
 def test_a_tab_of_another_chat_is_not_read(instant, queued):
@@ -509,30 +621,88 @@ def test_an_exit_mark_inside_the_output_is_not_the_runs_status():
     assert tro.exit_code(own, prompt) == 0
 
 
-def test_a_second_command_in_the_tab_ends_the_read(instant, queued):
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"make\r\nbuilt\r\n")
-    sess.run_output_next = sess.output_bytes
+def test_a_second_command_in_the_tab_ends_the_read(instant, monkeypatch):
+    monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"make\r\nbuilt\r\n")
+    sess.type_key()
     later = b"rm -rf out\r\nremoved\r\n"
     sess.scrollback.extend(later)
     sess.output_bytes += len(later)
     instant.append(False)
-    _run(state, MATE, {"command": "make", "outcome": "ran", "session_id": "t1"})
-    line = queued[0][1]
+    _run(state, CHAT, {"command": "make", "outcome": "ran", "session_id": "t1"})
+    line = slot.context[0]["content"]
     assert "More was typed into its tab" in line
     assert "built" in line and "removed" not in line
 
 
-def test_a_zsh_run_waits_for_the_line_editor_to_take_the_command(instant, queued, monkeypatch):
+def test_an_answered_command_is_delivered_when_it_ends(instant, woken):
+    # The person answered its question: what follows the typing stays private, and
+    # the run is still waited for.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"deploy\r\n\x1b[?2004l\rPassword: ")
+    sess.run_output_accepted = True
+    sess.type_key()
+    later = b"typed-later\r\ndeployed\r\n\x1b]133;D;0\x07" + PROMPT + b"\x1b[?2004h"
+    sess.scrollback.extend(later)
+    sess.output_bytes += len(later)
+    sess.run_editor_reading = True
+    instant.extend([False, False, True])
+    _run(state, CHAT, {"command": "deploy", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert woken == [entry]
+    assert "It finished. More was typed" in entry["content"]
+    # The mark may be a later command's, or one a program printed.
+    assert "its exit code is not known" in entry["content"]
+    assert "Password:" in entry["content"] and "typed-later" not in entry["content"]
+
+
+def test_an_answered_run_keeps_what_it_printed_before_the_answer(instant, woken):
+    # So much was printed after the answer that the scrollback let the plan go.
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"deploy\r\n\x1b[?2004l\rPlan: 3 changes. Go on? ")
+    sess.run_output_accepted = True
+    sess.type_key()
+    later = b"log\r\n" * 40 + PROMPT + b"\x1b[?2004h"
+    sess.scrollback.extend(later)
+    sess.output_bytes += len(later)
+    del sess.scrollback[:-100]
+    sess.run_editor_reading = True
+    instant.extend([False, True])
+    _run(state, CHAT, {"command": "deploy", "outcome": "ran", "session_id": "t1"})
+    [entry] = slot.context
+    assert woken == [entry] and "Plan: 3 changes. Go on?" in entry["content"]
+
+
+@pytest.mark.parametrize("front, reading", [(True, True), (False, False)])
+def test_a_childs_own_line_editor_is_not_the_shells_prompt(monkeypatch, front, reading):
+    # `bash -i` or a REPL marks its reads too, and typing there ends nothing.
+    from kiro_crew.dashboard.handlers import terminal_transport as tt
+    from kiro_crew.dashboard.handlers.terminal_session import _TerminalSession
+
+    sess = _TerminalSession(session_id="t1", master_fd=-1)  # wokeignore:rule=master
+    ws = object()
+    sess.ws, sess.run_output_from, sess.run_editor_reading = ws, 0, True
+    monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
+    monkeypatch.setattr(tt, "shell_in_front", lambda sess: front)
+    asyncio.run(tt._write_terminal_input(sess, ws, b"l"))
+    assert sess.run_editor_reading_at_next is reading
+
+
+def test_a_zsh_run_waits_for_the_line_editor_to_take_the_command(instant, monkeypatch):
     # zsh still reading its startup files: it holds the foreground, prints
     # nothing, and has not drawn a prompt, so the run has not started.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"ls\r\n", sid="t1")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"ls\r\n", sid="t1")
     sess.shell = "/bin/zsh"
     instant.append(True)
-    _run(state, MATE, {"command": "ls", "outcome": "ran", "session_id": "t1"})
-    assert "did not mark when it started or finished" in queued[0][1]
+    _run(state, CHAT, {"command": "ls", "outcome": "ran", "session_id": "t1"})
+    assert "did not mark when it started or finished" in slot.context[0]["content"]
 
 
 def test_a_zsh_run_ends_once_the_line_editor_took_it(instant, queued):
@@ -613,16 +783,17 @@ def test_any_later_line_ends_the_read(monkeypatch):
     assert sess.run_output_next == sess.output_bytes
 
 
-def test_a_builtin_waiting_for_input_is_not_done(instant, queued, monkeypatch):
+def test_a_builtin_waiting_for_input_is_not_done(instant, monkeypatch):
     # bash's `read` holds the foreground and prints its question, but its line
     # editor never reads a new prompt line, so the run has not ended.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    sess = _watched(state, MATE, b"read -p 'Continue? ' a\r\n\x1b[?2004l\rContinue? ")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"read -p 'Continue? ' a\r\n\x1b[?2004l\rContinue? ")
     sess.run_output_accepted = True
     instant.append(True)
-    _run(state, MATE, {"command": "read -p 'Continue? ' a", "outcome": "ran", "session_id": "t1"})
-    assert "still running" in queued[0][1]
+    _run(state, CHAT, {"command": "read -p 'Continue? ' a", "outcome": "ran", "session_id": "t1"})
+    assert "still running" in slot.context[0]["content"]
 
 
 def test_a_marked_run_ends_when_its_prompt_reads_again(instant, queued):
@@ -688,21 +859,25 @@ def test_the_first_typed_key_after_the_command_ends_the_read(monkeypatch, frame,
     monkeypatch.setattr(tt, "_write_all", lambda fd, data: None)
     asyncio.run(tt._write_terminal_input(sess, ws, b"read -p 'PIN: ' p\r"))
     assert sess.run_output_from == 0 and sess.run_output_next is None
+    sess.scrollback.extend(b"PIN: ")
+    sess.output_bytes += 5
     asyncio.run(tt._write_terminal_input(sess, ws, frame))
     assert (sess.run_output_next is not None) is cuts
+    assert sess.run_output_typed_at == (b"PIN: " if cuts else b"")
 
 
-def test_an_unmarked_builtin_is_not_reported_finished(instant, queued, monkeypatch):
+def test_an_unmarked_builtin_is_not_reported_finished(instant, monkeypatch):
     # bash with bracketed paste off: `read -t 5` holds the foreground and starts
     # no child, so nothing says the run ended; at the deadline it is unknown.
     monkeypatch.setattr(tro, "WAIT_SECONDS", 0)
-    state = _State(_Slot(MATE, mate=True))
-    _watched(state, MATE, b"read -t 5 a; echo finished\r\n")
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    _watched(state, CHAT, b"read -t 5 a; echo finished\r\n")
     instant.append(True)
     _run(
-        state, MATE, {"command": "read -t 5 a; echo finished", "outcome": "ran", "session_id": "t1"}
+        state, CHAT, {"command": "read -t 5 a; echo finished", "outcome": "ran", "session_id": "t1"}
     )
-    assert "did not mark when it started or finished" in queued[0][1]
+    assert "did not mark when it started or finished" in slot.context[0]["content"]
 
 
 def test_an_unmarked_shell_ends_on_its_osc_133_end_mark(instant, queued):
@@ -753,6 +928,17 @@ def test_a_tab_closed_mid_run_is_not_reported_finished(instant, queued):
     assert "It finished." not in line
 
 
+def test_a_tab_closed_mid_run_starts_no_turn(instant, woken, notices):
+    slot = _Slot(CHAT, mate=False)
+    state = _State(slot)
+    sess = _watched(state, CHAT, b"npm run dev\r\nready on :5173\r\n")
+    sess.proc.returncode = -1
+    instant.append(False)
+    _run(state, CHAT, {"command": "npm run dev", "outcome": "ran", "session_id": "t1"})
+    assert len(slot.context) == 1 and woken == []
+    assert notices.metas == [{"notice": "terminal_output_waiting"}]
+
+
 def test_a_child_too_quick_to_see_ends_on_the_prompt_drawn_again(instant, queued):
     # bash 4 writes no paste or OSC 133 marks, and `ls` exits between two polls:
     # the prompt drawn again after its output says the run ended.
@@ -794,7 +980,7 @@ def test_a_long_first_line_keeps_its_output_once_its_mark_is_gone():
 def test_typing_at_the_returned_prompt_keeps_the_run_done(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"ls\r\nREADME.md\r\n\x1b]133;D;0\x07" + PROMPT)
-    sess.run_output_next = sess.output_bytes
+    sess.type_key()
     sess.run_editor_reading_at_next = True
     sess.scrollback.extend(b"g")
     sess.output_bytes += 1
@@ -817,7 +1003,7 @@ def test_the_editor_state_at_the_typed_key_decides_the_run(instant, queued):
     state = _State(_Slot(MATE, mate=True))
     sess = _watched(state, MATE, b"read -n 1 a; echo finished\r\n\x1b[?2004l\r")
     sess.run_output_accepted = True
-    sess.run_output_next = sess.output_bytes
+    sess.type_key()
     sess.run_editor_reading_at_next = False
     sess.run_editor_reading = True  # the later prompt
     instant.append(True)

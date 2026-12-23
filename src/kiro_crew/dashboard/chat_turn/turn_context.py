@@ -15,6 +15,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.context_assembly.markers import neutralize_background_context_frame
 from kiro_crew.dashboard.chat_utils import slot_history_key, transcripts_share_file
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    TERMINAL_RUN_ENTRY_KEY,
+    TERMINAL_RUN_FRAME_CONTRACT,
+)
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.session_context_scope import withholds_memory as _slot_withholds_memory
 
@@ -431,9 +435,14 @@ def _drain_pending_frames(
         # never fires and the header would render [Background context from ""],
         # an unattributed block under a "not authored by the user" claim.
         source = entry.get("source") or "app"
+        contract = (
+            TERMINAL_RUN_FRAME_CONTRACT
+            if entry.get(TERMINAL_RUN_ENTRY_KEY) is True
+            else _CONTEXT_FRAME_CONTRACT
+        )
         frame = (
             f'[Background context from "{source}"]\n'
-            f"{_CONTEXT_FRAME_CONTRACT}\n"
+            f"{contract}\n"
             # A copy of the frame inside the content cannot end this frame early.
             f'{neutralize_background_context_frame(entry["content"])}\n'
             f"[End of background context]\n"

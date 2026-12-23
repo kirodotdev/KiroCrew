@@ -248,6 +248,10 @@ GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 # (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
 GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
 GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+# The command was copied, did not run, or ran in a tab the gateway cannot read.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ = "terminal_output_not_read"
+# The output is queued and no turn starts for it (``dashboard/terminal_run_wake``).
+GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
@@ -268,6 +272,12 @@ GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
 )
 GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
     "Paste the output yourself if the agent needs it. It looked like a password or key."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
+    "The agent can't see this command's output. Paste it into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
+    "The agent gets this command's output with your next message."
 )
 
 

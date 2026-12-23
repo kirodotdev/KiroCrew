@@ -10322,6 +10322,7 @@
         "announced_no_action_continuing": "宣言のみで未実行 · 継続を自動送信しました",
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
+        "command_finished": "コマンドが終了しました",
         "consolidated_summary_requested": "統合サマリーを要求しました",
         "content_filter_declined": "コンテンツフィルターがターンを拒否しました",
         "context_compacted": "コンテキストを圧縮しました",
@@ -10330,6 +10331,7 @@
         "empty_output_continuing": "エージェントから出力がありませんでした・継続を自動送信しました",
         "fallback_model_continuing": "フォールバックモデルに切り替えました · 継続を自動送信しました",
         "hook_loop_halted": "フックループを停止しました",
+        "output_sent_to_the_agent": "出力をエージェントに送信しました",
         "sent_after_the_previous_turn_ended": "前のターンの終了後に送信",
         "injected_by_the_gateway": "ゲートウェイによって挿入されました",
         "n_patterns": "パターン {{count}} 件",
@@ -10680,6 +10682,8 @@
         "throttle_resuming": "リクエストが制限されています — この回答を仕上げています…"
       },
       "gatewayNotice": {
+        "terminal_output_not_read": "エージェントはこのコマンドの出力を見られません。エージェントに必要なら、メッセージに貼り付けてください。",
+        "terminal_output_waiting": "エージェントは次のメッセージと一緒にこのコマンドの出力を受け取ります。",
         "turn_limit_minutes_other": "{{count}}分",
         "turn_limit_hours_other": "{{count}}時間",
         "background_turn_waited_other": "{{count}}分",

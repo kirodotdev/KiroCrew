@@ -22,7 +22,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON
+from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, shell_in_front
 
 if platform_compat.IS_POSIX:
     import fcntl
@@ -582,7 +582,13 @@ async def _write_terminal_input(
             # recorded. The terminal's own replies to the program's queries are
             # not input the user typed.
             sess.run_output_next = sess.output_bytes
-            sess.run_editor_reading_at_next = sess.run_editor_reading
+            printed = sess.output_bytes - sess.run_output_from
+            sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
+            # A child with a line editor of its own (`bash -i`, a REPL) marks its
+            # reads too: only the tab's shell in front is back at its prompt.
+            sess.run_editor_reading_at_next = (
+                sess.run_editor_reading and shell_in_front(sess) is not False
+            )
         if sess.winpty is not None:
             # ConPTY's write buffers the full payload and returns len(data)
             # unconditionally (see conpty.WindowsPty.write).

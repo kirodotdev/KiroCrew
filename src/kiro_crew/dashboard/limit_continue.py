@@ -153,11 +153,11 @@ def _instant(raw: object) -> float | None:
 _PERSON_CHANGE_KINDS = frozenset({SESSION_SWITCH_KIND, SESSION_RELOAD_KIND})
 
 
-def limit_reset_of(messages: list[dict]) -> float | None:
-    """When the limit the chat ends on resets (epoch seconds), else ``None``.
+def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
+    """The ``meta`` of the usage-limit row the chat ends on, else ``None``.
 
-    Walks back to the newest ``error`` row. It counts only when it is a usage-limit
-    row naming a readable ``reset_at``; a user or assistant row with content first
+    Walks back to the newest ``error`` row, which counts only when it is a
+    usage-limit row; a user or assistant row with content first
     means the chat moved on. A system notice is not a turn and is walked past,
     except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
     a person's own change to the chat and still ends the wait.
@@ -167,12 +167,19 @@ def limit_reset_of(messages: list[dict]) -> float | None:
         raw = m.get("meta")
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         if role == "error":
-            return _instant(meta.get("reset_at")) if meta.get("kind") == USAGE_LIMIT_KIND else None
+            return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
             continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
+
+
+def limit_reset_of(messages: list[dict]) -> float | None:
+    """When the limit the chat ends on (:func:`usage_limit_row`) resets, in epoch
+    seconds; ``None`` with no such row or no readable ``reset_at``."""
+    meta = usage_limit_row(messages)
+    return None if meta is None else _instant(meta.get("reset_at"))
 
 
 def cancel(slot_key: str) -> bool:

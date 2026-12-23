@@ -9,6 +9,7 @@ family that holds the name.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
@@ -143,6 +144,9 @@ class _TerminalSession:
     # (``dashboard.terminal_run_output``).
     run_output_from: int | None = None
     run_output_next: int | None = None
+    #: What the command had printed by then, as the scrollback held it: output after
+    #: the typing would push it out before the run ends.
+    run_output_typed_at: bytes = b""
     run_output_claimed: bool = False
     # Whether the line editor has taken that command: its bracketed-paste "off"
     # mark was seen in the output after it, checked as each read is recorded so
@@ -176,6 +180,15 @@ class _TerminalSession:
     # must confirm ownership while holding this lock. It also keeps a frame
     # contiguous when ``_write_all`` needs several ``os.write`` calls.
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def shell_in_front(sess: _TerminalSession) -> bool | None:
+    """Whether the shell holds a POSIX terminal's foreground; None when it cannot be read."""
+    try:
+        fg = os.tcgetpgrp(sess.master_fd)  # wokeignore:rule=master
+    except (AttributeError, OSError):  # Windows has no tcgetpgrp
+        return None
+    return sess.proc is not None and fg == sess.proc.pid
 
 
 #: The line editor's bracketed-paste "off" mark (bash 5.1+, zsh 5.1+): written once

@@ -156,6 +156,8 @@ const NOTICE_FAMILIES = {
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
   terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -274,6 +276,8 @@ const COPY_KEY = {
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
   terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
+  terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
+  terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -702,6 +706,14 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^Paste the output yourself if the agent needs it\. It looked like a password or key\.$/u,
     token: 'terminal_output_not_queued_secret',
+  },
+  {
+    re: /^The agent can't see this command's output\. Paste it into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_read',
+  },
+  {
+    re: /^The agent gets this command's output with your next message\.$/u,
+    token: 'terminal_output_waiting',
   },
 ]
 
