@@ -424,16 +424,11 @@ def endorsing(
     # raises under enforcement when the copy is unreadable
     prior = endorsed_bytes(leaf)
     _mark_inflight(leaf, prior)
-    try:
-        record(leaf, content, strict=enforcing)
-    except BaseException:
-        _clear_inflight(leaf)
-        raise
+    record(leaf, content, strict=enforcing)
     try:
         yield
         _clear_inflight(leaf)
     except BaseException:
-        _clear_inflight(leaf)
         if enforcing:
             _restore_endorsed(leaf, prior, "after a failed write")
             # A load inside the window served the attempted copy and cached it under
@@ -554,7 +549,7 @@ def endorsed_bytes(leaf: str) -> bytes | None:
     return held
 
 
-def _restore_endorsed(leaf: str, prior: bytes | None, when: str) -> None:
+def _restore_endorsed(leaf: str, prior: bytes | None, when: str, *, own_note: bool = True) -> None:
     """Put *prior* back as the endorsed copy of *leaf* (``None``: no copy).
 
     When that write fails too, the copy file is left holding bytes that were never
@@ -569,6 +564,8 @@ def _restore_endorsed(leaf: str, prior: bytes | None, when: str) -> None:
             _unrestored.pop(str(path), None)
         else:
             record(leaf, prior, strict=True)
+        if own_note:  # only now: until the copy is back, the next start needs it
+            _clear_inflight(leaf)
         return
     except Exception:
         logger.warning(
@@ -650,71 +647,123 @@ def _mark_inflight(leaf: str, prior: bytes | None) -> None:
     A save endorses before it renames, so a gateway stopped in between (a crash, a
     kill, a restart or an update mid-save) leaves the file holding *prior*, the
     version the gateway endorsed before, beside a copy it never published. The note
-    sits in the directory no sandbox can write, and names only bytes the gateway
-    itself endorsed. Best effort: a failure here only loses that recovery.
+    sits in the directory no sandbox can write. With no copy to replace (*prior* is
+    ``None``: a file's first save) it names the on-disk file instead, which was served
+    as written, or its absence. Best effort: a failure here only loses that recovery.
     """
-    if leaf != LEAF_CONFIG or prior is None:
-        return
     try:
-        _inflight_path(leaf).parent.mkdir(mode=_DIR_MODE, exist_ok=True)
-        digest = hashlib.sha256(prior).hexdigest()
-        atomic_write(_inflight_path(leaf), f"{digest}\n".encode("ascii"), mode=_FILE_MODE)
+        path = _inflight_path(leaf)
+        path.parent.parent.mkdir(mode=_DIR_MODE, exist_ok=True)
+        path.parent.mkdir(mode=_DIR_MODE, exist_ok=True)
+        if prior is None:
+            note = _UNENDORSED_NOTE + _signature_of(_disk_bytes_or_raise(leaf))
+        else:
+            note = disk_signature(prior)
+        atomic_write(path, f"{note}\n".encode("ascii"), mode=_FILE_MODE)
     except Exception:
         logger.debug("loosening provenance: could not note %s's save", leaf, exc_info=True)
 
 
 def _clear_inflight(leaf: str) -> None:
-    if leaf != LEAF_CONFIG:
-        return
     with contextlib.suppress(OSError):
         _inflight_path(leaf).unlink(missing_ok=True)
 
 
-def _inflight_digest(leaf: str) -> str | None:
+#: Starts the note of a save that found no endorsed copy.
+_UNENDORSED_NOTE = "unendorsed:"
+
+
+def _inflight_note(leaf: str) -> tuple[bool, str] | None:
+    """``(whether a copy existed, the file's signature)`` before a stopped save of *leaf*."""
     try:
         text = _read_regular(_inflight_path(leaf)).decode("ascii").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    return text if len(text) == 64 else None
+    signature = text.removeprefix(_UNENDORSED_NOTE)
+    had_copy = signature == text
+    if len(signature) == 64 or (not had_copy and signature == REMOVED_SIGNATURE):
+        return had_copy, signature
+    return None
 
 
 def adopt_interrupted_save() -> None:
-    """At gateway start, take back a ``config.json`` a stopped save left behind.
+    """At gateway start, take back each protected file a stopped save left behind.
 
-    :func:`adopt_unendorsed` runs this once at start, before any session. When the
+    Run before the start first needs the config, and again by :func:`adopt_unendorsed`. When the
     last run stopped between a save's endorsement and its rename, the file still
-    holds the version endorsed before that save (:func:`_mark_inflight`): it is
-    endorsed again instead of being held pending. Anything else on disk stays
-    pending. All of it runs under the config writers' lock, taken without waiting: a
+    holds the version from before that save (:func:`_mark_inflight`): it is
+    endorsed again instead of being held pending, or, when it had no copy before the
+    save and is missing or not :func:`_adoptable`, the copy the save made is removed.
+    Anything else stays pending. It all runs under the file's writers' lock, not waiting: a
     writer that holds it (a CLI save beside this start) owns the note and removes it
     itself, so nothing is read or removed then. Otherwise the note is removed once
-    this start has decided, so it never outlives one start, and kept when the
+    this start has decided, and kept when the file could not be read or the
     recovery itself could not be written.
     """
-    leaf = LEAF_CONFIG
-    if _inflight_digest(leaf) is None:
-        return
+    for leaf in PROTECTED_LEAVES:
+        if _inflight_note(leaf) is not None:
+            _take_back_interrupted(leaf)
+
+
+def _try_writer_lock(leaf: str) -> contextlib.AbstractContextManager[bool]:
+    """The lock *leaf*'s own writer takes, without waiting."""
     # Function-local: loader_document imports this module.
     from kiro_crew.config.loader_document import try_config_write_lock
 
-    with try_config_write_lock(config_dir() / leaf) as locked:
+    # enable_state.save_state locks beside the name it replaces, a link included.
+    return try_config_write_lock(config_dir() / leaf, follow_link=leaf != LEAF_COMPUTER_USE)
+
+
+def _take_back_interrupted(leaf: str) -> None:
+    with _try_writer_lock(leaf) as locked:
         if not locked:
             return
-        digest = _inflight_digest(leaf)
-        if digest is None:
+        note = _inflight_note(leaf)
+        if note is None:
             return
-        disk = _disk_bytes(leaf)
-        if disk is None or hashlib.sha256(disk).hexdigest() != digest:
+        had_copy, signature = note
+        try:
+            disk = _disk_bytes_or_raise(leaf)
+        except OSError:
+            return  # undecided: the note stays for the next start
+        if _signature_of(disk) != signature:
             _clear_inflight(leaf)
             return
         try:
             # Read directly: endorsed_bytes asks enforcement_active, which off-loop with
             # nothing cached runs the userns probe.
             endorsed = _endorsed_path(leaf).read_bytes()
+        except FileNotFoundError:
+            if not had_copy:  # stopped before the copy was made
+                _clear_inflight(leaf)
+            return
         except OSError:
             return
-        if endorsed == disk or _adopt(leaf, disk, "interrupted-save") is not None:
+        if endorsed == disk:
             _clear_inflight(leaf)
+        elif not had_copy and (disk is None or not _adoptable(disk)):
+            _drop_unpublished_copy(leaf)
+        else:
+            reason = "interrupted-save" if had_copy else "interrupted-first-save"
+            if _adopt(leaf, disk, reason) is not None:
+                _clear_inflight(leaf)
+
+
+def _drop_unpublished_copy(leaf: str) -> None:
+    """Remove the copy a stopped first save of *leaf* made, then its note."""
+    _restore_endorsed(leaf, None, "after an interrupted save")
+    if os.path.lexists(_endorsed_path(leaf)):
+        return
+    _reported.discard(leaf)
+    logger.warning(
+        "%s: a first save was interrupted before the file was replaced; "
+        "its unpublished endorsed copy was removed",
+        leaf,
+    )
+    _audit_adoption(leaf, "interrupted-first-save")
+    from kiro_crew.config.loader_document import _invalidate_config_cache
+
+    _invalidate_config_cache()
 
 
 #: The only keys an older writer's ``config.json`` may change and still be adopted:
@@ -909,11 +958,8 @@ def _adopt(leaf: str, expected: bytes | None, reason: str) -> bytes | None:
     # Under the config writers' lock, never waiting: a save between its own
     # endorsement and its rename would otherwise have this re-endorse the file it
     # is replacing, leaving the save it just made pending. Inside that save (this
-    # thread holds the lock) it adopts directly. Function-local: loader_document
-    # imports this module.
-    from kiro_crew.config.loader_document import try_config_write_lock
-
-    with try_config_write_lock(config_dir() / leaf) as locked:
+    # thread holds the lock) it adopts directly.
+    with _try_writer_lock(leaf) as locked:
         if not locked:
             return None
         disk = _disk_bytes(leaf)
@@ -1067,6 +1113,13 @@ def endorse_installed(path: Path, content: bytes) -> None:
         record(leaf, content, strict=enforcement_active())
 
 
+def _adoptable(content: bytes) -> bool:
+    """Whether *content* is a JSON object stored as Kiro Crew writes one."""
+    if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
+        return False
+    return _parse_object(content) is not None
+
+
 def adopt_unendorsed() -> None:
     """Endorse each protected leaf that has no endorsed copy yet, as it is on disk.
 
@@ -1081,7 +1134,8 @@ def adopt_unendorsed() -> None:
     Apply and Discard, and one with a byte-order mark or a carriage return is left as
     written until the gateway's first save of it. Never asks
     :func:`enforcement_active`, which off-loop with nothing cached runs the userns probe.
-    Last, it takes back a file a save stopped mid-way left (:func:`adopt_interrupted_save`).
+    Last, it takes back a file a save stopped mid-way left (:func:`adopt_interrupted_save`),
+    so a file whose unpublished copy that removes is not read and adopted again here.
     """
     for leaf in PROTECTED_LEAVES:
         if os.path.lexists(_endorsed_path(leaf)):
@@ -1090,9 +1144,7 @@ def adopt_unendorsed() -> None:
             content = _read_regular(config_dir() / leaf)
         except OSError:
             continue
-        if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
-            continue
-        if _parse_object(content) is None:
+        if not _adoptable(content):
             continue
         # Written whole under a private name, then hard-linked into place: a partial copy
         # is never visible, and a link refuses a name another writer took meanwhile.
@@ -1136,7 +1188,7 @@ def endorsements_restored_on_error() -> Iterator[None]:
         yield
     except BaseException:
         for leaf, content in prior.items():
-            _restore_endorsed(leaf, content, "after a failed restore")
+            _restore_endorsed(leaf, content, "after a failed restore", own_note=False)
         raise
 
 
@@ -1386,8 +1438,16 @@ REMOVED_SIGNATURE = "removed"
 def _disk_bytes(leaf: str) -> bytes | None:
     """The on-disk bytes of *leaf*, or ``None`` when it is missing or cannot be read."""
     try:
-        return _read_regular(config_dir() / leaf)
+        return _disk_bytes_or_raise(leaf)
     except OSError:
+        return None
+
+
+def _disk_bytes_or_raise(leaf: str) -> bytes | None:
+    """The on-disk bytes of *leaf*, ``None`` only when it is missing."""
+    try:
+        return _read_regular(config_dir() / leaf)
+    except FileNotFoundError:
         return None
 
 

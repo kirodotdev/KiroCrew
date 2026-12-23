@@ -177,15 +177,20 @@ running beside this one), and every change is on a short allow list (`_OLDER_WRI
 telemetry acknowledgments (`dashboard.privacy_acked` and the ack versions), and dashboard
 look-and-feel keys such as `dashboard.theme_mode` and `dashboard.language`); any other change,
 a key added later included, stays pending. The third exception:
-a save notes the digest of the copy it replaces in `config-provenance/inflight/config.json.sha256`
+a save of any protected file notes the digest of the copy it replaces in
+`config-provenance/inflight/<file>.sha256`
 before it endorses and removes the note once it is done, so a gateway stopped in between (a
 crash, a kill, a restart or an update mid-save) leaves the version endorsed before plus that
-note; the next start (`adopt_unendorsed`, then `adopt_interrupted_save`) endorses the file again
-when its bytes match the note, and drops the note once decided; all under the config
-writers' lock taken without waiting, so a save running beside the start keeps its own note,
-and a recovery that cannot be written keeps it too. So no restart, update or crash
+note; the next start (`adopt_interrupted_save`, before `cli_server._gateway` checks for or loads the config, and again last in `adopt_unendorsed`) endorses the file again
+when its bytes match the note, and drops the note once decided. A save that found no copy (a
+file's first save) notes the on-disk file or its absence instead, and the start then endorses the
+matching bytes, or removes the copy that save made when the file is missing or not one
+`adopt_unendorsed` takes. All of it runs under that file's
+writers' lock (`<file>.lock`, which every writer of the four holds; beside a link's target, except
+`computer_use.json`, whose save replaces the link) taken without waiting, so a save running beside the start keeps its own note,
+and a file that cannot be read, or a recovery or a failed save's rollback that cannot be written, keeps it too. So no restart, update or crash
 leaves every save refused. The fourth exception: a pod restart re-floors a pod's copy that its
-`config.json` no longer matches (below). Every other leaf and any other content stay pending (the accepted
+`config.json` no longer matches (below). Any other content stays pending (the accepted
 risk is in [security](../modules/security.md)). Any other file that differs from an existing copy is PENDING (`pending_changes`: leaf, on-disk signature,
 a changed-key diff with credential-bearing values withheld): it keeps loading as the endorsed
 copy until the owner applies or discards it in Settings > Security, or with `kirocrew config

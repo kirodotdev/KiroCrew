@@ -240,6 +240,11 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
+    # Not deferrable: a save the last run left half done refuses the default save below and
+    # feeds the load its unpublished values. Bound: four small files, whatever the profile.
+    from kiro_crew.config import loosening_provenance
+
+    await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()

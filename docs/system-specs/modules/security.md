@@ -1265,20 +1265,24 @@ running build (a release from before the endorsed copy saves the file without up
 every change is on an ALLOW list (`_OLDER_WRITER_KEYS`: `meta`, the two usage-data switches
 turned off only, and dashboard look-and-feel keys; a section added or removed whole counts as
 each key under it). Any other change, a key added in a later release included, stays pending
-whatever the stamp says: a list of dangerous keys would miss one. Or, at the next start only
+whatever the stamp says: a list of dangerous keys would miss one. Or, for any protected file and
+at the next start only, before its config is read and again
 (`adopt_interrupted_save`, from `adopt_unendorsed`), its bytes match the note a save left in
-`config-provenance/inflight/config.json.sha256`: a save notes the digest of the copy it replaces
+`config-provenance/inflight/<file>.sha256`: a save notes the digest of the copy it replaces
 before it endorses and removes the note when it finishes or fails, so a gateway stopped in
-between leaves the version endorsed before plus the note. The note lives in the read-only
-provenance directory, names only bytes the gateway endorsed, and is read, used and dropped
-under the config writers' lock taken without waiting (a writer holding it owns the note and
-the start leaves it alone; a recovery that cannot be written keeps it). The stamp path runs on any read outside a sandbox
+between leaves the version endorsed before plus the note. A save that found no copy notes the
+on-disk file, or its absence, which was served as written; a match then endorses exactly the
+matching bytes, or removes the copy that save made when the file is missing or not one
+`adopt_unendorsed` takes. The note lives in the read-only
+provenance directory and is read, used and dropped
+under that file's writers' lock taken without waiting (a writer holding it owns the note and
+the start leaves it alone; a file that cannot be read, or a recovery or a failed save's rollback that cannot be written, keeps it). The stamp path runs on any read outside a sandbox
 that finds the difference (the load's `reconcile`, the save check `leaf_pending`, the scan
 `pending_changes`), only when it can take the config writers' lock at once (a save in flight
 is never undone), logs one WARNING naming the reason, and records
 `security.config_pending.adopt_known_writer` in the security event log. Any other content, a
 file not stored as Kiro Crew writes one (byte-order mark or carriage return), a read inside a
-sandbox, and every other leaf keep the hold below. Accepted risk, by the security owner's
+sandbox, and (for the stamp) every other leaf keep the hold below. Accepted risk, by the security owner's
 ruling: a process that can write `config.json` past a detached bind can also write an old
 stamp, and the gateway then loads its changes to the allow-listed keys (a theme, a language,
 usage data turned off). Otherwise the

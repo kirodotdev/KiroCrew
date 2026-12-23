@@ -15,6 +15,7 @@ directory and every writer and reader below resolves to it with no patching.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 
 import kiro_crew
+from conftest import requires_symlinks
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.paths import config_dir
 
@@ -458,6 +460,194 @@ def test_a_save_stopped_mid_way_is_taken_back_at_the_next_start(_enforcing, _sel
     assert lp.leaf_pending("config.json") is False
 
 
+class _Stopped(BaseException):
+    """The process going away inside a writer's publish."""
+
+
+def _save(leaf: str, value: bool) -> None:
+    """One ordinary save of *leaf* through its real writer."""
+    from kiro_crew.computer_use import enable_state
+    from kiro_crew.config import loader
+    from kiro_crew.dashboard.handlers import security
+
+    if leaf == lp.LEAF_COMPUTER_USE:
+        enable_state.save_state({"enabled": value})
+    elif leaf == lp.LEAF_DENIED_COMMANDS:
+        # The writer publishes from an executor thread, which must count as the test's own.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(lp, "enforcement_active", lambda: True)
+            asyncio.run(security._write_denied_state(lambda d: d.update(disable_all=value)))
+    else:
+        loader.update_config_locked(
+            config_dir() / leaf, mutate=lambda d: {**d, "ui": {"x": value}}, stamp_meta=False
+        )
+
+
+def _stop_mid_save(leaf: str, value: bool) -> None:
+    """A real save of *leaf* whose process ends before the rename: no cleanup runs."""
+    from kiro_crew import atomic_write as atomic_module
+    from kiro_crew.computer_use import enable_state
+    from kiro_crew.config import loader_document
+
+    def _gone(path: Any, *_args: Any, **_kwargs: Any) -> None:
+        assert f"{path}.lock" in loader_document._held_lock_paths()  # this file's own lock
+        raise _Stopped
+
+    with pytest.MonkeyPatch.context() as patch:
+        for module in (atomic_module, enable_state, loader_document):
+            patch.setattr(module, "atomic_write", _gone)
+        patch.setattr(lp, "_clear_inflight", lambda _leaf: None)
+        patch.setattr(lp, "_restore_endorsed", lambda *_args: None)
+        with pytest.raises(_Stopped):
+            _save(leaf, value)
+
+
+@pytest.mark.parametrize("leaf", lp.PROTECTED_LEAVES)
+def test_every_protected_file_recovers_from_a_stopped_save(_enforcing, _sel_events, leaf) -> None:
+    _save(leaf, False)
+    before = (config_dir() / leaf).read_bytes()
+    _stop_mid_save(leaf, True)
+    with pytest.raises(OSError), lp.endorsements_restored_on_error():
+        raise OSError("a snapshot restore failed")  # its rollback keeps the save's note
+    assert lp.leaf_pending(leaf) is True  # until the next start
+
+    lp.adopt_unendorsed()
+
+    assert lp.leaf_pending(leaf) is False
+    assert lp.endorsed_bytes(leaf) == before
+    assert [e["resources"] for e in _sel_events] == [f"{leaf}=interrupted-save"]
+    assert not lp._inflight_path(leaf).exists()
+    _save(leaf, True)
+    assert lp.leaf_pending(leaf) is False
+
+
+@pytest.mark.parametrize("leaf", lp.PROTECTED_LEAVES)
+def test_a_stopped_first_save_leaves_no_file_pending_as_removed(
+    _enforcing, _sel_events, leaf
+) -> None:
+    """No file and no copy before the save: the copy it made is removed again."""
+    (config_dir() / leaf).unlink(missing_ok=True)
+    _stop_mid_save(leaf, True)
+    assert lp.leaf_pending(leaf) is True
+
+    lp.adopt_unendorsed()
+
+    assert lp.leaf_pending(leaf) is False
+    assert lp.endorsed_bytes(leaf) is None
+    assert [e["resources"] for e in _sel_events] == [f"{leaf}=interrupted-first-save"]
+    assert not lp._inflight_path(leaf).exists()
+    _save(leaf, True)
+    assert lp.leaf_pending(leaf) is False
+
+
+@pytest.mark.parametrize("newline, endorsed", [(b"\n", True), (b"\r\n", False)])
+def test_a_stopped_first_save_over_a_file_endorses_only_the_noted_bytes(
+    _enforcing, _sel_events, monkeypatch, newline, endorsed
+) -> None:
+    """An edit landing right after the recovery is never endorsed in its place."""
+    leaf = lp.LEAF_COMPUTER_USE
+    before = b'{"enabled": false}' + newline
+    (config_dir() / leaf).write_bytes(before)
+    _stop_mid_save(leaf, True)
+    recover = lp.adopt_interrupted_save
+
+    def _recover_then_edit() -> None:
+        recover()
+        assert lp.leaf_pending(leaf) is False
+        (config_dir() / leaf).write_bytes(b'{"enabled": true}\n')
+
+    monkeypatch.setattr(lp, "adopt_interrupted_save", _recover_then_edit)
+    lp.adopt_unendorsed()
+
+    assert lp.endorsed_bytes(leaf) == (before if endorsed else None)
+    assert not lp._inflight_path(leaf).exists()
+    assert [e["resources"] for e in _sel_events] == [f"{leaf}=interrupted-first-save"]
+
+
+def test_a_file_that_cannot_be_read_is_never_taken_for_a_missing_one(
+    _enforcing, _sel_events, monkeypatch
+) -> None:
+    leaf = lp.LEAF_COMPUTER_USE
+    _save(leaf, False)
+    before = (config_dir() / leaf).read_bytes()
+    _stop_mid_save(leaf, True)
+    real_read = lp._read_regular
+
+    def _failing_read(path):
+        if path.parent == config_dir():
+            raise OSError("I/O error")
+        return real_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lp, "_read_regular", _failing_read)
+        lp.adopt_unendorsed()
+        lp._mark_inflight(lp.LEAF_DENIED_COMMANDS, None)
+    assert lp._inflight_path(leaf).exists()  # kept for the next start
+    assert not lp._inflight_path(lp.LEAF_DENIED_COMMANDS).exists()
+
+    lp.adopt_unendorsed()
+    assert lp.endorsed_bytes(leaf) == before
+    assert lp.leaf_pending(leaf) is False
+
+
+@requires_symlinks
+def test_a_link_loop_keeps_the_note_and_the_start_goes_on(_enforcing, _sel_events) -> None:
+    leaf = lp.LEAF_CONFIG_LOCAL
+    _stop_mid_save(leaf, True)
+    (config_dir() / leaf).symlink_to(leaf)
+    lp.adopt_interrupted_save()
+    assert lp._inflight_path(leaf).exists()
+
+
+@requires_symlinks
+def test_a_linked_computer_use_file_is_locked_beside_the_link(
+    _enforcing, _sel_events, tmp_path
+) -> None:
+    """The save replaces the link, so nothing is created in its target's directory."""
+    leaf = lp.LEAF_COMPUTER_USE
+    target = tmp_path / "elsewhere" / "state.json"
+    target.parent.mkdir()
+    target.write_bytes(b'{"enabled": false}\n')
+    (config_dir() / leaf).symlink_to(target)
+    _stop_mid_save(leaf, True)
+
+    lp.adopt_unendorsed()
+    assert lp.endorsed_bytes(leaf) == target.read_bytes()
+    _save(leaf, True)
+
+    assert not (config_dir() / leaf).is_symlink()
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_a_file_that_appeared_after_a_stopped_first_save_stays_pending(
+    _enforcing, _sel_events
+) -> None:
+    _stop_mid_save(lp.LEAF_COMPUTER_USE, False)
+    (config_dir() / lp.LEAF_COMPUTER_USE).write_bytes(b'{"enabled": true}\n')
+
+    lp.adopt_unendorsed()
+
+    assert lp.leaf_pending(lp.LEAF_COMPUTER_USE) is True
+    assert _sel_events == []
+    assert not lp._inflight_path(lp.LEAF_COMPUTER_USE).exists()
+
+
+def test_an_unpublished_copy_that_cannot_be_removed_keeps_its_note(
+    _enforcing, _sel_events, monkeypatch
+) -> None:
+    _stop_mid_save(lp.LEAF_COMPUTER_USE, True)
+    with monkeypatch.context() as patch:
+        patch.setattr(lp, "_restore_endorsed", lambda *_args: None)  # its unlink failed
+        lp.adopt_interrupted_save()
+    assert lp._inflight_path(lp.LEAF_COMPUTER_USE).exists()
+    assert _sel_events == []
+    lp.adopt_interrupted_save()
+    assert lp.endorsed_bytes(lp.LEAF_COMPUTER_USE) is None
+    lp._mark_inflight(lp.LEAF_COMPUTER_USE, None)  # stopped before its copy was made
+    lp.adopt_interrupted_save()
+    assert not lp._inflight_path(lp.LEAF_COMPUTER_USE).exists()
+
+
 def test_another_file_beside_a_stopped_save_stays_pending(_enforcing, _sel_events) -> None:
     """The note names only the version endorsed before; any other file is an outside edit."""
     loader = _enforcing
@@ -545,7 +735,6 @@ def test_a_recovery_that_cannot_be_written_keeps_its_note(
 ) -> None:
     loader = _enforcing
     before = _endorse_first(loader)
-    _stop_between_endorsement_and_rename(before)
     real_write = lp.atomic_write
 
     def _failing_write(path, data, **kwargs):
@@ -553,7 +742,13 @@ def test_a_recovery_that_cannot_be_written_keeps_its_note(
             raise OSError("disk full")
         return real_write(path, data, **kwargs)
 
-    monkeypatch.setattr(lp, "atomic_write", _failing_write)
+    # The disk fills up mid-save, so neither the file nor its previous copy is written.
+    with pytest.raises(OSError), lp.endorsing("config.json", _NEXT):
+        monkeypatch.setattr(lp, "atomic_write", _failing_write)
+        raise OSError("disk full")
+    with pytest.raises(OSError), lp.endorsing("config.json", _NEXT):
+        pass  # a retry that cannot even endorse
+    lp._unrestored.clear()  # the next start is a new process
     lp.adopt_interrupted_save()
     assert lp._inflight_path("config.json").exists()
     monkeypatch.setattr(lp, "atomic_write", real_write)

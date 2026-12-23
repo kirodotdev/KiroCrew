@@ -273,7 +273,7 @@ def _lock_target(path: Path) -> Path:
     """
     try:
         return path.resolve() if path.is_symlink() else path
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a link loop, before Python 3.13
         return path
 
 
@@ -965,14 +965,15 @@ def _held_lock_paths() -> dict[str, int]:
 
 
 @contextlib.contextmanager
-def try_config_write_lock(p: Path) -> Iterator[bool]:
+def try_config_write_lock(p: Path, *, follow_link: bool = True) -> Iterator[bool]:
     """Yield whether this thread may write *p*'s config now, never waiting.
 
     ``True`` inside a :func:`_config_write_lock` this thread already holds, or
     when the sidecar lock is free and taken for the block; ``False`` when another
     writer holds it (or it cannot be taken), and the caller skips its write.
+    *follow_link* is ``False`` for a file whose writer locks beside *p* itself.
     """
-    target = _lock_target(p)
+    target = _lock_target(p) if follow_link else p
     if str(target.parent / (target.name + ".lock")) in _held_lock_paths():
         yield True
         return

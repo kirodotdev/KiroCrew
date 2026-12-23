@@ -49,6 +49,7 @@ from kiro_crew.computer_use.types import (
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config import loosening_provenance
+from kiro_crew.config.loader_document import _config_write_lock
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -317,11 +318,15 @@ def save_state(state: dict, *, resolving_pending: bool = False) -> None:
     # the enabled switch it just saved and drops one written directly inside a sandbox
     # (the per-file read-only bind stops covering this file after a rename), and
     # nothing landed on the name around the rename is endorsed. The same bytes are
-    # published, so the copy equals the file on every platform.
-    with loosening_provenance.endorsing(
-        loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
-    ):
-        atomic_write(path, text, mode=_STATE_FILE_MODE)
+    # published, so the copy equals the file on every platform. Under the file's sidecar
+    # lock, so a gateway starting beside this save (the CLI) does not take it for one that
+    # was interrupted (loosening_provenance.adopt_interrupted_save). Beside *path* itself,
+    # never a link's target: the rename replaces the link.
+    with _config_write_lock(path):
+        with loosening_provenance.endorsing(
+            loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
+        ):
+            atomic_write(path, text, mode=_STATE_FILE_MODE)
     with _save_listeners_lock:
         listeners = list(_save_listeners)
     for listener in listeners:
