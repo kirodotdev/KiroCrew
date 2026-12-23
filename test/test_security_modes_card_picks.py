@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,11 +30,14 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
 from kiro_crew.crew_log import session_tree_projection
-from kiro_crew.dashboard import chat_trust_restart, mode_scope, yolo_migration
+from kiro_crew.dashboard import chat_trust_restart, mode_scope
+from kiro_crew.dashboard import server as srv
+from kiro_crew.dashboard import yolo_migration
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
 from kiro_crew.dashboard.chat_handlers import apply_approval_mode
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.testing.wait import await_until
 
 
 def _make_app(state) -> web.Application:
@@ -483,15 +487,44 @@ async def _press_normal(state) -> tuple[int, str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ends", ["restored", "failed or stopped"])
-async def test_all_chats_works_again_once_the_restore_is_over(tmp_path, play, ends) -> None:
+@pytest.mark.parametrize("ends", ["restored", "fails at its first step", "cancelled midway"])
+async def test_all_chats_works_again_once_the_restore_is_over(
+    tmp_path, play, monkeypatch, ends
+) -> None:
     state, slot = _restoring(tmp_path)
+    midway = asyncio.Event()
+
+    async def _open_tabs(*_a, **_k) -> int:
+        midway.set()
+        if ends == "cancelled midway":
+            await asyncio.Event().wait()
+        return 0
+
+    monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
+    monkeypatch.setattr(srv.chat, "restore_open_slots_async", _open_tabs)
+    monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
+    if ends == "fails at its first step":
+        monkeypatch.setattr(chat_trust_restart, "arm", MagicMock(side_effect=RuntimeError("died")))
+    dashboard = SimpleNamespace(
+        restore_window_minutes=30,
+        restore_sessions=True,
+        idle_slot_sweep_days=0,
+        surface_channel_sessions=False,
+    )
     assert await _press_normal(state) == (409, "chats_loading")
+    boot = asyncio.create_task(
+        srv._restore_dashboard_sessions(state, SimpleNamespace(dashboard=dashboard))
+    )
+    if ends == "cancelled midway":
+        await await_until(midway, what="the open-tab pass")
+        assert await _press_normal(state) == (409, "chats_loading")
+        boot.cancel()
+    [error] = await asyncio.gather(boot, return_exceptions=True)
+    expected = {"fails at its first step": RuntimeError, "cancelled midway": asyncio.CancelledError}
+    assert type(error) is expected.get(ends, type(None))
+    assert midway.is_set() is (ends != "fails at its first step")
     assert slot._trust is True
-    if ends == "restored":
-        await chat_trust_restart.restore_or_report(state, ())
-    else:
-        chat_trust_restart.end_restore(state)  # the restore's own finally does this
+
     assert await _press_normal(state) == (200, "")
     assert slot._trust is False
 
