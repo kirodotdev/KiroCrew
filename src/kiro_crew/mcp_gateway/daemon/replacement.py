@@ -291,6 +291,10 @@ async def _respawn_backend_for_stub_unrecorded(
             # connection's, never as a private backend of the daemon's environment.
             per_chat_copy.remember_launch(old_backend, conn.per_chat)
         per_chat = per_chat_copy.launch_of(old_backend)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        await connection_fabric.free_start_place(pool, old_backend, stub_uuid)
     respawn_exclusive_uuid = stub_uuid if old_backend.exclusive_token else ""
     if not respawn_exclusive_uuid and hazards.retreat_codes(
         pool_key.server_name,

@@ -21,6 +21,8 @@ at call time so a test's patch there reaches this code.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import errno
 import logging
 import socket
@@ -34,6 +36,10 @@ logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 _MIN_CONNECTIONS = 1024
 #: Descriptors one session's pair holds.
 _PAIR = 2
+#: How long a session waits for a pair while none fits: under the 30 s an engine gives a
+#: server to connect. Nothing says when one fits (the limit itself may be raised), so it looks.
+ROOM_WAIT_SECS = 25.0
+_ROOM_POLL_SECS = 0.25
 #: The pair ends open now, in one cell.
 _HELD = [0]
 _FULL = "http MCP front refused: its %d descriptors in use fill its budget; raise ulimit -n"
@@ -100,6 +106,27 @@ def open_pair() -> tuple[socket.socket, socket.socket]:
         raise OSError(errno.EMFILE, "the http MCP front's descriptor budget is used up")
     mine, theirs = socket.socketpair()
     return _PairEnd(mine), _PairEnd(theirs)
+
+
+async def pair_when_room(ended: asyncio.Event) -> tuple[socket.socket, socket.socket]:
+    """:func:`open_pair`, waiting up to :data:`ROOM_WAIT_SECS` for descriptors to come free.
+
+    An engine whose ``initialize`` is refused does not ask for that server again in the
+    chat, so a shortage that passes must not cost the chat its server. *ended* is the
+    session's own close, which ends the wait.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    by = time.monotonic() + ROOM_WAIT_SECS
+    while True:
+        try:
+            return front.open_pair()
+        except OSError as exc:
+            if exc.errno not in (errno.EMFILE, errno.ENFILE) or time.monotonic() >= by:
+                raise
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(ended.wait(), _ROOM_POLL_SECS)
+            raise ConnectionError("the MCP session is closed")
 
 
 def _warn(line: str, value: int) -> None:

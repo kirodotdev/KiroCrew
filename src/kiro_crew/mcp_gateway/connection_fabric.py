@@ -107,6 +107,20 @@ def asked_stub(backend: Any, msg: dict[str, Any]) -> Any:
     return asks.pop(json.dumps(params.get("requestId"), sort_keys=True), None)
 
 
+async def free_start_place(pool: Any, old: Any, stub_uuid: str) -> None:
+    """End *stub_uuid*'s private backend being replaced, when no handshake reached it.
+
+    Such a backend holds its place at the spawn gate until one comes, or for
+    ``admission.SPAWN_PERMIT_INIT_WINDOW_SECS``, and its replacement waits at that same
+    gate. After a daemon restart many chats' agents are bound just after their private
+    servers started, so every place was held by a backend whose own replacement was in the
+    queue: no server started for 30 s, again and again.
+    """
+    if old.exclusive_token and old._init_state == "unsent":
+        await pool.release_exclusive(stub_uuid)
+        pool.spawn_shutdown(old)
+
+
 async def name_caller(backend: Any, stub_uuid: str, caller: Any) -> None:
     """Tell *backend* which local chat *stub_uuid* speaks for, before it attaches.
 

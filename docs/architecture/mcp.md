@@ -3306,7 +3306,11 @@ the server that holds most is closed, so a server opened over and over costs ano
 server's only session nothing.
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
-server. The same holds for a frame taken off a session's queue: before the front waits
+server. A private backend replaced before any handshake reached it (its agent was bound just
+after it started, as after a daemon restart) gives its gate place back before its replacement
+queues for one (`connection_fabric.free_start_place`). A session that finds no descriptors
+free waits for some up to `ROOM_WAIT_SECS` (25 s, `http_front_budget.pair_when_room`) before
+it is refused, because an engine does not ask again for a server that failed to connect. The same holds for a frame taken off a session's queue: before the front waits
 for anything, a new frame is queued and each dropped server request's refusal is written,
 and an event a dropped stream took and never wrote goes back to the head of the queue,
 whose bounds count it from the take to the write (`EventQueue.take`).

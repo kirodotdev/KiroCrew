@@ -103,6 +103,7 @@ from kiro_crew.mcp_gateway.http_front_budget import (  # noqa: F401
     _cap_connections,
     _connection_cap,
     open_pair,
+    pair_when_room,
     room_for_pairs,
 )
 from kiro_crew.mcp_gateway.http_front_events import (
@@ -674,7 +675,7 @@ class _VirtualSession:
             raise ConnectionError(refusal)
         if self.closed:
             raise ConnectionError("the MCP session is closed")
-        mine, theirs = open_pair()
+        mine, theirs = await pair_when_room(self.ended)
         daemon_end: Any = theirs
         try:
             daemon_reader, daemon_writer = await asyncio.open_connection(
