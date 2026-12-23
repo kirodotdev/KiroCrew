@@ -2332,11 +2332,11 @@
       "user_id_copied": "Copiado",
       "user_id_copy_failed": "No se pudo copiar",
       "usage_window_not_started": "Empieza con tu próxima solicitud",
-      "see_plans": "Ver planes",
+      "see_plans": "Ver planes en app.kiro.dev",
       "using_add_on_credits": "Usando créditos adicionales",
       "using_bonus_credits": "Usando créditos de bonificación",
       "usage_limit_reached": "{{name}}: límite alcanzado. Puedes continuar después de {{time}}.",
-      "see_add_on_credits": "Ver créditos adicionales",
+      "see_add_on_credits": "Ver créditos adicionales en app.kiro.dev",
       "other_add_on_credits": "Otros créditos adicionales"
     },
     "agentDropdownList": {

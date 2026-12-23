@@ -2775,11 +2775,11 @@
       "user_id_copied": "복사됨",
       "user_id_copy_failed": "복사 실패",
       "usage_window_not_started": "다음 요청부터 시작됩니다",
-      "see_plans": "플랜 보기",
+      "see_plans": "app.kiro.dev에서 플랜 보기",
       "using_add_on_credits": "추가 크레딧 사용 중",
       "using_bonus_credits": "보너스 크레딧 사용 중",
       "usage_limit_reached": "{{name}}에 도달했습니다. {{time}} 이후에 계속할 수 있습니다.",
-      "see_add_on_credits": "추가 크레딧 보기",
+      "see_add_on_credits": "app.kiro.dev에서 추가 크레딧 보기",
       "other_add_on_credits": "기타 추가 크레딧"
     },
     "artifactChatPanel": {

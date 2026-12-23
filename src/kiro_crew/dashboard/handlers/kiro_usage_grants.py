@@ -209,18 +209,39 @@ def _add_on_totals(entry: dict) -> dict[str, Any] | None:
     }
 
 
+def _without(bar: dict[str, Any], expired: list[Grant]) -> dict[str, Any] | None:
+    """A service total less the packs of it that have expired; ``None`` when no pack remains.
+
+    The money amounts stay only while every pack taken out says its own.
+    """
+    out = dict(bar)
+    for pack in expired:
+        out["left"] = _rest(out["left"], max(pack.total - pack.used, 0.0))
+        out["total"] = _rest(out["total"], pack.total)
+        money = _amounts(pack.entry, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY)
+        for key in ("used_amount", "limit_amount"):
+            if key in out and key in money:
+                out[key] = _rest(out[key], money[key])
+            else:
+                out.pop(key, None)
+    return out if out["total"] > 0 else None
+
+
+def _rest(whole: float, part: float) -> float:
+    """*whole* less *part*, never below zero, without the last digits a float sum leaves behind."""
+    return max(round(whole - part, 6), 0.0)
+
+
 def _total_grants(left: float, listed: list[Grant]) -> list[Grant]:
     """The grants behind the *left* credits of a service total, given the packs it lists.
 
     Each listed pack brings its own expiry. What they do not account for is in packs the
-    service left out, whose expiry is not known, so it is one more grant with none. A
-    listed pack that has expired still accounts for its credits; :func:`paying` skips it.
+    service left out, whose expiry is not known, so it is one more grant with none.
     """
     if left <= 0:
         return []
-    beyond = left - sum(max(pack.total - pack.used, 0.0) for pack in listed)
-    # Under a hundredth of a credit is the rounding of a sum, not a pack.
-    return [*listed, Grant({}, 0.0, beyond)] if beyond >= 0.01 else listed
+    beyond = _rest(left, sum(max(pack.total - pack.used, 0.0) for pack in listed))
+    return [*listed, Grant({}, 0.0, beyond)] if beyond > 0 else listed
 
 
 def add_on_credits(
@@ -243,8 +264,14 @@ def add_on_credits(
     bar = _add_on_totals(breakdowns[0]) if breakdowns else None
     if bar is not None:
         listed = breakdowns[0][contract.ADD_ON_METADATA_KEY].get(contract.ADD_ONS_KEY)
-        packs = _packs(_entries(listed, windows=windows))
-        grants = _total_grants(bar["left"], _packs(_entries(listed, windows=False)))
+        every = packs = _packs(_entries(listed, windows=False))
+        if windows:
+            now = time.time()
+            packs = [pack for pack in every if _expiry(pack.entry) > now]
+            bar = _without(bar, [pack for pack in every if _expiry(pack.entry) <= now])
+        if bar is None:
+            return None, []
+        grants = _total_grants(bar["left"], packs)
     else:
         lists = (_packs(_entries(b.get("overageCredits"), windows=windows)) for b in breakdowns)
         grants = packs = next((found for found in lists if found), [])

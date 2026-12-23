@@ -5397,11 +5397,11 @@
       "user_id_copied": "Kopyalandı",
       "user_id_copy_failed": "Kopyalanamadı",
       "usage_window_not_started": "Bir sonraki isteğinle başlar",
-      "see_plans": "Planları gör",
+      "see_plans": "app.kiro.dev'de planları gör",
       "using_add_on_credits": "Ek kredi kullanılıyor",
       "using_bonus_credits": "Bonus kredi kullanılıyor",
       "usage_limit_reached": "{{name}} doldu. {{time}} sonrasında devam edebilirsin.",
-      "see_add_on_credits": "Ek kredileri gör",
+      "see_add_on_credits": "app.kiro.dev'de ek kredileri gör",
       "other_add_on_credits": "Diğer ek krediler"
     },
     "kiroCliSignInInTerminal": {

@@ -15,14 +15,19 @@ export function extraCreditsInUse(usage: KiroCreditUsage, nowMs: number): 'bonus
   return usage.extraCredits?.find(credits => credits.until === undefined || credits.until > nowMs)?.kind
 }
 
+/** Whether a spent window stops work at *nowMs*: only when the gateway says that no credits can pay. */
+export function nothingPays(usage: KiroCreditUsage, nowMs: number): boolean {
+  return usage.extraCredits !== undefined && extraCreditsInUse(usage, nowMs) === undefined
+}
+
 /**
  * The spent window work waits for at *nowMs*: the one that resets last, since every
  * spent window must reset first. `undefined` when no window is spent, when its reset
- * has passed, or while extra credits can pay. Display only: the service's refusal is
+ * has passed, or unless nothing else pays ({@link nothingPays}). Display only: the service's refusal is
  * what stops a request.
  */
 export function windowToWaitFor(usage: KiroCreditUsage, nowMs: number): KiroUsageWindow | undefined {
-  if (extraCreditsInUse(usage, nowMs)) return undefined
+  if (!nothingPays(usage, nowMs)) return undefined
   return (usage.windows ?? [])
     .filter(w => isSpent(w) && w.resetsAt !== undefined && w.resetsAt > nowMs)
     .reduce<KiroUsageWindow | undefined>((last, w) => (last && last.resetsAt! >= w.resetsAt! ? last : w), undefined)

@@ -89,7 +89,8 @@ export interface KiroUsagePayload {
    * with windows carries none of the monthly credit fields.
    */
   windows?: KiroUsageWindowPayload[]
-  /** Sent with `windows`: the credits that can pay once one is spent, first used first. */
+  /** Sent with `windows`: the credits that can pay once one is spent, first used first; empty
+   *  when none can. */
   extra_credits?: KiroExtraCreditsPayload[]
   /** Sent with `windows`, and only when true: the plan has a higher tier to move to. */
   can_upgrade?: boolean
@@ -183,8 +184,8 @@ export interface KiroCreditUsage {
    * monthly credit numbers: `limit` is 0 and these bars stand in for them.
    */
   windows?: KiroUsageWindow[]
-  /** The credits that can pay once a window is spent, first used first; absent when none can. The
-   *  gateway decides it: the bonus and pack rows leave out what they cannot name or fit. */
+  /** The credits that can pay once a window is spent, first used first: empty when none can,
+   *  absent when the gateway does not say. The gateway decides it: the bonus and pack rows leave out what they cannot name or fit. */
   extraCredits?: KiroExtraCredits[]
   /** The plan has a higher tier to move to. */
   canUpgrade?: boolean

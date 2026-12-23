@@ -586,7 +586,7 @@ class TestMoneyAmounts:
         assert "windows" in usage
         assert "add_on_credits" not in usage
         assert "bonus_credits" not in usage
-        assert "extra_credits" not in usage
+        assert usage["extra_credits"] == []
 
     def test_every_balance_of_a_windows_reading_is_its_own(self, monkeypatch):
         body = self._body()
@@ -615,7 +615,7 @@ class TestMoneyAmounts:
         body = self._body(meta=meta)
         body["usageBreakdownList"][0]["bonuses"] = list(bonuses)
         body["usageBreakdownList"][0]["overageCredits"] = list(packs)
-        return _read(monkeypatch, body).usage.get("extra_credits")
+        return _read(monkeypatch, body).usage["extra_credits"]
 
     @pytest.mark.parametrize(
         "bonuses",
@@ -643,7 +643,7 @@ class TestMoneyAmounts:
         assert extra == [{"kind": "bonus"}, {"kind": "add_on"}]
 
     def test_used_up_credits_do_not_pay(self, monkeypatch):
-        assert self._extra(monkeypatch, bonuses=[_grant(5, 5)], packs=[_grant(6, 5)]) is None
+        assert self._extra(monkeypatch, bonuses=[_grant(5, 5)], packs=[_grant(6, 5)]) == []
 
     @pytest.mark.parametrize(
         ("more", "until"),
@@ -677,8 +677,18 @@ class TestMoneyAmounts:
                 1, 20, [(1, 10, 60)], [{"kind": "add_on"}], id="leaves out unused credits"
             ),
             pytest.param(1, 10, [], [{"kind": "add_on"}], id="lists none"),
-            pytest.param(5, 10, [(5, 10, -60)], None, id="its unused credits have expired"),
-            pytest.param(10, 10, [(9, 10, 60)], None, id="says none are left"),
+            pytest.param(
+                59.99, 60, [(10, 10, 60)] * 5, [{"kind": "add_on"}], id="leaves out a hundredth"
+            ),
+            pytest.param(
+                0.3,
+                0.6,
+                [(0.1, 0.2, 60)] * 3,
+                [{"kind": "add_on", "until": int(_NOW + 60)}],
+                id="fractions",
+            ),
+            pytest.param(5, 10, [(5, 10, -60)], [], id="its unused credits have expired"),
+            pytest.param(10, 10, [(9, 10, 60)], [], id="says none are left"),
         ],
     )
     def test_the_services_total_pays_until_the_packs_that_hold_it_expire(
@@ -690,6 +700,28 @@ class TestMoneyAmounts:
             contract.ADD_ONS_KEY: [_grant(u, t, at=_NOW + secs) for u, t, secs in listed],
         }
         assert self._extra(monkeypatch, meta=meta) == extra
+
+    @pytest.mark.parametrize("money", [True, False], ids=["with money", "one without money"])
+    def test_a_service_total_leaves_out_the_packs_that_have_expired(self, monkeypatch, money):
+        ManualClock(start=_NOW).install(monkeypatch, grants)
+        amounts = {contract.USED_AMOUNT_KEY: 1, contract.LIMIT_AMOUNT_KEY: 4}
+        meta = {
+            contract.ADD_ON_TOTAL_USED_KEY: 21,
+            contract.ADD_ON_TOTAL_LIMIT_KEY: 90,
+            contract.ADD_ON_TOTAL_USED_AMOUNT_KEY: 2,
+            contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY: 9,
+            contract.ADD_ONS_KEY: [
+                {**_grant(20, 70, at=_NOW - 60), **(amounts if money else {})},
+                _grant(1, 20, at=_NOW + 3600),
+            ],
+        }
+        usage = _read(monkeypatch, self._body(meta=meta)).usage
+        assert usage["add_on_credits"] == {
+            "left": 19.0,
+            "total": 20.0,
+            **({"used_amount": 1.0, "limit_amount": 5.0} if money else {}),
+            "packs": [{"used": 1.0, "total": 20.0, "days_left": 0}],
+        }
 
     def test_a_monthly_reading_still_counts_every_grant_the_service_lists(self, monkeypatch):
         ManualClock(start=_NOW).install(monkeypatch, grants)

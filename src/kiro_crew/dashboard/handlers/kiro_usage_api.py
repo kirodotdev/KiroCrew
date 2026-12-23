@@ -1139,9 +1139,9 @@ def _balance_fields(breakdowns: list[dict], credit: dict, *, windows: bool) -> d
     add_on, packs = add_on_credits([credit, *others], windows=windows)
     if add_on:
         result["add_on_credits"] = add_on
-    extra = paying(bonuses, packs) if windows else []
-    if extra:
-        result["extra_credits"] = extra
+    if windows:
+        # Sent when empty too: that says nothing can pay, where no field says nothing.
+        result["extra_credits"] = paying(bonuses, packs)
 
     pool = _organization_pool(breakdowns, credit)
     if pool:

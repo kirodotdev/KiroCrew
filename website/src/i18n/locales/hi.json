@@ -2286,11 +2286,11 @@
       "user_id_copied": "कॉपी हो गया",
       "user_id_copy_failed": "कॉपी नहीं हो सका",
       "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा",
-      "see_plans": "प्लान देखो",
+      "see_plans": "app.kiro.dev पर प्लान देखो",
       "using_add_on_credits": "अतिरिक्त क्रेडिट इस्तेमाल हो रहे हैं",
       "using_bonus_credits": "बोनस क्रेडिट इस्तेमाल हो रहे हैं",
       "usage_limit_reached": "{{name}} पूरी हो गई। {{time}} के बाद तुम जारी रख सकते हो।",
-      "see_add_on_credits": "अतिरिक्त क्रेडिट देखो",
+      "see_add_on_credits": "app.kiro.dev पर अतिरिक्त क्रेडिट देखो",
       "other_add_on_credits": "अन्य अतिरिक्त क्रेडिट"
     },
     "agentDropdownList": {

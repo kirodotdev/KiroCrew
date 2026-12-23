@@ -100,8 +100,7 @@ function parseAddOnCredits(raw: unknown): KiroAddOnCredits | undefined {
 }
 
 /** The kinds of credits that can pay once a window is spent, validated; an unknown kind is dropped. */
-function parseExtraCredits(raw: unknown): KiroExtraCredits[] {
-  if (!Array.isArray(raw)) return []
+function parseExtraCredits(raw: unknown[]): KiroExtraCredits[] {
   return raw.flatMap((entry: unknown) => {
     const { kind, until } = (entry ?? {}) as { kind?: unknown; until?: unknown }
     if (kind !== 'bonus' && kind !== 'add_on') return []
@@ -167,10 +166,9 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     startUrl: str(u.start_url),
     userId: str(u.user_id),
   }
-  const extraCredits = parseExtraCredits(u.extra_credits)
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),
-    ...(extraCredits.length > 0 ? { extraCredits } : {}),
+    ...(Array.isArray(u.extra_credits) ? { extraCredits: parseExtraCredits(u.extra_credits) } : {}),
     ...(currency ? { currency } : {}),
     ...(u.can_upgrade === true ? { canUpgrade: true } : {}),
     ...(u.can_buy_add_ons === true ? { canBuyAddOns: true } : {}),

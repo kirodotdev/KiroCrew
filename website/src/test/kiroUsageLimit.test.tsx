@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api, type KiroCreditUsage, type KiroUsagePayload } from '../api/client'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
-import { extraCreditsInUse, limitOptions, unlistedPacks, windowToWaitFor } from '../api/kiroUsageLimit'
+import { extraCreditsInUse, limitOptions, nothingPays, unlistedPacks, windowToWaitFor } from '../api/kiroUsageLimit'
 import KiroAccountModal from '../components/KiroAccountModal'
 import { fmtResetTime } from '../components/KiroUsageWindows'
 import { renderWithProviders } from './helpers'
@@ -29,6 +29,8 @@ const at = (hours: number) => NOW / 1000 + hours * HOUR
 const SPENT_5H = { name: '5-hour limit', percent: 100, resets_at: at(2) }
 const SPENT_WEEK = { name: 'Weekly limit', percent: 100, resets_at: at(72) }
 const WEEK = { name: 'Weekly limit', percent: 24, resets_at: at(72) }
+/** What the gateway sends when no bonus or add-on credits can pay. */
+const NOTHING_PAYS = { extra_credits: [] }
 const ALLOWED = { can_upgrade: true, can_buy_add_ons: true }
 
 const read = (usage: KiroUsagePayload) => parseKiroUsagePayload({ usage }) as KiroCreditUsage
@@ -43,13 +45,13 @@ afterEach(() => {
 
 describe('windowToWaitFor', () => {
   it('names the spent window that resets last', () => {
-    expect(windowToWaitFor(read({ windows: [SPENT_5H, SPENT_WEEK] }), NOW)?.name).toBe('Weekly limit')
-    expect(windowToWaitFor(read({ windows: [SPENT_5H, WEEK] }), NOW)?.name).toBe('5-hour limit')
+    expect(windowToWaitFor(read({ windows: [SPENT_5H, SPENT_WEEK], ...NOTHING_PAYS }), NOW)?.name).toBe('Weekly limit')
+    expect(windowToWaitFor(read({ windows: [SPENT_5H, WEEK], ...NOTHING_PAYS }), NOW)?.name).toBe('5-hour limit')
   })
 
   it('names none when nothing is spent, or once the reset has passed', () => {
-    expect(windowToWaitFor(read({ windows: [WEEK] }), NOW)).toBeUndefined()
-    expect(windowToWaitFor(read({ windows: [SPENT_5H] }), NOW + 3 * HOUR * 1000)).toBeUndefined()
+    expect(windowToWaitFor(read({ windows: [WEEK], ...NOTHING_PAYS }), NOW)).toBeUndefined()
+    expect(windowToWaitFor(read({ windows: [SPENT_5H], ...NOTHING_PAYS }), NOW + 3 * HOUR * 1000)).toBeUndefined()
   })
 
   it('names none while extra credits can pay, and the spent one from the moment they expire', () => {
@@ -63,8 +65,16 @@ describe('windowToWaitFor', () => {
   it('takes the gateway\'s word over the rows, which leave out what they cannot name or fit', () => {
     const windows = [SPENT_5H, WEEK]
     const rows = { add_on_credits: { left: 1, total: 10 }, bonus_credits: [{ name: 'Bonus', used: 1, total: 10 }] }
-    expect(windowToWaitFor(read({ windows, ...rows }), NOW)?.name).toBe('5-hour limit')
+    expect(windowToWaitFor(read({ windows, ...rows, ...NOTHING_PAYS }), NOW)?.name).toBe('5-hour limit')
     expect(windowToWaitFor(read({ windows, bonus_credits: [], extra_credits: [{ kind: 'bonus' }] }), NOW)).toBeUndefined()
+  })
+})
+
+describe('nothingPays', () => {
+  it('is not known, so not true, when the gateway does not say', () => {
+    expect(nothingPays(read({ windows: [SPENT_5H] }), NOW)).toBe(false)
+    expect(windowToWaitFor(read({ windows: [SPENT_5H] }), NOW)).toBeUndefined()
+    expect(nothingPays(read({ windows: [SPENT_5H], ...NOTHING_PAYS }), NOW)).toBe(true)
   })
 })
 
@@ -150,14 +160,14 @@ describe('fmtResetTime', () => {
 
 describe('a reached limit in the account popup', () => {
   const open = (usage: KiroUsagePayload) =>
-    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', account_type: 'BuilderId', ...usage })} />)
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', account_type: 'BuilderId', ...NOTHING_PAYS, ...usage })} />)
 
   it('says which window, until when, and links to the plans and the additional credits', async () => {
     open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
     const notice = await screen.findByTestId('kiro-usage-limit-reached')
     expect(notice).toHaveTextContent('5-hour limit reached. You can continue after 12:00')
-    expect(await within(notice).findByRole('link', { name: /See plans/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
-    expect(within(notice).getByRole('link', { name: /See additional credits/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
+    expect(await within(notice).findByRole('link', { name: /See plans on app.kiro.dev/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
+    expect(within(notice).getByRole('link', { name: /See additional credits on app.kiro.dev/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
     expect(screen.queryByText(/^Using /)).toBeNull()
     expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-warn')
     expect(screen.getByRole('progressbar', { name: 'Weekly limit' }).firstElementChild).toHaveClass('bg-accent')
@@ -187,6 +197,12 @@ describe('a reached limit in the account popup', () => {
     expect(spent).toHaveTextContent('Using additional credits')
     expect(running).not.toHaveTextContent('Using')
     expect(screen.getByRole('progressbar', { name: '5-hour limit' }).firstElementChild).toHaveClass('bg-accent')
+    expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
+  })
+
+  it('draws a plain full bar and no notice when the gateway does not say what pays', async () => {
+    open({ windows: [SPENT_5H, WEEK], extra_credits: undefined })
+    expect((await screen.findByRole('progressbar', { name: '5-hour limit' })).firstElementChild).toHaveClass('bg-accent')
     expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
   })
 

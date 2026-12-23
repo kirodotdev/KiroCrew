@@ -1113,11 +1113,11 @@
       "user_id_copied": "Copied",
       "user_id_copy_failed": "Copy failed",
       "usage_window_not_started": "Starts with your next request",
-      "see_plans": "See plans",
+      "see_plans": "See plans on app.kiro.dev",
       "using_add_on_credits": "Using additional credits",
       "using_bonus_credits": "Using bonus credits",
       "usage_limit_reached": "{{name}} reached. You can continue after {{time}}.",
-      "see_add_on_credits": "See additional credits",
+      "see_add_on_credits": "See additional credits on app.kiro.dev",
       "other_add_on_credits": "Other additional credits"
     },
     "agentImportFlow": {

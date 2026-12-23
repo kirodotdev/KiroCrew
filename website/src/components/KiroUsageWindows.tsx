@@ -1,5 +1,5 @@
 import type { KiroCreditUsage, KiroUsageWindow } from '../api/client'
-import { extraCreditsInUse, isSpent, limitOptions, windowToWaitFor } from '../api/kiroUsageLimit'
+import { extraCreditsInUse, isSpent, limitOptions, nothingPays, windowToWaitFor } from '../api/kiroUsageLimit'
 import { fmtCurrency, fmtDateFields, fmtPercent, fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
@@ -52,9 +52,9 @@ export function fmtAmount(value: number, currency: string): string {
   return fmtCurrency(value, currency, { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
-/** One window. A spent bar is amber only while it stops work: with *paidBy*, the credits in
+/** One window. A spent bar is amber only while it *stops* work; with *paidBy*, the credits in
  *  use, it says those instead. */
-function UsageBar({ window, paidBy }: { window: KiroUsageWindow; paidBy?: string }) {
+function UsageBar({ window, stops, paidBy }: { window: KiroUsageWindow; stops: boolean; paidBy?: string }) {
   const width = Math.min(Math.max(window.percent, 0), 100)
   return (
     <div data-testid="kiro-usage-window">
@@ -73,7 +73,7 @@ function UsageBar({ window, paidBy }: { window: KiroUsageWindow; paidBy?: string
         aria-valuenow={width}
         className="h-2 w-full overflow-hidden rounded-full bg-border"
       >
-        <div className={`h-full rounded-full transition-all ${isSpent(window) && !paidBy ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${width}%` }} />
+        <div className={`h-full rounded-full transition-all ${isSpent(window) && stops ? 'bg-warn' : 'bg-accent'}`} style={{ width: `${width}%` }} />
       </div>
       <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 text-[12px] text-muted">
         <span>
@@ -116,12 +116,13 @@ function UsageWindowBars({ usage, windows }: { usage: KiroCreditUsage; windows: 
   const passed = useSecondClock(nowMs => windows.map(w => (w.resetsAt !== undefined && w.resetsAt <= nowMs ? '1' : '0')).join(''))
   const shown = windows.map((w, i) => (passed[i] === '1' ? { name: w.name, percent: 0 } : w))
   const inUse = useSecondClock(nowMs => extraCreditsInUse(usage, nowMs))
+  const stops = useSecondClock(nowMs => nothingPays(usage, nowMs))
   const paidBy = inUse && i18nT(inUse === 'bonus'
     ? 'components.kiroAccountModal.using_bonus_credits'
     : 'components.kiroAccountModal.using_add_on_credits')
   return (
     <div className="flex flex-col gap-3" data-testid="kiro-usage-windows">
-      {shown.map((w, i) => <UsageBar key={`${w.name}-${i}`} window={w} paidBy={paidBy} />)}
+      {shown.map((w, i) => <UsageBar key={`${w.name}-${i}`} window={w} stops={stops} paidBy={paidBy} />)}
     </div>
   )
 }
