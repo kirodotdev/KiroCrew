@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { AppGuide, useGuideUi, type AppGuideStep, type GuideStepProps, type GuideUi } from '../app-sdk/appGuide'
 import AppGuideHost from './AppGuideHost'
 import { setGuideLayerBusy } from './appGuideStore'
@@ -55,7 +55,28 @@ function Page({ steps = STEPS, ui, controls = ['filter', 'export'] }: { steps?: 
   )
 }
 
+/** happy-dom opens a `<dialog>` but answers no to `:modal`; a browser tells `showModal()` from `show()`. */
+function realNativeDialogs() {
+  const modal = new WeakSet<Element>()
+  const matches = Element.prototype.matches
+  vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { modal.add(this); this.open = true })
+  vi.spyOn(HTMLDialogElement.prototype, 'show').mockImplementation(function (this: HTMLDialogElement) { modal.delete(this); this.open = true })
+  vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, q: string) {
+    return q === ':modal' ? modal.has(this) && this.hasAttribute('open') : matches.call(this, q)
+  })
+}
+
+/** A `<dialog>` an app opens itself; the browser adds only `open` to it. */
+function NativeDialog({ modal = true }: { modal?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => { if (modal) ref.current?.showModal(); else ref.current?.show() }, [modal])
+  return <dialog ref={ref}>A native dialog</dialog>
+}
+
 const DIALOGS = {
+  native: <NativeDialog />,
+  // Radix's AlertDialog, which an app may bring along.
+  alert: <div role="alertdialog" data-state="open">Sure?</div>,
   aria: <div role="dialog" aria-modal="true">A dialog</div>,
   // `ui/dialog`, as "Search all chats" renders it.
   radix: <div role="dialog" data-state="open">A dialog</div>,
@@ -105,6 +126,7 @@ async function start() {
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   onStep.mockReset()
+  realNativeDialogs()
 })
 
 afterEach(() => {
@@ -168,6 +190,8 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
   it.each([
     ['a modal dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'aria' : undefined} />)],
     ['a Radix dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'radix' : undefined} />)],
+    ['a native modal dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'native' : undefined} />)],
+    ['a Radix alert dialog', (view: ReturnType<typeof render>, on: boolean) => view.rerender(<Host dialog={on ? 'alert' : undefined} />)],
     ['the dashboard\'s own guide', (_: ReturnType<typeof render>, on: boolean) => setGuideLayerBusy(on)],
   ])('waits behind %s and comes back at the same step', async (_name, toggle) => {
     const view = render(<Host />)
@@ -189,7 +213,7 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
       return spy
     }
 
-    it.each(['aria', 'radix'] as const)('a dialog (%s) open before the guide mounts', async (dialog) => {
+    it.each(['aria', 'radix', 'native', 'alert'] as const)('a dialog (%s) open before the guide mounts', async (dialog) => {
       const scrolled = scrolls()
       const view = render(<Host dialog={dialog} />)
       await start()
@@ -218,6 +242,7 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
 
     it.each([
       ['a dialog', () => DIALOGS.aria],
+      ['a native modal dialog', () => DIALOGS.native],
       // Its portal puts it in the page one commit later, with the guide's own.
       ['a `ui/dialog`', () => <Dialog open><DialogContent aria-describedby={undefined}><DialogTitle>Sure?</DialogTitle></DialogContent></Dialog>],
     ])('%s that appears together with the next step', async (_name, dialog) => {
@@ -381,6 +406,20 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
         main.remove()
       }
     })
+  })
+
+  it('waits for a native dialog its app opens and closes by itself, not for one that is not modal', async () => {
+    render(<><Host /><dialog data-testid="own">Own</dialog></>)
+    const own = screen.getByTestId<HTMLDialogElement>('own')
+    await start()
+    await act(async () => { own.showModal() })
+    expect(card()).toBeNull()
+    await act(async () => { own.close() })
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
+    await act(async () => { own.show() })
+    await tickTracker(2)
+    expect(screen.getByTestId('guide-step-text').textContent).toBe(STEPS[0].text)
   })
 
   it('stays over a Radix popover, which is not modal', async () => {

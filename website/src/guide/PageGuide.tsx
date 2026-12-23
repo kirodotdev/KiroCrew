@@ -31,7 +31,7 @@ const nothingSent = () => false
 const watchNothing = () => () => {}
 function watchDialogs(onChange: () => void): () => void {
   const mo = new MutationObserver(onChange)
-  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state', 'hidden', 'class', 'style'] })
+  mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'data-state', 'open', 'hidden', 'class', 'style'] })
   // A dialog that fades to invisible turns so when the fade ends, with no
   // change to the document then.
   document.addEventListener('transitionend', onChange)

@@ -233,10 +233,10 @@ export function nearbyControlBoxes(rect: GuideRect, root: ParentNode = document,
 export function pageChromeBoxes(viewport: Viewport, root: Document = document, counts: Counts = everyElement): Box[] {
   const main = root.getElementById('main-content')
   if (!main) return []
-  const parts = (selector: string) => pageParts(main.querySelectorAll<HTMLElement>(selector)).filter(counts)
+  const parts = (found: NodeListOf<HTMLElement>) => pageParts(found).filter(counts)
   const m = main.getBoundingClientRect()
   let bottom = m.top
-  for (const el of parts('.sticky, .fixed')) {
+  for (const el of parts(main.querySelectorAll<HTMLElement>('.sticky, .fixed'))) {
     const r = el.getBoundingClientRect()
     if (r.height > 0 && Math.abs(r.top - m.top) <= 2 && r.width >= m.width / 2) bottom = Math.max(bottom, r.bottom)
   }
@@ -246,7 +246,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document, c
   // the panel stays off it too: across the screen on a phone, over the
   // header's own box on a wider one.
   // The shared PageHeader (`data-testid="page-header"`), else a page's own <header>.
-  const head = parts('[data-testid="page-header"]')[0] ?? parts('header')[0]
+  const head = parts(main.querySelectorAll<HTMLElement>('[data-testid="page-header"]'))[0] ?? parts(main.querySelectorAll<HTMLElement>('header'))[0]
   const hr = head?.getBoundingClientRect()
   if (hr && hr.height > 0 && hr.bottom > 0 && hr.top < viewport.height && hr.height < viewport.height / 3) {
     out.push(viewport.width < NARROW
@@ -255,7 +255,7 @@ export function pageChromeBoxes(viewport: Viewport, root: Document = document, c
   }
   // The page's own sub-navigation (Customize's tabs, a settings sub-nav): the
   // person reads the entries around the one a step points at.
-  for (const el of parts('nav, [role="tablist"]')) {
+  for (const el of parts(main.querySelectorAll<HTMLElement>('nav, [role="tablist"]'))) {
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewport.height && r.height < viewport.height * 0.9) {
       out.push({ top: Math.max(0, r.top), left: Math.max(0, r.left), bottom: Math.min(viewport.height, r.bottom), right: Math.min(viewport.width, r.right) })

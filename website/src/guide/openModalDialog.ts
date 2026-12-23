@@ -42,11 +42,20 @@ export function inSight(el: Element): boolean {
   return typeof el.checkVisibility === 'function' ? el.checkVisibility({ visibilityProperty: true }) : !el.closest('[hidden]')
 }
 
-/** `modalDialogOpen` for a guide on an app's page: only a dialog `inSight` counts. */
+/** Whether an open `<dialog>` was opened with `showModal()`; one that was not
+ *  covers nothing. A browser too old to know `:modal` throws: there an open
+ *  one counts. */
+function nativeModal(el: Element): boolean {
+  try { return el.matches(':modal') } catch { return true }
+}
+
+/** `modalDialogOpen` for a guide on an app's page: only a dialog `inSight`
+ *  counts, and so do those an app may bring along, a native modal `<dialog>`
+ *  and Radix's AlertDialog. */
 export function modalDialogInSight(root: Document = document): boolean {
-  const modal = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'))
-    .filter(el => !el.closest(GUIDE_LAYER_SELECTOR))
-  return [...modal, ...openRadixDialogs(root)].some(inSight)
+  const modal = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"], [role="alertdialog"][data-state="open"]'))
+  const native = Array.from(root.querySelectorAll('dialog[open]')).filter(nativeModal)
+  return [...modal, ...native].filter(el => !el.closest(GUIDE_LAYER_SELECTOR)).concat(openRadixDialogs(root)).some(inSight)
 }
 
 /** `anotherEscapeOwnerIsOpen` for a guide on an app's page: only an owner
