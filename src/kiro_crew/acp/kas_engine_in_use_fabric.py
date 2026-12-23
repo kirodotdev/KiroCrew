@@ -37,9 +37,10 @@ def in_use_hint(home: Path) -> str:
         count = sessions_on(home)
     except Exception:  # noqa: BLE001 - the advice stands without the number
         count = 0
-    who = (
-        f"{count} open chat(s) or background session(s) share"
-        if count
-        else "chats and background sessions share"
-    )
-    return f"{who} a running engine of this version; stop Kiro Crew (`kirocrew stop`) and retry"
+    stop = "stop Kiro Crew (`kirocrew stop`) and retry"
+    if count:
+        return (
+            f"{count} open chat(s) or background session(s) share a running engine of this "
+            f"version; {stop}"
+        )
+    return f"if chats share a running engine of this version, {stop}"
