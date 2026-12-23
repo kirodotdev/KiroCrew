@@ -8755,12 +8755,12 @@ or sanitized credential-like text stays as exported; it is not reconstructed fro
 
 ### Creation-time import
 
-In **My Crews → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro sign-in
-can start with the latest memory snapshot from a Crew on the same account. The wizard lists
-sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the launching
-Crew if registered. Launch sends only the optional source ID
-(`memory_source_instance_id`); starting without a snapshot omits the field. The wizard
-does not submit a restore to the launching Crew.
+In **Settings → Remote Crew → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro
+sign-in can start with the latest memory snapshot from a Crew on the same account. The wizard
+lists sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the
+launching Crew if registered. Launch sends only the optional source ID
+(`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
+submit a restore to the launching Crew.
 
 The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, sync setting, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
 
