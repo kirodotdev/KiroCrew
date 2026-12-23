@@ -229,6 +229,8 @@ def _held_consent(full_cfg: object, consent: bool) -> Optional[bool]:
 _opt_outs = 0
 #: Whether the last install could export; ``None`` until this process has installed one.
 _last_export: Optional[bool] = None
+#: Whether the last install labelled personal apps by id; ``None`` likewise.
+_last_personal: Optional[bool] = None
 #: Config changes the watcher has applied but not counted yet, by ticket (:func:`begin_change`).
 _changing: set[int] = set()
 _change_tickets = itertools.count(1)
@@ -237,22 +239,35 @@ _opt_outs_lock = threading.Lock()
 _UNSET = object()
 
 
-def note_built(consent: Optional[bool], outbound: object = _UNSET) -> None:
-    """Count a confirmed off, or an install that newly exports (*outbound* ``True``).
+def note_built(
+    consent: Optional[bool], outbound: object = _UNSET, personal: object = _UNSET
+) -> None:
+    """Count a confirmed off, or an install that newly exports (*outbound* ``True``) or
+    newly labels personal apps by id (*personal* ``True``).
 
-    *outbound* is the build's ``outbound_consented`` (``None`` with no destination);
-    left unset, the export state is not touched, as for a consent worker's withdrawal.
+    *outbound* is the build's ``outbound_consented`` (``None`` with no destination) and
+    *personal* its ``personal_ids``; each left unset is not touched, as for a consent
+    worker's withdrawal. Lines a personal app queued while it was sent as ``private``
+    are not counted under its newly exportable id.
     """
-    global _opt_outs, _last_export
+    global _opt_outs, _last_export, _last_personal
     with _opt_outs_lock:
         if consent is False:
             _opt_outs += 1
-            _last_export = False
-        elif consent is True and outbound is not _UNSET:
+            _last_export = _last_personal = False
+            return
+        if consent is not True:
+            return
+        if outbound is not _UNSET:
             export = outbound is True
             if export and _last_export is False:
                 _opt_outs += 1
             _last_export = export
+        if personal is not _UNSET:
+            named = personal is True
+            if named and _last_personal is False:
+                _opt_outs += 1
+            _last_personal = named
 
 
 def begin_change() -> int:
@@ -312,8 +327,8 @@ def opt_out_count() -> int:
 
 def reset_for_testing() -> None:
     """Forget every count, as a fresh process would. Test isolation only."""
-    global _opt_outs, _last_export
+    global _opt_outs, _last_export, _last_personal
     with _opt_outs_lock:
         _opt_outs = 0
-        _last_export = None
+        _last_export = _last_personal = None
         _changing.clear()

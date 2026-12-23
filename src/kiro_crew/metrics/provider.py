@@ -1572,7 +1572,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
-    consent_pins.note_built(built.consent, built.outbound)  # the app-event drain's count
+    consent_pins.note_built(built.consent, built.outbound, built.personal_ids)  # drain count
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)

@@ -2649,7 +2649,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   gateway moves the outbox aside to read it, so a writer that keeps it open can lose
   lines. The gateway makes the `telemetry` folder for an enabled app that declares a
   block.
-- The gateway reads the outbox about once a minute and counts each `id` once, at most
+- The gateway reads the outbox about once a minute and counts each `id` once while it is
+  among the last 20,000 it drained (never append a line again once it was read), at most
   5,000 lines and 500 distinct event-and-attribute shapes per app per pass: lines past
   either cap are dropped, not kept for later, and the gateway log names what each cap
   dropped once per app per pass. A line over 4 KiB, a line that is not this

@@ -19099,7 +19099,9 @@ schema and follow the same only-grows rule, which the app's own review holds.
 `<data dir>/telemetry/outbox.jsonl`. The gateway task (`app_events.start`, from
 `service_boot` past `KIROCREW_READY`) drains each enabled app once a minute, off the loop:
 rename the outbox to a claim, read a claim once it has been still for `SETTLE_SECS`, write
-the ids to a ledger, count, delete the claim. At most once per line id. Every read refuses a
+the ids to a ledger, count, delete the claim. At most once per line id while the id is among the
+ledger's last `MAX_LEDGER_IDS`; a pass records into the recorder its consent was read with, and stops
+when that consent changes. Every read refuses a
 link at its name (`open_file_no_reparse`, non-blocking, regular files only) and is
 size-bounded; a pass reads at most `MAX_CLAIMS_PER_PASS` claims and counts at most
 `MAX_LINES_PER_PASS` lines (rejected lines included) and `MAX_SERIES_PER_PASS` distinct

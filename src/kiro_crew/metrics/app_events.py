@@ -72,7 +72,9 @@ appends after the rename go to a new outbox. A claim is read only once it has no
 changed for :data:`SETTLE_SECS`, so a writer that opened the old outbox just before
 the rename has finished. Each line's ``id`` is written to a ledger of recent ids
 before anything is counted, and the claim is deleted after: a pass that dies half
-way counts no line twice when the next pass reads the same claim. At most once,
+way counts no line twice when the next pass reads the same claim. The ledger keeps
+the last :data:`MAX_LEDGER_IDS` ids, so an id is counted once while it is among them:
+a writer must never append a line again once it was drained. At most once,
 never more.
 
 Every function here swallows its own failures after a debug log.
@@ -200,8 +202,14 @@ def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, 
     return out
 
 
-def record_app_event(app: object, spec: Any, event: object, attrs: object = None) -> bool:
-    """Count one *event* of *app* under its declared *spec*; whether a point was recorded."""
+def record_app_event(
+    app: object, spec: Any, event: object, attrs: object = None, *, recorder: Any = None
+) -> bool:
+    """Count one *event* of *app* under its declared *spec*; whether a point was recorded.
+
+    *recorder* is the one to record into (the drain passes the recorder its consent was
+    read with); ``None`` is the live one.
+    """
     try:
         declared = spec.events.get(event) if spec is not None and isinstance(event, str) else None
         if declared is None or declared.unit:
@@ -209,9 +217,10 @@ def record_app_event(app: object, spec: Any, event: object, attrs: object = None
         label = _label(app)
         if label is None:
             return False
-        from kiro_crew.metrics.provider import get_recorder
+        if recorder is None:
+            from kiro_crew.metrics.provider import get_recorder
 
-        recorder = get_recorder()
+            recorder = get_recorder()
         if not recorder.enabled:
             return False
         point: dict[str, str | int | bool | float] = {
@@ -229,11 +238,18 @@ def record_app_event(app: object, spec: Any, event: object, attrs: object = None
 
 
 def record_app_amount(
-    app: object, spec: Any, event: object, amount: object, attrs: object = None
+    app: object,
+    spec: Any,
+    event: object,
+    amount: object,
+    attrs: object = None,
+    *,
+    recorder: Any = None,
 ) -> bool:
     """Add *amount* for one *event* of *app* under its declared *spec*; whether it was added.
 
-    Zero, negative, non-finite and implausibly large amounts add nothing.
+    Zero, negative, non-finite and implausibly large amounts add nothing. *recorder* is
+    as for :func:`record_app_event`.
     """
     try:
         declared = spec.events.get(event) if spec is not None and isinstance(event, str) else None
@@ -246,9 +262,10 @@ def record_app_amount(
         label = _label(app)
         if label is None:
             return False
-        from kiro_crew.metrics.provider import get_recorder
+        if recorder is None:
+            from kiro_crew.metrics.provider import get_recorder
 
-        recorder = get_recorder()
+            recorder = get_recorder()
         if not recorder.enabled:
             return False
         point: dict[str, str | int | bool | float] = {
@@ -270,8 +287,9 @@ def record_app_amount(
 
 
 class _KeepClaim(Exception):
-    """The claim was not counted for a reason that may pass (a ledger read or write failed):
-    keep it for the next pass, whose ledger check counts each line once."""
+    """The claim was not counted for a reason that may pass (a ledger read or write failed,
+    or the consent moved before its ids were entered): keep it for the next pass, whose
+    ledger check counts each line once."""
 
 
 class _Folder:
@@ -358,6 +376,20 @@ class _Pass:
         self.shapes: set[str] = set()
         self.added = 0.0
         self.dropped: collections.Counter[str] = collections.Counter()
+        #: The recorder and the consent count the pass read; rows go to that recorder alone.
+        self.recorder: Any = None
+        self.opt_outs: int | None = None
+
+    def consent_holds(self) -> bool:
+        """Whether the consent this pass read still stands: no off or new export since, and
+        the recorder it read is still the live one (a rebuild that moves no count, too)."""
+        from kiro_crew.metrics import consent_pins, provider
+
+        return (
+            not consent_pins.change_in_flight()
+            and consent_pins.opt_out_count() == self.opt_outs
+            and provider._recorder is self.recorder  # one reference read: no lock needed
+        )
 
     def report(self, app: str) -> None:
         """Log what the caps dropped, once for the pass; nothing when they dropped nothing."""
@@ -437,10 +469,10 @@ def _load_ledger(folder: _Folder) -> list[str]:
     except FileNotFoundError:
         return []
     except OSError as exc:
-        if exc.errno in _NOT_A_FILE and _remove_odd(folder, LEDGER):
+        if exc.errno in _NOT_A_FILE:
             # A link, a folder or a FIFO in the ledger's name would hold every claim
-            # forever: it is removed, and the next write starts the ledger afresh.
-            return []
+            # forever: it is removed, and the next pass starts the ledger afresh.
+            _remove_odd(folder, LEDGER)
         raise _KeepClaim() from exc
     try:
         data = json.loads(raw)
@@ -450,17 +482,19 @@ def _load_ledger(folder: _Folder) -> list[str]:
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
 
 
-def _remove_odd(folder: _Folder, name: str) -> bool:
-    """Remove what is not a regular file at *name* (an empty folder too); whether it went."""
+def _remove_odd(folder: _Folder, name: str) -> None:
+    """Remove what is not a regular file at *name* (an empty folder too); a regular file
+    stays, so a ledger that failed to open for another reason keeps its ids."""
     try:
-        if stat.S_ISDIR(folder.lstat(name).st_mode):
+        mode = folder.lstat(name).st_mode
+        if stat.S_ISREG(mode):
+            return
+        if stat.S_ISDIR(mode):
             folder.pin.rmdir(name)
         else:
             folder.unlink(name)
-        return True
     except OSError:
         logger.debug("odd entry at %s not removed", name, exc_info=True)
-        return False
 
 
 def _write_json(folder: _Folder, name: str, obj: object) -> None:
@@ -595,8 +629,9 @@ def _mkdir(pin: Any, name: str) -> None:
         pass
 
 
-def _recording_consent() -> bool | None:
-    """Whether the owner has recording on: the consent the live recorder was built with.
+def _recording_consent() -> tuple[bool | None, Any]:
+    """Whether the owner has recording on (the consent the live recorder was built with),
+    and that recorder: the pass records into it alone, never into a later one.
 
     ``None`` when that is not known right now: the recorder is being rebuilt (a config
     change detached it, or an opt-in's build is still running, and a no-op stands in),
@@ -607,22 +642,22 @@ def _recording_consent() -> bool | None:
     from kiro_crew.metrics import consent_pins, provider
 
     if consent_pins.change_in_flight():
-        return None  # a config change is applied but not counted yet: decide next pass
+        return None, None  # a config change is applied but not counted yet: next pass
     provider.get_recorder()  # builds the first recorder, or schedules a due recheck
     with provider._lock:  # one snapshot: the worker changes all three under this lock
         recorder = provider._recorder
         consent = provider._built_consent
         building = provider._check_in_flight
     if recorder is None:
-        return None
+        return None, None
     if consent is True and not recorder.enabled:
         if not building:
             # The build finished and cannot record (no SDK, or it failed): nothing will be
             # counted, so the app is told false and what waits goes, not left at true.
-            return False
+            return False, recorder
         logger.debug("app telemetry pass skipped: the recorder is being rebuilt")
-        return None
-    return consent if isinstance(consent, bool) else None
+        return None, None
+    return (consent if isinstance(consent, bool) else None), recorder
 
 
 def _consent_said_on(folder: _Folder) -> bool | None:
@@ -686,6 +721,10 @@ def _drain_claim(
     if not fresh:
         run.dropped.update(cut)
         return 0, examined
+    if not run.consent_holds():
+        # The consent moved since the pass read it: the ids are not entered and the claim
+        # stays, so the next pass counts or discards it under the newer consent.
+        raise _KeepClaim()
     # The ledger first: a pass that dies after this counts nothing twice.
     try:
         _write_json(folder, LEDGER, {"ids": (seen + [r["id"] for r in fresh])[-MAX_LEDGER_IDS:]})
@@ -722,15 +761,26 @@ def _count_row(app: str, spec: Any, row: dict[str, Any], run: _Pass) -> int:
     if shape not in run.shapes and len(run.shapes) >= MAX_SERIES_PER_PASS:
         run.dropped["series_over_cap"] += 1
         return 0
+    if not run.consent_holds():
+        # The consent changed during the pass: nothing more is recorded under it, and the
+        # row goes uncounted rather than to a recorder its writer was never told about.
+        # shortcut: best effort, not atomic with the counter write below. An off landing
+        # between the two still records this one row into the pass's own recorder, and a
+        # change after the ledger write drops the claim's remaining rows; a lock shared
+        # with the provider's detach and install would close both, if they ever matter.
+        run.dropped["consent_changed"] += 1
+        return 0
     if amount is not None:
         if run.added + amount > MAX_AMOUNT_PER_PASS:
             run.dropped["amounts_over_cap"] += 1
             return 0
-        ok = record_app_amount(app, spec, event, row["amount"], row.get("attrs"))
+        ok = record_app_amount(
+            app, spec, event, row["amount"], row.get("attrs"), recorder=run.recorder
+        )
         if ok:
             run.added += amount
     else:
-        ok = record_app_event(app, spec, event, row.get("attrs"))
+        ok = record_app_event(app, spec, event, row.get("attrs"), recorder=run.recorder)
     if ok:
         run.shapes.add(shape)
     return int(ok)
@@ -771,7 +821,7 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
     # The count before the consent: an off that lands between the two reads moves the
     # count this pass did not see, so the next pass still discards.
     opt_outs = consent_pins.opt_out_count()
-    consent = _recording_consent()
+    consent, recorder = _recording_consent()
     # Read again: an install that lands between the two reads (an opt-in, an off and on)
     # must not let this pass count against the newer recorder.
     later = consent_pins.opt_out_count()
@@ -807,21 +857,24 @@ def _drain_pinned(app: str, folder: _Folder, spec: Any, now: float | None, run: 
         _SEEN_OPT_OUTS[key] = opt_outs
         return 0
     _write_consent_quietly(folder, True)
+    run.recorder, run.opt_outs = recorder, opt_outs  # the consent every row is counted under
     _claim(folder)
     claims = _settled_claims(folder, time.time() if now is None else now, run)
     recorded = read = 0
     for claim in claims:
         # Each claim on its own: one that cannot be read is deleted, not retried forever;
         # one this pass had no room or no ledger for waits for the next pass.
-        if read >= MAX_LINES_PER_PASS:
-            break
+        if read >= MAX_LINES_PER_PASS or not run.consent_holds():
+            break  # what is left waits; a pass under a changed consent discards it
         try:
             got, lines = _drain_claim(app, spec, folder, claim, MAX_LINES_PER_PASS - read, run)
             recorded += got
             read += lines
         except _KeepClaim:
-            logger.debug("app telemetry claim kept for the next pass", exc_info=True)
-            continue
+            # The ledger every claim needs failed, or the consent moved: the rest wait too,
+            # unparsed, so a failing ledger cannot buy one app more than one claim's parse.
+            logger.debug("app telemetry claims kept for the next pass", exc_info=True)
+            break
         except Exception:
             logger.debug("app telemetry claim dropped", exc_info=True)
         try:

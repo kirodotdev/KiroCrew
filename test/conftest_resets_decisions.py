@@ -101,7 +101,7 @@ def _reset_app_event_consent_counts():
     def clear():
         pins = sys.modules.get("kiro_crew.metrics.consent_pins")
         if pins is not None:
-            pins.reset_for_testing()  # _opt_outs, _last_export and _changing
+            pins.reset_for_testing()  # _opt_outs, _last_export, _last_personal, _changing
         drain = sys.modules.get("kiro_crew.metrics.app_events")
         if drain is not None:
             drain._OFF.clear()

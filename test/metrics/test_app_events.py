@@ -357,13 +357,14 @@ def _tdir(data_dir: Path, *, consent: bool = True) -> Path:
 def _outbox(data_dir: Path, *lines: str, consent: bool = True) -> Path:
     tdir = _tdir(data_dir, consent=consent)
     path = tdir / ae.OUTBOX
-    with open(path, "a", encoding="utf-8") as fh:
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:  # the same bytes on Windows
         fh.writelines(lines)
     return path
 
 
 def _later() -> float:
-    return time.time() + ae.SETTLE_SECS + 1
+    """A time every claim made so far has settled by, whatever the runner's pauses."""
+    return time.time() + ae.SETTLE_SECS + 300
 
 
 @pytest.mark.usefixtures("public")
@@ -564,8 +565,36 @@ def test_a_folder_at_the_ledger_name_is_removed_rather_than_holding_every_claim(
     ae.drain_app("experiment-loop", tmp_path, spec)
     ledger = tmp_path / ae.TELEMETRY_DIR / ae.LEDGER
     ledger.mkdir()
+    # Never read as an empty ledger: it is removed and the claim waits one pass.
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert not ledger.exists()
     assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
     assert ledger.is_file()
+
+
+@pytest.mark.usefixtures("public")
+def test_a_ledger_that_fails_with_a_not_a_file_error_is_never_removed(
+    tmp_path, spec, rec, monkeypatch
+):
+    """A regular ledger keeps its ids whatever error its open raised."""
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())  # writes the ledger
+    ledger = tmp_path / ae.TELEMETRY_DIR / ae.LEDGER
+    before = ledger.read_text()
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real = ae._read
+
+    def odd_error(folder, name, *args):
+        if name == ae.LEDGER:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", odd_error)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert ledger.read_text() == before
+    assert list((tmp_path / ae.TELEMETRY_DIR).glob(ae.CLAIM_PREFIX + "*"))
 
 
 @pytest.mark.usefixtures("public")
@@ -853,7 +882,7 @@ def test_a_folder_swapped_for_a_link_mid_pass_leads_no_write_or_delete_outside(
 
     def swap_then_read(folder):
         # The app swaps its folder for a link after the drain opened it.
-        tdir.rename(moved)
+        tdir.rename(moved)  # rename-ok: the swap under test; no handle is held on it
         tdir.symlink_to(outside)
         return real(folder)
 
@@ -1260,6 +1289,143 @@ def test_a_failed_detach_does_not_leave_the_drain_stopped(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
     assert not consent_pins.change_in_flight()
+
+
+@pytest.mark.usefixtures("public")
+def test_a_pass_records_only_into_the_recorder_its_consent_was_read_with(tmp_path, spec, rec):
+    """An exporting recorder installed mid-pass never receives what the pass counts."""
+    replacement = _Rec()
+    _outbox(tmp_path, _line("el.run_started"), _line("el.run_credits", amount=2.0))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    # Scoped to the block, so it unwinds before the rec fixture's own patch does.
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=replacement):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 2
+    assert [c["name"] for c in rec.counters] == [ae.APP_EVENT, ae.APP_AMOUNT]
+    assert replacement.counters == []
+
+
+def _opt_in_meanwhile():
+    consent_pins.note_built(True, False)
+    consent_pins.note_built(True, True)  # export turned on while the pass runs
+
+
+@pytest.mark.usefixtures("public")
+def test_a_consent_change_before_the_ledger_keeps_the_claim(tmp_path, spec, rec, monkeypatch):
+    """The ids are not entered, so nothing sits in the ledger that was never counted."""
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"), _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    real = ae._load_ledger
+
+    def opt_in_meanwhile(folder):
+        _opt_in_meanwhile()
+        return real(folder)
+
+    monkeypatch.setattr(ae, "_load_ledger", opt_in_meanwhile)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert rec.counters == []
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 1
+    assert not (tdir / ae.LEDGER).exists()
+    # The next pass sees the count moved and discards the claim.
+    monkeypatch.setattr(ae, "_load_ledger", real)
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    assert rec.counters == []
+
+
+@pytest.mark.usefixtures("public")
+def test_a_consent_change_during_the_pass_stops_it(tmp_path, spec, rec, monkeypatch, caplog):
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"), _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    (tdir / f"{ae.CLAIM_PREFIX}9999999999999999999-1.jsonl").write_text(
+        _line("el.run_started")
+    )  # a later claim, after the one the change lands in
+    real = ae._write_json
+
+    def opt_in_after_the_ledger(folder, name, obj):
+        real(folder, name, obj)
+        if name == ae.LEDGER:
+            _opt_in_meanwhile()
+
+    monkeypatch.setattr(ae, "_write_json", opt_in_after_the_ledger)
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert rec.counters == []
+    assert any("consent_changed=2" in r.getMessage() for r in caplog.records)
+    # The next pass sees the count moved and discards what is left.
+    monkeypatch.setattr(ae, "_write_json", real)
+    ae.drain_app("experiment-loop", tmp_path, spec, now=_later())
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+    assert rec.counters == []
+
+
+@pytest.mark.usefixtures("public")
+def test_a_rebuild_during_the_pass_that_moves_no_count_keeps_the_claim(
+    tmp_path, spec, rec, monkeypatch
+):
+    """A recorder replaced under the same consent is not recorded into, nor the old one."""
+    from kiro_crew.metrics import provider
+
+    tdir = tmp_path / ae.TELEMETRY_DIR
+    _outbox(tmp_path, _line("el.run_started"))
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    rebuilt = _Rec()
+    real = ae._load_ledger
+
+    def rebuild_meanwhile(folder):
+        provider._recorder = rebuilt
+        return real(folder)
+
+    # Scoped to the block, so the swap unwinds before the rec fixture's own patch does.
+    with patch("kiro_crew.metrics.provider._recorder", rec):
+        monkeypatch.setattr(ae, "_load_ledger", rebuild_meanwhile)
+        assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+        monkeypatch.setattr(ae, "_load_ledger", real)
+    assert rec.counters == [] and rebuilt.counters == []
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 1
+    # Nothing moved the count: the next pass counts the kept claim once.
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 1
+    assert not list(tdir.glob(ae.CLAIM_PREFIX + "*"))
+
+
+@pytest.mark.parametrize(
+    ("installs", "count"),
+    [
+        ([(True, True, False), (True, True, True)], 1),  # personal ids turned on
+        ([(True, True, True), (True, True, True)], 0),  # a rebuild that keeps them
+        ([(True, True, True), (True, True, False)], 0),  # turned off: nothing to export
+    ],
+)
+def test_an_install_that_newly_names_personal_apps_is_counted(installs, count):
+    for consent, outbound, personal in installs:
+        consent_pins.note_built(consent, outbound, personal)
+    assert consent_pins.opt_out_count() == count
+
+
+@pytest.mark.usefixtures("public")
+def test_a_ledger_that_fails_stops_the_pass_after_one_claim(tmp_path, spec, rec, monkeypatch):
+    """The other claims need the same ledger: they wait, unparsed."""
+    tdir = _tdir(tmp_path)
+    for i in range(3):
+        (tdir / f"{ae.CLAIM_PREFIX}000{i}.jsonl").write_text(_line("el.run_started"))
+    parsed = []
+    real_parse, real_write = ae._parse_lines, ae._write_json
+
+    def counting(raw, limit=None, dropped=None):
+        parsed.append(1)
+        return real_parse(raw, limit, dropped)
+
+    def full(folder, name, obj):
+        if name == ae.LEDGER:
+            raise OSError(28, "No space left on device")
+        real_write(folder, name, obj)
+
+    monkeypatch.setattr(ae, "_parse_lines", counting)
+    monkeypatch.setattr(ae, "_write_json", full)
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert parsed == [1]
+    assert len(list(tdir.glob(ae.CLAIM_PREFIX + "*"))) == 3
 
 
 def test_the_config_watcher_checks_consent_off_the_event_loop(monkeypatch):
