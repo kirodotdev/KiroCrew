@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.slot_persistence.metadata_values import _rehydrate_title_origin
 from kiro_crew.dashboard.state import load_window_off_loop
 from kiro_crew.dashboard.transcript_binding import binding_tabs
 from kiro_crew.sel import sel
@@ -106,8 +108,31 @@ def _is_busy(slot: Any) -> bool:
     return bool(slot.running or slot.linked_turn_running)
 
 
+def _binding_busy(state: DashboardState, slot: Any) -> bool:
+    return any(_is_busy(tab) for tab in binding_tabs(state, slot))
+
+
 def _renamed(state: DashboardState, slot: Any) -> bool:
     return any(tab._title_origin == _TITLE_ORIGIN_USER for tab in binding_tabs(state, slot))
+
+
+def _binding_epochs(state: DashboardState, slots: list[Any]) -> dict[str, int]:
+    return {tab.key: tab._title_epoch for slot in slots for tab in binding_tabs(state, slot)}
+
+
+def _binding_moved(
+    state: DashboardState, slot: Any, epochs: dict[str, int], *, skip: Any = None
+) -> bool:
+    return any(
+        tab is not skip and tab._title_epoch != epochs.get(tab.key, tab._title_epoch)
+        for tab in binding_tabs(state, slot)
+    )
+
+
+def _renamed_on_disk(metadata: Mapping[str, Any]) -> bool:
+    title = metadata.get("title")
+    titled = isinstance(title, str) and bool(title)
+    return _rehydrate_title_origin(titled, metadata.get("title_origin")) == _TITLE_ORIGIN_USER
 
 
 def _has_conversation(slot: Any) -> bool:
@@ -117,11 +142,16 @@ def _has_conversation(slot: Any) -> bool:
 def plan_bulk_titles(state: DashboardState, *, include_renamed: bool) -> _BulkTitlePlan:
     plan = _BulkTitlePlan()
     under_construction = _under_construction(state)
+    planned: list[Any] = []
     for key, slot in list(state._slots.items()):
         if slot.is_closing or key in under_construction or _is_member_thread(slot):
             continue
+        binding = getattr(slot, "_binding", None)
+        if binding is not None and any(binding is seen for seen in planned):
+            continue
+        planned.append(binding)
         renamed = _renamed(state, slot)
-        if _is_busy(slot):
+        if _binding_busy(state, slot):
             plan.skipped_running.append(key)
             continue
         if renamed:
@@ -150,30 +180,44 @@ def _still_current(state: DashboardState, slot: Any) -> bool:
     )
 
 
+def _push_binding(state: DashboardState, slot: Any, title: str) -> None:
+    for tab in binding_tabs(state, slot):
+        if tab.title == title and _still_current(state, tab):
+            state.push_slot_title(tab.key, title)
+
+
 async def _retitle_one(
     state: DashboardState,
     slot: Any,
     gate: asyncio.Semaphore,
     *,
-    epoch: int,
+    epochs: dict[str, int],
     include_renamed: bool,
 ) -> str:
     async with gate:
-        if slot._title_epoch != epoch or not _still_current(state, slot) or _is_busy(slot):
+        if (
+            _binding_moved(state, slot, epochs)
+            or not _still_current(state, slot)
+            or _binding_busy(state, slot)
+        ):
             return _UNCHANGED
         if _is_member_thread(slot):
             return _UNCHANGED
         if not include_renamed and _renamed(state, slot):
             return _UNCHANGED
         await load_window_off_loop(slot)
-        if slot._title_epoch != epoch or not _still_current(state, slot) or _is_busy(slot):
+        if (
+            _binding_moved(state, slot, epochs)
+            or not _still_current(state, slot)
+            or _binding_busy(state, slot)
+        ):
             return _UNCHANGED
         title = await _model_manual_title(state, slot)
         if (
             not title
-            or slot._title_epoch != epoch
+            or _binding_moved(state, slot, epochs)
             or not _still_current(state, slot)
-            or _is_busy(slot)
+            or _binding_busy(state, slot)
         ):
             return _UNCHANGED
         applied_epoch = slot._title_epoch + 1
@@ -181,7 +225,16 @@ async def _retitle_one(
 
         def _may_write() -> bool:
             nonlocal refused
-            refused = _is_busy(slot) or (not include_renamed and _renamed(state, slot))
+            refused = (
+                _binding_busy(state, slot)
+                or _binding_moved(state, slot, epochs, skip=slot)
+                or (not include_renamed and _renamed(state, slot))
+            )
+            return not refused
+
+        def _may_overwrite(metadata: Mapping[str, Any]) -> bool:
+            nonlocal refused
+            refused = _renamed_on_disk(metadata)
             return not refused
 
         try:
@@ -191,22 +244,19 @@ async def _retitle_one(
                 title,
                 still_current=lambda: _still_current(state, slot),
                 may_write=_may_write,
+                may_overwrite=None if include_renamed else _may_overwrite,
             )
         except asyncio.CancelledError:
-            if (
-                _still_current(state, slot)
-                and slot._title_epoch == applied_epoch
-                and slot.title == title
-            ):
-                state.push_slot_title(slot.key, title)
+            _push_binding(state, slot, title)
             raise
         except Exception:
             logger.warning("Bulk title save failed for slot %s", slot.key, exc_info=True)
             saved = False
+        if saved:
+            _push_binding(state, slot, title)
         if refused or not _still_current(state, slot) or slot._title_epoch != applied_epoch:
             return _UNCHANGED
         if saved:
-            state.push_slot_title(slot.key, title)
             return _RETITLED
         return _FAILED
 
@@ -217,14 +267,14 @@ async def _tracked(
     slot: Any,
     gate: asyncio.Semaphore,
     *,
-    epoch: int,
+    epochs: dict[str, int],
     include_renamed: bool,
     settled: set[str],
 ) -> None:
     settled.add(slot.key)
     try:
         outcome = await _retitle_one(
-            state, slot, gate, epoch=epoch, include_renamed=include_renamed
+            state, slot, gate, epochs=epochs, include_renamed=include_renamed
         )
     except asyncio.CancelledError:
         run.record_failure(slot)
@@ -252,7 +302,7 @@ async def run_bulk_titles(
     if run is None:
         run = _BulkTitleRun(id=next(_run_ids), total=len(slots))
     if epochs is None:
-        epochs = {slot.key: slot._title_epoch for slot in slots}
+        epochs = _binding_epochs(state, slots)
     gate = asyncio.Semaphore(BULK_TITLE_CONCURRENCY)
     settled: set[str] = set()
     try:
@@ -263,7 +313,7 @@ async def run_bulk_titles(
                     run,
                     slot,
                     gate,
-                    epoch=epochs[slot.key],
+                    epochs=epochs,
                     include_renamed=include_renamed,
                     settled=settled,
                 )
@@ -353,7 +403,7 @@ async def api_chat_slots_generate_titles(request: web.Request) -> web.Response:
             )
             run = _BulkTitleRun(id=next(_run_ids), total=len(admitted))
             state._bulk_title_run = run
-            epochs = {slot.key: slot._title_epoch for slot in admitted}
+            epochs = _binding_epochs(state, admitted)
             task = asyncio.create_task(
                 run_bulk_titles(
                     state, admitted, include_renamed=include_renamed, run=run, epochs=epochs

@@ -23,6 +23,8 @@ from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.testing import synthetic_credentials
 from kiro_crew.testing.wait import await_until
 
+_NOTICE = {"app": "tracker", "item_id": "new-item", "project_dir": "/work/p"}
+
 
 @pytest.fixture(autouse=True)
 def _fresh_budget():
@@ -48,8 +50,14 @@ def _state(*slots: _ChatSlot) -> SimpleNamespace:
     )
 
 
+def _gate(still_current, may_overwrite) -> bool:
+    return (still_current is None or still_current()) and (
+        may_overwrite is None or may_overwrite({})
+    )
+
+
 def _saving(apply):
-    async def save(state, slot, title, *, still_current=None, may_write=None):
+    async def save(state, slot, title, *, still_current=None, may_write=None, may_overwrite=None):
         slot._title_epoch += 1
         epoch = slot._title_epoch
 
@@ -887,7 +895,7 @@ class TestProgress:
         async def generate(state, slot):
             return "Unsaved title"
 
-        async def not_saved(state, slot, *, still_current=None):
+        async def not_saved(state, slot, *, still_current=None, may_overwrite=None):
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -913,7 +921,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def saved(state, slot, *, still_current=None):
+        async def saved(state, slot, *, still_current=None, may_overwrite=None):
             events.append(("saving", slot.title, slot._title_staged[1]["title"]))
             return True
 
@@ -939,7 +947,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def saved(state, slot, *, still_current=None):
+        async def saved(state, slot, *, still_current=None, may_overwrite=None):
             flush["title"] = slot.title
             flush["generation"] = slot._dirty_gen
             return True
@@ -968,7 +976,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def renamed_mid_save(state, slot, *, still_current=None):
+        async def renamed_mid_save(state, slot, *, still_current=None, may_overwrite=None):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
@@ -995,9 +1003,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def turn_first(state, slot, *, still_current=None):
+        async def turn_first(state, slot, *, still_current=None, may_overwrite=None):
             slot._turn_admission_reserved = True
-            if still_current is not None and not still_current():
+            if not _gate(still_current, may_overwrite):
                 return False
             writes.append(slot.title)
             return True
@@ -1026,8 +1034,8 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def write_then_turn(state, slot, *, still_current=None):
-            if still_current is not None and not still_current():
+        async def write_then_turn(state, slot, *, still_current=None, may_overwrite=None):
+            if not _gate(still_current, may_overwrite):
                 return False
             slot._turn_admission_reserved = True
             return True
@@ -1054,20 +1062,15 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def broken(state, slot, *, still_current=None):
+        async def broken(state, slot, *, still_current=None, may_overwrite=None):
             raise OSError("disk full")
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
         monkeypatch.setattr(chat_title, "_persist_title", broken)
-        dropped: list[str] = []
-
-        async def drop(state, slot):
-            dropped.append(slot.key)
-
-        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
         slot = _slot("s", origin="user")
         slot.title = "Old title"
         slot._titled = True
+        slot.session_title_notice = dict(_NOTICE)
         state = _state(slot)
         state.push_slot_title = lambda key, title, **kw: pushed.append(title)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
@@ -1076,7 +1079,7 @@ class TestProgress:
 
         assert (slot.title, slot._title_origin, slot._titled) == ("Old title", "user", True)
         assert pushed == []
-        assert dropped == []
+        assert slot.session_title_notice == _NOTICE
         assert slot._dirty is True
         assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
         assert run.failed_sessions == [{"key": "s", "title": "Old title"}]
@@ -1088,11 +1091,11 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def rename_first(state, slot, *, still_current=None):
+        async def rename_first(state, slot, *, still_current=None, may_overwrite=None):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
-            if still_current is not None and not still_current():
+            if not _gate(still_current, may_overwrite):
                 return False
             writes.append(slot.title)
             return True
@@ -1127,10 +1130,7 @@ class TestProgress:
         slot._binding = binding
         peer._binding = binding
         state = _state(slot, peer)
-        assert [s.key for s in plan_bulk_titles(state, include_renamed=False).queued] == [
-            "s",
-            "peer",
-        ]
+        assert [s.key for s in plan_bulk_titles(state, include_renamed=False).queued] == ["s"]
         peer._title_origin = "user"
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
 
@@ -1149,9 +1149,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def peer_renamed_first(state, slot, *, still_current=None):
+        async def peer_renamed_first(state, slot, *, still_current=None, may_overwrite=None):
             state._slots["peer"]._title_origin = "user"
-            if still_current is not None and not still_current():
+            if not _gate(still_current, may_overwrite):
                 return False
             writes.append(slot.title)
             return True
@@ -1173,53 +1173,47 @@ class TestProgress:
 
     @pytest.mark.asyncio
     async def test_a_failed_save_keeps_the_app_title_notice(self, monkeypatch):
-        dropped: list[str] = []
-
         async def generate(state, slot):
             return "New title"
 
-        async def refused(state, slot, *, still_current=None):
+        async def refused(state, slot, *, still_current=None, may_overwrite=None):
             return False
-
-        async def drop(state, slot):
-            dropped.append(slot.key)
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
         monkeypatch.setattr(chat_title, "_persist_title", refused)
-        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
         slot = _slot("s")
+        slot.session_title_notice = dict(_NOTICE)
         state = _state(slot)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
 
         await run_bulk_titles(state, [slot], include_renamed=False, run=run)
 
-        assert dropped == []
+        assert slot.session_title_notice == _NOTICE
         assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
 
     @pytest.mark.asyncio
     async def test_the_app_title_notice_is_dropped_after_the_save_lands(self, monkeypatch):
-        order: list[str] = []
+        seen: list[tuple[object, object]] = []
 
         async def generate(state, slot):
             return "New title"
 
-        async def record(state, slot, *, still_current=None):
-            order.append("save")
+        async def record(state, slot, *, still_current=None, may_overwrite=None):
+            staged = slot._title_staged[1]
+            seen.append((staged.get("session_title_notice", "absent"), slot.session_title_notice))
             return True
-
-        async def drop(state, slot):
-            order.append(f"drop:{slot.title}")
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
         monkeypatch.setattr(chat_title, "_persist_title", record)
-        monkeypatch.setattr(chat_title, "drop_title_notice", drop)
         slot = _slot("s")
+        slot.session_title_notice = dict(_NOTICE)
         state = _state(slot)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
 
         await run_bulk_titles(state, [slot], include_renamed=False, run=run)
 
-        assert order == ["save", "drop:New title"]
+        assert seen == [(None, _NOTICE)]
+        assert slot.session_title_notice is None
         assert (run.retitled, run.unchanged, run.failed) == (1, 0, 0)
 
     def test_a_tab_sharing_a_renamed_tabs_transcript_counts_as_renamed(self):
@@ -1233,11 +1227,9 @@ class TestProgress:
         plan = plan_bulk_titles(state, include_renamed=False)
 
         assert plan.queued == []
-        assert plan.skipped_renamed == ["named", "peer"]
-        assert [s.key for s in plan_bulk_titles(state, include_renamed=True).queued] == [
-            "named",
-            "peer",
-        ]
+        assert plan.skipped_renamed == ["named"]
+        assert plan.renamed == 1
+        assert [s.key for s in plan_bulk_titles(state, include_renamed=True).queued] == ["named"]
 
     @pytest.mark.asyncio
     async def test_a_rename_on_a_peer_tab_during_the_save_refuses_the_write(self, monkeypatch):
@@ -1247,9 +1239,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def peer_renamed_first(state, slot, *, still_current=None):
+        async def peer_renamed_first(state, slot, *, still_current=None, may_overwrite=None):
             state._slots["peer"]._title_origin = "user"
-            if still_current is not None and not still_current():
+            if not _gate(still_current, may_overwrite):
                 return False
             writes.append(slot.title)
             return True
@@ -1280,7 +1272,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def held(state, slot, *, still_current=None):
+        async def held(state, slot, *, still_current=None, may_overwrite=None):
             writing.set()
             await release.wait()
             return True
@@ -1316,7 +1308,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def held_then_broken(state, slot, *, still_current=None):
+        async def held_then_broken(state, slot, *, still_current=None, may_overwrite=None):
             writing.set()
             await release.wait()
             raise OSError("disk full")
@@ -1345,7 +1337,7 @@ class TestProgress:
         async def generate(state, slot):
             return "Same title"
 
-        async def broken(state, slot, *, still_current=None):
+        async def broken(state, slot, *, still_current=None, may_overwrite=None):
             raise OSError("disk full")
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -1369,7 +1361,7 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def renamed_then_broken(state, slot, *, still_current=None):
+        async def renamed_then_broken(state, slot, *, still_current=None, may_overwrite=None):
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
@@ -1490,6 +1482,24 @@ class TestStagedPersist:
 
         persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
         assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
+
+    def test_a_rename_during_the_write_keeps_the_notice(self, tmp_path, monkeypatch):
+        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        log.update_metadata("dashboard:t", {"session_title_notice": dict(_NOTICE)})
+        slot._title_staged[1]["session_title_notice"] = None
+        real_update = log.update_metadata_if
+
+        def _rename_first(*args, **kwargs):
+            slot.title = "Renamed"
+            slot._title_epoch += 1
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = _rename_first
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["session_title_notice"]) == ("Renamed", _NOTICE)
 
 
 class TestCancellation:
