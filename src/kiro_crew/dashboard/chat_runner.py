@@ -897,6 +897,7 @@ def _hands_off_queue_on_exit(
         # agent-started turn is left out: its cycle already runs natively, and
         # only its own stream can cancel it.
         turn_exit.runner = asyncio.current_task()
+        turn_exit.live_turn = _track_live_turn(effective_session_key(slot))
         if kwargs.get("_agent_started") is not True:
             slot._preparing_turn = turn_exit
         try:
@@ -1833,6 +1834,17 @@ async def _run_chat(
 # ``kiro_crew.dashboard.chat_runner.<name>`` reaches it wherever it now lives; see
 # ``kiro_crew.dashboard.chat_turn``. Run once, after this body has bound every name.
 _chat_turn.compose(globals(), _chat_turn.owner_modules())
+
+
+def _track_live_turn(session_key: str) -> Any:
+    """The record that this runner's turns write their number to, for the live view."""
+    try:
+        from kiro_crew.computer_use.live_source import track_turn
+
+        return track_turn(session_key)
+    except Exception:  # noqa: BLE001 - the live view never fails a turn
+        logger.debug("computer use live turn is not tracked", exc_info=True)
+        return None
 
 
 def _wake_turn_ended(state: Any, slot_key: str) -> None:
