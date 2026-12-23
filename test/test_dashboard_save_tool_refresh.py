@@ -34,6 +34,21 @@ async def test_a_save_stores_the_scripts_and_a_later_save_without_them_keeps_the
 
 
 @pytest.mark.asyncio
+async def test_a_utf8_script_with_a_byte_order_mark_is_saved_and_shown_as_sent(monkeypatch, store):
+    from kiro_crew.dashboard.handlers.cron_script_source import _display_source
+
+    entry = {**_ENTRY, "script": "\ufeff" + _SRC}
+    async with _client(monkeypatch) as client:
+        saved = await _save(client, {**_package_body(), "refresh": [entry]})
+        assert saved.status == 200, await saved.text()
+    [slug] = store.records
+    (stored,) = parse_package(store.records[slug].content)["refresh"]
+    assert stored["script"] == entry["script"]
+    # Schedule shows the bytes the runner gets as the same text, and calls it reviewable.
+    assert _display_source(stored["script"].encode("utf-8")) == (entry["script"], True)
+
+
+@pytest.mark.asyncio
 async def test_sent_scripts_replace_the_stored_ones_and_an_empty_list_removes_them(
     monkeypatch, store
 ):

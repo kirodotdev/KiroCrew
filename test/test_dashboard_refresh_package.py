@@ -122,7 +122,13 @@ def test_a_declared_encoding_python_would_honour_is_refused(head: str):
 
 @pytest.mark.parametrize(
     "head",
-    ["# -*- coding: utf-8 -*-\n", "# coding: UTF8\n", "# coding: u8\n", "\n\n# coding: utf-7\n"],
+    [
+        "# -*- coding: utf-8 -*-\n",
+        "# coding: UTF8\n",
+        "# coding: u8\n",
+        "\ufeff",
+        "\n\n# coding: utf-7\n",
+    ],
 )
 def test_a_utf8_coding_line_is_accepted(head: str):
     # A cookie on line 3 is not one: Python reads only lines 1 and 2 (PEP 263).

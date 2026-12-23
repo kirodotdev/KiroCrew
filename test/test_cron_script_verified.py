@@ -63,7 +63,7 @@ def _script(body: str) -> Path:
     crons = cron_script.config_dir() / "crons"
     crons.mkdir(parents=True, exist_ok=True)
     path = crons / "probe.py"
-    path.write_text(body)
+    path.write_text(body, encoding="utf-8")
     return path
 
 
@@ -86,6 +86,15 @@ def test_a_swap_after_the_check_runs_the_verified_bytes(monkeypatch, spawned) ->
     )
     assert result["status"] == "done" and result["message"] == "approved", result
     assert spawned
+
+
+def test_a_verified_script_with_a_byte_order_mark_runs(spawned) -> None:
+    body = "\ufeff" + _GOOD
+    path = _script(body)
+    result = run_script_sandboxed(
+        f"{path}:run", "job8", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(body)
+    )
+    assert result["status"] == "done" and result["message"] == "approved", result
 
 
 def test_a_file_that_no_longer_matches_runs_nothing(spawned) -> None:

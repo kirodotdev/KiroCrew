@@ -58,9 +58,11 @@ def _defines_refresh(source: str) -> bool:
         # Compiled, not only parsed: a module-level ``return`` parses but does not
         # compile, and the cron runner compiles the file. Its UTF-8 BYTES, as the
         # runner reads them, so an encoding declaration counts here too. Nothing is
-        # executed here.
-        compile(source.encode("utf-8"), "<refresh>", "exec")
-        tree = ast.parse(source)
+        # executed here. Parsed from the same bytes, so a leading BOM reads as the
+        # runner reads it.
+        body = source.encode("utf-8")
+        compile(body, "<refresh>", "exec")
+        tree = ast.parse(body)
     except (SyntaxError, ValueError):
         return False
     return any(
