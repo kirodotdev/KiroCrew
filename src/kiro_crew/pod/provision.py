@@ -329,6 +329,12 @@ def venv_bin_dir(checkout: Path) -> Path:
 #: How long the interpreter of the venv's script may take to start with nothing to do.
 _INTERPRETER_START_SECS = 10
 
+#: The errnos that say the interpreter itself cannot start: gone, no program for this
+#: system, not executable, and macOS's "Bad CPU type in executable" (86).
+_INTERPRETER_CANNOT_START = frozenset(
+    {errno.ENOENT, errno.ENOEXEC, errno.EACCES} | ({86} if sys.platform == "darwin" else set())
+)
+
 
 def venv_script_problem(bin_path: Path) -> str | None:
     """Why the OS cannot start the venv's ``kirocrew`` script, or None when it can.
@@ -368,7 +374,7 @@ def venv_script_problem(bin_path: Path) -> str | None:
         return None  # it started
     except OSError as exc:
         # Any other errno (ENOMEM, EAGAIN) is a host state that a restart may clear.
-        if exc.errno in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
+        if exc.errno in _INTERPRETER_CANNOT_START:
             return f"{exc.strerror} (errno {exc.errno}) starting its interpreter {interpreter!r}"
     return None
 
