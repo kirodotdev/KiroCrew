@@ -293,6 +293,23 @@ def _own_gateway_unit(present: list[str]) -> str | None:
     return None
 
 
+def _is_unit_main_process(unit: str) -> bool:
+    """True when this process is the main process of the user unit *unit*.
+
+    Its own cgroup (no parent walk) must be *unit*, and its parent must be the
+    user manager (``systemd``). A process the gateway starts stays in the unit's
+    cgroup when nothing moves it to a scope, but its parent is not the manager.
+    Off Linux, or when a read fails, the answer is False. Blocking (file reads),
+    so callers run it off the loop."""
+    if _user_unit_in_cgroup(_read_cgroup("self"), [unit]) is None:
+        return False
+    try:
+        with open(f"/proc/{os.getppid()}/comm", "rb") as handle:
+            return handle.read(_PROC_READ_LIMIT).strip() == b"systemd"
+    except OSError:
+        return False
+
+
 def _live_gateway_unit() -> str:
     """The systemd user unit the live gateway runs as.
 
@@ -685,16 +702,31 @@ def _dropin_content(worktree: Path, kcbin: Path) -> str:
     the line as the path, so it is written bare, as ``service install`` writes
     it, with only ``%`` doubled; a path that cannot be read back bare (a
     control character, a leading or trailing space, a trailing backslash that
-    would join the next line) is refused with ``_UnsafeUnitValue``."""
+    would join the next line) is refused with ``_UnsafeUnitValue``.
+
+    The reset ``ExecStart=`` drops every flag the unit carried, so the gateway's
+    own mode is written again: ``--headless`` when this gateway was started with
+    it AND is the live unit's main process (:func:`_is_unit_main_process`). Any
+    other process, or a mode ``argv_headless`` cannot read, writes no flag.
+    Blocking (file reads), so callers run it off the loop."""
+    from kiro_crew.cli_restart_headless import argv_headless
+
     workdir = str(worktree)
     if _SD_CTRL_RE.search(workdir) or workdir != workdir.strip(" ") or workdir.endswith("\\"):
         raise _UnsafeUnitValue(repr(workdir))
     path_env = ":".join(backends.cutover_path(worktree / ".venv" / "bin"))
+    is_main = _is_unit_main_process(_live_gateway_unit())
+    # shortcut: the gateway's --headless came with cli_restart_headless.py, so a
+    # target without that file (an older build) gets no flag, as on main. Read
+    # the target's parser instead if that module is ever moved.
+    target_takes_flag = (worktree / "src" / "kiro_crew" / "cli_restart_headless.py").is_file()
+    headless = is_main and target_takes_flag and argv_headless(sys.argv) is True
+    mode = " --headless" if headless else ""
     return (
         "[Service]\n"
         f"WorkingDirectory={workdir.replace('%', '%%')}\n"
         "ExecStart=\n"
-        f"ExecStart={_sd_value(str(kcbin))} gateway --no-open\n"
+        f"ExecStart={_sd_value(str(kcbin))} gateway --no-open{mode}\n"
         f"Environment={_sd_value('PATH=' + path_env)}\n"
     )
 

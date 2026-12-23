@@ -92,6 +92,43 @@ def test_dropin_path_keeps_the_gateway_path_after_the_venv(monkeypatch):
 
 
 @_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("argv", "own_unit", "new_target", "flag"),
+    [
+        (["/srv/kc/bin/kirocrew", "gateway", "--no-open", "--headless"], True, True, " --headless"),
+        (["/srv/kc/bin/kirocrew", "gateway", "--no-open"], True, True, ""),
+        # A mode argv_headless cannot read (an ambiguous abbreviation) writes no flag.
+        (["/srv/kc/bin/kirocrew", "gateway", "--h"], True, True, ""),
+        # A headless gateway that is not the live unit's main process does not
+        # hand its mode to that unit.
+        (["/srv/kc/bin/kirocrew", "gateway", "--no-open", "--headless"], False, True, ""),
+        # A target built before the gateway took --headless gets no flag.
+        (["/srv/kc/bin/kirocrew", "gateway", "--no-open", "--headless"], True, False, ""),
+    ],
+)
+def test_dropin_keeps_the_gateways_headless_mode(
+    monkeypatch, tmp_path, argv, own_unit, new_target, flag
+):
+    """The reset ``ExecStart=`` drops the unit's own flags, so the drop-in of a
+    headless gateway that is the live unit's main process writes ``--headless``
+    again when the target takes it. Any other case writes no flag."""
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(cutover_mod, "_live_gateway_unit", lambda: "kirocrew.service")
+    seen: list[str] = []
+    monkeypatch.setattr(
+        cutover_mod, "_is_unit_main_process", lambda unit: seen.append(unit) or own_unit
+    )
+    wt = tmp_path / "kc-wt"
+    (wt / "src" / "kiro_crew").mkdir(parents=True)
+    if new_target:
+        (wt / "src" / "kiro_crew" / "cli_restart_headless.py").write_text("")
+    kcbin = wt / ".venv" / "bin" / "kirocrew"
+    lines = cutover_mod._dropin_content(wt, kcbin).splitlines()
+    assert lines[3] == f"ExecStart={cutover_mod._sd_value(str(kcbin))} gateway --no-open{flag}"
+    assert seen == ["kirocrew.service"]
+
+
+@_POSIX_ONLY
 def test_launchd_launcher_path_keeps_the_gateway_path_after_the_venv(monkeypatch):
     """The macOS launcher a cutover writes builds its PATH the same way as the
     systemd drop-in, so the agent's own entries (a Homebrew ``node``) stay on it."""

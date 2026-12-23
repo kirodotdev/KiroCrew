@@ -416,6 +416,34 @@ def test_an_unreadable_proc_file_reads_as_empty(monkeypatch):
     assert live_service_mod._parent_pid("self") is None
 
 
+@pytest.mark.parametrize(
+    ("cgroup", "parent", "expected"),
+    [
+        (f"0::{_USER_APP_SLICE}/kirocrew.service\n", b"systemd\n", True),
+        # A process the gateway started, still in the unit's cgroup.
+        (f"0::{_USER_APP_SLICE}/kirocrew.service\n", b"python3\n", False),
+        # The manager's child, but in another unit.
+        (f"0::{_USER_APP_SLICE}/kirocrew-gateway.service\n", b"systemd\n", False),
+        (f"0::{_USER_APP_SLICE}/kirocrew.service\n", None, False),
+    ],
+)
+def test_unit_main_process_needs_the_unit_cgroup_and_the_manager_parent(
+    monkeypatch, cgroup, parent, expected
+):
+    """Only the unit's own main process answers: its cgroup is the unit and its
+    parent is the user manager. A read that fails answers False."""
+    monkeypatch.setattr(live_service_mod, "_read_cgroup", lambda pid: cgroup)
+
+    def _open(path, *_args, **_kwargs):
+        if parent is None:
+            raise PermissionError("denied")
+        assert path.endswith("/comm")
+        return io.BytesIO(parent)
+
+    monkeypatch.setattr(live_service_mod, "open", _open, raising=False)
+    assert live_service_mod._is_unit_main_process("kirocrew.service") is expected
+
+
 @pytest.mark.asyncio
 async def test_both_stopped_unit_files_give_the_first_name(monkeypatch, tmp_path):
     """With both unit files and neither running, ``kirocrew.service`` answers and is

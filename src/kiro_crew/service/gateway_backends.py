@@ -412,7 +412,9 @@ class SystemdBackend:
 
     async def stage(self, worktree: Path, kcbin: Path) -> tuple[bool, str, str]:
         try:
-            content = self._dropin_content(worktree, kcbin)
+            # Off the loop: the content reads the live unit's name and this
+            # process's /proc entries.
+            content = await _off_loop(self._dropin_content, worktree, kcbin)
         except _UnsafeTargetValue as exc:
             return False, "unsafe_path", f"unsafe value in unit directive: {exc}"
 
