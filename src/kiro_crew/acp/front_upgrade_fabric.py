@@ -8,7 +8,8 @@ session and loads the same id with the servers on the front, replaying its histo
 load is sent only when it carries another set, so a backend that went down meanwhile
 costs nothing. A set that cannot be composed is given up and the turn runs on the stubs
 (:func:`given_up`): main refuses such a turn because a config change may have taken access
-away, and here no config changed.
+away, and here no config changed. A change that lands while the move is being decided
+ends the move and is owed like any other.
 
 That close ends every MCP server of the session: its stubs, what a stub ran itself while
 gatewayd was down, and the servers the engine started. A config change ends them too, but
@@ -124,9 +125,11 @@ async def _upgrade(self: AcpSessionProvider) -> None:
     ready = frozenset(await http_session.ready_on_front(kept))
     if not ready or ready == kept.tried or await _engine_native(self, key):
         return
-    # Live work is asked last, as the close follows it; ``called`` again, for a call made
-    # while the two answers were awaited.
-    if await _must_stay(key) or kept.called:
+    # Live work is asked last, as the close follows it. The other two are read again for
+    # what came while the answers were awaited: a call, or a config change, which is applied
+    # or refused as main does it and is never taken for a move. Nothing is awaited from here
+    # to the mark, so none can come in between.
+    if await _must_stay(key) or kept.called or getattr(self, "_mcp_reinject_pending", False):
         return
     kept.tried, kept.moving = ready, True
     _MOVED[key] = token

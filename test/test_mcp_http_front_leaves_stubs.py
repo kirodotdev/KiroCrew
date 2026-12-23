@@ -383,6 +383,45 @@ async def test_rf_row_54_a_config_change_during_a_failed_move_is_owed(running):
         await running.provider.apply_pending_mcp_reinjection()
 
 
+@pytest.mark.parametrize("step", ["ready_on_front", "_engine_native", "_must_stay"])
+@pytest.mark.asyncio
+async def test_rf_row_54_a_config_change_while_the_move_is_decided_is_no_move(
+    running, monkeypatch, step
+):
+    """It may have taken a server away, so its failed compose refuses the turn, as on main."""
+    owner = http_session if step == "ready_on_front" else upgrade
+    answer = {"ready_on_front": ["third"], "_engine_native": False, "_must_stay": False}[step]
+
+    async def changed_meanwhile(*_a: Any) -> Any:
+        running.provider.mark_mcp_config_changed()
+        return answer
+
+    monkeypatch.setattr(owner, step, changed_meanwhile)
+    for tries in (1, 2, 3):
+        with pytest.raises(AcpError, match="could not be applied"):
+            await running.provider.apply_pending_mcp_reinjection()
+        assert running.provider._mcp_reinject_pending is True and running.tries == tries
+    kept = http_session.kept_stubs("tok")
+    assert running.sent == [] and upgrade._MOVED == {}
+    assert not kept.moving and not kept.tried
+
+
+@pytest.mark.asyncio
+async def test_rf_row_54_a_change_while_the_move_is_decided_outlives_a_cancel(running, monkeypatch):
+    async def must_stay(_key: str) -> bool:
+        running.provider.mark_mcp_config_changed()
+        return False
+
+    def stopped() -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(upgrade, "_must_stay", must_stay)
+    running.hook = stopped
+    with pytest.raises(asyncio.CancelledError):
+        await running.provider.apply_pending_mcp_reinjection()
+    assert running.provider._mcp_reinject_pending is True and running.sent == []
+
+
 @pytest.mark.asyncio
 async def test_rf_row_54_a_cancelled_move_is_tried_at_the_next_turn(running):
     def stopped() -> None:

@@ -3070,7 +3070,9 @@ session was lost (Slack and Discord chats keep their stubs), and once per chat; 
 re-injection that found nothing to change does not spend it. A set that cannot be
 composed leaves the chat on its stubs and the turn runs: main refuses a turn whose
 config change could not be applied, and no config changed here
-(`front_upgrade_fabric.given_up`). A session with no recorded set, which main closes
+(`front_upgrade_fabric.given_up`). A config change that lands while the move is being
+decided ends the move: the change is applied or the turn refused, and it stays owed, as on
+main. A session with no recorded set, which main closes
 before it composes, and one the re-injection would take off its shared engine, are not
 moved. The move's close ends every MCP
 server of the session, so a chat that has called a server which is not Kiro Crew's own
