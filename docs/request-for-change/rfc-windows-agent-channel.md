@@ -740,9 +740,11 @@ Windows host, because the CI runner has no harness sign-in.
   an unhardened one.
   These are integration tests 10 and 11 of section 9 with the helper's own
   hardening standing in for the launcher's and the servers' (phase 1), and the
-  hardened mask they pin is `0x00101000`. A further test is integration test 13: a
-  Low child reads the caller's owner SID and level. It skips for an elevated
-  caller, which is unmeasured.
+  hardened mask they pin is `0x00101000`. Phase 1 carries `0x00101001` (5.8), so it
+  takes `PROCESS_TERMINATE` out of the refused rights, and `THREAD_TERMINATE` too
+  unless threads get their own mask. A further test is integration test 13: a Low
+  child reads the caller's owner SID and level. It skips for an elevated caller,
+  which is unmeasured.
 - The measurements in 11.2 beyond those tests came from a script and a launcher
   patch that are not committed. The script used an earlier revision of this helper
   that also took a creation descriptor, a default DACL mask and console flags.
@@ -828,7 +830,20 @@ helper. The other measurements and the real turns ran on its earlier revision
   interpreter readable by `ALL APPLICATION PACKAGES` (true for the host above, where
   Python is under `Program Files`). The first Windows CI run of the pull request
   that adds it is the first evidence. The caller-token case expects the caller's
-  own level, so an elevated runner reports High there.
+  own level, so an elevated runner reports High there. A run counts as that evidence
+  only where the AppContainer cases pass rather than skip. On a second Server 2022
+  host, both AppContainer cases failed in a standard user's scheduled task, in an
+  administrator's and as SYSTEM through SSM. On a third, from the same image, the
+  child's `import _ctypes` failed as SYSTEM and in a standard user's scheduled task
+  with `ImportError: DLL load failed while importing _ctypes: A dynamic link library
+  (DLL) initialization routine failed.` There, as SYSTEM, adding the ACE
+  `(A;;GA;;;AC)` to the window station `Service-0x0-3e7$` and to its `Default` desktop
+  let the import work, and restoring their original DACLs broke it again. The
+  AppContainer cases skip on any `_ctypes` DLL load failure in the child. Tests 10 and
+  11 skip for a SYSTEM caller: the helper's descriptor, like the one in 5.8, grants
+  SYSTEM `GENERIC_ALL`, so a Low sibling whose user SID is `S-1-5-18` opens the hardened
+  process. On the third host, with the SYSTEM ACE taken out of the helper's
+  descriptor, that sibling was refused.
 - A Kiro Crew server or stub hardening itself in a real session, and the start-up
   window of a real `kirocrew mcp-core` launch under a harness. Phase 0 measured the
   helper's own process and the interpreter's import time.
