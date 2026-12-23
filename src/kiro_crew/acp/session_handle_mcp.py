@@ -34,7 +34,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import mcp_spawn_gate_read as gate_read
@@ -1682,7 +1682,7 @@ def _offer_mcp_sign_in(self: AcpSessionHandle) -> None:
 
                     kept = name in self._mcp_sign_in_kept_apart
                     offer = line.Offer(frozenset(names), kept)
-                    line.note_offer(self._runtime, self._session_id, name, offer)
+                    line.note_offer(cast(Any, self._runtime), self._session_id, name, offer)
                 elif name in self._mcp_sign_in_kept_apart or secrets.holds_apart(names):
                     # The reset is sent by a task begin() created, which runs only
                     # once this call returns, so the names are apart before it, and
