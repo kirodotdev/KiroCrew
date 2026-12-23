@@ -107,6 +107,13 @@ marks as chosen is left out, wherever the page lists the choices. It can miss a 
 rest of the page, and a script the agent runs with `js`, or a screenshot of a field
 the page built itself, can still show what it holds.
 
+An app's own agent works only on the pages you approved for that app. A frame from
+another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
+choices, uploads and typing do not go into it, and it is told so. In an approved page
+that is shown inside such a page the agent can click by position only: typing, scrolling and
+acting on a listed element could move the page around it. The agent can open the approved
+page itself in the tab and work there.
+
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
 click uses) for a box magnified up to four times so small text is readable, and
