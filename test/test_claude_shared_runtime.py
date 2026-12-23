@@ -21,6 +21,7 @@ from claude_settings_tier_helpers import empty_claude_settings_tiers
 from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness import harness_for
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.runtime_session_registry import terminate_session
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.transport_errors import AcpError
@@ -995,7 +996,9 @@ def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, mon
         assert f"claude-sonnet-4-{refusals - 2}" in notice
         asyncio.run(rt.terminate_session("s-30"))
     else:
-        with pytest.raises(AcpRuntimeError, match="the model list in your Claude Code settings"):
+        with pytest.raises(
+            AcpModelListRefused, match="the model list in your Claude Code settings"
+        ):
             asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
     # The first request, the offered model, then the nine listed names in turn.
     assert [m for m, _ in plane.sent].count("session/new") == min(refusals + 1, 11)
@@ -1006,7 +1009,7 @@ def test_a_new_offer_on_each_refusal_ends_the_start(harness, tmp_path):
     plane.offered = "sonnet-{n}"
     with pytest.raises(AcpRuntimeError):
         asyncio.run(_claude_runtime(plane).create_session(cwd=str(tmp_path), agent="kirocrew"))
-    assert [m for m, _ in plane.sent].count("session/new") == 4
+    assert [m for m, _ in plane.sent].count("session/new") == 3
 
 
 def test_a_substitution_retry_is_refused_once_the_settings_file_was_replaced(

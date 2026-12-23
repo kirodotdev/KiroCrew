@@ -73,13 +73,20 @@ class ListedModels:
 
     def refusal(self) -> str:
         """The error once no listed model started."""
-        models = f"from {self.shown_list()}"
+        shown = self.shown_list()
         if self.left:
-            return f"Claude was slow, so not every model {models} was tried. Start the chat again."
+            return (
+                f"The start ran out of time before every model from {shown} was tried. "
+                "Start the chat again."
+            )
+        tried = (
+            "Claude refused every model tried from"
+            if self.picked
+            else "No full model name is left in"
+        )
         return (
-            f"Claude refused every model tried {models}. "
-            f"To start this chat, {self.how_to_add()} a model your account can use to that "
-            "list by its full name, then start the chat again."
+            f"{tried} {shown}. To start this chat, {self.how_to_add()} a model your account "
+            "can use to that list by its full name, then start the chat again."
         )
 
 
@@ -161,7 +168,7 @@ def listed_model_notice(self: ClaudeAcpClient) -> str:
     if walk is None or walk.picked != self._model or walk.picked == walk.asked:
         return ""
     return (
-        f"ℹ Claude refused another model, so this chat runs on {walk.picked}, from "
+        f"ℹ Claude refused another model. This chat runs on {walk.picked}, from "
         f"{walk.shown_list()}. To use another model, {walk.how_to_add()} its full name there."
     )
 

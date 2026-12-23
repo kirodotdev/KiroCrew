@@ -1332,7 +1332,7 @@ class ClaudeHarness(MembershipHarness):
         a model the gateway serves. When the seed already names the served pin and the
         gateway refused it, this falls back once to *substitute*. When the seed already
         names *substitute*, it names the user's own enforced list in turn
-        (``_next_listed_model``), raises :class:`AcpRuntimeError` naming that list once
+        (``_next_listed_model``), raises :class:`AcpModelListRefused` naming that list once
         none is left, and answers False when there is no list.
         """
         if state is None or not substitute:
@@ -1349,13 +1349,13 @@ class ClaudeHarness(MembershipHarness):
             # backend offers, since a session on it beats one that never starts.
             model = substitute
         # A backend that offers a new name each time gets no endless start: the list ends it.
-        if model in walk.named or walk.left is not None or len(walk.named) > 2:
+        if model in walk.named or walk.left is not None or len(walk.named) >= 2:
             model = await state._next_listed_model(substitute)
             if not model:
                 if walk.tier:
-                    from kiro_crew.acp.session_handle import AcpRuntimeError
+                    from kiro_crew.acp.no_model_provider import AcpModelListRefused
 
-                    raise AcpRuntimeError(walk.refusal())
+                    raise AcpModelListRefused(walk.refusal())
                 return False
         walk.named.add(model)
         # The name comes from the backend's advisory, so the log line does not

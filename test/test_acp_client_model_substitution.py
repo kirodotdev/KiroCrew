@@ -653,7 +653,7 @@ class TestSubstitutionFollow:
         [
             (60.0, "", range(9), "Claude refused every model tried"),
             (60.0, "claude-opus-4-0", range(1, 9), "Claude refused every model tried"),
-            (-1.0, "", (), "not every model"),
+            (-1.0, "", (), "ran out of time"),
         ],
         ids=["whole-list", "restart-skips-its-refused-seed", "deadline"],
     )
@@ -671,6 +671,7 @@ class TestSubstitutionFollow:
         walk = ListedModels("", tier="managed", left=[])
         assert "the model list your organization set" in walk.refusal()
         assert "ask your organization to add" in walk.refusal()
+        assert "No full model name is left" in walk.refusal()
 
     @pytest.mark.asyncio
     async def test_a_projects_list_is_never_used(self, tmp_path, monkeypatch):

@@ -384,3 +384,18 @@ async def test_a_refused_model_list_is_its_own_outcome_and_not_retried():
             await client.ensure_ready()
     assert _last_outcome(rec)["outcome"] == "model_list_refused"
     assert client._initialize_session.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_list_is_its_own_outcome_on_the_shared_runtime():
+    from kiro_crew.providers import acp_runtime_start as start
+
+    seen = []
+    provider = SimpleNamespace(
+        _client=SimpleNamespace(_session_key="k", backend="claude"),
+        _start_kiro_runtime_impl=AsyncMock(side_effect=AcpModelListRefused("refused")),
+        _emit_kiro_startup_metric=lambda t0, phases, outcome, meta: seen.append(outcome),
+    )
+    with pytest.raises(AcpModelListRefused):
+        await start._start_kiro_runtime(provider)
+    assert seen == ["model_list_refused"]
