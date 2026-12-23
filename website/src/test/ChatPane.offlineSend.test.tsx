@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { act, render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -99,8 +99,10 @@ describe('ChatPane offline in an embedded pane', () => {
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
     const textbox = (await screen.findAllByRole('textbox'))[0]
     fireEvent.change(textbox, { target: { value: 'kept while offline' } })
+    // Positive signal first: the pane's composer has read the drop (Send is off).
+    await waitFor(() => expect(document.querySelector('button[data-offline] svg.lucide-cloud-off')).not.toBeNull())
     fireEvent.keyDown(textbox, { key: 'Enter', code: 'Enter' })
-    await act(async () => { await new Promise(r => setTimeout(r, 50)) })
+    // A pane send appends its optimistic row synchronously; none appears.
     expect(api.sendChat).not.toHaveBeenCalled()
     expect(store.getState().chat.slotMessages['pane-off']?.some(m => m.role === 'user')).toBeFalsy()
   })

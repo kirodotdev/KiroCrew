@@ -14,6 +14,7 @@ import { i18nT } from '../i18n/t'
 import { fmtTimeNumeric } from '../i18n/format'
 import { type AutoNudgeLoop, cycleText as loopCycleText, nextCycleText, judgeReading, judgeVerdictTime, loopFinished, isPullRequestWatchKind, AUTONUDGE_LOOPS_QUERY_KEY } from './autoNudgeLoop'
 import { apiTransport } from '../api/apiTransport'
+import { usePaneOnline } from '../lib/offlineReading'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 export type { AutoNudgeLoop } from './autoNudgeLoop'
 
@@ -434,8 +435,16 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  one mutation so a success invalidates the shared loops query: the
    *  full-registry readers (the Crew Members patrol block) must never keep a
    *  stale copy of a record a write just changed. */
+  // An editor left open as an embedded pane went offline: every loop write
+  // (create, save, pause, fire, clear) is refused before it is sent, so none
+  // is queued and replayed on reconnect.
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
+  const offlineRefusal = () => new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') }))
   const loopWrite = useMutation({
     mutationFn: async ({ url, method, body }: { url: string, method: 'PATCH' | 'POST', body?: unknown }): Promise<AutoNudgeLoop> => {
+      if (!paneOnlineRef.current) throw offlineRefusal()
       const resp = await apiTransport.request(url, body === undefined
         ? { method }
         : { method, headers: JSON_HEADERS, body: JSON.stringify(body) })
@@ -460,7 +469,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  Invalidates the shared loops query like every other write here, so the
    *  full-registry readers do not keep the row through a websocket outage. */
   async function clear() {
-    if (!loop) return
+    if (!loop || !paneOnlineRef.current) return
     setSaving(true)
     try {
       const resp = await apiTransport.request(`/api/autonudge/${loop.id}?intent=clear`, { method: 'DELETE' })

@@ -314,7 +314,9 @@ export function useAppShell() {
   const offlineCoverKind = useHostOfflineCover(offlineCover({
     connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
     relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
-    readingKept: readsOffline(),
+    // Only the chat reads offline; other routes (Settings) keep the cover, so no
+    // gateway write there can be queued and replayed on reconnect.
+    readingKept: readsOffline() && isChatRoute(location.pathname),
   }), connected)
   const relayRetrying = offlineCoverKind === 'relay'
   const contentCovered = offlineCoverKind !== null
