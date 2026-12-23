@@ -56,7 +56,9 @@ from kiro_crew.memory_cloud_sync.cloud import (
     UploadSession,
     stored_sign_in,
 )
-from kiro_crew.memory_cloud_sync.engine import PassResult, sync_instance
+from kiro_crew.memory_cloud_sync.engine import PassResult
+from kiro_crew.memory_cloud_sync.engine import apply_held_removals as engine_apply_held_removals
+from kiro_crew.memory_cloud_sync.engine import sync_instance
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
 from kiro_crew.memory_provider.contract import ProviderError
 
@@ -166,18 +168,12 @@ async def _sync(
     status: dict[str, Any],
 ) -> PassResult:
     """Register before any item write. Never discard a checkpoint to change accounts."""
-    from kiro_crew.context import ContextBuilder
-
     namespace = records.namespace_for_instance(instance.id)
     state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
     registry = CloudMemory(records.INSTANCES_NAMESPACE, session.call)
     # Open stores before touching the cloud. An inaccessible index must not be
     # mistaken for an empty store or advance a checkpoint.
-    stores: list[StoreLocal] = []
-    for store, member_id, label in await asyncio.to_thread(targets):
-        if store and await ContextBuilder.ensure_store(store) is None:
-            raise ProviderError("Crew's memory index is not ready")
-        stores.append(StoreLocal(store, label, member_id))
+    stores = await _open_stores()
     initial = not (state.sign_in or state.rows or state.cursor or status.get("instance_record_at"))
     update_revision = await _verify_registration(
         instance, sign_in, session, registry, status, initial
@@ -276,6 +272,62 @@ def _round_instance(
     return sync_instance_id.begin_again(
         _dir(), credential_pin=credential_pin, sign_in=sign_in, forget=forget
     ) or sync_instance_id.load_or_create(_dir(), credential_pin=credential_pin, sign_in=sign_in)
+
+
+async def _open_stores() -> list[StoreLocal]:
+    """Every store a round covers, opened. An index that is not ready is not an empty store."""
+    from kiro_crew.context import ContextBuilder
+
+    stores: list[StoreLocal] = []
+    for store, member_id, label in await asyncio.to_thread(targets):
+        if store and await ContextBuilder.ensure_store(store) is None:
+            raise ProviderError("Crew's memory index is not ready")
+        stores.append(StoreLocal(store, label, member_id))
+    return stores
+
+
+def held() -> dict[str, int]:
+    """What the last pass held back, for the owner: counts only. Blocking: reads the status."""
+    last = read_status().get("pass")
+    last = last if isinstance(last, dict) else {}
+
+    def count(key: str) -> int:
+        value = last.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+    return {"removals": count("removals_held"), "deletions": count("deletions_held")}
+
+
+async def apply_held_removals() -> int:
+    """Delete on this machine the memories whose removal the last passes held; how many.
+
+    The owner's one action on :attr:`.engine.PassResult.removals_held`. It holds the
+    lock rounds hold and asks the Kiro service nothing, so it needs no sign-in and does
+    not ask the owner's sync setting: the records are already deleted in the account,
+    and this only finishes what the owner confirmed. A Shared Crew, whose stores hold
+    several people's memory, is refused.
+    """
+    async with store_lock():
+        if await asyncio.to_thread(_shared_crew):
+            raise ValueError("shared_crew")
+        instance = await asyncio.to_thread(sync_instance_id.recorded, _dir())
+        if instance is None:
+            return 0
+        namespace = records.namespace_for_instance(instance.id)
+        state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
+        applied = await engine_apply_held_removals(InstanceLocal(await _open_stores()), state)
+
+        def record() -> None:
+            status = read_status()
+            last = status.get("pass")
+            if isinstance(last, dict):
+                # The next round counts again; until then the page shows what is left.
+                last["removals_held"] = max(0, held()["removals"] - applied)
+                _write_status(status)
+
+        await asyncio.to_thread(record)
+        logger.info("cloud sync %s: the owner applied %d held removals", instance.id, applied)
+        return applied
 
 
 async def run_round() -> dict[str, Any]:

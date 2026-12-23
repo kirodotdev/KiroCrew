@@ -376,16 +376,9 @@ def test_a_step_waits_for_a_round_that_holds_the_stores(account, monkeypatch) ->
 # ── what the Crew's next pass does with it ───────────────────────────────────
 
 
-def test_the_next_pass_of_a_crew_that_keeps_running_deletes_the_paired_memory_here(
-    account,
-) -> None:
-    """The dialog says so: to a pass, an erase is the person's deletes in the account.
-
-    The hold on a pass that would delete most of what it sent covers deletions the
-    pass sends up, not removals it takes down, so it does not keep these.
-    """
+def _erased_then_synced(account, count: int) -> tuple[FakeInstance, engine.PassResult]:
     memory = FakeInstance()
-    for index in range(engine.MASS_DELETE_MIN + 10):
+    for index in range(count):
         memory.save(NewItem(kind="fact", text=f"value {index}", title=f"user.fact{index}"))
     path = account.home / "memory_cloud_sync" / f"{account.namespace}.json"
 
@@ -397,10 +390,68 @@ def test_the_next_pass_of_a_crew_that_keeps_running_deletes_the_paired_memory_he
             sleep=lambda _s: asyncio.sleep(0),
         )
 
-    assert asyncio.run(a_pass()).pushed == len(memory.held) == engine.MASS_DELETE_MIN + 10
+    assert asyncio.run(a_pass()).pushed == len(memory.held) == count
     assert account.step()["state"] == erase.DONE and account.left() == 0
+    return memory, asyncio.run(a_pass())
 
-    result = asyncio.run(a_pass())
 
-    assert result.removed_here == engine.MASS_DELETE_MIN + 10 and result.deletions_held == 0
+def test_the_next_pass_of_a_crew_that_keeps_running_holds_a_large_erase(account) -> None:
+    """The dialog says so: to a pass, an erase is the person's deletes in the account.
+
+    They are every record the Crew sent, so from :data:`.engine.MASS_DELETE_MIN` on
+    the pass holds them: the memory stays on the Crew's machine and is not sent back.
+    """
+    count = engine.MASS_DELETE_MIN + 10
+
+    memory, result = _erased_then_synced(account, count)
+
+    assert result.removals_held == count and result.removed_here == 0
+    assert len(memory.held) == count and result.pushed == 0 and account.left() == 0
+
+
+def test_the_next_pass_of_a_crew_with_a_few_memories_deletes_them_here(account) -> None:
+    count = engine.MASS_DELETE_MIN - 1
+
+    memory, result = _erased_then_synced(account, count)
+
+    assert result.removed_here == count and result.removals_held == 0
     assert memory.held == {} and result.pushed == 0 and account.left() == 0
+
+
+def test_the_owner_applies_a_held_erase_on_the_crew_and_the_count_clears(
+    account, monkeypatch
+) -> None:
+    count = engine.MASS_DELETE_MIN + 10
+    memory, result = _erased_then_synced(account, count)
+    status = service.read_status()
+    status["pass"] = result.to_json()
+    service._write_status(status)  # noqa: SLF001 -- what the round that ran this pass records
+
+    async def no_stores():
+        return []
+
+    monkeypatch.setattr(service, "_open_stores", no_stores)
+    monkeypatch.setattr(service, "InstanceLocal", lambda _stores: memory)
+    assert service.held() == {"removals": count, "deletions": 0}
+    account.bff.calls.clear()
+
+    applied = asyncio.run(service.apply_held_removals())
+
+    assert applied == count and memory.held == {}
+    assert service.held() == {"removals": 0, "deletions": 0}
+    assert account.bff.calls == [], "the account is asked nothing"
+
+
+def test_a_shared_crew_applies_no_held_removal(account, monkeypatch) -> None:
+    monkeypatch.setattr(service, "_shared_crew", lambda: True)
+
+    with pytest.raises(ValueError, match="shared_crew"):
+        asyncio.run(service.apply_held_removals())
+
+
+def test_held_counts_read_nothing_from_a_status_without_a_pass(account) -> None:
+    service._write_status(
+        {"pass": {"removals_held": "many", "deletions_held": True}}
+    )  # noqa: SLF001
+
+    assert service.held() == {"removals": 0, "deletions": 0}

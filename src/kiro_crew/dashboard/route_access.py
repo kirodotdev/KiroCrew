@@ -215,6 +215,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # own instance from the account with the vault's Kiro sign-in, one bounded step
     # a request; changes nothing on this machine.
     ("POST", "/api/memory/cloud-sync/erase"): RouteAccess("memory.cloud_sync.erase", UNSTABLE),
+    # The same gate (handlers/memory_cloud_held.py). The read answers two counts; the
+    # apply deletes on this machine the memories whose removal a pass held, and asks
+    # the Kiro service nothing.
+    ("GET", "/api/memory/cloud-sync/held"): RouteAccess("memory.cloud_sync.held", UNSTABLE),
+    ("POST", "/api/memory/cloud-sync/held/apply"): RouteAccess(
+        "memory.cloud_sync.held.apply", UNSTABLE
+    ),
     # The same gate, then the instances owner gate (dashboard/instance_memory_erase.py).
     # Asks a connected crew for one step of that erase; deletes nothing itself.
     ("POST", "/api/instances/{id}/memory-erase"): RouteAccess("instances.memory_erase", UNSTABLE),

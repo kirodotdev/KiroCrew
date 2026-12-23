@@ -583,6 +583,132 @@ def test_a_few_removals_among_many_items_are_sent(a, bff) -> None:
     assert result.pushed_removed == engine.MASS_DELETE_MIN and result.deletions_held == 0
 
 
+def _facts(a, count: int) -> list[LocalItem]:
+    return [
+        a.memory.save(NewItem(kind="fact", text=f"value {n}", title=f"user.fact{n}"))
+        for n in range(count)
+    ]
+
+
+def _pending_removals(a) -> int:
+    rows = a.state().rows.values()
+    return sum(row.reason == engine._PENDING_REMOVAL for row in rows)  # noqa: SLF001
+
+
+def test_a_few_removals_the_account_lists_among_many_items_are_applied_here(a, bff) -> None:
+    saved = _facts(a, engine.MASS_DELETE_MIN * 3)
+    a.sync()
+    for entry in saved[: engine.MASS_DELETE_MIN]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+
+    result = a.sync()
+
+    assert result.removed_here == engine.MASS_DELETE_MIN and result.removals_held == 0
+    assert len(a.memory.held) == engine.MASS_DELETE_MIN * 2 and _pending_removals(a) == 0
+
+
+def test_removals_that_are_most_of_what_was_sent_are_held_and_delete_nothing_here(a, bff) -> None:
+    """A wrong or hostile listing names nearly every record removed: the stores stay whole."""
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    bff.calls.clear()
+
+    first = a.sync()
+    second = a.sync()
+
+    for result in (first, second):
+        assert result.removals_held == total - 1 and result.removed_here == 0
+        assert result.pushed == 0 and result.pushed_removed == 0, "held items are not sent back"
+    assert len(a.memory.held) == total, "nothing is deleted on this instance"
+    assert _pending_removals(a) == total - 1, "each pairing is kept for a later pass"
+    assert not _writes(bff)
+
+
+def test_exactly_the_threshold_is_held_only_when_it_is_more_than_half(a, bff) -> None:
+    saved = _facts(a, engine.MASS_DELETE_MIN * 2)
+    a.sync()
+    for entry in saved[: engine.MASS_DELETE_MIN]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+
+    # Twenty of forty is not more than half: the person's deletes apply.
+    assert a.sync().removed_here == engine.MASS_DELETE_MIN
+    for entry in saved[engine.MASS_DELETE_MIN :]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+
+    # Twenty of the twenty that are left is.
+    held = a.sync()
+    assert held.removals_held == engine.MASS_DELETE_MIN and held.removed_here == 0
+    assert len(a.memory.held) == engine.MASS_DELETE_MIN
+
+
+def test_held_removals_apply_once_they_are_no_longer_most_of_what_was_sent(a, bff) -> None:
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total - 1
+
+    # The instance keeps learning: the held removals become the smaller part.
+    for n in range(total):
+        a.memory.save(NewItem(kind="fact", text=f"later {n}", title=f"user.later{n}"))
+    growing = a.sync()
+    assert growing.removals_held == total - 1 and growing.pushed == total
+
+    released = a.sync()
+
+    assert released.removed_here == total - 1 and released.removals_held == 0
+    assert len(a.memory.held) == total + 1 and _pending_removals(a) == 0
+    assert sorted(bff.contents(NAMESPACE)) == a.memory.texts()
+
+
+def test_a_held_removal_the_owner_deletes_here_is_settled_without_a_delete(a, bff) -> None:
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total - 1
+    for entry in saved[1:]:
+        a.memory.forget(entry)
+
+    result = a.sync()
+
+    assert result.removals_held == 0 and result.removed_here == 0
+    assert result.deletions_held == 0 and result.pushed_removed == 0
+    assert _pending_removals(a) == 0 and a.memory.texts() == [saved[0].item.text]
+
+
+def test_a_put_the_account_answers_as_deleted_is_applied_by_the_next_pull(a, bff, monkeypatch):
+    """The answer to a put deletes nothing by itself, however many puts get it."""
+    saved = _facts(a, engine.MASS_DELETE_MIN + 2)
+    a.sync()
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+        a.memory.save(
+            NewItem(kind="fact", text="changed " + entry.item.text, title=entry.item.title)
+        )
+    listed = CloudMemory.list_changes
+
+    async def lagging_listing(self, cursor):
+        return Listing((), (), cursor)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudMemory, "list_changes", lagging_listing)
+        first = a.sync()
+    assert first.removed_here == 0 and first.pushed == 0
+    assert len(a.memory.held) == len(saved) and _pending_removals(a) == len(saved)
+    assert CloudMemory.list_changes is listed
+
+    second = a.sync()
+
+    assert second.removals_held == len(saved) and second.removed_here == 0
+    assert len(a.memory.held) == len(saved)
+
+
 def test_a_pass_sends_at_most_its_allowance_and_the_next_sends_the_rest(a, bff) -> None:
     for n in range(5):
         a.memory.save(NewItem(kind="fact", text=f"value {n}", title=f"user.fact{n}"))
@@ -754,3 +880,43 @@ def test_delete_without_ack_preserves_same_key_replacement(a, bff, monkeypatch, 
     a.sync()
     assert a.memory.texts() == bff.contents(NAMESPACE) == ["Replacement"]
     assert old_id not in bff.live(NAMESPACE)
+
+
+def test_the_owner_applies_held_removals_without_a_request_to_the_account(a, bff) -> None:
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    assert a.sync().removals_held == total - 1
+    bff.calls.clear()
+
+    state = a.state()
+    applied = asyncio.run(engine.apply_held_removals(a.memory, state))
+
+    assert applied == total - 1 and bff.calls == []
+    assert a.memory.texts() == [saved[0].item.text] and _pending_removals(a) == 0
+    after = a.sync()
+    assert after.removals_held == 0 and after.removed_here == 0
+    assert after.pushed == 0 and after.pushed_removed == 0 and after.deletions_held == 0
+
+
+def test_applying_keeps_the_pairing_of_an_item_the_store_refuses_to_delete(a, bff) -> None:
+    total = engine.MASS_DELETE_MIN + 2
+    saved = _facts(a, total)
+    a.sync()
+    for entry in saved[1:]:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    a.sync()
+    a.memory.keep_all = True
+
+    assert asyncio.run(engine.apply_held_removals(a.memory, a.state())) == 0
+    assert len(a.memory.held) == total and _pending_removals(a) == total - 1
+
+
+def test_applying_with_nothing_held_deletes_nothing(a, bff) -> None:
+    saved = _facts(a, 3)
+    a.sync()
+
+    assert asyncio.run(engine.apply_held_removals(a.memory, a.state())) == 0
+    assert len(a.memory.held) == len(saved)

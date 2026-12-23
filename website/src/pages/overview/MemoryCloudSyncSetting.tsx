@@ -43,8 +43,8 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  * with the signed-in Kiro account (`memory.cloud_sync_enabled`).
  *
  * The switch shows this Crew's own setting, read from the shared
- * `['kirocrewConfig']` query: on unless the stored value is exactly `false`,
- * the gateway's default. It says nothing about the sign-in or the account's own
+ * `['kirocrewConfig']` query: on only when the stored value is exactly `true`;
+ * the gateway's default is off. It says nothing about the sign-in or the account's own
  * memory sync switch, which only a request to Kiro answers and this page makes
  * none; the tip names that second switch instead.
  *
@@ -57,6 +57,11 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  * Under a security policy that forbids account sync the switch is off and
  * disabled with the policy line, as the tailnet card does: nothing is synced
  * then, whatever the config holds, and an enabling write would be refused.
+ *
+ * Below the switch, when the last sync pass held removals (the account lists
+ * memories as deleted and they were most of what this Crew synced), a line says
+ * how many are kept here and one button deletes them on this machine
+ * (`POST /api/memory/cloud-sync/held/apply`). Nothing is shown otherwise.
  *
  * Saved through the ordinary config PATCH. The switch moves only when the
  * re-read config says so, so a refused or failed save leaves it at the saved
@@ -81,11 +86,23 @@ export default function MemoryCloudSyncSetting() {
       qc.invalidateQueries({ queryKey: ['dashboardConfig'] }),
     ]),
   })
+  // Removals the account lists that a pass kept here because they were most of what
+  // this Crew synced. A read that fails shows nothing: the count is not a setting.
+  const heldQ = useQuery<{ removals?: number }>({
+    queryKey: ['memoryCloudSyncHeld'],
+    queryFn: () => api.memoryCloudSyncHeld(),
+    retry: false,
+  })
+  const applyHeld = useMutation({
+    mutationFn: () => api.applyMemoryCloudSyncHeld(),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['memoryCloudSyncHeld'] }),
+  })
+  const heldRemovals = typeof heldQ.data?.removals === 'number' && heldQ.data.removals > 0 ? heldQ.data.removals : 0
   const policy = memoryCloudSyncPolicy(policyQ.data, policyQ.isSuccess || policyQ.isError)
   const forbidden = policy === 'forbidden'
   const usable = policy === 'permitted' && cfgQ.isSuccess
   const loading = policy === 'loading' || cfgQ.isPending
-  const checked = usable && cfgQ.data?.memory?.cloud_sync_enabled !== false
+  const checked = usable && cfgQ.data?.memory?.cloud_sync_enabled === true
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
   const loadFailure = cfgQ.isError
     ? errorText(cfgQ.error)
@@ -122,6 +139,22 @@ export default function MemoryCloudSyncSetting() {
         title={i18nT('pages.overview.memoryTab.settings_save_failed')}
         message={save.error ? saveFailureText(save.error, errorText(save.error)) : null}
         onDismiss={() => save.reset()}
+        askAgent={false}
+      />
+      {heldRemovals > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="memory-cloud-sync-held">
+          <p className="text-[13px] text-warn" role="status">
+            {i18nT('pages.overview.memoryTab.account_sync_held', { n: heldRemovals })}
+          </p>
+          <Btn type="button" danger busy={applyHeld.isPending} onClick={() => applyHeld.mutate()}>
+            {i18nT('pages.overview.memoryTab.account_sync_held_apply')}
+          </Btn>
+        </div>
+      )}
+      <ErrorNotice
+        title={i18nT('pages.overview.memoryTab.account_sync_held_failed')}
+        message={applyHeld.error ? errorText(applyHeld.error) : null}
+        onDismiss={() => applyHeld.reset()}
         askAgent={false}
       />
     </div>

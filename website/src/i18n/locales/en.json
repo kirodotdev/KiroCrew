@@ -9441,7 +9441,7 @@
         "remove_memory_legend": "This crew’s memory in your Kiro account",
         "remove_memory_keep": "Keep its memory in my Kiro account",
         "remove_memory_delete": "Delete its memory from my Kiro account",
-        "remove_memory_delete_note": "This cannot be undone. A crew that is still running also deletes this memory from its own machine the next time it syncs, as it does for any memory deleted in the Kiro account.",
+        "remove_memory_delete_note": "This cannot be undone. A crew that is still running keeps this memory on its own machine if there are 20 or more memories, and otherwise deletes it the next time it syncs.",
         "remove_memory_deleting": "Deleting its memory from your Kiro account…",
         "remove_memory_failed_none": "Nothing was deleted. Its memory is still in your Kiro account, and you can delete it in Kiro Files.",
         "remove_memory_failed_partial": "Only part was deleted. The rest of its memory is still in your Kiro account, and you can delete it in Kiro Files.",

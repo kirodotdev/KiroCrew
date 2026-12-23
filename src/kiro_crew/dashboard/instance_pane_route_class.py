@@ -337,6 +337,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # The machine owner's act, never a capability holder's.
         ("POST", "/api/memory/cloud-sync/erase"),
         ("POST", "/api/instances/{id}/memory-erase"),
+        # What the remote's sync held back, and deleting the held removals on the
+        # remote's machine: its owner's answer, never a capability holder's.
+        ("GET", "/api/memory/cloud-sync/held"),
+        ("POST", "/api/memory/cloud-sync/held/apply"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.
