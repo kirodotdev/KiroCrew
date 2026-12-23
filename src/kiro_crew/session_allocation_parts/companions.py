@@ -354,9 +354,19 @@ async def get_subagent_runtime(
                         )
                     raise
                 self._subagent_runtimes[parent_session_key] = runtime
+                parent = self._owner.get_provider(parent_session_key)
+                if parent is not None and parent.cwd == str(getattr(runtime, "_work_dir", "")):
+                    parent.disown_work_dir()
             finally:
                 if starting_pid is not None:
                     self._starting_pids.discard(starting_pid)
+            # The configured tier can rise while spawn or identity stamping waits.
+            # Re-enter the existing replacement path under the per-parent lock.
+            if sandbox_tier_tightened(
+                getattr(runtime, "sandbox_mode", None),
+                session_tier(self._owner._cfg.agent.sandbox, parent_session_key),
+            ):
+                continue
             return runtime
         finally:
             lock.release()

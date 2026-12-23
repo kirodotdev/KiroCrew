@@ -6463,7 +6463,10 @@ Decision + lifecycle:
   again through the initial start's recovery: an unavailable runtime falls back to
   a dedicated process, a request timeout waits for its late session, and a scope
   admission timeout ends with `start_timeout:`. An adopted late session passes the
-  floor check too. A dedicated start, including a shared-start fallback, releases
+  floor check too. Before a dedicated fallback waits for pricing or admission,
+  it clears the shared PID, advances its RSS generation, clears RSS samples and
+  starts fresh execution and queue-wait clocks. A dedicated start, including a
+  shared-start fallback, releases
   and reclaims its session so the allocator replaces the looser process. Before
   releasing a new session it re-arms the fresh or resumed first-turn state, so the recycle drops
   an unprompted start's id without dropping a resumed conversation. The replacement

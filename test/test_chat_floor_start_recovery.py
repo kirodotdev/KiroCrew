@@ -11,6 +11,8 @@ from kiro_crew import chat_sandbox_floor, subagent_backend_guards
 from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout, AcpScopeAdmissionTimeout
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.subagent_manager import turn_session
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 @pytest.mark.asyncio
@@ -22,6 +24,8 @@ async def test_repeated_shared_start_recovers_and_rechecks_the_floor(
     import kiro_crew.subagent as facade
     from kiro_crew.recovery import ladder
 
+    clock = ManualClock()
+    clock.install(monkeypatch, facade)
     parent, child = "dashboard:repeated-start", "subagent:repeated-start"
     own = SimpleNamespace(sandbox_mode="auto")
     first = SimpleNamespace(_runtime=own, shutdown=AsyncMock())
@@ -52,6 +56,14 @@ async def test_repeated_shared_start_recovers_and_rechecks_the_floor(
 
     async def create(*args):
         result = next(starts)
+        if result is first:
+            info._pid = UNALLOCATABLE_PID
+            info._rss_generation = 3
+            info._rss_samples = 7
+            info.last_rss_gb = 2.0
+            info._exec_started = info._exec_started_mono = 1.0
+            info._start_queue_wait_ms = info._start_queue_wait_mono_ms = 5.0
+            info._gate_wait_started = info._gate_wait_started_mono = 1.0
         if result is first and replacement == "retiring-parent":
             chat_sandbox_floor.note_floor(parent, "cc" if failure == "spawn" else "strict")
         if isinstance(result, Exception):
@@ -60,7 +72,17 @@ async def test_repeated_shared_start_recovers_and_rechecks_the_floor(
 
     manager._create_shared_session = AsyncMock(side_effect=create)
     manager._await_late_start = AsyncMock(return_value=late)
-    manager._ensure_dedicated_start_priced = AsyncMock()
+
+    async def price(info):
+        assert info._pid is None
+        assert info._rss_generation == 4
+        assert info._rss_samples == 0 and info.last_rss_gb == 0.0
+        assert info._exec_started == clock.time()
+        assert info._exec_started_mono == clock.monotonic()
+        assert info._start_queue_wait_ms == info._start_queue_wait_mono_ms == 0.0
+        assert info._gate_wait_started is info._gate_wait_started_mono is None
+
+    manager._ensure_dedicated_start_priced = AsyncMock(side_effect=price)
     manager._is_cc_provider.return_value = False
     coordinator = SimpleNamespace(_manager=manager)
     info = SubagentInfo(id="repeated-start", task="t", parent_session_key=parent)

@@ -3518,10 +3518,15 @@ and never the harness.
   start's `_end_started_provider` does. Under the pop's lock, each shared run
   is kept only if its own hosting process is alive and reports a known tier at
   least as strict as the recycled chat requires. A companion meeting that test
-  stays registered; otherwise shutdown releases only the companion judged in
-  that lock hold, never a replacement installed meanwhile. A successor sharing
-  the kept companion's disposable work directory disowns the directory, as the
-  companion's original parent does. Under the pop's lock,
+  stays registered. After the parent's shutdown, the registered companion is
+  judged again and its runs stopped if its tier is insufficient or unknown;
+  each release names the exact object judged, so a sufficient successor survives.
+  A companion still spawning rechecks the configured and chat tiers before being
+  handed out and takes the existing replacement path if either rose.
+  A successor sharing the kept companion's disposable work directory disowns it.
+  Companion publication also disowns that directory on the then-current parent,
+  covering a successor that registered before the companion finished spawning.
+  Under the pop's lock,
   a tier recycle clears a `FRESH` session's mapped id only if it is still that
   session's own id, preserving a deferred predecessor and every used or resumed
   conversation. The claim's cold start under the new factory therefore starts
@@ -4910,6 +4915,11 @@ Two properties of that call, each of which fails silently if broken:
   follows arrives with `session is None` while the children are still running — and that
   is the call that ends them. `remove` guarded both the cancel and the release on a live
   provider, which skipped exactly the sequence the reset/remove split makes ordinary.
+- **An ending releases a retained companion even without a parent session.**
+  `remove` and `reset(ends_conversation=True)` capture it in the same lock hold
+  as the session pop and release that exact object after cancelling children.
+  An absent key with no companion triggers no release. A recycling reset keeps
+  its existing behavior.
 - **The timeout bounds the parent's WAIT, not the reap.** `_cancel_parent_children` runs
   the verb as a task registered in `_background_tasks` and waits on
   `asyncio.shield(task)`, so `_CHILD_CANCEL_TIMEOUT_SECS` expiring leaves the reap

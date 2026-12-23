@@ -101,3 +101,126 @@ async def test_recycle_releases_only_the_companion_judged_under_the_lock(monkeyp
         replacement.kill.assert_not_awaited()
     finally:
         await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["remove", "ending-reset", "recycling-reset"])
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_ending_without_a_parent_releases_only_its_captured_companion(
+    monkeypatch, verb, replaced
+):
+    manager, _, _ = _manager("auto")
+    old = MagicMock(sandbox_mode="strict", kill=AsyncMock())
+    successor = MagicMock(sandbox_mode="strict", kill=AsyncMock())
+    manager._subagent_runtimes[_KEY] = old
+    lifecycle = manager._lifecycle_boundary()
+    events = []
+    release = manager.release_subagent_runtime
+
+    async def cancelled(*args, **kwargs):
+        events.append("children")
+        if replaced:
+            manager._subagent_runtimes[_KEY] = successor
+
+    async def released(*args, **kwargs):
+        events.append("release")
+        assert kwargs == {"expected": old}
+        return await release(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "_cancel_parent_children", cancelled)
+    monkeypatch.setattr(manager, "release_subagent_runtime", released)
+    try:
+        if verb == "remove":
+            await manager.remove(_KEY)
+        else:
+            await manager.reset(_KEY, ends_conversation=verb == "ending-reset")
+        if verb == "recycling-reset":
+            assert events == [] and manager._subagent_runtimes[_KEY] is old
+        else:
+            assert events == ["children", "release"]
+            assert old.kill.await_count == int(not replaced)
+            if replaced:
+                assert manager._subagent_runtimes[_KEY] is successor
+                successor.kill.assert_not_awaited()
+            else:
+                assert _KEY not in manager._subagent_runtimes
+    finally:
+        monkeypatch.setattr(manager, "release_subagent_runtime", release)
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["auto", "strict", "unknown"])
+@pytest.mark.parametrize("prior", [False, True])
+async def test_recycle_rejudges_a_companion_registered_during_shutdown(monkeypatch, tier, prior):
+    manager, _, events = _manager("auto")
+    first, _, _ = await manager.get_or_create(_KEY)
+    manager.release(_KEY)
+    old = MagicMock(sandbox_mode="auto", kill=AsyncMock())
+    if prior:
+        manager._subagent_runtimes[_KEY] = old
+    late = MagicMock(sandbox_mode=tier, kill=AsyncMock())
+    late.is_alive.return_value = True
+    child = _run("late-child", _KEY, runtime=late)
+    children = []
+    manager.set_child_teardown_handler(_Runs(events, children))
+
+    async def register_late():
+        manager._subagent_runtimes[_KEY] = late
+        children.append(child)
+
+    first.shutdown.side_effect = register_late
+    manager._cfg.agent.sandbox = "strict"
+    monkeypatch.setattr("kiro_crew.session._sync_kill_provider", MagicMock())
+    try:
+        allocation = manager._allocation_boundary()
+        await allocation._evict_stale_session(_KEY, allocation._sessions[_KEY])
+        if tier == "strict":
+            assert manager._subagent_runtimes[_KEY] is late
+            late.kill.assert_not_awaited()
+            assert not child.done
+        else:
+            assert child.done
+            late.kill.assert_awaited_once()
+            assert _KEY not in manager._subagent_runtimes
+    finally:
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["tier", "parent"])
+async def test_companion_publication_rechecks_tier_and_current_parent_workdir(monkeypatch, change):
+    manager, _, _ = _manager("auto")
+    await manager.get_or_create(_KEY)
+    manager.release(_KEY)
+    successor = MagicMock(cwd="/ws", shutdown=AsyncMock())
+    runtimes = []
+    monkeypatch.setattr(manager, "_parent_runtime_kwargs", lambda key: {"work_dir": "/ws"})
+
+    class Runtime:
+        def __init__(self, **kwargs):
+            self.sandbox_mode = kwargs.get("sandbox_mode", "auto")
+            self._work_dir = kwargs["work_dir"]
+            self.kill = AsyncMock()
+            runtimes.append(self)
+
+        async def spawn(self, **kwargs):
+            if change == "tier":
+                manager._cfg.agent.sandbox = "strict"
+            else:
+                manager._sessions[_KEY].provider = successor
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr("kiro_crew.session._load_bg_runtime_types", lambda: (Runtime, OSError))
+    try:
+        runtime = await manager.get_subagent_runtime(_KEY)
+        if change == "tier":
+            assert runtime.sandbox_mode == "strict"
+            assert len(runtimes) == 2
+            runtimes[0].kill.assert_awaited_once()
+        else:
+            successor.disown_work_dir.assert_called_once()
+    finally:
+        await manager.close_all()

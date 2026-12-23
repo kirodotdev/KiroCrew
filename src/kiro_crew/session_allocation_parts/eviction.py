@@ -179,6 +179,24 @@ async def _evict_stale_session(
                 await self.release_subagent_runtime(key, expected=retire_companion)
             except Exception:
                 deps.logger.debug("Recycle %s: subagent runtime cleanup failed", key, exc_info=True)
+        if tightened:
+            # A spawn may have registered while the parent's shutdown awaited.
+            async with self._lock:
+                companion = self._subagent_runtimes.get(key)
+                required = session_tier(self._owner._cfg.agent.sandbox, key)
+                if companion is not None and not _runtime_meets_tier(companion, required):
+                    children = tuple(
+                        info
+                        for info in lifecycle._select_shared_children(key)
+                        if getattr(info._shared_provider, "_runtime", None) is companion
+                    )
+                else:
+                    companion = None
+            if companion is not None:
+                await lifecycle._stop_shared_children(
+                    key, children, origin="stopped by a stricter agent.sandbox"
+                )
+                await self.release_subagent_runtime(key, expected=companion)
 
     if dead is not None:  # nothing but this close reaches the popped process
         await _drain_despite_cancellation(teardown(dead))

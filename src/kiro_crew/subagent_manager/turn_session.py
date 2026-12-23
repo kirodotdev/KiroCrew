@@ -681,6 +681,24 @@ async def _start_session(
                 info._session_sharing = False
                 info._shared_slot_reserved = False
                 info._shared_provider = None
+                # A dedicated start owns no part of the old shared process's RSS
+                # or startup clock. Reset before the first pricing/admission await.
+                info._pid = None
+                info._rss_generation = getattr(info, "_rss_generation", 0) + 1
+                info._rss_samples = 0
+                info.last_rss_gb = 0.0
+                now = _sa.time.time()
+                now_mono = _sa.time.monotonic()
+                info._exec_started = now
+                info._exec_started_mono = now_mono
+                info._exec_paused_secs = 0.0
+                info._exec_pause_started_mono = None
+                info._start_queue_wait_ms = 0.0
+                info._start_queue_wait_mono_ms = 0.0
+                info._gate_wait_started = None
+                info._gate_wait_started_mono = None
+                info.last_activity = now
+                info._last_activity_mono = now_mono
                 use_session_sharing = False
                 # Admitted at the shared price; the process this launches was
                 # never reserved. Top up (and re-check the floor) first.
