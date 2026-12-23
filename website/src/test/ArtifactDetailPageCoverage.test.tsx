@@ -31,7 +31,7 @@ import { fmtDate } from '../i18n/format'
 import { confirmAction } from './confirmAction'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact, ArtifactComment } from '../types'
 import { chooseMore, findMoreItem, hasMoreItem, moreButton } from './artifactMoreMenu'
@@ -159,7 +159,7 @@ function renderRoute() {
       <Route path="/artifacts" element={<div>library page</div>} />
       <Route path="/chat" element={<div>chat page</div>} />
     </Routes></>,
-    { route: `/artifacts/${SLUG}` },
+    { route: `/artifacts/${SLUG}`, store: createHttpOnlyTestStore() },
   )
 }
 

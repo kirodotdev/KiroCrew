@@ -25,7 +25,7 @@ import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { renderWithProviders, createTestStore } from './helpers'
 import { api } from '../api/client'
-import { markSlotUnread, sseSlots } from '../store/dashboardSlice'
+import { markSlotUnread, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotsRestoring } from '../store/dashboardSlice'
 import { appendSlotMessage } from '../store/chatSlice'
 import { PREFILL_STORAGE_KEY } from '../utils/navIntent'
 import { DRAFTS_KEY, saveDrafts } from '../utils/chatDrafts'
@@ -82,7 +82,10 @@ const mkSlot = (overrides: Partial<ChatSlot> = {}): ChatSlot => ({
   ...overrides,
 } as ChatSlot)
 
-function renderPage(popout = false, store = createTestStore()) {
+/** *socketPending*: the page's first socket is still opening. No socket runs here, so
+ *  without it that first try has ended and an HTTP list is all there is. */
+function renderPage(popout = false, store = createTestStore(), socketPending = false) {
+  if (!socketPending && !store.getState().dashboard.connected) act(() => { store.dispatch(sseDisconnected()) })
   return renderWithProviders(
     <Routes>
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage popout={popout} />} />
@@ -1084,6 +1087,73 @@ describe('ArtifactDetailPage companion chat', () => {
     vi.mocked(api).chatSlots = vi.fn().mockRejectedValue(new Error('offline'))
     renderPage(false, store)
     await waitForLoaded()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
+  })
+
+  // ── a gateway that is still restoring sessions ──────────────────────────────
+
+  /** One `slots` frame as the socket handler applies it: its label, then its rows. */
+  const frame = (store: ReturnType<typeof createTestStore>, slots: ChatSlot[], restoring: [number, number] | null) =>
+    act(async () => {
+      store.dispatch(sseSlotsPartial(restoring !== null))
+      store.dispatch(sseSlotsRestoring(restoring))
+      store.dispatch(sseSlots(slots))
+    })
+
+  /** The companion chat opened while its session is not restored yet. */
+  async function openDuringRestore() {
+    const store = createTestStore()
+    act(() => { store.dispatch(sseConnected()) })
+    await frame(store, [mkSlot({ key: 'chat-other' })], [1, 3])
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([mkSlot({ key: 'chat-other' })])
+    renderPage(false, store)
+    await waitForLoaded()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    await settleRender()
+    expect(screen.getByText('Starting session…')).toBeInTheDocument()
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    return store
+  }
+
+  it('opens the bound session a restore lists later instead of making a second one', async () => {
+    const store = await openDuringRestore()
+    await frame(store, [mkSlot({ key: 'chat-other' }), mkSlot({ key: 'chat-more' })], [2, 3])
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    // The last frame drops the label first, and its rows hold the bound session.
+    await frame(store, [mkSlot({ key: 'chat-other' }), mkSlot({ key: 'chat-bound', artifact: 'cr-queue' })], null)
+    await waitFor(() => expect(screen.getByTestId('chat-page')).toBeInTheDocument())
+    expect(store.getState().chat.activeSlot).toBe('chat-bound')
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('waits for the first socket too, since a list read over HTTP carries no label', async () => {
+    const store = createTestStore()
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([mkSlot({ key: 'chat-other' })])
+    renderPage(false, store, true)
+    await waitForLoaded()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    await settleRender()
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    act(() => { store.dispatch(sseConnected()) })
+    await frame(store, [mkSlot({ key: 'chat-bound', artifact: 'cr-queue' })], null)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-bound'))
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('creates once the restore ends without a bound session', async () => {
+    const store = await openDuringRestore()
+    await frame(store, [mkSlot({ key: 'chat-other' })], null)
+    await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
+  })
+
+  it('creates nothing when the panel was closed before the restore ended', async () => {
+    const store = await openDuringRestore()
+    fireEvent.click(screen.getByLabelText('Close chat panel'))
+    await frame(store, [mkSlot({ key: 'chat-other' })], null)
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    // The next press starts over, on a list that is complete now.
     fireEvent.click(screen.getByLabelText('Toggle agent chat'))
     await waitFor(() => expect(vi.mocked(api).createChatSlot).toHaveBeenCalledTimes(1))
   })
