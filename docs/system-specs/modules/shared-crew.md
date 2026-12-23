@@ -1665,7 +1665,8 @@ dashboard place that shows a session or Bot as running reads `sessionLane.turnRu
 the sidebar row and its Bot word, the compact live dot, the crew header, the Workers
 panel's lead row, `openedSessionRunning` and the Bot avatar. Places that mean "in
 flight" keep `running`: the close warning, the In progress filter, the active sort, the
-stale fold and the board's Working lane.
+stale fold and the board's Working lane (except for a conductor's crew:
+[session](session.md#dashboard-chat-state)).
 
 Who is charged. The initiator, read from `request[ACTOR_REQUEST_KEY]`
 (`admission_gate.actor_budget`); never the session creator. The owner's local token

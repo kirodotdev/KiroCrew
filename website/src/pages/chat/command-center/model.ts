@@ -12,7 +12,7 @@ import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
 import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
-import { readyQueueDepth, turnRunning } from '../sessionLane'
+import { hasRunningWork, readyQueueDepth } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
 import { creatorParent } from '../../../lib/creatorParent'
 
@@ -140,12 +140,15 @@ export interface CommandCenterSources {
   mateWaiting?: Readonly<Record<string, boolean>>
 }
 
-/** Whether a session that `key` opened is mid-turn right now: a Crew Mode
- *  worker (`crew_root`) or any session it created (`created_by`). A loop whose
- *  dispatched workers are running is still moving, so its own idle reply's
- *  `[OPTIONS:]` line is not a pause that waits on the person. */
+/** Whether a session that `key` opened is working right now: a Crew Mode
+ *  worker (`crew_root`) or any session it created (`created_by`), read with the
+ *  rule that files that session itself under Working (`hasRunningWork`), so a
+ *  worker whose sub-agent batch runs between its turns keeps its opener busy too.
+ *  A loop whose dispatched workers are running is still moving, so its own idle
+ *  reply's `[OPTIONS:]` line is not a pause that waits on the person. The board's
+ *  `crewLaneSets` reads the same rule. */
 export function openedSessionRunning(slots: readonly ChatSlot[], key: string): boolean {
-  return slots.some(s => s.key !== key && turnRunning(s) && (s.created_by === key || crewRootOf(s) === key))
+  return slots.some(s => s.key !== key && hasRunningWork(s) && (s.created_by === key || crewRootOf(s) === key))
 }
 
 /** `{root: n}` for each Crew Mode root with n workers whose tool approval waits. */

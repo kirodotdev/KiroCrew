@@ -8,7 +8,7 @@ import { SIDEBAR_MAX, SIDEBAR_MIN } from '../chat/sidebarWidth'
 import type { TagColumn, TagColumnMode, ChatFolder, ChatSlot } from '../../types'
 
 /** The row fields `crewLaneSets` reads. */
-type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
+type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'subagents_running' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
 import { crewWorkCounts } from '../../lib/crewWork'
 import { crewRootOf } from '../../lib/crewMode'
 import { api } from '../../api/client'
@@ -17,7 +17,7 @@ import { useChatSetting } from '../../hooks/useChatSetting'
 import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
-import { SESSION_LANES, inferLane, type LaneExtras } from '../chat/sessionLane'
+import { SESSION_LANES, hasRunningWork, inferLane, type LaneExtras } from '../chat/sessionLane'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import type { Slot } from './types'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
@@ -332,7 +332,7 @@ export interface LaneSignals {
   subagentApprovalCounts: Record<string, number>
   workflowActiveSet: Set<string>
   automationRunningSet: Set<string>
-  /** Sessions one of whose opened sessions is mid-turn (`crewLaneSets`). Absent: none. */
+  /** Sessions one of whose opened sessions is working (`crewLaneSets`). Absent: none. */
   crewBusySet?: Set<string>
   /** Sessions whose ledger has open work still moving (`crewLaneSets`). Absent: none. */
   crewOpenSet?: Set<string>
@@ -345,7 +345,7 @@ export interface LaneSignals {
 }
 
 /** Key sets for the lane signals, from the live rows at `now`: busy is a session
- *  one of whose opened sessions is mid-turn; open is one whose ledger has open
+ *  one of whose opened sessions is working (`hasRunningWork`); open is one whose ledger has open
  *  work not on a person (moving or gone quiet); person is one whose ledger has an
  *  item on a person. Only rows that opened a session or carry `crew_work` can land
  *  in any. */
@@ -362,7 +362,9 @@ export function crewLaneSets(slots: readonly CrewLaneRow[], now: number): { busy
   const stalled = new Set<string>()
   const person = new Set<string>()
   for (const s of slots) {
-    if (!s.running) continue
+    // The rule that files the opened session itself under Working, as the row's
+    // `openedSessionRunning` reads it: a sub-agent batch between its turns counts.
+    if (!hasRunningWork(s)) continue
     if (s.created_by) busy.add(s.created_by)
     const root = crewRootOf(s)
     if (root) busy.add(root)

@@ -71,7 +71,7 @@ export interface LaneExtras {
    *  parent blocked waiting on its queued children is Working through its own
    *  `running` turn, and one whose turn has ended is not. */
   detailedSubagentsRunning?: boolean
-  /** A session this one opened is mid-turn: its crew is working. */
+  /** A session this one opened is working (`hasRunningWork`): its crew is working. */
   crewBusy?: boolean
   /** Its ledger has open work still moving (`lib/crewWork.ts`). Nothing runs, but
    *  its own `[OPTIONS:]` line is then a courtesy, not a pause on the person. */
