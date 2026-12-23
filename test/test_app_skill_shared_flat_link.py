@@ -69,3 +69,17 @@ def test_a_dangling_link_in_an_installed_app_is_not_handed_the_flat_link(tmp_pat
     bridges._deregister_skills("app-c")  # the last to register owns the flat link
 
     assert os.path.realpath(flat) == os.path.realpath(app_dir("app-b") / "skills" / "shared")
+
+
+def test_a_file_with_an_invalid_app_name_does_not_stop_the_handover(tmp_path, app_home):
+    first = _install_with_skill(tmp_path, "app-a")
+    second = _install_with_skill(tmp_path, "app-b")
+    bridges._register_skills("app-a", first, app_dir("app-a"))
+    bridges._register_skills("app-b", second, app_dir("app-b"))
+    (_skills_dir() / "aaa\\odd").write_text("not an app")
+    flat = _skills_dir() / "shared"
+
+    bridges._deregister_skills("app-b")
+
+    assert os.path.realpath(flat) == os.path.realpath(app_dir("app-a") / "skills" / "shared")
+    assert not (_skills_dir() / "app-b").exists()

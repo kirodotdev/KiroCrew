@@ -223,13 +223,25 @@ def _deregister_skills(app_name: str) -> int:
                 # the target it points at.
                 if platform_compat.is_link_or_junction(flat_link) and flat_link.resolve() == target:
                     platform_compat.unlink_link_or_junction(flat_link)
+
                     # Another app that declares the same skill name keeps the flat link.
+                    def _installed_namespace(path: Path) -> bool:
+                        # A user's own file or folder here is not an app's, and a name
+                        # that is not a valid app name is skipped, not raised on.
+                        try:
+                            return (
+                                path.is_dir()
+                                and (app_dir(path.name) / INSTALLED_META_FILENAME).is_file()
+                            )
+                        except ValueError:
+                            return False
+
                     for other in sorted(skills_root.iterdir()):
                         sibling = other / item.name
                         if (
                             other != app_skills_dir
                             and not platform_compat.is_link_or_junction(other)
-                            and (app_dir(other.name) / INSTALLED_META_FILENAME).is_file()
+                            and _installed_namespace(other)
                             and platform_compat.is_link_or_junction(sibling)
                             and sibling.is_dir()
                         ):

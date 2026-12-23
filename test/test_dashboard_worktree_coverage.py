@@ -36,6 +36,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew import git_config_hooks
 from kiro_crew.dashboard.handlers import worktree as wt
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── injected git boundary ────────────────────────────────────────────────
 
@@ -312,7 +313,8 @@ class TestRepoLock:
         lock.release()  # handed to the waiter, which has not resumed yet
         wt._repo_lock("brand-new")  # the sweep runs in that window
         assert wt._repo_lock("busy-root") is lock
-        await task
+        # A handover that never woke the waiter fails here, not at the suite timeout.
+        await asyncio.wait_for(task, FALLBACK_TIMEOUT_SECS)
         assert inside.is_set()
 
 
