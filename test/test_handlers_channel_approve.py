@@ -18,6 +18,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 
 from kiro_crew.channel import _match_trusted_channel_command
 from kiro_crew.dashboard.handlers_channel import api_channel_approve_agent
@@ -68,6 +69,58 @@ async def _call(body: dict, agent):
     ):
         resp = await api_channel_approve_agent(request)
     return resp, ch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"approval_id": "open", "action": "approved"},
+        {"approval_id": "open", "action": "rejected", "reason": "Not this command"},
+        {"approval_id": "open", "action": "trust"},
+    ],
+    ids=("approved", "rejected", "trust"),
+)
+async def test_a_caller_whose_access_ends_while_the_body_is_read_answers_nothing(body):
+    agent = _make_agent()
+    agent._rejection_reason = ""
+    ch = _make_channel(agent)
+    request = _make_request({})
+    access_active = True
+
+    async def refuse_when_access_ended(_request, _operation):
+        if access_active:
+            return None
+        return web.json_response({"error": "owner only"}, status=403)
+
+    async def read_body_after_access_ends(_request):
+        nonlocal access_active
+        access_active = False
+        return body
+
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers_channel._mgr",
+            return_value=MagicMock(get=MagicMock(return_value=ch)),
+        ),
+        patch(
+            "kiro_crew.dashboard.handlers_channel._refuse_non_teammate",
+            side_effect=refuse_when_access_ended,
+        ),
+        patch(
+            "kiro_crew.dashboard.handlers_channel._json_object",
+            side_effect=read_body_after_access_ends,
+        ),
+        patch("kiro_crew.dashboard.handlers_channel.sel", return_value=MagicMock()),
+    ):
+        resp = await api_channel_approve_agent(request)
+
+    assert resp.status == 403
+    assert not agent._approval_future.done()
+    assert agent._rejection_reason == ""
+    assert agent._trusted_commands == set()
+    assert agent._trusted_bases == set()
+    assert ch.trusted is False
 
 
 class TestChannelApproveTrustTiers:

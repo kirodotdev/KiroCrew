@@ -4,21 +4,29 @@
  * decision's receipt, error and status lines and the spawn approval card show.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
 import { store } from '../store'
-import { CARD_FADE_SETTLED } from '../test/approvalCardFixtures'
+import { CARD_FADE_SETTLED, stateWithApproval } from '../test/approvalCardFixtures'
+import { createTestStore } from '../test/helpers'
+import { i18nT } from '../i18n/t'
 
-const hooks = vi.hoisted(() => ({ tool: {} as Record<string, unknown>, spawn: {} as Record<string, unknown> }))
-vi.mock('./chat-input/approval', () => ({
+const hooks = vi.hoisted(() => ({ tool: {} as Record<string, unknown>, spawn: {} as Record<string, unknown>, actualCard: false }))
+vi.mock('./chat-input/approval', async (orig) => ({
+  ...(await orig<typeof import('./chat-input/approval')>()),
   useToolApproval: () => hooks.tool,
   useSpawnApprovals: () => hooks.spawn,
 }))
-vi.mock('./chat-input/ToolApprovalCard', async (orig) => ({
-  ...(await orig<typeof import('./chat-input/ToolApprovalCard')>()),
-  ToolApprovalCard: ({ approval }: { approval: { approvalKey: string } }) => <button type="button">Allow once {approval.approvalKey}</button>,
-}))
+vi.mock('./chat-input/ToolApprovalCard', async (orig) => {
+  const actual = await orig<typeof import('./chat-input/ToolApprovalCard')>()
+  return {
+    ...actual,
+    ToolApprovalCard: (props: Parameters<typeof actual.ToolApprovalCard>[0]) => hooks.actualCard
+      ? <actual.ToolApprovalCard {...props} />
+      : <button type="button">Allow once {props.approval.approvalKey}</button>,
+  }
+})
 vi.mock('./chat-input/SpawnApprovalCard', () => ({
   SpawnApprovalCard: ({ pendingSpawnApprovals }: { pendingSpawnApprovals: unknown[] }) => (pendingSpawnApprovals.length ? <div data-testid="spawn-card" /> : null),
 }))
@@ -27,7 +35,7 @@ vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
 
 import { ReadOnlyApprovalCard } from './ChatPaneReadOnly'
 
-const wrap = (node: ReactNode) => <Provider store={store}>{node}</Provider>
+const wrap = (node: ReactNode, testStore = store) => <Provider store={testStore}>{node}</Provider>
 const pending = (key: string) => ({
   pendingApproval: { id: key }, approvalId: key, approvalKey: key, hasApproval: true,
   approvalNotice: null, setApprovalNotice: vi.fn(), approvalNoticeKind: null, approvalReceiptKey: null, approvalReceiptSlot: null,
@@ -35,6 +43,7 @@ const pending = (key: string) => ({
 })
 
 beforeEach(() => {
+  hooks.actualCard = false
   hooks.tool = pending('req-1')
   hooks.spawn = { pendingSpawnApprovals: [], spawnLivenessError: null, dismissSpawnLivenessError: vi.fn() }
 })
@@ -55,6 +64,44 @@ describe('ReadOnlyApprovalCard', () => {
     // Held again: the second click of a double click lands on nothing.
     expect(motion()).toHaveAttribute('data-settling')
     expect(motion().inert).toBe(true)
+  })
+
+  it('offers no lesson on an incognito slot\'s read-only card', () => {
+    hooks.actualCard = true
+    hooks.tool = {
+      ...pending('req-1'),
+      approvalSubmitting: false,
+      setApprovalPickerSignal: vi.fn(),
+      approvalModeAdjusted: false,
+      approvalNudgeActive: false,
+      approvalToolInput: '{}',
+      approvalIsReadOnly: true,
+      approvalFullCommand: 'ls /tmp',
+      approvalBaseCommand: 'ls',
+      approvalIsShell: true,
+      approvalTakesReason: true,
+      approvalTrustCommandGrantable: false,
+      approvalTrustBaseGrantable: false,
+      approvalTrustAllGrantable: false,
+      approvalIsUnattended: false,
+      approvalTrustGrantable: false,
+      approvalDenyOnly: false,
+      approvalSoftConfirm: false,
+      approvalTs: '',
+      approvalTitle: 'Running: ls /tmp',
+      approvalPurposeLine: '',
+      showGhost: false,
+      canShowInChat: false,
+      showInChat: false,
+      handleApprovalAction: vi.fn(),
+      approvalActionsRef: { current: null },
+    }
+    const state = stateWithApproval({ rejection_reason_accepted: '1' })
+    state.dashboard!.slots[0] = { ...state.dashboard!.slots[0], key: 'member-radar', memory_mode: 'incognito' }
+    render(wrap(<ReadOnlyApprovalCard slotKey="member-radar" />, createTestStore(state)))
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(screen.getByRole('textbox', { name: i18nT('components.rejectDropdown.reason_placeholder') })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: i18nT('components.rejectDropdown.remember_this') })).toBeNull()
   })
 
   it('shows a failed decision\'s error, with nothing pending', () => {

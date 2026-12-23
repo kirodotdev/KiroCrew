@@ -3,6 +3,8 @@ import { Trans } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, type useAppDispatch } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
+import { dashboardSessionKey } from '../../hooks/useSessionControls'
 import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotMessages, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
 import { useToolPillVisible } from '../../store/toolPillRegistry'
 import { api } from '../../api/client'
@@ -29,6 +31,7 @@ import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
 import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { pickRefusalNotice } from '../../utils/slotApprovalMode'
+import { saveRejectionLesson, type LessonOutcome } from '../../utils/rejectionLesson'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
@@ -126,6 +129,15 @@ function decisionReceipt(decision: string, origin: string | undefined, ttlSecond
     default:
       return null
   }
+}
+
+/** A rejection's line once its Remember this lesson was saved: the same
+ *  verdict, saying the reason is kept. Only the slot route carries a reason, so
+ *  a Reject all here is a native one. */
+function lessonReceipt(receipt: { kind: 'granted' | 'rejected'; standing: boolean; line: ReactNode }, decision: string) {
+  return { ...receipt, line: i18nT(decision === 'rejected'
+    ? 'components.chatInput.receipt_rejected_all_remembered'
+    : 'components.chatInput.receipt_rejected_once_remembered') }
 }
 
 /** One request's key: its approval id and the row it was shown on, and for a
@@ -251,6 +263,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const [approvalReceiptSlot, setApprovalReceiptSlot] = useState<string | null>(null)
 
   const activeSlot = slotId
+  // The session this chat's turns run on: its linked channel session, else
+  // `dashboard:<slot>`. A Bot's store is bound under that key, so a lesson sent as
+  // the bare slot would land in the Crew store.
+  const lessonSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotId)?.linked_session_key) || dashboardSessionKey(slotId)
   // Someone else settled the card this tab was showing: say how it ended, once.
   // The line belongs to the card it resolved, so the next card, or another
   // session, clears it.
@@ -532,7 +548,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // `withReceipt` false: the decision's standing effect was recorded elsewhere
   // (a soft-confirm card's Always allow writes Settings first), so no line here
   // says what it was, as for Always allow this tool.
-  const handleApprovalAction = useCallback((decision: string, pattern?: string, ttlSeconds?: number, reason?: string, withReceipt = true) => {
+  // `lesson`: Remember this was ticked with the reason; saved for this chat once
+  // the rejection has landed, and a refusal of it leaves the rejection standing.
+  const handleApprovalAction = useCallback((decision: string, pattern?: string, ttlSeconds?: number, reason?: string, withReceipt = true, lesson?: string) => {
     if (!approvalId) return
     setApprovalSubmitting(true)
     setApprovalNotice(null)
@@ -550,6 +568,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     // unattended or coordinator request is downgraded to a one-shot allow below,
     // and the receipt names the decision that was made, not the one clicked.
     let effective = decision
+    // What became of a Remember this lesson, set before `finish` when one was sent.
+    let lessonOutcome: LessonOutcome | undefined
     const finish = () => {
       settle(decision)
       setApprovalSubmitting(false)
@@ -559,12 +579,20 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // from the click: the server's deadline starts on receipt, so the grant
       // never ends before the time shown here.
       // A yes the server keeps for the session is not "Allowed once"; its button said so.
-      const receipt = withReceipt && !(effective === 'approved' && sessionAllowLabel(approvalSessionAllow)) ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      const decided = withReceipt && !(effective === 'approved' && sessionAllowLabel(approvalSessionAllow)) ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      const receipt = decided && lessonOutcome?.saved ? lessonReceipt(decided, effective) : decided
       // Not shown when the composer has moved to another session since the
       // click: the line would sit over a session it says nothing about.
       const answered = approvalKey
       const movedOn = !!shownRequest.current && shownRequest.current !== answered
-      if (receipt && shownSlot.current === activeSlot && !(movedOn && !receipt.standing)) {
+      if (lessonOutcome && !lessonOutcome.saved) {
+        // A refused lesson is an error of its own, in the error notice; its
+        // text says the rejection stands, so no receipt line repeats that.
+        if (shownSlot.current === activeSlot) {
+          setApprovalNoticeKind('error')
+          setApprovalNotice(i18nT('components.chatInput.receipt_rejected_lesson_failed', { error: lessonOutcome.error }))
+        }
+      } else if (receipt && shownSlot.current === activeSlot && !(movedOn && !receipt.standing)) {
         setApprovalNoticeKind(receipt.kind)
         setApprovalReceiptKey(answered)
         setApprovalReceiptSlot(activeSlot)
@@ -687,7 +715,18 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       const extra: Record<string, string> = {
         request_id: approvalTarget.id, response_id: responseId, origin: 'native', request_mid: approvalTarget.mid, reason,
       }
-      api.approveChatSlot(activeSlot, decision, extra).then(finish).catch(fail)
+      const slot = activeSlot
+      const lessonKey = lessonSessionKey
+      // The lesson goes only after the rejection landed, through the one route
+      // that writes lessons, as this chat's session (its store, its memory mode)
+      // and as whoever clicked. `saveRejectionLesson` never rejects, so a refused
+      // lesson never reaches `fail` and the rejection stands.
+      api.approveChatSlot(slot, decision, extra)
+        .then(async () => {
+          if (lesson) lessonOutcome = await saveRejectionLesson(lesson, lessonKey)
+          finish()
+        })
+        .catch(fail)
     } else {
       // `toApiDecision` fails closed: anything but an allow or a reject-once
       // (a trust verb with no slot to hold it) goes out as a reject, so the
@@ -697,7 +736,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
       api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, lessonSessionKey, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the

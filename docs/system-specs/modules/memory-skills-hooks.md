@@ -7375,6 +7375,24 @@ is audited and, in a shared Crew, announced (see Shared Crew,
 2. **Task runner** (on failure): step fails → LLM extracts lesson → `write_lesson(source="task_runner")`
 3. **Consolidation** (background): extracts corrections not already saved via `learn_add`. V1 and V2 call `write_lesson(source="consolidation")` at confidence 0.9.
 4. **Dashboard/CLI** (manual): `POST /api/lessons` → `write_lesson()`
+5. **Remember this** (an approval card's reject menu): a person ticks it beside the reason
+   they type with Reject, and once the rejection has landed the card posts
+   `"Rejected \"<call>\": <reason>"` (`components.rejectDropdown.lesson_rule`, category
+   `tool`) to `POST /api/lessons` as that person's own request
+   (`website/src/utils/rejectionLesson.ts`). It is source 4 in every respect: the route's
+   gates, its store and its writer (the verified actor, so a teammate's tick is the
+   teammate's lesson) all apply, and no other writer exists for it. The chat card sends its
+   chat's session key as `X-Session-Key`: the slot's `linked_session_key`, else
+   `dashboard:<slot>`, the key a Bot's store is bound under (`effective_session_key`; the
+   bare slot id would find no binding and write the Crew store). So a Bot's chat writes the
+   Bot's store and an incognito or temporary
+   chat is refused (the card offers no tick there); the channel page card sends none, so
+   it writes the Crew store. The card builds the rule within the 500-character cap below,
+   shortening only the call's name and never the reason, and offers no tick when the reason
+   leaves no room. The card reads the route's `ok`: a lesson the route kept out (refused,
+   or deduped against another rule) leaves the rejection standing, and the card says why.
+   Offered only where the reason reaches the model (KAS; see injected-messages, "A tool deny
+   is explained IN-BAND first"); Slack's Deny with reason takes no tick.
 
 **Lesson length cap.** A new lesson's `rule` and `negative` are each at most
 `MAX_SHORT_STRING` (500) characters on every source, measured on the form each writer stores.

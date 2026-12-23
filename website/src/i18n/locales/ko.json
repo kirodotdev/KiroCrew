@@ -1893,7 +1893,9 @@
       "trusted_channel_base": "신뢰함 — {{base}} 명령을 @{{role}}에 대해 {{productName}} 재시작 전까지 자동 승인",
       "trusted_channel_command": "신뢰함 — <mono/> 명령을 @{{role}}에 대해 {{productName}} 재시작 전까지 자동 승인",
       "trusted_channel_still_asks": "이번에는 승인됨 — 이 호스트의 셸 설정 때문에 @{{role}}이(가) 매번 다시 확인을 요청합니다",
-      "title_wants_to_run": "<title/> 실행을 요청합니다"
+      "title_wants_to_run": "<title/> 실행을 요청합니다",
+      "rejected_remembered": "거부됨 — 이유를 학습 내용으로 저장했습니다",
+      "rejected_lesson_failed": "학습 내용은 저장되지 않았습니다: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "하위 에이전트 {{name}}의 요청",
@@ -2753,7 +2755,10 @@
       "receipt_trusted_site_act_session": "<mono/>에서 읽기, 클릭, 입력, 업로드를 이 채팅이 끝날 때까지 신뢰합니다",
       "receipt_trusted_base_session": "모든 <mono/> 명령을 이 채팅이 끝날 때까지 신뢰합니다",
       "receipt_trusted_reads": "읽기 전용 명령을 이 채팅이 끝날 때까지 신뢰합니다",
-      "receipt_trusted_all": "모든 도구를 이 채팅이 끝날 때까지 신뢰합니다"
+      "receipt_trusted_all": "모든 도구를 이 채팅이 끝날 때까지 신뢰합니다",
+      "receipt_rejected_once_remembered": "한 번 거부하고 이유를 학습 내용으로 저장했습니다 — 나머지는 {{productName}}이(가) 계속 확인합니다",
+      "receipt_rejected_all_remembered": "모두 거부하고 이유를 학습 내용으로 저장했습니다 — 나머지는 {{productName}}이(가) 묻지 않고 거부합니다",
+      "receipt_rejected_lesson_failed": "거부했지만 학습 내용은 저장되지 않았습니다: {{error}}"
     },
     "chatPane": {
       "agent_list": "에이전트 목록",
@@ -5115,7 +5120,10 @@
     "rejectDropdown": {
       "reject_all": "모두 거부 — 나머지는 묻지 않고 거부",
       "reject_once": "한 번만 거부 — 나머지는 계속 확인",
-      "reason_placeholder": "이유(선택) — 에이전트가 읽습니다"
+      "reason_placeholder": "이유(선택) — 에이전트가 읽습니다",
+      "remember_this": "이것 기억하기",
+      "remember_too_long": "너무 길어 학습 내용으로 저장할 수 없습니다",
+      "lesson_rule": "‘{{call}}’ 거부: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "클론",

@@ -22,6 +22,8 @@ import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './Ap
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
 import { allowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
+import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 
 /* The pending tool approval as a card above the composer, and the one-line
    receipt that replaces it once a decision made here lands. `useToolApproval`
@@ -218,10 +220,13 @@ const BROWSER_SITE_KEYS = {
   act: 'components.trustDropdown.trust_site_act_session',
 } as const
 
-export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
+export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   approvalMode?: string
+  /** False for a chat that keeps no memory (incognito, temporary): its card
+   *  offers no Remember this, since the lessons route refuses that chat. */
+  memoryWritable?: boolean
 }) {
   const {
     approvalKey, approvalSubmitting, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
@@ -232,6 +237,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
     approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
+  const slotMemoryMode = useAppSelector(s => slotRowByKey(s.dashboard.slots, activeSlot)?.memory_mode)
+  const canKeepLesson = memoryWritable && slotMemoryMode !== 'incognito' && slotMemoryMode !== 'temporary'
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
   const softConfirm = !!approvalSoftConfirm && !approvalDenyRule
@@ -415,8 +422,11 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         <RejectDropdown
           key={`${activeSlot}:${approvalKey}`}
           modal disabled={approvalSubmitting} takesReason={approvalTakesReason}
+          // The lesson names the call by what Allow once would run: the exact
+          // command for a shell call, the tool's own label otherwise.
+          lessonCall={canKeepLesson && activeSlot ? (approvalFullCommand || approvalTitle) : undefined}
           className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
-          onAction={(action, reason) => { handleApprovalAction(action, undefined, undefined, reason) }}
+          onAction={(action, reason, lesson) => { handleApprovalAction(action, undefined, undefined, reason, true, lesson) }}
         />
         {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
         {approvalDenyRule && approvalDenyOnly && denyAllow}

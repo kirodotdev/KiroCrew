@@ -1,10 +1,13 @@
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Ban, XCircle, ChevronDown } from 'lucide-react'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem
 } from './ui/dropdown-menu'
 
 import { i18nT } from '../i18n/t'
+import { rejectionLessonRule } from '../utils/rejectionLesson'
+
+export type RejectDraft = { reason: string; remember: boolean }
 
 interface RejectDropdownProps {
   disabled?: boolean
@@ -12,8 +15,18 @@ interface RejectDropdownProps {
   /** Set when the backend hands a rejection's reason to the model: the menu
    *  then opens with a box for one, sent with either choice. */
   takesReason?: boolean
-  /** `reason` is the trimmed text typed in that box, absent when it is empty. */
-  onAction: (action: string, reason?: string) => void
+  /** With `takesReason`, the name of the call being rejected, on a surface that
+   *  can keep the reason as a lesson: the menu then offers Remember this, and
+   *  the lesson names this call. Absent offers nothing to remember. */
+  lessonCall?: string
+  /** False offers Reject once alone, on a surface whose rejection stops this one
+   *  call and has no batch for Reject all to refuse. */
+  batch?: boolean
+  /** Seeds a fresh menu after its submitted rejection can be retried. */
+  draft?: RejectDraft
+  /** `reason` is the trimmed text typed in that box, absent when it is empty.
+   *  `lesson` is the rule to save, present only when Remember this is ticked. */
+  onAction: (action: string, reason?: string, lesson?: string) => void
   /** Passed to the menu: the approval card sets it so that, on touch, an
    *  outside tap only closes the menu (see `DropdownMenu`). */
   modal?: boolean
@@ -42,21 +55,52 @@ const REASON_MAX_CHARS = 1000
  * The menu ranks the two explicitly, which is the thing peer buttons cannot do
  * — the rule's own rationale for the cap.
  */
-export default function RejectDropdown({ disabled, className, takesReason = false, onAction, modal }: RejectDropdownProps) {
+export default function RejectDropdown({ disabled, className, takesReason = false, lessonCall, batch = true, draft, onAction, modal }: RejectDropdownProps) {
   const [open, setOpen] = useState(false)
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useState(draft?.reason ?? '')
+  const [remember, setRemember] = useState(draft?.remember ?? false)
+  const choiceRef = useRef(false)
   const reasonRef = useRef<HTMLInputElement>(null)
+  const rememberRef = useRef<HTMLInputElement>(null)
   const firstItemRef = useRef<HTMLDivElement>(null)
+  const tooLongId = useId()
+  const offersLesson = takesReason && lessonCall !== undefined
+  // Null when there is nothing to keep, or the reason leaves no room under the
+  // lessons route's cap: the box then holds no tick, so none is sent.
+  const lesson = offersLesson ? rejectionLessonRule(lessonCall, reason) : null
+  const tooLong = offersLesson && lesson === null && reason.trim() !== ''
   // A reason typed and then left belongs to that opening only: closing the menu
-  // drops it, so it never rides a later rejection.
+  // without a choice drops it, so it never rides a later rejection, and so
+  // does a tick. A choice keeps the submitted draft for a retryable send.
   const onOpenChange = (next: boolean) => {
     setOpen(next)
-    if (!next) setReason('')
+    if (!next) {
+      const chose = choiceRef.current
+      choiceRef.current = false
+      if (!chose) {
+        setReason('')
+        setRemember(false)
+      }
+    }
   }
   const act = (action: string) => {
     const text = takesReason ? reason.trim() : ''
-    setReason('')
-    onAction(action, text || undefined)
+    const kept = remember && lesson ? lesson : ''
+    choiceRef.current = true
+    if (kept) onAction(action, text, kept)
+    else onAction(action, text || undefined)
+  }
+  // The box, then the tick when there is one, then the first choice: the
+  // arrows walk that line, as the menu's own items do.
+  // A disabled tick takes no focus, so the arrows step over it.
+  const tickable = offersLesson && lesson !== null
+  const focusAbove = (from: 'remember' | 'first') => {
+    if (from === 'first' && tickable) rememberRef.current?.focus()
+    else reasonRef.current?.focus()
+  }
+  const focusBelow = (from: 'reason' | 'remember') => {
+    if (from === 'reason' && tickable) rememberRef.current?.focus()
+    else firstItemRef.current?.focus()
   }
 
   return (
@@ -89,13 +133,45 @@ export default function RejectDropdown({ disabled, className, takesReason = fals
                 e.stopPropagation()
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
-                  firstItemRef.current?.focus()
+                  focusBelow('reason')
                 }
               }}
               placeholder={i18nT('components.rejectDropdown.reason_placeholder')}
               aria-label={i18nT('components.rejectDropdown.reason_placeholder')}
               className="w-full px-2 py-1 rounded-md bg-bg border border-border text-text text-[12px] font-body placeholder:text-muted focus:outline-none focus:border-border-strong"
             />
+            {offersLesson && (
+              // Saved through the lessons route once the rejection has landed,
+              // by whoever ticked it; the caller posts it, this only builds it.
+              <div className="mt-1.5 flex items-center gap-x-1.5 flex-wrap text-[12px] font-body">
+                <label className="flex items-center gap-1.5 text-text cursor-pointer">
+                  <input
+                    ref={rememberRef}
+                    type="checkbox"
+                    checked={remember && tickable}
+                    disabled={!tickable}
+                    aria-label={i18nT('components.rejectDropdown.remember_this')}
+                    aria-describedby={tooLong ? tooLongId : undefined}
+                    onChange={e => setRemember(e.target.checked)}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') return
+                      // Space ticks the box; the menu must not read it, or Enter,
+                      // as picking an item.
+                      e.stopPropagation()
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault()
+                        focusBelow('remember')
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        focusAbove('remember')
+                      }
+                    }}
+                  />
+                  <span className={tickable ? '' : 'text-muted'}>{i18nT('components.rejectDropdown.remember_this')}</span>
+                </label>
+                {tooLong && <span id={tooLongId} className="text-muted">{i18nT('components.rejectDropdown.remember_too_long')}</span>}
+              </div>
+            )}
           </div>
         )}
         {/* Reject once is FIRST because it is the narrower of the two: the reader
@@ -108,20 +184,22 @@ export default function RejectDropdown({ disabled, className, takesReason = fals
           onKeyDown={e => {
             if (takesReason && e.key === 'ArrowUp') {
               e.preventDefault()
-              reasonRef.current?.focus()
+              focusAbove('first')
             }
           }}
         >
           <XCircle size={12} className="shrink-0 text-warn" />
           <span className="min-w-0">{i18nT('components.rejectDropdown.reject_once')}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem
-          className="gap-2 text-[12px]"
-          onSelect={() => act('rejected')}
-        >
-          <Ban size={12} className="shrink-0 text-danger" />
-          <span className="min-w-0">{i18nT('components.rejectDropdown.reject_all')}</span>
-        </DropdownMenuItem>
+        {batch && (
+          <DropdownMenuItem
+            className="gap-2 text-[12px]"
+            onSelect={() => act('rejected')}
+          >
+            <Ban size={12} className="shrink-0 text-danger" />
+            <span className="min-w-0">{i18nT('components.rejectDropdown.reject_all')}</span>
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

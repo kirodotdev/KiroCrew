@@ -678,6 +678,26 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    # ``reason``: what the person typed with a rejection, for the model to read.
+    # Taken only with a rejection, and refused before any side effect when it is
+    # not text or is too long, rather than cut. The card passes it on only for a
+    # request that takes one (``AcpEvent.takes_rejection_reason``).
+    reason = ""
+    if "reason" in body:
+        from kiro_crew.rejection_reason import rejection_reason_text
+
+        cleaned = rejection_reason_text(body["reason"])
+        if action != "rejected" or cleaned is None:
+            return web.json_response(
+                {"error": "invalid rejection reason", "code": "invalid_rejection_reason"},
+                status=400,
+            )
+        reason = cleaned
+    # The body read is this route's last await. Recheck access here so a caller
+    # whose access ended during it answers nothing and leaves the card waiting.
+    denied = await _refuse_non_teammate(request, "channels.approve_agent")
+    if denied is not None:
+        return denied
     if agent._approval_future and not agent._approval_future.done():
         # Only a click on the waiting card answers it. A saved card with no id is an earlier one.
         if body.get("approval_id") != agent._pending_approval_id:
@@ -768,6 +788,9 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             if not session_mode_permitted("trust"):
                 # The policy denies ``trust``: this press approves the one tool only.
                 action = "approved"
+        # Kept before the Future settles (nothing awaits in between), so the card's
+        # wait the settlement wakes takes it with the answer (``channel_approval_card``).
+        agent._rejection_reason = reason
         agent._approval_future.set_result(action)
         if action == "trust":
             ch.trusted = True

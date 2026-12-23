@@ -142,6 +142,10 @@ class OutputEvent:
     # prompt_choice: the high-risk line of a held irreversible cloud command
     # (``person_ask.soft_card_line``), host-written; ``""`` for any other prompt.
     notice: str = ""
+    # prompt_choice: a reason the person types with a Deny reaches the model for
+    # this request (``AcpEvent.takes_rejection_reason``), so a renderer may offer a
+    # way to type one. False on every other kind.
+    takes_reason: bool = False
     # text_chunk: this text ENDS the text that came before the last tool call.
     # The driver's stream redactor holds a trailing run until it can see what
     # follows, so the last word before a call ("...writes the local overlay.")
@@ -944,6 +948,9 @@ class Renderer(ABC):
     #: (``OutputEvent.notice`` on ``PROMPT_CHOICE``), set and cleared like
     #: :attr:`prompt_mcp_identity`; ``""`` for an ordinary prompt.
     prompt_notice: str = ""
+    #: Whether a reason typed with a Deny of that prompt reaches the model
+    #: (``OutputEvent.takes_reason``), set and cleared like :attr:`prompt_notice`.
+    prompt_takes_reason: bool = False
     #: The driver's empty-turn verdict for the turn being finalized
     #: (``OutputEvent.notice`` on ``DONE``), set by :meth:`dispatch` before
     #: ``on_done`` runs. Non-empty means the turn closed with no assistant text
@@ -1238,6 +1245,7 @@ class Renderer(ABC):
         elif event.kind == PROMPT_CHOICE:
             self.prompt_mcp_identity = (event.mcp_server, event.tool_name)
             self.prompt_notice = event.notice
+            self.prompt_takes_reason = event.takes_reason
             try:
                 await self.on_prompt_choice(
                     event.options,
@@ -1249,6 +1257,7 @@ class Renderer(ABC):
             finally:
                 self.prompt_mcp_identity = ("", "")
                 self.prompt_notice = ""
+                self.prompt_takes_reason = False
         elif event.kind == COMPACTION:
             await self.on_compaction(event.context_usage_pct)
         elif event.kind == DONE:

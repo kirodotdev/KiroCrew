@@ -13,6 +13,8 @@ import { haptic } from '../lib/haptic'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../i18n/t'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
+import RejectDropdown, { type RejectDraft } from './RejectDropdown'
+import { saveRejectionLesson, type LessonOutcome } from '../utils/rejectionLesson'
 type ApprovalCardProps = {
   title: string; toolInput: string; showButtons: boolean; showTrust?: boolean
   /** False when the approval has no tool command behind it (for example, an
@@ -43,10 +45,15 @@ type ApprovalCardProps = {
   /** Extra interpolation values for the keys above (e.g. the agent role),
       beside the `cmd` / `base` the card supplies itself. */
   labelValues?: Record<string, string>
+  /** Set when the server hands a rejection's reason to the model for this
+   *  request (a channel approval's `meta.rejection_reason_accepted`): Reject then
+   *  opens the reject menu with a box for one, and Remember this. */
+  takesReason?: boolean
   /** MUST return the request's promise: it feeds the optimistic-state rollback
    *  below (rejection restores the buttons). No `void` arm, so a fire-and-forget
-   *  handler — the shape behind #5524 — cannot compile here. */
-  onApprove: (decision: string, pattern?: string) => Promise<unknown>
+   *  handler — the shape behind #5524 — cannot compile here. `reason` is passed
+   *  only with a rejection that carries one. */
+  onApprove: (decision: string, pattern?: string, reason?: string) => Promise<unknown>
 }
 
 /** An approval prompt is the agent's own ceiling: the card and what it portals (its trust menu) are a trust-root region. */
@@ -54,13 +61,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   return <GuideTrustRootProvider><ApprovalCardBody {...props} /></GuideTrustRootProvider>
 }
 
-function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, hasCommand = true, baseCommand, baseDerivable, trustAllLabelKey, trustCommandLabelKey, trustBaseLabelKey, trustedLabelKeys, labelValues, onApprove }: ApprovalCardProps) {
+function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, hasCommand = true, baseCommand, baseDerivable, trustAllLabelKey, trustCommandLabelKey, trustBaseLabelKey, trustedLabelKeys, labelValues, takesReason = false, onApprove }: ApprovalCardProps) {
   const [decided, setDecided] = useState<string | null>(null)
+  // What became of a Remember this lesson, once the rejection it follows landed.
+  const [lessonOutcome, setLessonOutcome] = useState<LessonOutcome | null>(null)
   // null = no failure. `terminal` marks a refusal that retrying can never
   // clear; `message` is the server's own refusal text ('' = a response-less
   // transport failure, which renders the generic hedged copy — raw fetch
   // internals like "Failed to fetch" are not user vocabulary).
-  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
+  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string; draft?: RejectDraft } | null>(null)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
   // The decided state flips optimistically so the buttons collapse on click,
   // but a rejected decision request rolls it back: a card must never read
@@ -69,7 +78,9 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // response-less transport failure proves only that no response arrived, so
   // it hedges with "may not have been recorded". `isTerminalApprovalRefusal`
   // decides which refusals keep their buttons (#11180).
-  const handle = (d: string, pattern?: string) => {
+  // `reason` and `lesson` come only from the reject menu: the reason rides the
+  // rejection, and the lesson is saved once the rejection has landed.
+  const handle = (d: string, pattern?: string, reason?: string, lesson?: string) => {
     setFailure(null)
     setDecided(d)
     // The one tap in the chat that is a consequential decision, felt when the
@@ -77,15 +88,21 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
     // server refuses must never be felt as a success first. A refusal gets the
     // heavier double-buzz so a thumb cannot mistake it for an approval it meant
     // to give. Silent where the device has no engine.
-    Promise.resolve(onApprove(d, pattern)).then(() => {
+    Promise.resolve(reason ? onApprove(d, pattern, reason) : onApprove(d, pattern)).then(() => {
       haptic(d === 'rejected' ? 'error' : 'success')
+      // Sent with no chat key, so the route writes the Crew store: a channel
+      // agent is no Bot. A refused lesson leaves the rejection standing, and
+      // the decided line below says why.
+      if (lesson) void saveRejectionLesson(lesson).then(setLessonOutcome)
     }, (err: unknown) => {
       setDecided(null)
       const refusal = err instanceof ApiError ? err : null
+      const terminal = isTerminalApprovalRefusal(err)
       setFailure({
-        terminal: isTerminalApprovalRefusal(err),
+        terminal,
         message: refusal && refusal.message ? refusal.message : '',
         attempted: d,
+        draft: !terminal && d === 'rejected' && (reason || lesson) ? { reason: reason ?? '', remember: !!lesson } : undefined,
       })
     })
   }
@@ -146,16 +163,27 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         // otherwise-unnamed group gets an explicit label.
         <div ref={buttonsRef} role="group" aria-label={i18nT('components.approvalCard.actions_group')} className="mt-1.5 flex gap-1.5 flex-wrap">
           <button className={btnClass} onClick={() => handle('approved')}><CheckCircle className="lucide-inline" /> {i18nT('components.approvalCard.approve')}</button>
-          {showTrust && <TrustDropdown fullCommand={hasCommand ? normalized : ''} baseCommand={baseCmd} isShell={hasCommand && isShell} hasCommand={hasCommand} showTrustBase={baseDerivable !== false} trustAllLabelKey={trustAllLabelKey} trustCommandLabelKey={trustCommandLabelKey} trustBaseLabelKey={trustBaseLabelKey} labelValues={labelValues} className={btnClass} onAction={(action, pattern) => handle(action, pattern)} />}
-          <button className={btnClass + ' hover:!text-danger hover:!border-danger'} onClick={() => handle('rejected')}><Ban className="lucide-inline" /> {i18nT('components.approvalCard.reject')}</button>
+          {/* Both menus are modal: on touch an outside tap only closes them and never also lands on Approve. */}
+          {showTrust && <TrustDropdown modal fullCommand={hasCommand ? normalized : ''} baseCommand={baseCmd} isShell={hasCommand && isShell} hasCommand={hasCommand} showTrustBase={baseDerivable !== false} trustAllLabelKey={trustAllLabelKey} trustCommandLabelKey={trustCommandLabelKey} trustBaseLabelKey={trustBaseLabelKey} labelValues={labelValues} className={btnClass} onAction={(action, pattern) => handle(action, pattern)} />}
+          {takesReason
+            // The same reject menu as the chat card, with its one choice: this
+            // card refuses the one call it shows. Still the last control, so the
+            // focus restore below lands on it.
+            ? <RejectDropdown modal takesReason batch={false} lessonCall={hasCommand ? normalized : title}
+              draft={failure?.draft}
+              className={btnClass + ' inline-flex items-center gap-1 hover:!text-danger hover:!border-danger'}
+              onAction={(_action, reason, lesson) => handle('rejected', undefined, reason, lesson)} />
+            : <button className={btnClass + ' hover:!text-danger hover:!border-danger'} onClick={() => handle('rejected')}><Ban className="lucide-inline" /> {i18nT('components.approvalCard.reject')}</button>}
         </div>
       )}
       {/* A gone approval is status: nothing the user did failed. */}
       <StatusNotice tone="info" className="mt-1.5" testId="approval-card-gone" message={failure?.terminal ? i18nT('components.approvalCard.approval_no_longer_pending') : null} />
       {failure !== null && !failure.terminal && (
-        // The card holds no draft: the pending buttons are not user input and the
-        // failed decision is retryable, so the hand-off loses nothing.
-        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-failure" message={failure.message
+        // No hand-off: a failed Reject with a typed reason or Remember this
+        // tick keeps that draft in this card's menu for the retry, and opening
+        // a chat would discard it. A failed decision with no such draft keeps
+        // the hand-off.
+        <ErrorNotice variant="inline" className="mt-1.5" askAgent={!failure.draft} testId="approval-card-failure" message={failure.message
           ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
           : i18nT('components.approvalCard.decision_failed')} />
       )}
@@ -163,8 +191,16 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         <div className="mt-1.5 text-[13px] text-muted">
           {decided === 'approved' && <><CheckCircle className="lucide-inline" /> {i18nT('components.approvalCard.approved')}</>}
           {(decided === 'trust' || decided === 'trust_command' || decided === 'trust_base') && <><Handshake className="lucide-inline" /> {trustedLabel(decided)}</>}
-          {decided === 'rejected' && <><Ban className="lucide-inline" /> {i18nT('components.approvalCard.rejected')}</>}
+          {decided === 'rejected' && <><Ban className="lucide-inline" /> {lessonOutcome?.saved
+            ? i18nT('components.approvalCard.rejected_remembered')
+            : i18nT('components.approvalCard.rejected')}</>}
         </div>
+      )}
+      {decided === 'rejected' && lessonOutcome && !lessonOutcome.saved && (
+        // The rejection stands above it. The reason was typed in a menu that is
+        // gone now, so the hand-off loses nothing.
+        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-lesson-failure"
+          message={i18nT('components.approvalCard.rejected_lesson_failed', { error: lessonOutcome.error })} />
       )}
     </div>
   )

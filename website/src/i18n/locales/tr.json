@@ -1636,7 +1636,9 @@
       "trusted_channel_all": "Güvenilir — bu kanaldaki tüm araçlar otomatik onaylanır, yeniden başlatmalarda da geçerli kalır",
       "trusted_channel_base": "Güvenilir — {{base}} komutları, {{productName}} yeniden başlatılana kadar @{{role}} için otomatik onaylanır",
       "trusted_channel_command": "Güvenilir — <mono/>, {{productName}} yeniden başlatılana kadar @{{role}} için otomatik onaylanır",
-      "trusted_channel_still_asks": "Bu çalıştırma onaylandı — bu ana makinenin kabuk ortamı nedeniyle @{{role}} yine her seferinde soracak"
+      "trusted_channel_still_asks": "Bu çalıştırma onaylandı — bu ana makinenin kabuk ortamı nedeniyle @{{role}} yine her seferinde soracak",
+      "rejected_remembered": "Reddedildi — gerekçeniz ders olarak kaydedildi",
+      "rejected_lesson_failed": "Ders kaydedilmedi: {{error}}"
     },
     "approvalModePicker": {
       "approval_mode": "Onay modu",
@@ -3124,7 +3126,10 @@
       "receipt_trusted_site_act_session": "Bu sohbet bitene kadar <mono/> sitesinde okuma, tıklama, yazma ve yüklemeye güvenildi",
       "receipt_trusted_base_session": "Bu sohbet bitene kadar her <mono/> komutuna güvenildi",
       "receipt_trusted_reads": "Bu sohbet bitene kadar salt okunur komutlara güvenildi",
-      "receipt_trusted_all": "Bu sohbet bitene kadar tüm araçlara güvenildi"
+      "receipt_trusted_all": "Bu sohbet bitene kadar tüm araçlara güvenildi",
+      "receipt_rejected_once_remembered": "Bir kez reddedildi ve gerekçeniz ders olarak kaydedildi — {{productName}} geri kalanlar için sormaya devam eder",
+      "receipt_rejected_all_remembered": "Tümü reddedildi ve gerekçeniz ders olarak kaydedildi — {{productName}} geri kalanları sormadan reddeder",
+      "receipt_rejected_lesson_failed": "Reddedildi, ancak ders kaydedilmedi: {{error}}"
     },
     "chatPane": {
       "agent_list": "Ajan listesi",
@@ -6740,7 +6745,10 @@
     "rejectDropdown": {
       "reason_placeholder": "Neden? Ajan bunu okur (isteğe bağlı)",
       "reject_all": "Tümünü reddet — kalanları sormadan geri çevir",
-      "reject_once": "Bir kez reddet — kalanlar için sormayı sürdür"
+      "reject_once": "Bir kez reddet — kalanlar için sormayı sürdür",
+      "remember_this": "Bunu hatırla",
+      "remember_too_long": "Ders olarak kaydetmek için çok uzun",
+      "lesson_rule": "\"{{call}}\" reddedildi: {{reason}}"
     },
     "relayCrews": {
       "connect_crew": "{{name}} adlı Ekibe bağlan",

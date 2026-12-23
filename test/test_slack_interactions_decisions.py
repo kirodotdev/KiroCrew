@@ -24,7 +24,11 @@ from slack_interactions_coverage_helpers import _action_payload, _ix_messages, _
 from slack_wire_helpers import slack_wire
 
 from kiro_crew import sel as sel_mod
-from kiro_crew.messaging.session_trust import clear_trusted_sessions, is_session_trusted
+from kiro_crew.messaging.session_trust import (
+    clear_trusted_sessions,
+    is_session_trusted,
+    trusted_senders,
+)
 from kiro_crew.slack import interactions as ix
 from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.testing.wait import await_until
@@ -53,9 +57,11 @@ def _audit_ops(audit: sel_mod.SecurityEventLog, operation: str) -> list[tuple[st
 # Transport-path tool approval
 
 
-def _prompt(session_key: str, rid: str) -> tuple[SlackApprovalDecider, str, asyncio.Task]:
+def _prompt(
+    session_key: str, rid: str, requester: str = ""
+) -> tuple[SlackApprovalDecider, str, asyncio.Task]:
     """A real prompt: the reserved window, its nonce, and the wait a press decides."""
-    dec = SlackApprovalDecider(session_key)
+    dec = SlackApprovalDecider(session_key, requester=requester)
     nonce = dec.reserve(rid)
     waiter = asyncio.ensure_future(dec(SimpleNamespace(request_id=rid)))
     return dec, nonce, waiter
@@ -153,6 +159,85 @@ class TestDispatchTransportToolApproval:
         assert _audit_ops(audit, "slack.transport_tool_approval") == [
             ("approved", "approval_key=sess1:rid7")
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_shared_requester_unlisted_during_the_policy_check_cannot_approve(
+        self,
+        orch: MagicMock,
+        _decider: MagicMock,
+        audit: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from kiro_crew.slack.code_channels import routing
+        from kiro_crew.slack.renderer import TOOL_APPROVE_ACTION_PREFIX
+
+        listed = {"U2"}
+        monkeypatch.setattr(ix, "is_allowed_user", lambda uid: False)
+        monkeypatch.setattr(ix, "is_shared_listed", lambda uid: uid in listed)
+        monkeypatch.setattr(ix, "is_shared_user", lambda uid: uid in listed)
+        monkeypatch.setattr(routing, "shared_user_refused_here", AsyncMock(return_value=False))
+
+        async def unlist_requester(_source: str) -> bool:
+            listed.clear()
+            return True
+
+        monkeypatch.setattr(ix, "channel_inbound_permitted", unlist_requester)
+        _, nonce, waiter = _prompt("sess1", "rid8", requester="U2")
+        await ix.dispatch(
+            _action_payload(
+                f"{TOOL_APPROVE_ACTION_PREFIX}rid8",
+                f"sess1:rid8|{nonce}",
+                user={"id": "U2"},
+            )
+        )
+        assert not waiter.done()
+        _decider.resolve_global.assert_not_called()
+        assert _audit_ops(audit, "slack.transport_tool_approval") == [
+            ("denied", "approval_key=sess1:rid8")
+        ]
+        waiter.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_shared_requester_unlisted_during_the_policy_check_cannot_trust(
+        self,
+        orch: MagicMock,
+        _decider: MagicMock,
+        audit: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from kiro_crew.slack.code_channels import routing
+        from kiro_crew.slack.renderer import TOOL_TRUST_ACTION_PREFIX
+
+        listed = {"U2"}
+        monkeypatch.setattr(ix, "is_allowed_user", lambda uid: False)
+        monkeypatch.setattr(ix, "is_shared_listed", lambda uid: uid in listed)
+        monkeypatch.setattr(ix, "is_shared_user", lambda uid: uid in listed)
+        monkeypatch.setattr(routing, "shared_user_refused_here", AsyncMock(return_value=False))
+        grant = MagicMock(wraps=ix.grant_own_trust)
+        monkeypatch.setattr(ix, "grant_own_trust", grant)
+
+        async def unlist_requester(_source: str) -> bool:
+            listed.clear()
+            return True
+
+        monkeypatch.setattr(ix, "channel_inbound_permitted", unlist_requester)
+        _, nonce, waiter = _prompt("sess1", "rid9", requester="U2")
+        await ix.dispatch(
+            _action_payload(
+                f"{TOOL_TRUST_ACTION_PREFIX}rid9",
+                f"sess1:rid9|{nonce}",
+                user={"id": "U2"},
+            )
+        )
+        assert not waiter.done()
+        _decider.resolve_global.assert_not_called()
+        grant.assert_not_called()
+        assert trusted_senders("sess1") == []
+        assert is_session_trusted("sess1") is False
+        assert _audit_ops(audit, "slack.transport_tool_approval") == [
+            ("denied", "approval_key=sess1:rid9")
+        ]
+        waiter.cancel()
 
     @pytest.mark.asyncio
     async def test_expired_approval_reports_expiry(

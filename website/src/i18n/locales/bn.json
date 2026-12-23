@@ -1994,7 +1994,9 @@
       "trusted_channel_base": "বিশ্বস্ত — {{base}} কমান্ড @{{role}}-এর জন্য {{productName}} রিস্টার্ট পর্যন্ত স্বয়ংক্রিয়ভাবে অনুমোদিত হবে",
       "trusted_channel_command": "বিশ্বস্ত — <mono/> @{{role}}-এর জন্য {{productName}} রিস্টার্ট পর্যন্ত স্বয়ংক্রিয়ভাবে অনুমোদিত হবে",
       "trusted_channel_still_asks": "এবার অনুমোদিত — এই হোস্টের shell সেটআপের কারণে @{{role}} প্রতিবারই জিজ্ঞাসা করবে",
-      "title_wants_to_run": "<title/> চালাতে চায়"
+      "title_wants_to_run": "<title/> চালাতে চায়",
+      "rejected_remembered": "প্রত্যাখ্যাত — তোমার কারণ শিক্ষা হিসেবে সংরক্ষিত হয়েছে",
+      "rejected_lesson_failed": "শিক্ষাটি সংরক্ষণ করা হয়নি: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "সাব-এজেন্ট {{name}} অনুরোধ করেছে",
@@ -2802,7 +2804,10 @@
       "receipt_trusted_site_act_session": "<mono/>-এ পড়া, ক্লিক, টাইপ ও আপলোড করা এই চ্যাট শেষ না হওয়া পর্যন্ত বিশ্বস্ত",
       "receipt_trusted_base_session": "যেকোনো <mono/> কমান্ড এই চ্যাট শেষ না হওয়া পর্যন্ত বিশ্বস্ত",
       "receipt_trusted_reads": "শুধু-পড়ার কমান্ড এই চ্যাট শেষ না হওয়া পর্যন্ত বিশ্বস্ত",
-      "receipt_trusted_all": "সব টুল এই চ্যাট শেষ না হওয়া পর্যন্ত বিশ্বস্ত"
+      "receipt_trusted_all": "সব টুল এই চ্যাট শেষ না হওয়া পর্যন্ত বিশ্বস্ত",
+      "receipt_rejected_once_remembered": "একবার প্রত্যাখ্যান করা হয়েছে এবং তোমার কারণ শিক্ষা হিসেবে সংরক্ষিত হয়েছে — বাকিগুলোর জন্য {{productName}} জিজ্ঞাসা চালিয়ে যাবে",
+      "receipt_rejected_all_remembered": "সব প্রত্যাখ্যান করা হয়েছে এবং তোমার কারণ শিক্ষা হিসেবে সংরক্ষিত হয়েছে — বাকিগুলো {{productName}} না জিজ্ঞাসা করেই প্রত্যাখ্যান করবে",
+      "receipt_rejected_lesson_failed": "প্রত্যাখ্যান করা হয়েছে, কিন্তু শিক্ষাটি সংরক্ষণ করা হয়নি: {{error}}"
     },
     "chatPane": {
       "agent_list": "এজেন্ট তালিকা",
@@ -5213,7 +5218,10 @@
     "rejectDropdown": {
       "reject_all": "সব প্রত্যাখ্যান — বাকিগুলো না জিজ্ঞাসা করেই প্রত্যাখ্যান",
       "reject_once": "একবার প্রত্যাখ্যান — বাকিগুলোর জন্য জিজ্ঞাসা চালু থাকবে",
-      "reason_placeholder": "কেন? এজেন্ট এটি পড়বে (ঐচ্ছিক)"
+      "reason_placeholder": "কেন? এজেন্ট এটি পড়বে (ঐচ্ছিক)",
+      "remember_this": "এটি মনে রাখো",
+      "remember_too_long": "শিক্ষা হিসেবে সংরক্ষণ করার জন্য খুব দীর্ঘ",
+      "lesson_rule": "\"{{call}}\" প্রত্যাখ্যান করা হয়েছে: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "ক্লোন করুন",

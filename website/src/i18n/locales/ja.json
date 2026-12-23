@@ -1893,7 +1893,9 @@
       "trusted_channel_base": "信頼済み — {{base}} コマンドを @{{role}} に対して {{productName}} の再起動まで自動承認",
       "trusted_channel_command": "信頼済み — <mono/>を @{{role}} に対して {{productName}} の再起動まで自動承認",
       "trusted_channel_still_asks": "今回は承認済み — このホストのシェル設定のため、@{{role}} は毎回確認を求めます",
-      "title_wants_to_run": "<title/> の実行を求めています"
+      "title_wants_to_run": "<title/> の実行を求めています",
+      "rejected_remembered": "却下済み — 理由を学習内容として保存しました",
+      "rejected_lesson_failed": "学習内容は保存されませんでした: {{error}}"
     },
     "approvalSubagent": {
       "asked_by": "サブエージェント {{name}} からの要求",
@@ -2753,7 +2755,10 @@
       "receipt_trusted_site_act_session": "<mono/>での読み取り・クリック・入力・アップロードをこのチャットが終わるまで信頼します",
       "receipt_trusted_base_session": "任意の<mono/>コマンドをこのチャットが終わるまで信頼します",
       "receipt_trusted_reads": "読み取り専用コマンドをこのチャットが終わるまで信頼します",
-      "receipt_trusted_all": "すべてのツールをこのチャットが終わるまで信頼します"
+      "receipt_trusted_all": "すべてのツールをこのチャットが終わるまで信頼します",
+      "receipt_rejected_once_remembered": "1 回だけ拒否し、理由を学習内容として保存しました — 残りは {{productName}} が引き続き確認します",
+      "receipt_rejected_all_remembered": "すべて拒否し、理由を学習内容として保存しました — 残りは {{productName}} が確認せずに拒否します",
+      "receipt_rejected_lesson_failed": "拒否しましたが、学習内容は保存されませんでした: {{error}}"
     },
     "chatPane": {
       "agent_list": "エージェントリスト",
@@ -5115,7 +5120,10 @@
     "rejectDropdown": {
       "reject_all": "すべて拒否 — 残りは確認せずに拒否する",
       "reject_once": "1 回だけ拒否 — 残りは引き続き確認する",
-      "reason_placeholder": "理由（任意）— エージェントが読みます"
+      "reason_placeholder": "理由（任意）— エージェントが読みます",
+      "remember_this": "これを覚える",
+      "remember_too_long": "長すぎて学習内容として保存できません",
+      "lesson_rule": "「{{call}}」を拒否: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "クローン",

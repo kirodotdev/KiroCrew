@@ -464,6 +464,34 @@ def host_reject_kwargs(
     return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
 
 
+def person_reject_kwargs(event: Any, reason: str) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a PERSON's own rejection: ``{}`` or a reason.
+
+    *reason* is what the person typed with their Reject, already cleaned and
+    refused over the cap (:func:`~kiro_crew.rejection_reason.rejection_reason_text`)
+    where it arrived, and passed on as they wrote it: KAS puts it after its own
+    "The user rejected this tool call:", which is true here. It goes only to a
+    request that takes one, as :func:`host_reject_kwargs` checks; ``""`` keeps
+    the bare reject.
+    """
+    if not reason or getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": reason}
+
+
+def decider_reject_kwargs(event: Any, decider: Any) -> dict[str, str]:
+    """:func:`person_reject_kwargs` for a reason a channel *decider* was handed with a Deny.
+
+    A decider answers with a bool, so a reason typed with the press that denied
+    cannot ride the answer: a decider that can take one offers
+    ``take_person_reason(request_id)``, which hands it over once. Any other
+    decider, or none, gives the bare reject.
+    """
+    take = getattr(decider, "take_person_reason", None)
+    reason = take(getattr(event, "request_id", "")) if callable(take) else ""
+    return person_reject_kwargs(event, reason if isinstance(reason, str) else "")
+
+
 async def steer_refusal_notice(
     provider: Any,
     title: str,
