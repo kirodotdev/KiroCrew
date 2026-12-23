@@ -12,7 +12,10 @@ import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, type Re
 import { createPortal } from 'react-dom'
 import { AppGuideHostContext, createAppGuideHost, mountAppGuideHost, useAppGuideHostValue, type AppGuideHostStore, type GuidePart } from './appGuideStore'
 
-const PageGuide = lazy(() => import('./PageGuide'))
+// A rejected import stays rejected in its `lazy`, so a guide that fails gets a
+// fresh one and the next guide tries the load again.
+const loadPageGuide = () => import('./PageGuide')
+let PageGuide = lazy(loadPageGuide)
 
 class PartBoundary extends Component<{ onError: (error: unknown) => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
@@ -72,6 +75,7 @@ export default function AppGuideHost({ app, displayName, active, children }: {
           onError={(error) => {
             // eslint-disable-next-line no-console -- tells the app's author
             console.error('[app guide] %s: the guide could not be shown.', app, error)
+            PageGuide = lazy(loadPageGuide)
             host.guide()?.onStep(null, false)
           }}
         >

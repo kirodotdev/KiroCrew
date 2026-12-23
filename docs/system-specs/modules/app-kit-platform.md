@@ -7568,7 +7568,10 @@ until the document reloads.
   `data-guide-untrusted` and `contain: layout paint`; the highlight layer is the box of
   `#main-content` and is `inert`.
 - `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
-  can already press those buttons, so this grants nothing.
+  can already press those buttons, so this grants nothing. Each showing of a step has its
+  own pair; one kept from an earlier showing, or from a guide that closed, does nothing.
+- When the app's card and ours swap in a page's guide, a keyboard that was in the card
+  goes to the panel. `GuideLayer` moves no focus for this.
 - One guide at a time: a page's guide hides while `GuideLayer` shows anything, while an
   `aria-modal` dialog is open and while its page is hidden. It returns `false` from the
   tracker's `onMissing`, so it never stops looking for a control.

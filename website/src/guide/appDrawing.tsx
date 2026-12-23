@@ -55,14 +55,21 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
   const area = step ? pageAreaBox() : NO_AREA
 
   // The app may hold `next` and `close` from an earlier render, or call them
-  // late (a timer): they act on the step they were given for, or do nothing.
+  // late (a timer): they act on the step shown when they were given, or do
+  // nothing. Each showing of a step gets its own token, so a step shown again
+  // does not take calls from its earlier showing, and none is current once the
+  // drawing is gone.
   const key = step ? `${step.source}:${step.step}:${step.target}` : ''
-  const now = useRef({ key, step })
-  now.current = { key, step }
+  const token = useMemo(() => ({ key }), [key])
+  const now = useRef<{ token: object; step: AppDrawnStep | null } | null>(null)
+  useLayoutEffect(() => {
+    now.current = { token, step }
+    return () => { now.current = null }
+  })
   const acts = useMemo(() => {
-    const current = () => (now.current.key === key ? now.current.step : null)
+    const current = () => (now.current?.token === token ? now.current.step : null)
     return { next: () => current()?.next(), close: () => current()?.close() }
-  }, [key])
+  }, [token])
   // Compared by value, so the app's components re-render only on a real change.
   const data = step && anchor && (highlight || showStep) ? JSON.stringify({
     ...step,

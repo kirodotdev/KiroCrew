@@ -8,7 +8,7 @@
  * `GuideLayer` shows anything, and while a modal dialog is open. It comes back
  * at the same step.
  */
-import { useEffect, useMemo, useRef } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useReducedMotion } from 'framer-motion'
 import { Btn } from '../components/ui'
@@ -23,6 +23,20 @@ import { GuideArrow, GuidePanel, clampToViewport, useGuideSurroundings, useOpenM
 import { useGuideStepTracker } from './useGuideStepTracker'
 
 const nothingSent = () => false
+
+/**
+ * Notes, as the card it sits in is removed, that the keyboard was in that
+ * card. It runs before the card's elements leave the page, while focus is
+ * still there. Placed first in the card.
+ */
+function CardFocus({ panel, wasIn }: { panel: MutableRefObject<HTMLElement | null>; wasIn: MutableRefObject<boolean> }) {
+  useLayoutEffect(() => () => {
+    const el = panel.current
+    const at = document.activeElement
+    if (el && at && at !== el && el.contains(at)) wasIn.current = true
+  }, [panel, wasIn])
+  return null
+}
 
 export default function PageGuide({ host, displayName, active }: { host: AppGuideHostStore; displayName: string; active: boolean }) {
   const { t } = useTranslation()
@@ -104,6 +118,16 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
     const at = document.activeElement
     if (!at || at === document.body || at === opener.current) panelEl.current?.focus({ preventScroll: true })
   }
+  // The app's card and ours swap while the panel stays (the next control is
+  // measured with ours). The keyboard that was in the card goes to the panel.
+  const cardHadFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (!cardHadFocus.current) return
+    cardHadFocus.current = false
+    const at = document.activeElement
+    const panel = panelEl.current
+    if ((!at || at === document.body) && panel?.isConnected) panel.focus({ preventScroll: true })
+  })
 
   if (!shown || !current) return null
   const { area } = drawing
@@ -127,15 +151,21 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
         area={{ top: area.top, left: area.left, bottom: area.top + area.height, right: area.left + area.width }}
         onShown={onShown}
       >
-        {drawing.showStep ? <AppStepCard drawing={drawing} /> : (
-          <>
+        {drawing.showStep ? (
+          <Fragment key="app">
+            <CardFocus panel={panelEl} wasIn={cardHadFocus} />
+            <AppStepCard drawing={drawing} />
+          </Fragment>
+        ) : (
+          <Fragment key="ours">
+            <CardFocus panel={panelEl} wasIn={cardHadFocus} />
             <GuideFromHead app={displayName} onClose={close} />
             <p className="m-0 break-words" aria-live="polite" data-testid="guide-step-text">{current.text}</p>
             {current.caution === true && <GuideCaution />}
             <div className="flex justify-end">
               <Btn primary onClick={next} data-testid="guide-next">{last ? t('components.meetCrewmatesFlow.done') : t('components.guideLayer.next')}</Btn>
             </div>
-          </>
+          </Fragment>
         )}
       </GuidePanel>
     </>

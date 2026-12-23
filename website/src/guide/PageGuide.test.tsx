@@ -273,6 +273,40 @@ describe('the app draws its own look', () => {
     expect(onStep).toHaveBeenLastCalledWith(null, true)
   })
 
+  it('ignores a next() kept from a step after the person closed the guide', async () => {
+    const got: GuideStepProps[] = []
+    const Keeps = (props: GuideStepProps) => { got.push(props); return <button type="button" onClick={props.next}>Go on</button> }
+    render(<Host ui={{ showStep: Keeps }} />)
+    await start()
+    const late = got[0]
+    fireEvent.click(screen.getByTestId('guide-app-close'))
+    expect(onStep).toHaveBeenLastCalledWith(null, false)
+    onStep.mockReset()
+    act(() => { late.next() })
+    await tickTracker(2)
+    expect(onStep).not.toHaveBeenCalled()
+    expect(card()).toBeNull()
+  })
+
+  it('keeps the keyboard in the panel when the next step is drawn, and leaves it on the page', async () => {
+    render(<Host ui={{ showStep: Bubble }} />)
+    await start()
+    screen.getByText('Go on').focus()
+    fireEvent.click(screen.getByText('Go on'))
+    await tickTracker(2)
+    expect(screen.getByTestId('bubble').textContent).toContain('(2/2)')
+    expect(document.activeElement).toBe(card())
+
+    fireEvent.click(screen.getByText('Stop'))
+    await start()
+    const draft = screen.getByLabelText<HTMLInputElement>('draft')
+    draft.focus()
+    fireEvent.click(screen.getByText('Go on'))
+    await tickTracker(2)
+    expect(screen.getByTestId('bubble').textContent).toContain('(2/2)')
+    expect(document.activeElement).toBe(draft)
+  })
+
   it('warns when the components are new on every render, not when the page switches looks', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const warned = () => warn.mock.calls.filter(c => c.join(' ').includes('keeps getting new components')).length
