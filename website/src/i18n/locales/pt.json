@@ -2542,6 +2542,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Desativado pela política de segurança da sua organização",
       "trust_default_tip_body": "Os chats novos que você inicia no painel podem abrir em Confiança, assim você não precisa mudar cada um.",
+      "access_check_failed": "Não foi possível verificar se você pode alterar os modos de aprovação aqui.",
       "trust_default_tip_check_failed": "Não foi possível verificar se uma dica para tornar Confiança o padrão deve ser mostrada.",
       "trust_default_tip_open": "Mudar o modo padrão",
       "trust_default_tip_title": "Tornar Confiança o padrão?",

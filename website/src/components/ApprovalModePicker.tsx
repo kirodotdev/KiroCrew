@@ -8,7 +8,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { APPROVAL_SESSION_PARAM, useCanSetApprovalModes, useViewerTeammateGate } from './approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useApprovalModeGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -231,9 +231,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // The "Change default mode" link and the per-chat YOLO row: the same gate as
   // the Default Approval Mode setting (`useCanSetApprovalModes`).
   // A Shared Crew teammate in a session passes it too, for this chat (`sessionKey`).
-  const ownerControls = useCanSetApprovalModes(!!remote, { sessionKey: slotKey })
-  const teammateSession = useAppSelector(st => st.dashboard.slots?.find(r => r.key === slotKey)?.teammate_session === true)
-  const gateCheck = useViewerTeammateGate(!remote && !ownerControls && teammateSession)
+  const gate = useApprovalModeGate(!!remote, { sessionKey: slotKey })
+  const ownerControls = gate.can
+  const gateCheckFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
   const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
@@ -299,7 +299,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const onOpenChange = (o: boolean) => {
     setOpen(o)
     // A teammate's access check that failed is read again on each open.
-    if (o && gateCheck.failed) void gateCheck.retry()
+    if (o && gate.checkFailed) void gate.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.
@@ -485,6 +485,21 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               Item={DropdownMenuItem}
               message={i18nT('components.approvalModePicker.mode_disabled_by_policy')}
               describedBy={policyRefusedId}
+            />
+          </>
+        )}
+        {gate.checkFailed && (
+          <>
+            <ErrorNotice
+              id={gateCheckFailedId}
+              variant="inline"
+              className="px-2 py-1.5"
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+            />
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+              describedBy={gateCheckFailedId}
             />
           </>
         )}

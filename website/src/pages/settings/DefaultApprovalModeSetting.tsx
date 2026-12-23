@@ -21,10 +21,10 @@ import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
-import { Toggle } from '../../components/ui'
+import { Btn, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
-import { APPROVAL_SESSION_PARAM, useCanSetApprovalModes } from '../../components/approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useApprovalModeGate } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
 import { settingsPath } from '../../components/settingsPath'
 import { useAppSelector } from '../../store'
@@ -63,7 +63,8 @@ const OVERLAY_CODES = new Set(['all_chats_overlay_owned', 'config_overlay_owned'
 export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean }) {
   const [params] = useSearchParams()
   const sessionKey = params.get(APPROVAL_SESSION_PARAM) ?? ''
-  const canSet = useCanSetApprovalModes(false, { sessionKey })
+  const gate = useApprovalModeGate(false, { sessionKey })
+  const canSet = gate.can
   const qc = useQueryClient()
   // Read again each time the row opens and each return to the window: no push says
   // another window saved a new default, and the press sends what this row shows as `shown`.
@@ -149,7 +150,17 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['dashboardConfig'] })
     },
   })
-  if (!canSet) return null
+  if (!canSet) {
+    // A teammate's access check that failed: say so, with a retry, rather than drop
+    // the row without a word. The row stays hidden until the gateway confirms.
+    if (!gate.checkFailed) return null
+    return (
+      <ErrorNotice
+        message={i18nT('components.approvalModePicker.access_check_failed')}
+        actions={<Btn onClick={() => { void gate.retry() }}>{i18nT('pages.settings.chatPanel.retry')}</Btn>}
+      />
+    )
+  }
   // A different default seen here (a pick, or another window's) ends the switch's
   // result for good, so coming back to the earlier mode does not show it on again.
   if (onFor !== null && onFor !== current) {

@@ -2542,6 +2542,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Disattivato dalla policy di sicurezza della tua organizzazione",
       "trust_default_tip_body": "Le nuove chat che avvii dalla dashboard possono aprirsi in Fiducia, così non devi cambiarle una per una.",
+      "access_check_failed": "Impossibile verificare se puoi cambiare le modalità di approvazione qui.",
       "trust_default_tip_check_failed": "Impossibile verificare se mostrare un suggerimento per rendere Fiducia la modalità predefinita.",
       "trust_default_tip_open": "Cambia modalità predefinita",
       "trust_default_tip_title": "Rendere Fiducia la modalità predefinita?",

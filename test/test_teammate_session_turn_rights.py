@@ -795,7 +795,11 @@ async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
     body: dict = {"default_approval_mode": "trust"}
     if named:
         body["slot"] = named
-    with patch("kiro_crew.config.loader.config_path", return_value=path):
+    audit = MagicMock()
+    with (
+        patch("kiro_crew.config.loader.config_path", return_value=path),
+        patch.object(files_mod, "_sel", return_value=audit),
+    ):
         async with TestClient(TestServer(app)) as client:
             resp = await client.put("/api/dashboard/config-test", json=body)
             answer = await resp.json()
@@ -803,6 +807,11 @@ async def test_a_teammate_sets_the_new_chat_default_only_from_their_session(
     if allowed:
         assert resp.status == 200, answer
         assert written
+        # The audit names the teammate, not the dashboard the owner's writes name.
+        from teammate_caller import TEAMMATE_SUBJECT
+
+        keys = [c.kwargs.get("session_key") for c in audit.log_tool_invocation.call_args_list]
+        assert f"dashboard:{TEAMMATE_SUBJECT}" in keys
     else:
         assert resp.status == 403
         assert answer["code"] == "default_approval_mode_owner_only"

@@ -2440,6 +2440,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "已被组织的安全策略禁用",
       "trust_default_tip_body": "你从仪表板开始的新聊天可以直接用“信任”模式，不用每个都手动切换。",
+      "access_check_failed": "无法确认你是否可以在此更改审批模式。",
       "trust_default_tip_check_failed": "无法确认是否显示“把信任设为默认”的提示。",
       "trust_default_tip_open": "更改默认模式",
       "trust_default_tip_title": "把“信任”设为默认？",

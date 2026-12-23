@@ -2383,6 +2383,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "조직의 보안 정책에 의해 비활성화되었습니다",
       "trust_default_tip_body": "대시보드에서 시작하는 새 채팅을 신뢰 모드로 열 수 있어서 매번 바꿀 필요가 없습니다.",
+      "access_check_failed": "여기에서 승인 모드를 변경할 수 있는지 확인하지 못했습니다.",
       "trust_default_tip_check_failed": "신뢰를 기본값으로 하라는 팁을 표시할지 확인하지 못했습니다.",
       "trust_default_tip_open": "기본 모드 변경",
       "trust_default_tip_title": "신뢰를 기본값으로 할까요?",

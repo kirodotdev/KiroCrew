@@ -1326,6 +1326,7 @@
       "enable": "Enable",
       "mode_disabled_by_policy": "Disabled by your organization's security policy",
       "trust_default_tip_body": "New chats you start from the dashboard can open in Trust, so you don't have to switch each one.",
+      "access_check_failed": "Couldn't check whether you can change approval modes here.",
       "trust_default_tip_check_failed": "Couldn't check whether to show a tip about making Trust the default.",
       "trust_default_tip_open": "Change default mode",
       "trust_default_tip_title": "Make Trust the default?"

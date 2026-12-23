@@ -265,6 +265,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["default_memory_mode"] = val
+        # Who the write's audit names: the dashboard, or a teammate who set the default.
+        audit_key = "dashboard"
         if "default_approval_mode" in body:
             from kiro_crew.dashboard import deny_override
             from kiro_crew.dashboard.handlers.source_providers import (
@@ -283,6 +285,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             slots = getattr(request.app.get("state"), "_slots", {})
             session = slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
             teammate_ok = deny_override.teammate_in_session(request, session)
+            if teammate_ok:
+                audit_key = ":".join(("dashboard", str(request.get("user") or "teammate")))
             if relayed_by_pane(request) or not (
                 is_host_owner_dashboard_request(request) or teammate_ok
             ):
@@ -891,7 +895,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 status=500,
             )
         _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
+            session_key=audit_key, tool_name="dashboard_config_write", outcome="success"
         )
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):

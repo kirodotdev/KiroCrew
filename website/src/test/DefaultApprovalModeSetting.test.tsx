@@ -25,12 +25,12 @@ import { ApiError } from '../api/apiError'
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
 const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
-const gate = vi.hoisted(() => ({ open: true, sessionKey: '' as string | undefined }))
+const gate = vi.hoisted(() => ({ open: true, failed: false, retry: vi.fn(), sessionKey: '' as string | undefined }))
 vi.mock('../components/approvalModeGate', () => ({
   APPROVAL_SESSION_PARAM: 'session',
-  useCanSetApprovalModes: (_remote?: boolean, opts?: { sessionKey?: string }) => {
+  useApprovalModeGate: (_remote?: boolean, opts?: { sessionKey?: string }) => {
     gate.sessionKey = opts?.sessionKey
-    return gate.open
+    return { can: gate.open, checkFailed: gate.failed, retry: gate.retry }
   },
 }))
 const mocks = vi.hoisted(() => ({
@@ -68,6 +68,8 @@ beforeEach(() => {
   server.mode = 'off'
   server.hold = false
   gate.open = true
+  gate.failed = false
+  gate.retry.mockReset()
   mocks.updateDashboardConfig.mockReset().mockImplementation((patch: { default_approval_mode: string }) => {
     server.mode = patch.default_approval_mode
     return Promise.resolve({})
@@ -110,6 +112,16 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(() => expect(lastQc.getQueryData<{ default_approval_mode: string }>(['dashboardConfig'])?.default_approval_mode).toBe('trust_reads'))
     expect(screen.getByRole('status')).toHaveTextContent(/^$/)
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+  })
+
+  it("says so, with a retry, when a teammate's access check failed", async () => {
+    gate.open = false
+    gate.failed = true
+    renderSetting()
+    expect(screen.queryByRole('combobox', { name: 'Default Approval Mode' })).toBeNull()
+    expect(screen.getByText("Couldn't check whether you can change approval modes here.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(gate.retry).toHaveBeenCalledTimes(1)
   })
 
   it('names the session the chat menu came from on both writes, for a teammate', async () => {

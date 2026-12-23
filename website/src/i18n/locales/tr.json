@@ -2127,6 +2127,7 @@
       "reads_desc": "Bu sohbet ve başlattığı oturumlar ayrıca bellekte, geçmiş sohbetlerde, becerilerde ve bilgi kitaplığında sormadan arama yapabilir. Değişiklik yapmadan önce genellikle sorarlar.",
       "reads_label": "Okuma",
       "trust_default_tip_body": "Panodan başlattığınız yeni sohbetler Güven modunda açılabilir; böylece her birini tek tek değiştirmeniz gerekmez.",
+      "access_check_failed": "Burada onay modlarını değiştirip değiştiremeyeceğiniz denetlenemedi.",
       "trust_default_tip_check_failed": "Güven modunu varsayılan yapmayla ilgili bir ipucunun gösterilip gösterilmeyeceği denetlenemedi.",
       "trust_default_tip_open": "Varsayılan modu değiştir",
       "trust_default_tip_title": "Güven varsayılan yapılsın mı?",

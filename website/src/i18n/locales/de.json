@@ -2491,6 +2491,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Durch die Sicherheitsrichtlinie deiner Organisation deaktiviert",
       "trust_default_tip_body": "Neue Chats, die du im Dashboard startest, können in Vertrauen starten, damit du nicht jeden einzeln umstellen musst.",
+      "access_check_failed": "Konnte nicht prüfen, ob du hier Genehmigungsmodi ändern kannst.",
       "trust_default_tip_check_failed": "Konnte nicht prüfen, ob ein Tipp angezeigt werden soll, Vertrauen als Standard festzulegen.",
       "trust_default_tip_open": "Standardmodus ändern",
       "trust_default_tip_title": "Vertrauen als Standard festlegen?",

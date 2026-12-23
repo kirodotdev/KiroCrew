@@ -396,6 +396,18 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/settings/chat/sessions?session=dashboard%3A1&highlight=key%3Adashboard.default_approval_mode')
   })
 
+  it("says so when a teammate's access check fails, and reads it again on the next open", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
+    const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
+    open('Normal')
+    expect(screen.getAllByText("Couldn't check whether you can change approval modes here.").length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
+  })
+
   it.each([
     ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
     ['a chat the slot list does not name yet', []],
