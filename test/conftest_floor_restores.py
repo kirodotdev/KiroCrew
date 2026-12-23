@@ -730,18 +730,53 @@ def _restore_boot_wired_globals():
             setattr(module, entry[1], before.get(entry))
 
 
+#: What the agent budget is told the host has free unless a test says otherwise, in GB.
+_BUDGET_FREE_GB = 64.0
+
+
 @floor_guard
 def _reset_agent_budget():
-    """Empty the gateway's one agent budget (``kiro_crew.agent_budget``) after every test.
+    """Give each test the gateway's one agent budget empty, on a host with memory to spare.
 
     A test that claims a session and never releases it would otherwise hand the next
     test a budget with a slot already held, or a line someone is still waiting in.
-    Looked up through ``sys.modules``, so a test run that never imports it pays nothing.
+
+    The budget admits by the free memory of the machine the suite runs on, and a claim
+    waits while it is short. A loaded CI runner had under 1 GB free, so every test that
+    started a session with the fabric on waited there until its timeout. A test about
+    memory patches the reading (``subagent._available_memory_gb`` or
+    ``check_memory_available``) or the budget's own reader, and that answer is used.
+    Imported here, once per worker: the first test to claim is pinned too.
     """
-    yield
-    module = sys.modules.get("kiro_crew.agent_budget")
-    if module is not None:
-        module.AGENT_BUDGET._reset_for_tests()
+    from kiro_crew import agent_budget, fabric_engine_capacity
+
+    budget = agent_budget.AGENT_BUDGET
+    capacity = budget.capacity
+
+    def patched() -> bool:
+        from kiro_crew import subagent
+        from kiro_crew.subagent_parts import host_memory
+
+        return (
+            subagent._available_memory_gb is not host_memory._available_memory_gb
+            or subagent.check_memory_available is not host_memory.check_memory_available
+        )
+
+    def read_free() -> int:
+        return (
+            agent_budget._read_free() if patched() else agent_budget.free_slots_for(_BUDGET_FREE_GB)
+        )
+
+    def read_available_mb() -> float | None:
+        return fabric_engine_capacity._read_available_mb() if patched() else _BUDGET_FREE_GB * 1024
+
+    readers = budget._read_free, capacity._read_available_mb
+    budget._read_free, capacity._read_available_mb = read_free, read_available_mb
+    try:
+        yield
+    finally:
+        budget._read_free, capacity._read_available_mb = readers
+        budget._reset_for_tests()
 
 
 @floor_guard
