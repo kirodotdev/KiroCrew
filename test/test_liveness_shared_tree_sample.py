@@ -9,18 +9,42 @@ still judges movement against its own baseline.
 from __future__ import annotations
 
 import os
+import select
 import sys
 
 import pytest
 
 from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness, liveness_proc
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 #: Shared readings exist only with the runtime fabric on.
 pytestmark = [
     pytest.mark.usefixtures("runtime_fabric_on"),
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc walk"),
+    pytest.mark.xdist_group("liveness_shared_tree_sample"),  # one busy target for the module
 ]
+
+#: Forks one process that never stops computing and one that waits for a signal, prints
+#: their pids, and ends both when its stdin closes, which this worker's end does too.
+_TARGETS = """
+import os, signal, sys
+parent = os.getpid()
+busy = os.fork()
+if busy == 0:
+    while os.getppid() == parent:
+        pass
+    os._exit(0)
+idle = os.fork()
+if idle == 0:
+    signal.alarm(900)
+    while True:
+        signal.pause()
+print(busy, idle, flush=True)
+sys.stdin.read()
+for pid in (busy, idle):
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+"""
 
 
 @pytest.fixture
@@ -75,36 +99,33 @@ def test_an_oracle_on_an_injected_clock_walks_each_time(walks: list[int]) -> Non
     assert len(walks) == 2
 
 
-def _settled(pid: int) -> None:
-    """Wait (bounded) until a new process has finished loading: its byte counter
-    stops moving, so a flat subtree is flat from the first sample."""
-    last = None
-
-    def _quiet() -> bool:
-        nonlocal last
-        now, before = liveness_proc.read_io_bytes("/proc", pid), last
-        last = now
-        return now is not None and now == before
-
-    wait_until(_quiet, interval=0.05, describe=lambda: f"{last} bytes")
+def _state(pid: int) -> str:
+    return (liveness_proc.read_pid_stat("/proc", pid) or ("gone", 0, 0))[0]
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def busy_and_idle():
-    """A subtree that moves (a CPU loop) and one that does not (a sleep)."""
+    """A subtree that moves (a CPU loop) and one that does not (parked in ``pause``)."""
     import subprocess
 
-    procs: list[subprocess.Popen] = []
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _TARGETS], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    )
+    assert proc.stdin is not None and proc.stdout is not None
     try:
-        procs.append(subprocess.Popen([sys.executable, "-c", "while True: pass"]))
-        procs.append(subprocess.Popen(["sleep", "120"]))
-        busy, idle = procs
-        _settled(idle.pid)
-        yield busy.pid, idle.pid
+        ready, _, _ = select.select([proc.stdout], [], [], default_timeout())
+        assert ready, "the targets were never started"
+        busy, idle = map(int, proc.stdout.readline().split())
+        # Asleep in the one wait it has, it runs nothing more: its counters stay put.
+        wait_until(lambda: _state(idle) == "S", describe=lambda: _state(idle))
+        yield busy, idle
     finally:
-        for proc in procs:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=default_timeout())  # flake-ok: lost-run ceiling
+        finally:
             proc.kill()
-            proc.wait(timeout=30)
+            proc.stdout.close()
 
 
 def _cpu_advanced(pid: int, after: int) -> None:

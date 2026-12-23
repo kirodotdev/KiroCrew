@@ -18,7 +18,9 @@ from kiro_crew.fabric_engine_capacity import LIMIT_TTL_SECS, STALE_SECS
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import await_until, finished
 
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
+pytestmark = pytest.mark.usefixtures(
+    "runtime_fabric_on", "budget_reads_planted_memory", "reading_lands"
+)
 
 
 class _Host:
@@ -155,7 +157,7 @@ async def test_the_spawn_gate_never_answers_from_a_missing_or_old_reading(clock,
         available[0] = now_mb
         assert budget.below_danger_line() is True  # unknown until the reading lands
         await budget.fresh_reading()
-        await _landed(budget)  # a slow thread outlasts ``fresh_reading``'s own bound
+        await _landed(budget)
         assert budget.below_danger_line() is low
         clock.advance(STALE_SECS + 1)
 

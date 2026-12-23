@@ -20,6 +20,7 @@ import pytest
 from kiro_crew.dashboard import loop_watchdog_fabric
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
 from kiro_crew.dashboard.loop_watchdog_fabric import read_thread_progress
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 # The busy deferral runs only with the runtime fabric preview on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -410,7 +411,18 @@ def test_with_the_fabric_off_a_busy_loop_on_a_stalled_host_exits_as_on_main(monk
 
 def _park_c(ev: threading.Event, expired: list[bool]) -> None:
     # The test reads the parked frame, so a park that ran out must fail it, not pass.
-    expired.append(not ev.wait(30))
+    expired.append(not ev.wait(FALLBACK_TIMEOUT_SECS))
+
+
+def _in_its_wait(thread: threading.Thread) -> bool:
+    """Whether *thread* sits in ``Condition.wait``'s own lock, past its last helper call:
+    the frame a capture then names cannot change until the event is set."""
+    frame = sys._current_frames().get(thread.ident or 0)
+    return (
+        frame is not None
+        and frame.f_code is threading.Condition.wait.__code__
+        and "saved_state" in frame.f_locals
+    )
 
 
 def _park_b(ev: threading.Event, expired: list[bool]) -> None:
@@ -443,6 +455,7 @@ def test_the_stall_capture_is_mains_unless_the_fabric_is_on(
     fx = _Fixture(_DESKTOP_BUDGET)
     fx.wd._loop_thread_id = parked.ident
     try:
+        wait_until(lambda: _in_its_wait(parked), describe=lambda: "the thread is not parked")
         for silence in (5.0, 10.0, 15.0):
             fx.poll_at(silence)
         captures = [m for m in fx.records.messages if "stall enrichment captured" in m]

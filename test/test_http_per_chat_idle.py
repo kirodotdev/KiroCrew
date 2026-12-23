@@ -111,8 +111,9 @@ async def test_a_first_chat_s_copy_started_for_the_lists_ends_once_idle_and_reco
     assert replies[1]["result"] == _TOOLS
     assert replies[3]["error"]["code"] == -32601
     assert copy.running
-    assert http_per_chat.stop_idle_copies(time.monotonic()) == 0
-    assert http_per_chat.stop_idle_copies(_after_idle()) == 1
+    last = copy.last_activity
+    assert http_per_chat.stop_idle_copies(last) == 0
+    assert http_per_chat.stop_idle_copies(last + kas_mcp_lazy.SESSION_IDLE_SECS) == 1
     assert not copy.running
     assert per_chat_record.recorded_list("rkpuppeteer", "tools/list", {}) == _TOOLS
     assert per_chat_record.recorded_list("rkpuppeteer", "resources/list", {}) == _RESOURCES

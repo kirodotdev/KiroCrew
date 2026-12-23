@@ -26,7 +26,7 @@ from test_acp_liveness_darwin import FakeBackend
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
-from kiro_crew.acp import session_handle
+from kiro_crew.acp import liveness, liveness_proc, session_handle
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -68,9 +68,29 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return fake
 
 
+class _LinkProc(FakeProc):
+    """The fake tree, answering a blocked read's target as procfs does: the text it was
+    given. A real link reads back in the host's own path format."""
+
+    _read_link = staticmethod(liveness_proc.fd_target)
+
+    def __init__(self, root) -> None:
+        super().__init__(root)
+        self.targets: dict[tuple[int, int], str] = {}
+
+    def set_blocked_read(self, pid: int, fd: int, target: str) -> None:
+        super().set_blocked_read(pid, fd, target)
+        self.targets[pid, fd] = target
+
+    def fd_target(self, proc_root: str, pid: int, fd: int) -> str:
+        return self.targets.get((pid, fd)) or self._read_link(proc_root, pid, fd)
+
+
 @pytest.fixture
-def proc(tmp_path) -> FakeProc:
-    fake = FakeProc(tmp_path / "proc")
+def proc(tmp_path, monkeypatch: pytest.MonkeyPatch) -> FakeProc:
+    fake = _LinkProc(tmp_path / "proc")
+    for owner in (liveness, liveness_proc):
+        monkeypatch.setattr(owner, "fd_target", fake.fd_target)
     fake.add_pid(_RUNTIME, cmdline="kiro-cli acp", children=[])
     return fake
 
