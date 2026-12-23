@@ -169,6 +169,9 @@ def test_a_call_to_an_unbound_name_resolves_only_for_python3():
     [
         # Python 2 has builtins Python 3 lacks, and a bare ``python`` may be Python 2.
         _py(f"execfile('x * a{_BS}' {_TOK} r')", "python2 -"),
+        # A Python 2 builtin passed to a data call as an argument, not called by name.
+        _py(f"sorted('x * a{_BS}' {_TOK} r', key=execfile)", "python2 -"),
+        _py(f"print(sorted('ab', key=execfile))\nprint('x * a{_BS}' {_TOK} r')", "python -"),
         _py(_STAR, "python2 -"),
         _py(_STAR, "python2.7 -"),
         _py(_STAR, "python -"),

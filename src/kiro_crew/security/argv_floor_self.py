@@ -1719,7 +1719,8 @@ def _python_body_misquoted(cased: str) -> bool:
     (:func:`_python_body_reaches_no_process`), so no string of it reaches a shell. A
     body that both views keep gives False. The
     text must fail to split as shell words, and split once those bodies are blanked:
-    then every unpaired quote is in Python text.
+    then every unpaired quote is in Python text. Every Python word of the line must be
+    ``python3`` or ``python3.N`` (:func:`_runs_python3_only`).
     """
     python_view = _heredoc_data_view(cased, python_programs=True)
     data_view = _heredoc_data_view(cased)
@@ -1728,8 +1729,11 @@ def _python_body_misquoted(cased: str) -> bool:
     from .shell_commands import read_commands
 
     commands = read_commands(cased, heredocs=True)
-    # A name no Python 3 builtin carries raises NameError there; Python 2 has others.
-    unbound_names_raise = _runs_python3_only(commands)
+    # The body is judged against this Python 3's builtins, and Python 2 has others (a
+    # bare ``python`` may be one), so only a line whose Python words are all
+    # ``python3`` / ``python3.N`` is read this way; any other keeps the refusal.
+    if not _runs_python3_only(commands):
+        return False
     for cmd in commands:
         argv = [word.raw for word in cmd.argv]
         for doc in cmd.heredocs:
@@ -1740,7 +1744,7 @@ def _python_body_misquoted(cased: str) -> bool:
                 return False
             # A path may name a planted shell, which runs the body as shell words.
             if "/" in "".join(argv[:3]) or not _python_body_reaches_no_process(
-                doc.body, unbound_names_raise=unbound_names_raise
+                doc.body, unbound_names_raise=True
             ):
                 return False
     decode = _shell_normalizer._decode_shell_quoted_literals
