@@ -626,10 +626,8 @@ session_relaunch | api_chat_slot_reload | async function
 session_relaunch | reload_slot_session | async function
 session_relaunch | api_chat_slot_workspace | async function
 session_relaunch | api_chat_slot_project | async function
-approval_callers | _internal_session_approval_refusal | async function
-approval_callers | deny_session_approval_caller | async function
-approval_callers | bare_approval_decide_allowed | function
-slot_approval | _approval_target_required | function
+slot_approval | _internal_session_approval_refusal | async function
+slot_approval | deny_session_approval_caller | async function
 slot_approval | _end_trust_scopes | async function
 slot_approval | _still_owning | function
 slot_approval | _end_trust_scope | async function
@@ -637,9 +635,11 @@ slot_approval | api_chat_mode | async function
 slot_approval | apply_approval_mode | async function
 slot_approval | _get_pattern_from_pending | function
 slot_approval | _deny_approval_mode | function
-slot_approval | _grant_deadline | function
-slot_approval | _deny_trust_pattern | function
-slot_approval | api_chat_slot_approve | async function
+slot_approve | bare_approval_decide_allowed | function
+slot_approve | _approval_target_required | function
+slot_approve | _grant_deadline | function
+slot_approve | _deny_trust_pattern | function
+slot_approve | api_chat_slot_approve | async function
 slot_effort | _configured_backend_for_slot | async function
 slot_effort | api_chat_slot_selection_capabilities | async function
 slot_effort | api_chat_slot_reasoning_effort | async function
@@ -1441,15 +1441,15 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, frozenset[str]] = {
     r"(?m)^from kiro_crew\.acp\.client import AcpModelUnavailable$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.acp import AcpProvider$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.base import LLMProvider$": frozenset({"chat_handlers"}),
-    r"safety_override\(\)\.activate": frozenset({"slot_approval"}),
+    r"safety_override\(\)\.activate": frozenset({"slot_approval", "slot_approve"}),
     r"\._queue\.clear\(\)": frozenset({"turn_stop"}),
     r'_turn_kwargs\["_turn_actor"\]': frozenset({"chat_send"}),
     r"warn_if_not_durable\(slot\.durable_source\(\), qid, slot\.key\)": frozenset({"chat_send"}),
     r"(?m)^def _unblock_pending_waits\(": frozenset({"chat_handlers"}),
     r"(?m)^async def _reset_slot_session\(": frozenset({"chat_handlers"}),
     r"(?m)^def _orphan_in_current_turn\(": frozenset({"chat_handlers"}),
-    r"_mark_permission_resolved\(": frozenset({"slot_approval", "turn_stop"}),
-    r'"approval_resolved"': frozenset({"slot_approval"}),
+    r"_mark_permission_resolved\(": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
+    r'"approval_resolved"': frozenset({"slot_approval", "slot_approve"}),
     r"issued_by_the_retraction=True": frozenset({"handover_drain"}),
 }
 
@@ -1467,13 +1467,13 @@ def test_a_construct_a_guard_reads_stays_where_the_guard_reads_it(pattern: str) 
 
 #: Calls guards check by reading the files that make them, mapped to those files:
 #: the turn dispatch the turn-ceiling scan counts in ``chat_api/chat_send.py``, and
-#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py`` and
-#: ``chat_api/slot_approval.py``. A caller anywhere else would slip past the guard
-#: that counts it.
+#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py``,
+#: ``chat_api/slot_approval.py`` and ``chat_api/slot_approve.py``. A caller anywhere
+#: else would slip past the guard that counts it.
 _GUARDED_CALL_SITES: dict[str, frozenset[str]] = {
     "_run_chat": frozenset({"chat_send"}),
     "spawn_guarded_turn": frozenset({"chat_send"}),
-    "_mark_permission_resolved": frozenset({"slot_approval", "turn_stop"}),
+    "_mark_permission_resolved": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
 }
 
 #: Harness-identity reads the agent-SDK ratchets ban in ``dashboard/chat_handlers.py``

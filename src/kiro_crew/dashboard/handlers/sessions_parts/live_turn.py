@@ -142,7 +142,7 @@ def _refuse_override_answer(
     """Refuse an answer a coordinator deny-rule override card may not take, else ``None``.
 
     The same rule the slot approve route holds for a chat's own override card
-    (``slot_approval``): the card is answered by an override action or a
+    (``slot_approve``): the card is answered by an override action or a
     rejection, and its allow comes only from the machine owner's own dashboard
     session (not a Shared Crew teammate, an app, an internal caller or a relayed
     pane, whose allow would outlive its one call), named by the card's
