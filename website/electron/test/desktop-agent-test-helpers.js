@@ -13,6 +13,7 @@ const { createShortcutReservations } = require("../shell-shortcut-reservations")
 const { parseRecordedHotkey } = require("../global-hotkey");
 const { watchRealInput } = require("../computer-use-grant");
 const { init } = require("../runtime/desktop-agent/index");
+const { createTrayFace } = require("../runtime/desktop-agent/tray-face");
 
 const BACKEND_URL = "http://localhost:5476";
 
@@ -35,6 +36,9 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
     loads: [],
     fetches: [],
     destroyed: false,
+    /** The zoom Chromium keeps for the page's origin. */
+    zoom: 1,
+    getZoomFactor: () => wc.zoom,
     windowOpenHandler: null,
     mainFrame: { url },
     on(name, fn) {
@@ -127,7 +131,13 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
-    showInactive() { this.record("showInactive"); this.visible = true; }
+    // As Electron does, a window that shows emits `show`.
+    showInactive() {
+      this.record("showInactive");
+      const was = this.visible;
+      this.visible = true;
+      if (!was) this.emit("show");
+    }
     show() { this.record("show"); this.visible = true; }
     focus() { this.record("focus"); }
     // As Electron does, a window that hides emits `hide`.
@@ -216,16 +226,25 @@ function fakeGatewayFetch() {
 }
 
 /**
- * Electron's `screen` double: the pointer and the work area of the display
- * under it, which a test moves, and its display events, which a test emits.
+ * Electron's `screen` double: the pointer and the display under it (its `id`,
+ * `internal`, `bounds` and `workArea`), which a test moves, any other
+ * displays (`others`, each in Electron's `Display` shape), and its display
+ * events, which a test emits.
  */
 function fakeScreen() {
   const listeners = new Map();
+  const copy = (display) => ({ ...display, bounds: { ...display.bounds }, workArea: { ...display.workArea } });
   const screen = {
     pointer: { x: 2000, y: 300 },
+    id: 2,
+    internal: false,
+    bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
     workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+    others: [],
+    underPointer: () => copy({ id: screen.id, internal: screen.internal, bounds: screen.bounds, workArea: screen.workArea }),
     getCursorScreenPoint: () => ({ ...screen.pointer }),
-    getDisplayNearestPoint: () => ({ workArea: { ...screen.workArea } }),
+    getDisplayNearestPoint: () => screen.underPointer(),
+    getAllDisplays: () => [screen.underPointer(), ...screen.others.map(copy)],
     on(name, fn) {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
@@ -243,6 +262,37 @@ function fakeScreen() {
     listenerCount: (name) => (listeners.get(name) || []).length,
   };
   return screen;
+}
+
+/** Electron's `nativeImage` double: each image remembers the path it came from. */
+function fakeNativeImage({ empty = () => false } = {}) {
+  const loads = [];
+  return {
+    loads,
+    createFromPath(file) {
+      loads.push(file);
+      const image = {
+        path: file,
+        template: false,
+        setTemplateImage(on) { image.template = on; },
+        isEmpty: () => empty(file),
+      };
+      return image;
+    },
+  };
+}
+
+/** A menu bar item double: the images and tooltips put on it, in order. */
+function fakeTray() {
+  const tray = {
+    images: [],
+    tips: [],
+    destroyed: false,
+    setImage(image) { tray.images.push(image.path); },
+    setToolTip(tip) { tray.tips.push(tip); },
+    isDestroyed: () => tray.destroyed,
+  };
+  return tray;
 }
 
 function fakeStore(initial = {}) {
@@ -288,6 +338,10 @@ function harness({
   const asks = [];
   let clock = 1_000_000;
   let trayRebuilds = 0;
+  // The menu bar item, which a test can turn off (null) or make again, and the
+  // real face owner around it.
+  const menuBar = { tray: fakeTray() };
+  const images = fakeNativeImage();
   let frontReads = 0;
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
@@ -374,6 +428,7 @@ function harness({
     parseRecordedHotkey,
     reservations,
     refreshTrayMenu: () => { trayRebuilds += 1; },
+    trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
     openAskApp,
     hasAskApp,
     frontApp: () => {
@@ -420,8 +475,15 @@ function harness({
     advance: (ms) => { clock += ms; },
     trayRebuilds: () => trayRebuilds,
     frontReads: () => frontReads,
+    menuBar,
+    /** The faces the menu bar item took, by name, in order. */
+    trayFaces: () => (menuBar.tray ? menuBar.tray.images.map(faceOfImage) : []),
   };
 }
+
+/** The face an image path names (`.../agent-<face>Template.png`, or the
+ *  item's own `.../trayTemplate.png` for `rest`). */
+const faceOfImage = (file) => (String(file).endsWith("/trayTemplate.png") ? "rest" : String(file).split("/agent-").pop().split("Template.png")[0]);
 
 const PRELOAD = path.join(__dirname, "..", "preload.js");
 
@@ -486,6 +548,9 @@ module.exports = {
   fakeGatewayFetch,
   fakeGlobalShortcut,
   fakeStore,
+  fakeNativeImage,
+  fakeTray,
+  faceOfImage,
   harness,
   loadPreload,
 };

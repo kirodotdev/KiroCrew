@@ -260,6 +260,11 @@ export const SHORTCUT_REGISTRY: readonly ShortcutEntry[] = [
   // ChatInput (chat-input/attach.tsx), not the global handler; listed for the
   // reference. Not ⌘U / Ctrl+U: browsers bind that to View Source.
   { id: 'upload-file', group: 'actions', dispatch: 'code', defaults: both({ key: 'u', mod: true, shift: true }) },
+  // ⌘↩ / Ctrl+Enter sends pending comments: the keyboard twin of a file's
+  // Submit All and an artifact's Submit. Dispatched by the list that holds the
+  // batch (`useSubmitCommentsChord`), not the global handler; listed for the
+  // reference.
+  { id: 'submit-comments', group: 'actions', dispatch: 'code', defaults: both({ key: 'Enter', mod: true }) },
   // Bare Tab / Shift+Tab on a list line, handled by the composer's own key
   // handler (chat-input/keyboard.ts); listed for the reference.
   { id: 'list-indent', group: 'actions', dispatch: 'code', defaults: both({ key: 'Tab' }) },

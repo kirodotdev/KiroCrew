@@ -30,10 +30,26 @@ export interface KiroUsageWindowPayload {
   resets_at?: number
 }
 
+/** One add-on pack: credits used and granted, and money when the service sends it. */
+export interface KiroAddOnPackPayload extends KiroAmountsPayload {
+  used: number
+  total: number
+  days_left?: number
+}
+
 /** The add-on credit packs, summed: credits left and the total, and money when the service sends it. */
 export interface KiroAddOnCreditsPayload extends KiroAmountsPayload {
   left: number
   total: number
+  /** At most five packs, in the order they are used; the sums above cover every pack. */
+  packs?: KiroAddOnPackPayload[]
+}
+
+/** A kind of credits that can pay once a usage window is spent; `until` (epoch seconds) is when
+ *  the last of them expires, absent when the service does not say. */
+export interface KiroExtraCreditsPayload {
+  kind: 'bonus' | 'add_on'
+  until?: number
 }
 
 /** The organization's shared credit pool (`dimensionType: POOLED`). */
@@ -73,6 +89,13 @@ export interface KiroUsagePayload {
    * with windows carries none of the monthly credit fields.
    */
   windows?: KiroUsageWindowPayload[]
+  /** Sent with `windows`: the credits that can pay once one is spent, first used first; empty
+   *  when none can. */
+  extra_credits?: KiroExtraCreditsPayload[]
+  /** Sent with `windows`, and only when true: the plan has a higher tier to move to. */
+  can_upgrade?: boolean
+  /** Sent with `windows`, and only when true: the plan can buy add-on credits. */
+  can_buy_add_ons?: boolean
   /** The currency of every `used_amount` / `limit_amount`, when any is sent. */
   currency?: string
   stale?: boolean
@@ -118,10 +141,20 @@ export interface KiroUsageWindow extends KiroUsageBar {
   name: string
 }
 
+export interface KiroAddOnPack extends KiroAmounts {
+  used: number
+  total: number
+  daysLeft?: number
+}
+
 export interface KiroAddOnCredits extends KiroAmounts {
   left: number
   total: number
+  packs?: KiroAddOnPack[]
 }
+
+/** `until` in epoch milliseconds, as `resetsAt`. */
+export type KiroExtraCredits = KiroExtraCreditsPayload
 
 export interface KiroCreditPool {
   used: number
@@ -151,6 +184,13 @@ export interface KiroCreditUsage {
    * monthly credit numbers: `limit` is 0 and these bars stand in for them.
    */
   windows?: KiroUsageWindow[]
+  /** The credits that can pay once a window is spent, first used first: empty when none can,
+   *  absent when the gateway does not say. The gateway decides it: the bonus and pack rows leave out what they cannot name or fit. */
+  extraCredits?: KiroExtraCredits[]
+  /** The plan has a higher tier to move to. */
+  canUpgrade?: boolean
+  /** The plan can buy add-on credits. */
+  canBuyAddOns?: boolean
   /** The currency of every money amount in the reading; set only when one is sent. */
   currency?: string
   stale: boolean

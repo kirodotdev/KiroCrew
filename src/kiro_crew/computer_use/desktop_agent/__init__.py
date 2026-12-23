@@ -64,8 +64,8 @@ def call_attested(session_key: str) -> bool:
     """Whether *session_key* is attested for the call running on this thread. Never raises.
 
     The running call's own answer when it names *session_key*, and ``False`` when it
-    names another key. ``True`` outside any call: the live view's re-check of a window
-    a dispatch already scoped asks there, and its frames go to the owner's sockets only.
+    names another key. ``True`` outside any call. The live view's checks run inside
+    :func:`calling` with the answer its session's dispatch had.
     """
     call = getattr(_call_local, "call", None)
     if not isinstance(call, tuple):

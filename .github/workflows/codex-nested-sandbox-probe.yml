@@ -1,0 +1,62 @@
+name: Codex Nested Sandbox Probe
+
+# Measures, on macOS, what Codex asks and what works inside Kiro Crew's own
+# sandbox (issue 47736). It runs only for a pull request that changes the probe or
+# the code that decides how Codex asks, holds no secret, and is not meant to be a
+# required check.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/codex-nested-sandbox-probe.yml"
+      - "src/kiro_crew/acp/harness/codex.py"
+      - "src/kiro_crew/agent_sdk/backends_routing.py"
+      - "test/codex_nested_sandbox/**"
+      - "test/test_codex_nested_sandbox_probe.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-nested-sandbox-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Codex inside the Crew sandbox (macOS)
+    runs-on: macos-15
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: uv pip install --system -e "." --group dev
+
+      # From the committed lockfiles, with no install scripts.
+      - name: Install the two pinned adapter and codex pairs
+        run: |
+          npm ci --prefix test/codex_nested_sandbox/reported --ignore-scripts --no-audit --no-fund
+          npm ci --prefix test/codex_nested_sandbox/newest --ignore-scripts --no-audit --no-fund
+
+      - name: Run the probe
+        env:
+          KIROCREW_CODEX_NESTED_PROBE: "1"
+        run: |
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov test/test_codex_nested_sandbox_probe.py

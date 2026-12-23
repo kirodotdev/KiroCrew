@@ -92,7 +92,7 @@ from kiro_crew.security import redact
 
 # service.* is import-safe on every platform (it only touches launchctl/systemctl
 # when called) and never imports apps.*, so there is no cycle to dodge here.
-from kiro_crew.service.common import launchd_live_program
+from kiro_crew.service.common import inheritable_path_entry, launchd_live_program
 from kiro_crew.service.macos import (
     PLIST_PATH,
     loaded_restart_contract_current,
@@ -189,11 +189,10 @@ def cutover_path(venv_bin: Path) -> list[str]:
     in the gateway process, which the live service started, so this ``PATH``
     holds the service's own entries (a version manager's ``node``, a toolbox): a
     fixed list would take them away from the restarted gateway. An entry that
-    comes again keeps its first place. An inherited entry that is not absolute is
-    dropped, because it names a directory relative to the working directory of
-    the process that searches it, which for the gateway is the target checkout.
-    An inherited entry with a control character is dropped too: no service
-    definition can carry it, and the renderers would refuse the whole cutover.
+    comes again keeps its first place. An inherited entry that is not absolute,
+    or that has a control character, is dropped (:func:`inheritable_path_entry`):
+    a relative one names a directory relative to the working directory of the
+    process that searches it, which for the gateway is the target checkout.
     The venv bin of the checkout that the cutover replaces (:func:`_running_venv_bin`)
     is dropped as well, so the ``PATH`` does not grow by one entry per cutover.
     """
@@ -202,7 +201,7 @@ def cutover_path(venv_bin: Path) -> list[str]:
     inherited = [
         entry
         for entry in os.environ.get("PATH", "").split(":")
-        if entry.startswith("/") and not _CTRL_RE.search(entry) and entry != replaced
+        if inheritable_path_entry(entry) and entry != replaced
     ]
     kept: list[str] = []
     for entry in [str(venv_bin), *inherited, *tail]:

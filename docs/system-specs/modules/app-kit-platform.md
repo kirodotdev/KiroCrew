@@ -13185,7 +13185,10 @@ once, in the gateway, and sent fully qualified, because the backend starts in an
 working directory and maybe on another drive: the checkout and each home through
 `provider_check_settings.qualify_path` (joined to the gateway's working directory, so a relative
 path keeps that directory and a Windows drive-less `\x` that drive, an absolute or UNC
-path kept, nothing normalized; a drive-relative `D:x` through `abspath`), and the workspace
+path kept, nothing normalized; a drive-relative `D:x` through `abspath`; on Windows
+`APPDATA` and `LOCALAPPDATA` as the gateway's file floor holds them,
+`paths_resolver._qualified_env_root`: no `~` expanded, then normalized, and, where expanding
+a `~` moves `APPDATA`, its expanded root as `KIROCREW_ADAPTER_ROOT_APPDATA` for goose's rows), and the workspace
 root the gateway checks against, `workspace_root()` exactly as `agent_writable_roots` calls
 it (so a saved root that cannot be created is replaced by the default there as here), sent
 even when no variable names it, since that reader takes a relative or drive-less value as
@@ -18976,9 +18979,17 @@ swap does not narrow, because the approved set reads as empty while the swap is 
 `update_app` narrows once the swap has closed, on the manifest then live, and a failed
 update that rolls back leaves the grant as it was. Turning the App off pauses the grant
 with `pause.by: app_off`, and the disable route stops its running turns; turning it on
-resumes it. Removing the App revokes it once the removal has committed (an uninstall
+resumes it. An enable that waits too long for another change of the grant record, or
+cannot use the record's lock file, fails and says which:
+an App that was off goes back off, and one that was on stays on with the grant it had.
+Removing the App revokes it once the removal has committed (an uninstall
 that fails and keeps the App keeps the grant), and stops the running turns of the grant it
-had before the removal, even when the revoke could not be written. After any committed
+had before the removal, even when the revoke could not be written. A pause that could not
+be written leaves an audit row too (`local_auth.installed.pause`, outcome `failed`), and
+the token of an App that is off is refused all the same. So does a narrowing that could not
+be written (`local_auth.installed.narrow`): every check of the grant bounds its scopes by
+the live approval, so what the update dropped is not usable meanwhile, and the next write of
+the App's record or gateway start that gets the lock narrows the grant. After any committed
 change that can end or pause the grant (an update, an owner re-registration, an enable,
 a failed `onEnable` that turns the App off, a registry install, the background updater,
 a change of `dashboard.feature_previews` or of the Bots under `agents`, a write of the
@@ -19004,10 +19015,19 @@ on every request, the next enable never keeps a grant made for an earlier instal
 the name,
 and the next gateway start revokes it (`crew_api_grant.reconcile_after_listen`, a tracked
 task after the listener serves, from `app_platform._kick_interrupted_update_sweep`, which
-holds each listed App's lifecycle lock and only revokes or pauses the grants of its first
-read of the record, so an App installed and enabled after that read keeps its new grant). That start revokes
-a grant whose App folder is gone or holds another install; an App whose folder is still
-there but whose record or install cannot be read keeps its grant. While its install
+holds each listed App's lifecycle lock and only revokes, pauses or narrows). It goes through
+the Apps that have a grant, one by one (`crew_api_grant._reconcile_app`). That start revokes
+a grant whose App folder is gone, holds only the `data/` an uninstall kept, or holds
+another install; an App whose files are still
+there but whose record or install cannot be read keeps its grant, and so does one whose
+killed update left its marker. It pauses the grant of an App that is off, and narrows the grant
+of an App that is on to its approval, read and settled. It reads the App's folder, record,
+enable marker and approval and writes the
+grant under the App's record lock, taken before the grant record's lock as an enable takes
+them, so what another process installs, updates, enables or approves meanwhile is kept. It
+does not wait for that lock: the grant of an App another writer is changing is left to that
+writer or a later start, with a log line, and each request still refuses the token of an App
+that is gone or off and bounds the others by the live approval. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
 the grant has no effective scope. An unreadable or unparsable protected approval record,
 a record that cannot be read beside the App's files, or an update's tree swap
