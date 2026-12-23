@@ -147,6 +147,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
     # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
     # background compaction for KAS dashboard chats (not cron) and stops Crew's own
     # threshold compaction on them.
@@ -715,10 +718,9 @@ class DashboardConfig:
             "managed systemd/launchd service. An explicit value overrides both. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
-            "without being genuinely dead. Clamped to 10s..300s. The desktop app's "
-            "liveness probe kills after about a minute independently, so a value "
-            "above that only takes effect for a headless gateway — the desktop "
-            "probe wins first and the stack dump is lost.",
+            "without being genuinely dead. Clamped to 10s..300s. The desktop app "
+            "waits up to about five minutes before it restarts a silent gateway "
+            "(about one minute on a Windows source install).",
             restart=True,
         ),
     )
@@ -775,11 +777,11 @@ class DashboardConfig:
         default=ALL_CHATS_OFF,
         metadata=_meta(
             "All chats mode",
-            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
-            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
-            "picked in a chat included, and plain chats you start from the dashboard "
-            "open on it; pressing the lit pill again turns All chats off, so new chats "
-            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "The approval mode plain chats you start from the dashboard open on, set in "
+            "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
+            "every open chat you drive on it, a mode you picked in a chat included. "
+            "'normal' asks "
             "before each tool; 'trust_reads' runs read-only tools and read-only shell "
             "commands without asking; 'approve_for_me' lets the engine approve the "
             "calls it judges safe, where the chat can hold it, and is 'normal' "

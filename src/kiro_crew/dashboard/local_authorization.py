@@ -100,6 +100,10 @@ PAUSED_BY_USER = "user"
 #: The ``pause.by`` of an installed App's grant while the App is turned off. Only
 #: turning the App on again resumes it (:mod:`local_authorization_installed`).
 PAUSED_BY_APP_OFF = "app_off"
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop only the record replacing the file holds.
+STOP_PENDING = "pending"
+#: :meth:`LocalAuthorization.in_memory_stop`: a stop the record this process wrote holds.
+STOP_WRITTEN = "written"
 #: A grant's ``kind`` (:func:`_kind`); the installed and entry modules write the last two.
 KIND_LOCAL = "local"
 KIND_INSTALLED = "installed"
@@ -226,12 +230,15 @@ _USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ23456789"
 # shortcut: one lock, so one gateway process owns the record. Take a file lock when a
 # second process serves these routes.
 _LOCK = threading.Lock()
-#: Per record path, the grants the last record this process encoded holds stopped:
-#: paused, revoked or dropped. Set in memory, under :data:`_LOCK`, as the write is made,
-#: so a check that must not read the file (``crew_api_unattended``, under a transport's
-#: write lock) still sees a stop this process wrote at once; one another process wrote
-#: is seen at the next file read.
-_STOPPED: dict[str, frozenset[str]] = {}
+#: Per record path, a pair: the grants the last record this process wrote holds stopped
+#: (paused, revoked or dropped), and those only the record now replacing the file stops.
+#: Set under :data:`_LOCK`, the pair in one assignment: the second just before a record
+#: replaces the file; once it has, the first to its stops and the second emptied, before
+#: the write returns (so before a route stops the grant's turns); a record that is not
+#: written empties the second. A check that must not read the file
+#: (``crew_api_unattended``, under a transport's write lock) still sees a stop this
+#: process writes at once; one another process wrote is seen at the next file read.
+_STOPPED: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
 
 class AuthError(Exception):
@@ -706,6 +713,9 @@ class LocalAuthorization:
         self._instance_events = instance_events
         #: The grants the last :meth:`_encode` dropped as expired. :data:`_LOCK`.
         self._pruned: list[str] = []
+        #: The grants the record the last :meth:`_encode` produced holds stopped, for
+        #: :meth:`_write` to publish to :data:`_STOPPED`. :data:`_LOCK`.
+        self._stopped: frozenset[str] | None = None
         #: The grants a successful write dropped, whose streams are still to be
         #: removed (:meth:`_revocations`). :data:`_LOCK`.
         self._gone: list[str] = []
@@ -776,9 +786,6 @@ class LocalAuthorization:
         kept = {gid: g for gid, g in state["grants"].items() if g["expires_at"] > now}
         self._pruned = [gid for gid in state["grants"] if gid not in kept]
         state["grants"] = kept
-        _STOPPED[str(self._path)] = frozenset(self._pruned) | {
-            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
-        }
         state["requests"] = {
             rid: rec for rid, rec in state["requests"].items() if _kept(rec, state["grants"], now)
         }
@@ -787,16 +794,31 @@ class LocalAuthorization:
         serialized = json.dumps(state) + "\n"
         if len(serialized.encode("utf-8")) > _STATE_MAX_BYTES:
             raise ValueError("local authorization record is full")
+        self._stopped = frozenset(self._pruned) | {
+            gid for gid, grant in kept.items() if grant.get("status") != ACTIVE
+        }
         return serialized
 
     def _write(self, serialized: str) -> None:
+        stopped, self._stopped = self._stopped, None
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # Defence in depth only: the sandbox mask is the fence.
             platform_compat.restrict_dir_to_owner(self._path.parent)
         except OSError:
             pass
-        atomic_write(self._path, serialized, fsync=True)
+        key = str(self._path)
+        before = _STOPPED.get(key, (frozenset(), frozenset()))[0]
+        after = before if stopped is None else stopped
+        # While the file is replaced, a stop only the new record holds is pending.
+        _STOPPED[key] = (before, after - before)
+        try:
+            atomic_write(self._path, serialized, fsync=True)
+        except BaseException:
+            _STOPPED[key] = (before, frozenset())
+            raise
+        # The file is replaced: publish its stops now, before a directory sync can fail.
+        _STOPPED[key] = (after, frozenset())
         # Persist the replacement and the record directory's own entry before acknowledging.
         fsync_dir(self._path.parent)
         fsync_dir(self._path.parent.parent)
@@ -1033,8 +1055,17 @@ class LocalAuthorization:
         record is written. A route that starts a turn for a grant reads this again
         once its turn is registered, and runs nothing when it is empty: a turn
         registered after that stop then never runs."""
+        return self.bots_unless_paused(grant_id, now_is) or []
+
+    def bots_unless_paused(
+        self, grant_id: str, now_is: Mapping[str, str | None]
+    ) -> list[str] | None:
+        """:meth:`bots_a_turn_may_run`, or ``None`` when its first read of the grant record
+        finds it paused: a caller tells a pause from a lost Bot by that read."""
         with _LOCK:
             grant = self._load()["grants"].get(grant_id)
+        if grant is not None and grant.get("status") == PAUSED:
+            return None
         if (
             grant is None
             or grant.get("status") != ACTIVE
@@ -1052,9 +1083,19 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
 
+    def in_memory_stop(self, grant_id: str) -> str:
+        """:data:`STOP_WRITTEN` when the last record this process wrote holds grant
+        *grant_id* stopped, :data:`STOP_PENDING` when only the record now replacing the
+        file does, else ``""``. No file."""
+        written, pending = _STOPPED.get(str(self._path), (frozenset(), frozenset()))
+        if grant_id in written:
+            return STOP_WRITTEN
+        return STOP_PENDING if grant_id in pending else ""
+
     def stopped_in_memory(self, grant_id: str) -> bool:
-        """Whether the last record this process wrote holds grant *grant_id* stopped. No file."""
-        return grant_id in _STOPPED.get(str(self._path), frozenset())
+        """Whether the last record this process wrote, or the one it is writing, holds grant
+        *grant_id* stopped. No file."""
+        return bool(self.in_memory_stop(grant_id))
 
     def works_now(self, grant_id: str) -> bool:
         """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
@@ -1066,6 +1107,11 @@ class LocalAuthorization:
         same test app token auth makes before it lets a grant's token act."""
         grant = self._working_grant(grant_id)
         return grant is not None and grant.get("status") == ACTIVE and not _app_off(grant)
+
+    def holds_scope(self, grant_id: str, scope: str) -> bool:
+        """Whether grant *grant_id* works now and its scopes in effect hold *scope*."""
+        grant = self._working_grant(grant_id)
+        return grant is not None and scope in _effective_scopes(grant)
 
     def memory_global(self, grant_id: str) -> bool:
         """Whether grant *grant_id*'s Global memory switch is on now. ``False`` for a

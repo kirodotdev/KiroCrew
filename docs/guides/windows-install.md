@@ -183,8 +183,8 @@ Current status:
   stub start on a per-machine install the user cannot write to compiles nothing.
   Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
-  Defender's post-install scanning. Linux redirects bytecode out of its
-  read-only app tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
+  Defender's post-install scanning. Linux consumes the checked-hash caches it
+  ships for its whole tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
   not checked. Both modes ignore mtime, which is the property that survives
   extraction restamping the sources, but a checked-hash pyc makes the loader read
   and hash each `.py` in *addition* to reading the `.pyc`, which costs many
@@ -509,6 +509,10 @@ What to know before you rely on it:
   is installed from, or a folder with Kiro Crew's Python environment inside it.
   The harness could rewrite Kiro Crew there. Use another folder; a git worktree
   of the checkout works.
+- So is Kiro's own folder (`%USERPROFILE%\.kiro`, or `KIRO_HOME` when it is set),
+  and a project folder that is, or sits in, its `agents`, `hooks` or `settings`
+  folder. Kiro runs what it loads from there outside the mask. Use another folder;
+  its `skills` folder opened on its own works.
 - Kiro Crew's own tools that call the gateway (schedules, messages to other
   sessions) are refused inside these sessions: the channel that carries their
   credential into a masked child exists on Linux and macOS only. The harness's own
@@ -764,6 +768,39 @@ and `kirocrew doctor` name it and say to move your data to a new folder your own
 account created, copying only files you trust. An entry owned by SYSTEM, the
 local Administrators group (an elevated run) or TrustedInstaller is left as it
 is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
+
+### A workspace folder outside your profile
+
+On a local NTFS drive, a workspace folder outside your profile is open only to SYSTEM,
+Administrators, the folder's owner and your account. The files and folders in it take that
+access, except one that does not take its access from the folder above it or whose access
+your account may not change (often one another account made there): that one keeps what it
+had. An entry set by hand on one of them stays. The gateway gives a folder that
+already exists this list at its next start, in the background. When the workspace folder
+is set to a link, the gateway gives the list to the folder the link points to.
+After that, another account that could open the folder only because a folder above it
+gives access cannot open it.
+
+To give one account access again, give it access on the workspace folder itself:
+
+```text
+icacls <folder> /grant "<account>:(OI)(CI)M"
+```
+
+Kiro Crew keeps this grant, and the gateway logs one warning about it at each start. A
+folder whose own list already gives another account access (a folder shared on purpose)
+is left as it is in the same way.
+
+To give the folder its parent's access again, run `icacls <folder> /reset /t`. Kiro Crew
+keeps this change too, and logs one warning about it at each start, while its data folder
+keeps the record of the first pass. A gateway with another data folder (`KIROCREW_HOME`)
+closes the folder again: use the grant above for an account that must keep access.
+
+The gateway also logs one warning and uses the folder as it is when another account owns
+the folder, when the folder's list denies an account some access, when the folder is a
+reparse point that is not a link (such as a cloud-files folder), when the folder is on a
+network drive, and when it cannot change the folder's list. The full list is in the
+[config module spec](../system-specs/modules/config.md).
 
 ### The memory store: why a per-file pass, not just the directory
 

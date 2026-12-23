@@ -81,6 +81,7 @@ import uuid
 from typing import Any, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
@@ -121,15 +122,6 @@ MAX_ACTIVITY_CHARS = 1500
 #: is what bounds egress; this bounds the READ, so a long-running turn that has
 #: printed thousands of rows cannot turn one send into a whole-list scan.
 MAX_ACTIVITY_ROWS = 40
-
-#: Characters a crossing row keeps PAST its share of the activity budget, so a
-#: shape the GATE matches and the redactors do not -- its table carries a bare
-#: ``sk-`` form -- is whole for the gate when it straddles the cut the budget
-#: itself makes. Neither table expresses a maximum (``JWT_MULTI_SEGMENT`` is
-#: ``eyJ[A-Za-z0-9_-]+``; every vendor form is ``{16,}`` or wider), so the size is
-#: measured: the longest shape ``test_decisions_gate.py`` asserts on is 83
-#: characters, plus 8.
-SCAN_MARGIN_CHARS = 91
 
 #: Longest running request the redactors read. A longer one is left out of the
 #: excerpt entirely (see :func:`running_turn_excerpts`).
@@ -212,6 +204,9 @@ def redacted(text: str, limit: int) -> str:
     rather than a head because the newest text is the part the decision is about.
     Never raises: a redactor that fails yields nothing rather than unredacted
     text, which is the only safe direction for text about to leave the machine.
+
+    The tail is ``credential_cut.cut_tail``: a key the redactors leave and only the gate
+    reads (a bare ``sk-`` key) is kept whole or not at all.
     """
     if not text or limit <= 0:
         return ""
@@ -222,7 +217,7 @@ def redacted(text: str, limit: int) -> str:
     except Exception:
         logger.debug("message.steer: redaction failed; sending no turn text", exc_info=True)
         return ""
-    return cleaned[-limit:]
+    return cut_tail(cleaned, limit)
 
 
 def running_turn_excerpts(rows: Sequence[Mapping[str, Any]], budget: int) -> tuple[str, str]:
@@ -272,23 +267,13 @@ def running_turn_excerpts(rows: Sequence[Mapping[str, Any]], budget: int) -> tup
         # :func:`redacted` FIRST, which cleans the whole row and then takes the tail,
         # so no cut can halve a secret into a fragment the redactors miss. That
         # ordering, not the cut, covers secrets spanning whitespace (a PEM body).
-        #
-        # The cut then moves to the first whitespace in the margin (the row is dropped
-        # when there is none): the GATE's table also has a bare ``sk-`` form, and no
-        # shape in it contains whitespace.
         room_left = activity_room - spent
         if len(content) > room_left:
             # Too long to scan in one bounded pass: skipped, for the reason the
             # request is dropped below.
             if len(content) > MAX_ROW_SCAN_CHARS:
                 continue
-            content = redacted(content, room_left + SCAN_MARGIN_CHARS)
-            if len(content) > room_left:
-                margin = content[:SCAN_MARGIN_CHARS]
-                cut = next((i + 1 for i, ch in enumerate(margin) if ch.isspace()), None)
-                if cut is None:
-                    continue
-                content = content[cut:]
+            content = redacted(content, room_left)
         if not content:
             continue
         pieces.append(content)
