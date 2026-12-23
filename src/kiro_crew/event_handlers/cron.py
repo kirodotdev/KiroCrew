@@ -39,22 +39,23 @@ Predicate = Callable[[Any], bool]
 Run = Callable[[Any], Awaitable[Any]]
 
 
-def cron_event(job: Any, trigger: str = "") -> Event:
+def cron_event(job: Any, trigger: str = "", claimed_at: float | None = None) -> Event:
     """The envelope of one claimed run of *job* (``trigger``: manual or scheduled).
 
-    ``resource_id`` is the job id; ``id`` is :func:`occurrence_id` of the job id
-    and the time this run was wrapped.
+    ``resource_id`` is the job id; ``id`` is :func:`occurrence_id` of the job id and
+    *claimed_at*, the stamp of this run's claim. A firing has exactly one claim and a
+    retry re-enters with the same one, so a retry of the same firing keeps its id.
+    Without a claim (a caller outside a run), the time this run was wrapped.
     """
-    # shortcut: the run is named by the time it was wrapped, not its claim; use
-    # the claim's own stamp once a reader de-duplicates cron runs by id.
     job_id = str(getattr(job, "id", ""))
     now = time.time()
+    occurrence = claimed_at if isinstance(claimed_at, (int, float)) else now
     return event(
         SOURCE,
         KIND_RUN,
-        occurrence_id(job_id, now),
+        occurrence_id(job_id, occurrence),
         {JOB: job, "trigger": trigger},
-        occurred_at=now,
+        occurred_at=occurrence,
         resource_id=job_id,
     )
 

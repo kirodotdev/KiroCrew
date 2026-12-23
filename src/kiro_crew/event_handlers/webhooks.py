@@ -21,7 +21,9 @@ the permit in the code that owns them, and still answers the caller.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import re
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from kiro_crew.event_core.adapters import CallableHandler
@@ -45,15 +47,35 @@ REGISTERED = "registered"
 Run = Callable[[Any], Awaitable[Any]]
 
 
-def hook_event(session_key: str, registered: bool, call: Any) -> Event:
+#: Headers a sender names its delivery with, first match wins (GitHub's, then the
+#: common generic ones).
+DELIVERY_HEADERS = ("X-GitHub-Delivery", "X-Delivery-Id", "Idempotency-Key")
+
+#: What a sender's delivery id may be: it is untrusted text that lands in an
+#: attempt record and a log line, so it is held to a short, plain shape.
+_DELIVERY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def delivery_id(headers: Mapping[str, str]) -> str:
+    """The delivery id the sender gave in *headers*, or ``""`` when none is usable."""
+    for name in DELIVERY_HEADERS:
+        value = str(headers.get(name) or "").strip()
+        if value and _DELIVERY_ID.fullmatch(value):
+            return value
+    return ""
+
+
+def hook_event(session_key: str, registered: bool, call: Any, delivery: str = "") -> Event:
     """The envelope of one accepted call for *session_key*; *call* is the runner's input.
 
-    ``id`` and ``resource_id`` are both the hook session key.
+    ``resource_id`` is the hook session key. ``id`` names this one delivery: the
+    sender's own *delivery* id (:func:`delivery_id`) when it gave one, else an id
+    minted per accepted call, so two calls on the same session never share it.
     """
     return event(
         SOURCE,
         KIND_CALLBACK,
-        session_key,
+        f"{session_key}#{delivery or uuid.uuid4().hex}",
         {CALL: call, REGISTERED: bool(registered)},
         resource_id=session_key,
     )

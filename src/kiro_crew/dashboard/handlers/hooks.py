@@ -686,7 +686,9 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
         hook_evt = None
         if mode != "off":
             registry, router = _webhook_router()
-            hook_evt = webhook_handlers.hook_event(session_key, registered, call)
+            hook_evt = webhook_handlers.hook_event(
+                session_key, registered, call, webhook_handlers.delivery_id(request.headers)
+            )
             if mode == "shadow":
                 router.shadow_settle(
                     router.shadow_resolve(hook_evt), webhook_handlers.taken_by(registered)

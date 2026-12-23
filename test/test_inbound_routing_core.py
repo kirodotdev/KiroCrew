@@ -322,10 +322,13 @@ def _hook_state(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, registered: bool
     return state
 
 
-async def _call(state: Any) -> tuple[int, dict[str, Any], Any]:
+async def _call(
+    state: Any, headers: dict[str, str] | None = None
+) -> tuple[int, dict[str, Any], Any]:
     raw, _secret, _entry = webhooks.token_store().create("CI", require_signature=False)
     body = {"message": "build 42 failed", "sessionKey": KEY, "wait": 30, "deliver": False}
-    req = _req("POST", "/api/hooks/agent", body=body, headers={"Authorization": f"Bearer {raw}"})
+    sent = {"Authorization": f"Bearer {raw}", **(headers or {})}
+    req = _req("POST", "/api/hooks/agent", body=body, headers=sent)
     req.app["state"] = state
     resp = await H.api_hooks_agent(req)
     results = await asyncio.gather(*state._background_tasks)
@@ -564,3 +567,46 @@ async def test_no_route_holds_a_shim_event(monkeypatch, tmp_path) -> None:
     woke: list[str] = []
     take = _auto_take(monkeypatch, tmp_path, woke, True)
     assert await take(dict(_MCP_EVENT)) is False and woke == []
+
+
+def test_each_webhook_delivery_has_its_own_id_and_names_its_session() -> None:
+    first = webhook_handlers.hook_event(KEY, False, ((), {}))
+    second = webhook_handlers.hook_event(KEY, False, ((), {}))
+    assert first.resource_id == second.resource_id == KEY
+    assert first.id != second.id
+    assert first.id.startswith(f"{KEY}#") and second.id.startswith(f"{KEY}#")
+
+
+@pytest.mark.parametrize(
+    "headers,expected",
+    [
+        (
+            {"X-GitHub-Delivery": "72d3162e-cc78-11e3-81ab-4c9367dc0958"},
+            "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+        ),
+        ({"Idempotency-Key": "run-42"}, "run-42"),
+        ({"X-GitHub-Delivery": "bad id with spaces"}, ""),
+        ({"X-Delivery-Id": "x" * 200}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_webhook_names_its_delivery_by_the_senders_id_when_usable(headers, expected) -> None:
+    assert webhook_handlers.delivery_id(headers) == expected
+    evt = webhook_handlers.hook_event(KEY, False, ((), {}), webhook_handlers.delivery_id(headers))
+    assert evt.resource_id == KEY
+    if expected:
+        assert evt.id == f"{KEY}#{expected}"
+    else:
+        assert evt.id.startswith(f"{KEY}#") and len(evt.id) > len(KEY) + 1
+
+
+@pytest.mark.asyncio
+async def test_the_route_records_the_senders_delivery_id(wired, tmp_path, monkeypatch) -> None:
+    _set_mode(monkeypatch, "on")
+    built = _webhook_routers(monkeypatch)
+    status, _payload_, _ = await _call(
+        _hook_state(tmp_path, monkeypatch, False), {"X-GitHub-Delivery": "delivery-7"}
+    )
+    assert status == 200
+    (attempt,) = built[0].attempts()
+    assert (attempt.event_id, attempt.resource_id) == (f"{KEY}#delivery-7", KEY)

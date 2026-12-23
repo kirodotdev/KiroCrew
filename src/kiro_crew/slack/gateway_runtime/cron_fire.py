@@ -147,7 +147,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # refusal there keeps the run unstarted (a one-shot stays). ``shadow`` and
         # ``off`` call the handler directly; ``shadow`` also records what the
         # router would have done.
-        evt = cron_handlers.cron_event(job, _trigger(job))
+        evt = cron_handlers.cron_event(job, _trigger(job), _claimed_at(job))
         mode = routing_core.gateway_mode(self, cron_handlers.SOURCE)
         if mode == "on":
             outcome = await _router().dispatch(evt, trigger=evt.payload["trigger"])
@@ -163,6 +163,14 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             return await _fire_automation(job)
         outcome = await binding.handler.handle(evt, _cron_runtime)
         return outcome.unwrap()
+
+    def _claimed_at(job: CronJob) -> float | None:
+        # The run claim's stamp: this firing's identity, kept by its retries.
+        try:
+            stamp = self.cron_svc.running_since(job.id) if self.cron_svc is not None else None
+        except Exception:
+            return None
+        return stamp if isinstance(stamp, (int, float)) else None
 
     def _trigger(job: CronJob) -> str:
         # "manual" (Run Now) or "scheduled" (the timer); only for the attempt record.

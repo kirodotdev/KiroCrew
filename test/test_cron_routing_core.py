@@ -325,3 +325,29 @@ async def test_run_now_on_the_real_service_goes_through_the_router(
         m.startswith("routing.core=on: cron router bound 4 handlers") for m in records
     ), records
     assert any(m.startswith("cron router: manual") and "-> completed" in m for m in records)
+
+
+def test_a_run_is_named_by_its_claim_so_a_retry_keeps_its_id() -> None:
+    job = _make_llm_job()
+    first = cron_handlers.cron_event(job, "scheduled", 1_800_000_000.25)
+    retry = cron_handlers.cron_event(job, "scheduled", 1_800_000_000.25)
+    later = cron_handlers.cron_event(job, "scheduled", 1_800_000_600.25)
+    assert first.id == retry.id != later.id
+    assert first.resource_id == later.resource_id == job.id
+    assert first.occurred_at == 1_800_000_000.25
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_names_a_run_by_its_claim_stamp(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from kiro_crew.event_core import occurrence_id
+
+    _set_mode(monkeypatch, "on")
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    async with _gateway_callback(gw) as (on_job, _stream, _):
+        gw.cron_svc.running_since = MagicMock(return_value=1_800_000_000.5)
+        await on_job(job)
+    (attempt,) = gw._cron_router.attempts()
+    assert attempt.event_id == occurrence_id(job.id, 1_800_000_000.5)
+    assert attempt.resource_id == job.id
