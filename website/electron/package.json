@@ -54,12 +54,6 @@
       "notarize": false,
       "x64ArchFiles": "{**/backend-dist/**,**/backend-dist/**/.*/**,Contents/Applications/*.app/Contents/MacOS/Ask}",
       "sign": "./scripts/mac-sign.js",
-      "extraFiles": [
-        {
-          "from": "native/ask-app/build/app.noindex",
-          "to": "Applications"
-        }
-      ],
       "extraResources": [
         {
           "from": "node_modules/electron/dist/LICENSE",
@@ -76,7 +70,6 @@
         "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted."
       }
     },
-    "beforePack": "scripts/ask-app-stage.js",
     "afterPack": "scripts/after-pack.js",
     "afterSign": "scripts/notarize.js",
     "linux": {

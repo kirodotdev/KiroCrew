@@ -69,6 +69,7 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import steer_retract
 
     steer_retract.settle_cancelled_requeue(state, slot, _entry)
+    steer_retract.forget_refused_steer(slot, content)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender
