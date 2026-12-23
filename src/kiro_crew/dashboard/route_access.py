@@ -443,6 +443,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
         "crew_api.owner_cards.decide", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_questions): the questions the
+    # owner's chats wait on, and the owner's answer to one.
+    # Contract test: test_crew_api_questions.py.
+    ("GET", "/v1/crew/owner/questions"): RouteAccess("crew_api.questions.list", PREVIEW),
+    ("GET", "/v1/crew/owner/questions/{question_id}"): RouteAccess(
+        "crew_api.questions.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
+        "crew_api.questions.answer", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.

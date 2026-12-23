@@ -1030,7 +1030,7 @@ In-instance event. Types and fields are only ever added; clients skip unknown ty
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `question.requested`, `question.resolved`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -1860,6 +1860,86 @@ The whole set of key results (PUT /api/members/{slug}/goals/key-results).
 | `member` | string | yes |  |
 | `items` | array of object | yes |  |
 | `expected` | array of object | no |  |
+
+## OwnerQuestion
+
+Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | que_ and 128 random bits. |
+| `object` | `question` | yes |  |
+| `kind` | string | yes | choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set. |
+| `state` | [OwnerQuestionState](schemas.md#ownerquestionstate) | yes |  |
+| `ended_reason` | string or null | yes | Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set. |
+| `chat` | string | yes | The chat that waits, as GET /v1/crew/chats lists it. |
+| `created_at` | integer | yes |  |
+| `expires_at` | integer | yes | When the wait ends with no answer. |
+| `ended_at` | integer or null | yes |  |
+| `message` | string | no | form and link. The text of who asks, the MCP server or the agent. It is not the user's. |
+| `mcp_server` | string or null | no | form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question. |
+| `tool_name` | string or null | no | form and link. The tool that was called. |
+| `tool_call_id` | string or null | no | form and link. The engine's id of the call. |
+| `background` | string | no | Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none. |
+| `why_you` | string | no | Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none. |
+| `questions` | array of [OwnerQuestionItem](schemas.md#ownerquestionitem) | no | choice only. Every one needs an answer. |
+| `fields` | array of [OwnerQuestionField](schemas.md#ownerquestionfield) | no | form only. |
+| `url` | string | no | link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it. |
+
+## OwnerQuestionAnswer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `accept`, `decline`, `cancel` | yes | accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card. |
+| `answers` | object | no | accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words. |
+| `content` | object | no | accept on a form only: the fields' values, keyed by name. |
+
+## OwnerQuestionField
+
+One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | The key of its value in content. |
+| `kind` | string | yes | string, number, integer, boolean, enum or multi_enum. Open set. |
+| `required` | boolean | yes |  |
+| `title` | string | no |  |
+| `description` | string | no |  |
+| `options` | array of object | no |  |
+| `default` | any | no | The value the server suggests. |
+| `minimum` | number | no |  |
+| `maximum` | number | no |  |
+| `min_length` | integer | no |  |
+| `max_length` | integer | no |  |
+| `min_items` | integer | no |  |
+| `max_items` | integer | no |  |
+| `format` | string | no |  |
+
+## OwnerQuestionItem
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | q1, q2 and so on, the key of its answer. |
+| `question` | string | yes |  |
+| `header` | string | yes |  |
+| `options` | array of object | yes |  |
+| `multi_select` | boolean | yes | More than one option may be chosen. The answer joins the labels with a comma and a space. |
+| `recommended` | string | no | Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none. |
+| `recommended_reason` | string | no | Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason. |
+
+## OwnerQuestionList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [OwnerQuestion](schemas.md#ownerquestion) | yes |  |
+| `first_id` | string or null | no |  |
+| `last_id` | string or null | no |  |
+| `has_more` | boolean | yes |  |
+
+## OwnerQuestionState
+
+Type: `pending`, `answered`, `declined`, `expired`, `withdrawn`.
 
 ## Quota
 

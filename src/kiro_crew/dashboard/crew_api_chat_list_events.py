@@ -378,7 +378,7 @@ def _readers() -> _Readers:
     return _Readers(keys=keys, untitled=frozenset(untitled))
 
 
-def _write(kind: str, keys: tuple[str, ...], **data: Any) -> None:
+def _write(kind: str, keys: tuple[str, ...], /, **data: Any) -> None:
     """One line to each stream in *keys* whose grant still works, unless shutdown
     closed the log. Blocks."""
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events

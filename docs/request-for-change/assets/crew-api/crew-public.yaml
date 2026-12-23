@@ -1582,6 +1582,8 @@ paths:
               - chat.updated
               - chat.closed
               - chat.turn.started
+              - question.requested
+              - question.resolved
               - response.completed
               - response.failed
               - response.incomplete
@@ -1885,6 +1887,13 @@ paths:
         it; an approval that was waiting when the gateway stopped sends no approval.decided, and the stream reads
         as broken (410) on the next start. (6) At most 64 events wait to be written; past that, events are dropped
         and every open chat stream answers 410, at the overflow''s start and again at its end.
+        Questions amendment, 2026-12-23, proposed: question.requested and question.resolved are sent to the machine
+        owner alone when a question of a chat GET /v1/crew/chats lists begins and stops waiting: on the instance
+        stream with `chat`, and on the chat''s stream with `turn` while a turn runs. They carry the question''s id,
+        its kind and state words; the question is read and answered at /v1/crew/owner/questions. They say when to
+        read that list. An open stream or wait does not itself let a question card open: only one GET whose
+        answer holds the whole pending list does. A client skips an event type it does not know. A gateway that
+        stops while a question waits leaves the streams that announced it to resync (410).
         Channel events amendment, 2026-12-16, proposed, planned: (1) The events of every channel a caller is a
         member of are also sent on its instance stream, the same events GET /v1/crew/channels/{channel_id}/events
         sends, each carrying `channel`: on the owner''s stream for every channel of this Kiro Crew, and on a
@@ -10058,6 +10067,7 @@ x-crew-scopes:
   work:write: Create items and change the goal on the board of a channel this grant created (planned)
 x-crew-owner-only-scopes:
 - approvals:answer
+- questions:answer
 - cards:answer
 - grants:manage
 - instance:manage

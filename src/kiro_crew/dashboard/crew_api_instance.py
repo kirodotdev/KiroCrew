@@ -79,12 +79,20 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset(
         "chat_edit",
         "file_uploads",
         "inbound_webhooks",
+        "mid_turn_question",
         "tool_call_details",
     }
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
 OWNER_FEATURES: Final[frozenset[str]] = frozenset(
-    {"chat_close", "chat_create", "chat_edit", "inbound_webhooks", "tool_call_details"}
+    {
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "inbound_webhooks",
+        "mid_turn_question",
+        "tool_call_details",
+    }
 )
 
 

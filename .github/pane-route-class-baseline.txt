@@ -292,6 +292,8 @@ GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/owner/questions
+GET /v1/crew/owner/questions/{question_id}
 GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
@@ -632,6 +634,7 @@ POST /v1/crew/owner/cards/{card_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/renew
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/owner/questions/{question_id}/answer
 POST /v1/crew/schedules
 POST /v1/crew/schedules/{schedule_id}/run
 POST /v1/crew/workflows/runs
