@@ -70,12 +70,11 @@ each live session again (``regrant`` in the frame).
 
 What a request reaches
 ----------------------
-Each MCP session (``Mcp-Session-Id``) is one virtual stub connection on the same
-handler a stub's socket gets (``gatewayd._handle_connection``),
-so pooling, admission, caller injection and respawn are the stub path's own. Its
-identity is the grant's caller, never anything the request says. A response goes
-back on the ``POST`` that asked for it; a notification or a request from the server
-goes out on the session's ``GET`` event stream.
+Each MCP session (``Mcp-Session-Id``) is one virtual stub connection on the handler a
+stub's socket gets (``gatewayd._handle_connection``), so pooling, admission, caller
+injection and respawn are the stub path's own. Its identity is the grant's caller, never
+anything the request says. A response goes back on the ``POST`` that asked for it; the
+server's own notifications and requests go out on the session's ``GET`` event stream.
 """
 
 from __future__ import annotations
@@ -165,9 +164,8 @@ _STOP_SECS = 2.0
 _ENSURE_BUDGET_SECS = 600
 #: How often a grant's runtime is checked for still being the same process.
 _PID_RECHECK_SECS = 5.0
-#: The longest a restarted daemon holds the requests of tokens it does not know, whatever
-#: re-grants still come (:func:`_extend_regrant_window`). A pass over 275 sessions took
-#: about 20 s; past this a request gets its ``401`` and not a wait with no end.
+#: The longest a restarted daemon holds requests of unknown tokens, whatever re-grants still
+#: come (:func:`_extend_regrant_window`); past it, a ``401``. 275 sessions took about 20 s.
 _REGRANT_WINDOW_MAX_SECS = 120.0
 #: What one request's line and headers may hold before the token is checked: the
 #: parser buffers them all first. KAS's MCP client sends about 15 headers (undici's
