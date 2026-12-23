@@ -5,6 +5,7 @@
  */
 import type { EnvironmentStart } from '../../components/sessionEnvironmentHooks'
 import { i18nT } from '../../i18n/t'
+import { ownStartWait } from './sessionLane'
 
 /** The label for *kind*, or `null` for none. */
 export function startWaitText(kind: string | undefined): string | null {
@@ -24,6 +25,6 @@ export function startWaitText(kind: string | undefined): string | null {
  * turn works (it reviews and closes the workers they wait for), so the turn's status stays.
  */
 export function startWaitStatus(slot: { running?: boolean; start_wait?: string } | null | undefined): EnvironmentStart | null {
-  const text = slot?.running && slot.start_wait !== 'seat' ? startWaitText(slot.start_wait) : null
+  const text = startWaitText(ownStartWait(slot))
   return text === null ? null : { label: text, stage: text, elapsed: '', steps: [] }
 }

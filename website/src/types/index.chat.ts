@@ -1102,6 +1102,9 @@ export interface CrewWorker {
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */
   remote_crew?: string
+  /** What its turn waits for before it starts (`ownStartWait`), read from the live slot
+   *  row (`mergeCrewWorkers`), never sent by the route. Absent on a started or idle one. */
+  start_wait?: string
   /** Set on a turn an app woke the Bot in: the app's name. The row opens a
    *  read-only view: the session belongs to the app, and an ended one is gone. */
   woken_by?: string

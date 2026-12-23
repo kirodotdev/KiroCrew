@@ -8,7 +8,7 @@ import { SIDEBAR_MAX, SIDEBAR_MIN } from '../chat/sidebarWidth'
 import type { TagColumn, TagColumnMode, ChatFolder, ChatSlot } from '../../types'
 
 /** The row fields `crewLaneSets` reads. */
-type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
+type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'start_wait' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>
 import { crewWorkCounts } from '../../lib/crewWork'
 import { crewRootOf } from '../../lib/crewMode'
 import { api } from '../../api/client'
