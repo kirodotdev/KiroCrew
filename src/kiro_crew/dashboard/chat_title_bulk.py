@@ -172,9 +172,18 @@ async def _retitle_one(
         ):
             return _UNCHANGED
         applied_epoch = slot._title_epoch + 1
+        busy_refused = False
+
+        def _writable() -> bool:
+            nonlocal busy_refused
+            if not _still_current(state, slot):
+                return False
+            busy_refused = _is_busy(slot)
+            return not busy_refused
+
         try:
             saved, applied_epoch = await save_regenerated_title(
-                state, slot, title, still_current=lambda: _still_current(state, slot)
+                state, slot, title, still_current=_writable
             )
         except asyncio.CancelledError:
             if (
@@ -187,7 +196,7 @@ async def _retitle_one(
         except Exception:
             logger.warning("Bulk title save failed for slot %s", slot.key, exc_info=True)
             saved = False
-        if not _still_current(state, slot) or slot._title_epoch != applied_epoch:
+        if busy_refused or not _still_current(state, slot) or slot._title_epoch != applied_epoch:
             return _UNCHANGED
         if saved:
             state.push_slot_title(slot.key, title)

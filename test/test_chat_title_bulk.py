@@ -984,6 +984,36 @@ class TestProgress:
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
     @pytest.mark.asyncio
+    async def test_a_turn_that_starts_before_the_write_lock_is_not_retitled(self, monkeypatch):
+        pushed: list[str] = []
+        writes: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def turn_first(state, slot, *, still_current=None):
+            slot._turn_admission_reserved = True
+            if still_current is not None and not still_current():
+                return False
+            writes.append(slot.title)
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", turn_first)
+        slot = _slot("s")
+        slot.title = "Old title"
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert writes == []
+        assert slot.title == "Old title"
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
     async def test_a_save_that_raises_keeps_the_previous_title(self, monkeypatch):
         pushed: list[str] = []
 
