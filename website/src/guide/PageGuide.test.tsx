@@ -13,6 +13,7 @@ import AppGuideHost from './AppGuideHost'
 import { setGuideLayerBusy } from './appGuideStore'
 import { appTargetRef, guideAppRootProps } from './appTargets'
 import { GUIDE_TARGET_WAIT_MS } from './useGuideStepTracker'
+import { GuidePanel } from './GuideLayer'
 import { tickTracker } from '../test/GuideLayerTestUtils'
 import './PageGuide'
 
@@ -78,6 +79,16 @@ const Circle = ({ rect }: GuideStepProps) => <i data-testid="circle" data-rect={
 const Broken = () => { throw new Error('bad drawing') }
 
 const card = () => screen.queryByTestId('guide-pill')
+
+/** Fakes the box of the dashboard's page area (`#main-content`); `set` changes it. */
+function mainContent(box: { top: number; left: number; width: number; height: number }) {
+  const main = document.createElement('div')
+  main.id = 'main-content'
+  let b = box
+  main.getBoundingClientRect = () => ({ ...b, right: b.left + b.width, bottom: b.top + b.height, x: b.left, y: b.top, toJSON: () => ({}) }) as DOMRect
+  document.body.appendChild(main)
+  return { set: (next: typeof box) => { b = next }, remove: () => main.remove() }
+}
 
 async function start() {
   const button = screen.getByText('Show me around')
@@ -210,10 +221,7 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
   it('keeps the card inside the app\'s page area, never over the dashboard beside it', async () => {
     // A page area from x=100 to x=500; centred on the control (x=150) the card
     // would start left of it, over the sidebar.
-    const main = document.createElement('div')
-    main.id = 'main-content'
-    main.getBoundingClientRect = () => ({ top: 0, left: 100, width: 400, height: 768, right: 500, bottom: 768, x: 100, y: 0, toJSON: () => ({}) }) as DOMRect
-    document.body.appendChild(main)
+    const main = mainContent({ top: 0, left: 100, width: 400, height: 768 })
     try {
       render(<Host />)
       await start()
@@ -221,13 +229,99 @@ describe('the page starts its own steps, drawn by the dashboard', () => {
       const left = parseFloat(style.left)
       expect(left).toBeGreaterThanOrEqual(108)
       expect(left + parseFloat(style.width)).toBeLessThanOrEqual(492)
+      // The tracker's next tick updates the page's guide: let it land in act.
+      await tickTracker()
     } finally {
       main.remove()
     }
   })
+
+  // A terminal docked under the page: the page area ends at y=500 of 768.
+  const DOCKED = { top: 0, left: 0, width: 1024, height: 500 }
+
+  it('keeps the card above a terminal docked under the page, waiting for its control or not', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const main = mainContent(DOCKED)
+    try {
+      const view = render(<Host controls={[]} />)
+      await start()
+      await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS) })
+      expect(card()!.dataset.placement).toBe('chip')
+      // Its bottom edge 8px above the area's, its top inside the area.
+      expect(card()!.style.bottom).toBe('276px')
+      expect(card()!.style.maxHeight).toBe('484px')
+      view.rerender(<Host />)
+      await tickTracker(2)
+      expect(card()!.dataset.placement).not.toBe('chip')
+      expect(card()!.style.maxHeight).toBe('484px')
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('follows the page area when it changes size while the control is missing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const observers: ResizeObserverCallback[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { observers.push(cb) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const main = mainContent({ ...DOCKED, height: 768 })
+    try {
+      render(<Host controls={[]} />)
+      await start()
+      await act(async () => { await vi.advanceTimersByTimeAsync(GUIDE_TARGET_WAIT_MS) })
+      expect(card()!.style.bottom).toBe('')
+      main.set(DOCKED)
+      await act(async () => { for (const cb of observers) cb([], {} as ResizeObserver) })
+      expect(card()!.style.bottom).toBe('276px')
+      // The tracker's next tick updates the page's guide: let it land in act.
+      await tickTracker()
+    } finally {
+      main.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('places the dashboard\'s own panel as before: no `area`, no bound but the window', () => {
+    const main = mainContent(DOCKED)
+    try {
+      const props = { obstacles: [], reserved: [], label: 'Guide', reduceMotion: true, panelRef: { current: null } }
+      const view = render(<GuidePanel rect={null} {...props}>step</GuidePanel>)
+      expect(card()!.style.bottom).toBe('')
+      expect(card()!.style.maxHeight).toBe('752px')
+      view.rerender(<GuidePanel rect={{ top: 100, left: 120, width: 60, height: 24 }} {...props}>step</GuidePanel>)
+      expect(card()!.dataset.placement).not.toBe('chip')
+      expect(card()!.style.maxHeight).toBe('752px')
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('scrolls only the step\'s text in a card cut short, keeping Close and Next in view', async () => {
+    render(<Host />)
+    await start()
+    const body = screen.getByTestId('guide-step-body')
+    expect(body.className).toContain('min-h-0')
+    expect(body.className).toContain('overflow-y-auto')
+    expect(body.contains(screen.getByTestId('guide-step-text'))).toBe(true)
+    expect(body.contains(screen.getByTestId('guide-app-close'))).toBe(false)
+    expect(body.contains(screen.getByTestId('guide-next'))).toBe(false)
+  })
 })
 
 describe('the app draws its own look', () => {
+  it('keeps our strip with Close at the top while the app\'s part scrolls', async () => {
+    render(<Host ui={{ showStep: Bubble }} />)
+    await start()
+    const strip = screen.getByTestId('guide-app-strip')
+    expect(strip.className).toContain('sticky')
+    expect(strip.className).toContain('top-0')
+    expect(strip.contains(screen.getByTestId('guide-app-close'))).toBe(true)
+  })
+
   it('draws both parts, under our strip, and reports through the same calls', async () => {
     render(<Host ui={{ highlight: Circle, showStep: Bubble }} />)
     await start()

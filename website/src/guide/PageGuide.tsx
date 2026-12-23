@@ -158,8 +158,11 @@ export default function PageGuide({ host, displayName, active }: { host: AppGuid
           <Fragment key="ours">
             <CardFocus panel={panelEl} wasIn={cardHadFocus} />
             <GuideFromHead app={displayName} onClose={close} />
-            <p className="m-0 break-words" aria-live="polite" data-testid="guide-step-text">{current.text}</p>
-            {current.caution === true && <GuideCaution />}
+            {/* In a card cut to a short page area only this part scrolls: Close and Next stay in view. */}
+            <div className="flex min-h-0 flex-col gap-2 overflow-y-auto" data-testid="guide-step-body">
+              <p className="m-0 break-words" aria-live="polite" data-testid="guide-step-text">{current.text}</p>
+              {current.caution === true && <GuideCaution />}
+            </div>
             <div className="flex justify-end">
               <Btn primary onClick={next} data-testid="guide-next">{last ? t('components.meetCrewmatesFlow.done') : t('components.guideLayer.next')}</Btn>
             </div>

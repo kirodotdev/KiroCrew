@@ -7,7 +7,7 @@
  *
  * Used by `GuideLayer` (an agent's `app.show`) and `PageGuide` (the page's own).
  */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Compass, X } from 'lucide-react'
 import { OverlayPortal } from '../components/overlayRoot'
@@ -53,6 +53,18 @@ export function useAppDrawing(host: AppGuideHostStore | null, step: AppDrawnStep
   const showStep = useAppGuideHostValue(host, h => h.isShown() && !h.failed('showStep') && !!h.ui()?.showStep, false) && drawable
   // Measured only for an app's step: the dashboard's own guides render often.
   const area = step ? pageAreaBox() : NO_AREA
+  // Measured again when the page area changes size (a terminal docked under
+  // it, the sidebar collapsed): nothing else re-renders while the control is
+  // missing or stays put.
+  const [, remeasure] = useReducer((n: number) => n + 1, 0)
+  const stepUp = !!step
+  useEffect(() => {
+    const main = stepUp ? document.getElementById('main-content') : null
+    if (!main || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(remeasure)
+    ro.observe(main)
+    return () => ro.disconnect()
+  }, [stepUp])
 
   // The app may hold `next` and `close` from an earlier render, or call them
   // late (a timer): they act only while the app still draws the step they were

@@ -7568,8 +7568,15 @@ until the document reloads.
   `data-guide-untrusted` and `contain: layout paint`; the highlight layer is the box of
   `#main-content` and is `inert`.
 - A page's guide panel, and an `app.show` card the app draws, never leave the box of
-  `#main-content` (`popoverPlacement`'s `within`): the panel narrows to fit it, and over
-  a control that fills the box it covers part of the control instead.
+  `#main-content` on any side, waiting or anchored (`panelRoom`, used by
+  `popoverPlacement`'s `within` and `GuidePanel`'s `area`): the panel narrows to fit it,
+  is never taller than it, and over a control that
+  fills the box it covers part of the control instead. The chip shown while the control
+  is missing sits above the box's bottom edge (a terminal docked under the page). The box
+  is measured again whenever `#main-content` changes size while a step is up. In a card
+  cut short, the dashboard's own card scrolls only the step's text, keeping Close at the
+  top and Next at the bottom; in a card the app draws, our strip with Close stays at the
+  top and the app's part scrolls under it.
 - `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
   can already press those buttons, so this grants nothing. Each showing of a step has its
   own pair; one kept from an earlier showing, or from a guide that closed, does nothing.

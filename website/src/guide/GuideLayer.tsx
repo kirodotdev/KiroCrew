@@ -432,6 +432,20 @@ export interface PanelPlacement {
   side: 'opposite' | 'beyond-arrow' | 'beside' | 'corner'
 }
 
+/**
+ * The room a guide panel may use: *area* (an app's page area) cut to the
+ * viewport, or the whole viewport. The whole panel, waiting or anchored,
+ * stays inside it by PANEL_MARGIN on every side: `popoverPlacement` places
+ * it there and `GuidePanel` caps its width and height to fit.
+ */
+export function panelRoom(viewport: Viewport, area?: Box): Box {
+  return area
+    ? { top: Math.max(0, area.top), left: Math.max(0, area.left), bottom: Math.min(viewport.height, area.bottom), right: Math.min(viewport.width, area.right) }
+    : { top: 0, left: 0, bottom: viewport.height, right: viewport.width }
+}
+/** *width* cut to fit *room* by PANEL_MARGIN on each side; the whole viewport cuts nothing. */
+const roomWidth = (width: number, room: Box) => Math.min(width, Math.max(0, room.right - room.left - 2 * PANEL_MARGIN))
+
 const overlap = (a: Box, b: Box) =>
   Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
 
@@ -466,18 +480,14 @@ export function popoverPlacement(
   within?: Box,
 ): PanelPlacement {
   const m = PANEL_MARGIN
-  // The room the panel may use: the viewport, cut to `within` when given.
-  const T = within ? Math.max(0, within.top) : 0
-  const L = within ? Math.max(0, within.left) : 0
-  const B = within ? Math.min(viewport.height, within.bottom) : viewport.height
-  const R = within ? Math.min(viewport.width, within.right) : viewport.width
-  const width = within ? Math.min(panelWidth(viewport.width), Math.max(0, R - L - 2 * m)) : panelWidth(viewport.width)
+  const room = panelRoom(viewport, within)
+  const { top: T, left: L, bottom: B, right: R } = room
+  const width = roomWidth(panelWidth(viewport.width), room)
   const arrow = arrowPlacement(rect, viewport, obstacles)
   const outline: Box = { top: rect.top - OUTLINE, left: rect.left - OUTLINE, bottom: rect.top + rect.height + OUTLINE, right: rect.left + rect.width + OUTLINE }
   const arrowBox: Box = { top: arrow.top, left: arrow.left, bottom: arrow.top + ARROW, right: arrow.left + ARROW }
   const maxLeft = Math.max(L + m, R - width - m)
-  // shortcut: an area shorter than the panel keeps it at the area's top and
-  // lets it run past the area's bottom; scroll inside the panel if that bites.
+  // `GuidePanel` caps the panel's height to the room, so it fits top to bottom.
   const maxTop = Math.max(T + m, B - height - m)
   const centred = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, L + m), maxLeft)
   // Above or below, the panel stays beside the target's span: centred on it,
@@ -588,7 +598,8 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   bare?: boolean
   /**
    * The part of the page the panel never leaves (an app's page area): the
-   * anchored panel is placed inside it and the bottom chip is centred in it.
+   * anchored panel is placed inside it, the bottom chip is centred in it and
+   * above its bottom edge, and neither is taller than it.
    * The viewport without it.
    */
   area?: Box
@@ -631,36 +642,45 @@ export function GuidePanel({ rect, obstacles, reserved, label, reduceMotion, pan
   const fullWidth = wide
     ? Math.min(WIDE_PANEL_MAX_WIDTH, Math.max(0, viewport.width - 2 * PANEL_MARGIN))
     : panelWidth(viewport.width)
-  const areaLeft = area ? Math.max(0, area.left) : 0
-  const areaRight = area ? Math.min(viewport.width, area.right) : viewport.width
-  const width = area ? Math.min(fullWidth, Math.max(0, areaRight - areaLeft - 2 * PANEL_MARGIN)) : fullWidth
+  const room = panelRoom(viewport, area)
+  const width = roomWidth(fullWidth, room)
   const place = rect ? popoverPlacement(rect, viewport, height, obstacles, reserved, area) : null
   const style: React.CSSProperties = place
     ? { top: place.top, left: place.left, width: place.width }
     : { width }
   if (!place && area) {
-    style.left = Math.max(areaLeft + PANEL_MARGIN, (areaLeft + areaRight - width) / 2)
+    style.left = Math.max(room.left + PANEL_MARGIN, (room.left + room.right - width) / 2)
     style.right = 'auto'
     style.marginLeft = 0
     style.marginRight = 0
   }
-  // The bottom chip sits above the composer, never over what is typed there.
   if (!place) {
+    // Above the room's bottom edge (a terminal docked under the page); a room
+    // that reaches the window's bottom keeps the class's safe-area inset.
+    if (room.bottom < viewport.height) style.bottom = viewport.height - room.bottom + PANEL_MARGIN
+    // The bottom chip sits above the composer, never over what is typed there.
     const below = keepClearBoxes(viewport).filter(b => b.bottom >= viewport.height - KEEP_CLEAR_REPLY_PX * 3)
     if (below.length > 0) {
-      style.bottom = viewport.height - Math.min(...below.map(b => b.top)) + PANEL_MARGIN
+      const clear = viewport.height - Math.min(...below.map(b => b.top)) + PANEL_MARGIN
+      style.bottom = typeof style.bottom === 'number' ? Math.max(style.bottom, clear) : clear
       // On a wide screen the chip sits at the composer's right edge, away
       // from the left-aligned reply it would otherwise cover.
       if (viewport.width >= NARROW) {
         const right = Math.max(...below.map(b => b.right))
-        style.left = Math.max(areaLeft + PANEL_MARGIN, Math.min(right - width, areaRight - width - PANEL_MARGIN))
+        style.left = Math.max(room.left + PANEL_MARGIN, Math.min(right - width, room.right - width - PANEL_MARGIN))
         style.right = 'auto'
         style.marginLeft = 0
         style.marginRight = 0
       }
     }
   }
-  style.maxHeight = Math.max(0, viewport.height - 2 * PANEL_MARGIN)
+  // Never taller than the room, so its top stays inside too: the panel
+  // scrolls inside. With an area, the chip's height runs from its own bottom
+  // edge, which the class puts 16px plus the safe-area inset above the
+  // window's bottom.
+  if (place || !area) style.maxHeight = Math.max(0, room.bottom - room.top - 2 * PANEL_MARGIN)
+  else if (typeof style.bottom === 'number') style.maxHeight = Math.max(0, viewport.height - style.bottom - room.top - PANEL_MARGIN)
+  else style.maxHeight = `max(0px, calc(${room.bottom - room.top - 3 * PANEL_MARGIN}px - env(safe-area-inset-bottom)))`
   return <OverlayPortal>
     <motion.div
       ref={ref}
