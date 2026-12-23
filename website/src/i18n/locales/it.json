@@ -2331,7 +2331,12 @@
       "copy_user_id": "Copia ID utente",
       "user_id_copied": "Copiato",
       "user_id_copy_failed": "Copia non riuscita",
-      "usage_window_not_started": "Inizia con la tua prossima richiesta"
+      "usage_window_not_started": "Inizia con la tua prossima richiesta",
+      "upgrade_plan": "Passa a un piano superiore",
+      "using_add_on_credits": "In uso i crediti aggiuntivi",
+      "using_bonus_credits": "In uso i crediti bonus",
+      "usage_limit_reached": "{{name}}: limite raggiunto. Puoi continuare dopo {{time}}.",
+      "buy_add_on_credits": "Acquista crediti aggiuntivi"
     },
     "agentDropdownList": {
       "active_in_this_session": "Attivo in questa sessione",

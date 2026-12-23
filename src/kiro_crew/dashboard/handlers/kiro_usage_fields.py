@@ -2,7 +2,8 @@
 
 :func:`kiro_usage_api._map_response` reads the credit pool; this module reads the
 rest of the answer: the plan name and reset date every reading carries
-(:func:`plan_fields`), the signed-in user's id (:func:`user_id_field`), and the plan
+(:func:`plan_fields`), what the plan lets its user do at a limit
+(:func:`plan_options`), the signed-in user's id (:func:`user_id_field`), and the plan
 pool's time windows (:func:`with_windows`).
 
 The wire names live only in :mod:`kiro_crew.usage_limit_contract`; what leaves here
@@ -94,6 +95,23 @@ def plan_fields(data: Mapping[str, Any]) -> dict[str, object]:
     return out
 
 
+def plan_options(data: Mapping[str, Any]) -> dict[str, object]:
+    """What the plan lets its user do once a limit is reached: ``can_upgrade``, ``can_buy_add_ons``.
+
+    Each is ``True`` only when the service says so and absent otherwise, so an answer
+    that says nothing offers nothing.
+    """
+    sub = data.get(contract.SUBSCRIPTION_KEY)
+    if not isinstance(sub, Mapping):
+        return {}
+    out: dict[str, object] = {}
+    if sub.get(contract.UPGRADE_CAPABILITY_KEY) == contract.UPGRADE_CAPABLE:
+        out["can_upgrade"] = True
+    if sub.get(contract.ADD_ON_CAPABILITY_KEY) == contract.ADD_ON_CAPABLE:
+        out["can_buy_add_ons"] = True
+    return out
+
+
 def window_fields(windows: list[contract.UsageWindowReading]) -> list[dict[str, object]]:
     """*windows* as the dashboard's bars, in the service's order."""
     out: list[dict[str, object]] = []
@@ -116,9 +134,9 @@ def with_windows(
     *pool* is the ``usageBreakdownList`` entry the credit reading was read from (the
     plan pool), ``None`` when the answer has none. With no windows, *mapped* is
     returned unchanged. With windows, the reading keeps everything but the monthly
-    numbers and gains ``windows``; with windows and no credit reading, the windows
-    and *balances* (the bonuses, packs, shared pool and currency read beside the
-    plan pool) ARE the reading. No side effect: the pause rule learns the windows
+    numbers and gains ``windows`` and :func:`plan_options`; with windows and no credit
+    reading, the windows and *balances* (the bonuses, packs, shared pool and currency
+    read beside the plan pool) ARE the reading. No side effect: the pause rule learns the windows
     only once the reading is published (``sessions._publish_usage``).
     """
     windows = contract.usage_windows_of(pool, _now()) or []
@@ -128,6 +146,7 @@ def with_windows(
         mapped if mapped is not None else {"source": "api", **plan_fields(data), **(balances or {})}
     )
     reading = {k: v for k, v in base.items() if k not in _MONTHLY_FIELDS}
+    reading.update(plan_options(data))
     reading["windows"] = window_fields(windows)
     return reading
 

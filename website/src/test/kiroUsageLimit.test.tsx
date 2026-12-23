@@ -1,0 +1,154 @@
+import { screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { KiroCreditUsage, KiroUsagePayload } from '../api/client'
+import { parseKiroUsagePayload } from '../api/kiroUsage'
+import { extraCreditsInUse, limitOptions, packsByUse, windowToWaitFor } from '../api/kiroUsageLimit'
+import KiroAccountModal from '../components/KiroAccountModal'
+import { fmtResetTime } from '../components/KiroUsageWindows'
+import { renderWithProviders } from './helpers'
+
+vi.mock('../api/client', async importOriginal => {
+  const mod = await importOriginal<typeof import('../api/client')>()
+  return {
+    ...mod,
+    api: {
+      ...mod.api,
+      sessionsUsageRefresh: vi.fn(),
+      kiroUsage: vi.fn(async () => ({ sessions: { daily_history: [] }, billing: {} })),
+      kirocrewConfig: vi.fn(async () => ({ agent: { acp_backend: 'kas' } })),
+      kasLoginStatus: vi.fn(async () => ({ authenticated: true, provider: 'Google', identity: 'social' })),
+      viewerOwnerOk: vi.fn(async () => true),
+    },
+  }
+})
+
+const NOW = new Date(2026, 11, 22, 10, 0).getTime()
+const HOUR = 3_600
+const at = (hours: number) => NOW / 1000 + hours * HOUR
+const SPENT_5H = { name: '5-hour limit', percent: 100, resets_at: at(2) }
+const SPENT_WEEK = { name: 'Weekly limit', percent: 100, resets_at: at(72) }
+const WEEK = { name: 'Weekly limit', percent: 24, resets_at: at(72) }
+const ALLOWED = { can_upgrade: true, can_buy_add_ons: true }
+
+const read = (usage: KiroUsagePayload) => parseKiroUsagePayload({ usage }) as KiroCreditUsage
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('windowToWaitFor', () => {
+  it('names the spent window that resets last', () => {
+    expect(windowToWaitFor(read({ windows: [SPENT_5H, SPENT_WEEK] }), NOW)?.name).toBe('Weekly limit')
+    expect(windowToWaitFor(read({ windows: [SPENT_5H, WEEK] }), NOW)?.name).toBe('5-hour limit')
+  })
+
+  it('names none when nothing is spent, or once the reset has passed', () => {
+    expect(windowToWaitFor(read({ windows: [WEEK] }), NOW)).toBeUndefined()
+    expect(windowToWaitFor(read({ windows: [SPENT_5H] }), NOW + 3 * HOUR * 1000)).toBeUndefined()
+  })
+
+  it('names none while bonus or add-on credits are left', () => {
+    const windows = [SPENT_5H, WEEK]
+    expect(windowToWaitFor(read({ windows, add_on_credits: { left: 1, total: 10 } }), NOW)).toBeUndefined()
+    expect(windowToWaitFor(read({ windows, bonus_credits: [{ name: 'Bonus', used: 1, total: 10 }] }), NOW)).toBeUndefined()
+    expect(windowToWaitFor(read({
+      windows,
+      add_on_credits: { left: 0, total: 10 },
+      bonus_credits: [{ name: 'Bonus', used: 10, total: 10 }],
+    }), NOW)?.name).toBe('5-hour limit')
+  })
+})
+
+describe('extraCreditsInUse', () => {
+  it('uses bonus credits before add-on credits', () => {
+    const add_on_credits = { left: 5, total: 10 }
+    expect(extraCreditsInUse(read({ windows: [WEEK], add_on_credits, bonus_credits: [{ name: 'B', used: 0, total: 5 }] }))).toBe('bonus')
+    expect(extraCreditsInUse(read({ windows: [WEEK], add_on_credits, bonus_credits: [{ name: 'B', used: 5, total: 5 }] }))).toBe('add_on')
+    expect(extraCreditsInUse(read({ windows: [WEEK] }))).toBeUndefined()
+  })
+})
+
+describe('limitOptions', () => {
+  it('offers only what the plan says it allows', () => {
+    expect(limitOptions(read({ windows: [WEEK] }))).toEqual({ upgrade: false, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], can_upgrade: true }))).toEqual({ upgrade: true, buyAddOns: false })
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type: 'BuilderId' }))).toEqual({ upgrade: true, buyAddOns: true })
+  })
+
+  it.each(['IamIdentityCenter', 'ExternalIdp'])('offers nothing to an organization account (%s)', account_type => {
+    expect(limitOptions(read({ windows: [WEEK], ...ALLOWED, account_type }))).toEqual({ upgrade: false, buyAddOns: false })
+  })
+})
+
+describe('packsByUse', () => {
+  it('puts the pack in use first and the used up last, the soonest to expire first within each', () => {
+    const packs = [
+      { used: 10, total: 10, daysLeft: 1 },
+      { used: 0, total: 10, daysLeft: 300 },
+      { used: 0, total: 10, daysLeft: 200 },
+      { used: 0, total: 10 },
+      { used: 4, total: 10, daysLeft: 90 },
+    ]
+    expect(packsByUse(packs)).toEqual([packs[4], packs[2], packs[1], packs[3], packs[0]])
+    expect(packs[0].used).toBe(10)
+  })
+})
+
+describe('the add-on packs of a reading', () => {
+  it('keeps at most five, and drops a malformed one', () => {
+    const pack = { used: 1, total: 10, days_left: 5 }
+    const add_on_credits = { left: 5, total: 10, packs: [{ used: 1, total: 0 }, null, ...Array.from({ length: 6 }, () => pack)] as never }
+    expect(read({ windows: [WEEK], add_on_credits }).addOnCredits?.packs).toEqual(
+      Array.from({ length: 3 }, () => ({ used: 1, total: 10, daysLeft: 5 })),
+    )
+  })
+})
+
+describe('fmtResetTime', () => {
+  it('shows the time alone today, and the day with it later', () => {
+    expect(fmtResetTime(at(2) * 1000)).not.toContain('Dec')
+    expect(fmtResetTime(at(72) * 1000)).toContain('Dec 25')
+  })
+})
+
+describe('a reached limit in the account popup', () => {
+  const open = (usage: KiroUsagePayload) =>
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={read({ email: 'owner@example.com', ...usage })} />)
+
+  it('says which window, until when, and links to the upgrade and the add-on credits', async () => {
+    open({ windows: [SPENT_5H, WEEK], ...ALLOWED })
+    const notice = await screen.findByTestId('kiro-usage-limit-reached')
+    expect(notice).toHaveTextContent('5-hour limit reached. You can continue after 12:00')
+    expect(within(notice).getByRole('link', { name: /Upgrade plan/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account#upgrade')
+    expect(within(notice).getByRole('link', { name: /Buy add-on credits/ })).toHaveAttribute('href', 'https://app.kiro.dev/settings/account')
+    expect(screen.queryByText(/^Using /)).toBeNull()
+  })
+
+  it('offers no link the plan does not allow', async () => {
+    open({ windows: [SPENT_5H, WEEK] })
+    expect(within(await screen.findByTestId('kiro-usage-limit-reached')).queryByRole('link')).toBeNull()
+  })
+
+  it('says what pays on the spent bar, and shows no notice, while add-on credits are left', async () => {
+    open({ windows: [SPENT_5H, WEEK], add_on_credits: { left: 5, total: 10 }, ...ALLOWED })
+    const [spent, running] = await screen.findAllByTestId('kiro-usage-window')
+    expect(spent).toHaveTextContent('Using add-on credits')
+    expect(running).not.toHaveTextContent('Using')
+    expect(screen.queryByTestId('kiro-usage-limit-reached')).toBeNull()
+  })
+
+  it('lists the packs in the order they are used', async () => {
+    open({
+      windows: [WEEK],
+      add_on_credits: { left: 15, total: 30, packs: [{ used: 10, total: 10, days_left: 3 }, { used: 5, total: 20, days_left: 300 }] },
+    })
+    const rows = (await screen.findByTestId('kiro-credits-add-on-packs')).children
+    expect(rows[0]).toHaveTextContent('Used: 5 / 20')
+    expect(rows[1]).toHaveTextContent('Used: 10 / 10')
+  })
+})

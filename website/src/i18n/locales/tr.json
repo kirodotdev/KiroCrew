@@ -5396,7 +5396,12 @@
       "copy_user_id": "Kullanıcı kimliğini kopyala",
       "user_id_copied": "Kopyalandı",
       "user_id_copy_failed": "Kopyalanamadı",
-      "usage_window_not_started": "Bir sonraki isteğinle başlar"
+      "usage_window_not_started": "Bir sonraki isteğinle başlar",
+      "upgrade_plan": "Planı yükselt",
+      "using_add_on_credits": "Ek kredi kullanılıyor",
+      "using_bonus_credits": "Bonus kredi kullanılıyor",
+      "usage_limit_reached": "{{name}} doldu. {{time}} sonrasında devam edebilirsin.",
+      "buy_add_on_credits": "Ek kredi satın al"
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Oturum açma komutunu kopyala",

@@ -7,6 +7,7 @@
  * One parser means the reading the modal shows after a click can never be
  * normalized differently from the reading the pill polls thirty seconds later.
  */
+import type { KiroAddOnPack } from './kiroUsageTypes'
 import type { KiroAddOnCredits, KiroAmounts, KiroAmountsPayload, KiroCreditPool, KiroCreditUsage, KiroUsagePayload, KiroUsageWindow } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
@@ -17,6 +18,7 @@ const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
 // 0 to 100 used, with a short name).
 const MAX_KIRO_WINDOWS = 5
 const MAX_KIRO_WINDOW_NAME_CHARS = 60
+const MAX_KIRO_ADD_ON_PACKS = 5
 
 /** One validated window, or `undefined` for a malformed one. */
 function parseUsageWindow(raw: unknown): KiroUsageWindow | undefined {
@@ -59,16 +61,42 @@ function credits(raw: unknown): number | undefined {
     : undefined
 }
 
+/** Whole days left on a grant or pack within the gateway's bound, or `undefined`. */
+function daysLeft(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= MAX_KIRO_BONUS_DAYS_LEFT
+    ? raw
+    : undefined
+}
+
+/** The packs the gateway lists beside the sums, validated; a malformed one is dropped. */
+function parseAddOnPacks(raw: unknown): KiroAddOnPack[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, MAX_KIRO_ADD_ON_PACKS).flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return []
+    const pack = entry as { used?: unknown; total?: unknown; days_left?: unknown }
+    const used = credits(pack.used)
+    const total = credits(pack.total)
+    if (used === undefined || total === undefined || total <= 0) return []
+    return [{ used, total, daysLeft: daysLeft(pack.days_left), ...parseAmounts(entry as KiroAmountsPayload) }]
+  })
+}
+
 /** The purchased credit packs, summed and validated; `undefined` when the gateway sent none. */
 function parseAddOnCredits(raw: unknown): KiroAddOnCredits | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const { left, total } = raw as { left?: unknown; total?: unknown }
+  const { left, total, packs: listed } = raw as { left?: unknown; total?: unknown; packs?: unknown }
   // A sum, so not held to the one-pack bound `credits()` applies.
   const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
   const l = finite(left)
   const t = finite(total)
   if (l === undefined || t === undefined || t <= 0) return undefined
-  return { left: Math.min(l, t), total: t, ...parseAmounts(raw as KiroAmountsPayload) }
+  const packs = parseAddOnPacks(listed)
+  return {
+    left: Math.min(l, t),
+    total: t,
+    ...parseAmounts(raw as KiroAmountsPayload),
+    ...(packs.length > 0 ? { packs } : {}),
+  }
 }
 
 /** The organization's shared credit pool, validated; `undefined` when the gateway sent none. */
@@ -132,6 +160,8 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   const bars = {
     ...(windows.length > 0 ? { windows } : {}),
     ...(currency ? { currency } : {}),
+    ...(u.can_upgrade === true ? { canUpgrade: true } : {}),
+    ...(u.can_buy_add_ons === true ? { canBuyAddOns: true } : {}),
   }
   const addOnCredits = parseAddOnCredits(u.add_on_credits)
   const creditPool = parseCreditPool(u.credit_pool)

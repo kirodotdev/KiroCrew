@@ -881,14 +881,24 @@ def _bounded(value: object) -> float | None:
     return f
 
 
+def _days_left(expires_at: object) -> int | None:
+    """Whole days until *expires_at* (epoch seconds), as kiro-cli's ``/usage`` counts them.
+
+    ``None`` when the time is missing, unreadable, past or out of range.
+    """
+    try:
+        days = math.floor((float(expires_at) - time.time()) / 86400)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return days if 0 <= days <= _MAX_BONUS_DAYS_LEFT else None
+
+
 def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
     """The active bonus grants GetUsageLimits nests under the CREDIT entry (``bonuses``).
 
     Each grant names itself in ``displayName``; ``bonusCode`` is a redemption code
     and is never shown. A grant whose ``status`` is present and not ``ACTIVE`` is
-    over. ``days_left`` is the whole days until ``expiresAt`` (epoch seconds), as
-    kiro-cli's ``/usage`` shows it, and is omitted when the time is missing or out
-    of range.
+    over. ``days_left`` comes from ``expiresAt`` (:func:`_days_left`).
     """
     grants = credit.get("bonuses")
     if not isinstance(grants, list):
@@ -918,22 +928,38 @@ def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
             "used": used,
             "total": limit,
         }
-        try:
-            seconds_left = float(g.get("expiresAt")) - time.time()  # type: ignore[arg-type]
-            days: int | None = math.floor(seconds_left / 86400)
-        except (TypeError, ValueError, OverflowError):
-            days = None
-        if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
+        days = _days_left(g.get("expiresAt"))
+        if days is not None:
             entry["days_left"] = days
         entry.update(_amounts(g, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
         out.append(entry)
     return out
 
 
-def _add_on_totals(b: dict) -> dict[str, float] | None:
+def _add_on_packs(meta: dict) -> list[dict[str, object]]:
+    """The packs of an ``addOnMetadata``: ``{"used", "total"}``, ``days_left`` and money when sent."""
+    listed = meta.get(contract.ADD_ONS_KEY)
+    out: list[dict[str, object]] = []
+    for pack in listed[: contract.MAX_ADD_ONS] if isinstance(listed, list) else []:
+        if not isinstance(pack, dict):
+            continue
+        used, total = _bounded(pack.get("currentUsage")), _bounded(pack.get("usageLimit"))
+        if used is None or total is None or total <= 0:
+            continue
+        entry: dict[str, object] = {"used": used, "total": total}
+        days = _days_left(pack.get("expiresAt"))
+        if days is not None:
+            entry["days_left"] = days
+        entry.update(_amounts(pack, contract.USED_AMOUNT_KEY, contract.LIMIT_AMOUNT_KEY))
+        out.append(entry)
+    return out
+
+
+def _add_on_totals(b: dict) -> dict[str, object] | None:
     """An entry's ``addOnMetadata`` totals as ``{"left", "total"}``, plus money amounts when sent.
 
-    The pack bar always reads the totals: ``addOns[]`` lists at most five packs.
+    The pack bar always reads the totals: ``addOns[]`` lists at most five packs. Those
+    it lists are kept beside them as ``packs`` (:func:`_add_on_packs`).
     """
     meta = b.get(contract.ADD_ON_METADATA_KEY)
     if not isinstance(meta, dict):
@@ -942,16 +968,19 @@ def _add_on_totals(b: dict) -> dict[str, float] | None:
     total = _bounded(meta.get(contract.ADD_ON_TOTAL_LIMIT_KEY))
     if used is None or total is None or total <= 0:
         return None
-    out = {"left": max(total - min(used, total), 0.0), "total": total}
+    out: dict[str, object] = {"left": max(total - min(used, total), 0.0), "total": total}
     out.update(
         _amounts(
             meta, contract.ADD_ON_TOTAL_USED_AMOUNT_KEY, contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY
         )
     )
+    packs = _add_on_packs(meta)
+    if packs:
+        out["packs"] = packs
     return out
 
 
-def _add_on_credits(breakdowns: list[dict]) -> dict[str, float] | None:
+def _add_on_credits(breakdowns: list[dict]) -> dict[str, object] | None:
     """The add-on credit packs of an answer, as one bar.
 
     The plan pool's own ``addOnMetadata`` totals win (:func:`_add_on_totals`); another

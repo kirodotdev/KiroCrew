@@ -147,6 +147,34 @@ def test_a_windows_reading_with_no_monthly_limit_keeps_its_balances(monkeypatch)
     assert usage["add_on_credits"] == {"left": 300.0, "total": 400.0}
 
 
+@pytest.mark.parametrize(
+    ("says", "offers"),
+    [
+        ({}, {}),
+        (
+            {"upgradeCapability": "UPGRADE_CAPABLE", "overageCapability": "OVERAGE_CAPABLE"},
+            {"can_upgrade": True, "can_buy_add_ons": True},
+        ),
+        (
+            {"upgradeCapability": "UPGRADE_INCAPABLE", "overageCapability": "OVERAGE_CAPABLE"},
+            {"can_buy_add_ons": True},
+        ),
+        ({"upgradeCapability": True, "overageCapability": ["OVERAGE_CAPABLE"]}, {}),
+    ],
+)
+def test_a_windows_reading_carries_only_what_the_plan_says_it_allows(monkeypatch, says, offers):
+    body = _credit(windows=_windows())
+    body["subscriptionInfo"].update(says)
+    usage = _read(monkeypatch, body).usage
+    assert {k: v for k, v in usage.items() if k.startswith("can_")} == offers
+
+
+def test_a_monthly_reading_carries_no_plan_options(monkeypatch):
+    body = _credit()
+    body["subscriptionInfo"].update({"upgradeCapability": "UPGRADE_CAPABLE"})
+    assert "can_upgrade" not in _read(monkeypatch, body).usage
+
+
 def test_windows_outside_the_plan_pool_are_not_read(monkeypatch):
     body = {**_credit(), contract.USAGE_WINDOWS_KEY: _windows()}
     result = _read(monkeypatch, body)
@@ -442,6 +470,34 @@ class TestMoneyAmounts:
         usage = _read(monkeypatch, body).usage
         assert "used_amount" not in usage["bonus_credits"][0]
         assert usage["add_on_credits"]["used_amount"] == 6.0
+
+    def test_the_listed_packs_ride_beside_the_totals(self, monkeypatch):
+        monkeypatch.setattr(api.time, "time", lambda: _NOW)
+        body = self._body()
+        body["usageBreakdownList"][0][contract.ADD_ON_METADATA_KEY][contract.ADD_ONS_KEY] = [
+            {
+                "currentUsage": 150,
+                "usageLimit": 250,
+                "expiresAt": _NOW + 30 * 86_400,
+                contract.USED_AMOUNT_KEY: 6,
+                contract.LIMIT_AMOUNT_KEY: 10,
+            },
+            {"currentUsage": 0, "usageLimit": 250},
+            {"currentUsage": 1, "usageLimit": 0},
+            "nope",
+        ]
+        add_on = _read(monkeypatch, body).usage["add_on_credits"]
+        assert add_on["packs"] == [
+            {
+                "used": 150.0,
+                "total": 250.0,
+                "days_left": 30,
+                "used_amount": 6.0,
+                "limit_amount": 10.0,
+            },
+            {"used": 0.0, "total": 250.0},
+        ]
+        assert (add_on["left"], add_on["total"]) == (350.0, 500.0)
 
     def test_the_add_on_totals_win_over_the_listed_packs(self, monkeypatch):
         body = self._body()

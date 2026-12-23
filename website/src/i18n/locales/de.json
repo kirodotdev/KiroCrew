@@ -2285,7 +2285,12 @@
       "copy_user_id": "Benutzer-ID kopieren",
       "user_id_copied": "Kopiert",
       "user_id_copy_failed": "Kopieren fehlgeschlagen",
-      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage"
+      "usage_window_not_started": "Beginnt mit deiner nächsten Anfrage",
+      "upgrade_plan": "Plan upgraden",
+      "using_add_on_credits": "Zusätzliche Credits werden verwendet",
+      "using_bonus_credits": "Bonus-Credits werden verwendet",
+      "usage_limit_reached": "{{name}} erreicht. Du kannst nach {{time}} weitermachen.",
+      "buy_add_on_credits": "Zusätzliche Credits kaufen"
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",

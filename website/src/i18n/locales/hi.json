@@ -2285,7 +2285,12 @@
       "copy_user_id": "यूज़र ID कॉपी करो",
       "user_id_copied": "कॉपी हो गया",
       "user_id_copy_failed": "कॉपी नहीं हो सका",
-      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा"
+      "usage_window_not_started": "तुम्हारे अगले अनुरोध से शुरू होगा",
+      "upgrade_plan": "प्लान अपग्रेड करो",
+      "using_add_on_credits": "अतिरिक्त क्रेडिट इस्तेमाल हो रहे हैं",
+      "using_bonus_credits": "बोनस क्रेडिट इस्तेमाल हो रहे हैं",
+      "usage_limit_reached": "{{name}} पूरी हो गई। {{time}} के बाद तुम जारी रख सकते हो।",
+      "buy_add_on_credits": "अतिरिक्त क्रेडिट खरीदो"
     },
     "agentDropdownList": {
       "active_in_this_session": "इस सत्र में सक्रिय",

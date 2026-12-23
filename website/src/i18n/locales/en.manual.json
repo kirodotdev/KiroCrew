@@ -1112,7 +1112,12 @@
       "copy_user_id": "Copy user ID",
       "user_id_copied": "Copied",
       "user_id_copy_failed": "Copy failed",
-      "usage_window_not_started": "Starts with your next request"
+      "usage_window_not_started": "Starts with your next request",
+      "upgrade_plan": "Upgrade plan",
+      "using_add_on_credits": "Using add-on credits",
+      "using_bonus_credits": "Using bonus credits",
+      "usage_limit_reached": "{{name}} reached. You can continue after {{time}}.",
+      "buy_add_on_credits": "Buy add-on credits"
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",

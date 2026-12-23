@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, AlertTriangle, ArrowRight, Coins, ExternalLink, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
+import { AlertCircle, AlertTriangle, ArrowRight, Coins, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
 
 import { api } from '../api/client'
+import type { KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
 import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
+import { packsByUse } from '../api/kiroUsageLimit'
 import { accountProviderLabel, providerLabelFromWire } from './kasProviderLabel'
 import { forecastCreditRunOut } from '../api/creditForecast'
 import { providerUsageQuery } from '../api/providerUsageQuery'
@@ -23,7 +25,8 @@ import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/u
 import AccountUserIdCopy from './AccountUserIdCopy'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
-import { fmtAmount, UsageWindowBars } from './KiroUsageWindows'
+import KiroAccountPageLink from './KiroAccountPageLink'
+import { fmtAmount, UsageWindows } from './KiroUsageWindows'
 import Modal from './Modal'
 import { Btn } from './ui'
 
@@ -134,20 +137,9 @@ interface KiroAccountModalProps {
   usage: KiroAccountUsage
 }
 
-const KIRO_ACCOUNT_URL = 'https://app.kiro.dev/settings/account'
-
 /** The shared route from account details to Kiro's account and subscription page. */
 export function ManageKiroAccountLink() {
-  return (
-    <a
-      href={KIRO_ACCOUNT_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline"
-    >
-      {i18nT('app.manage_account')} <ExternalLink className="lucide-inline" />
-    </a>
-  )
+  return <KiroAccountPageLink>{i18nT('app.manage_account')}</KiroAccountPageLink>
 }
 
 /** The e-mail hide toggle, read through `usePersistedBool(key, true)` here and on the Kiro sign-in card, which live-syncs both. */
@@ -249,6 +241,34 @@ function formatCredits(value: number): string {
   return fmtNumber(value, { maximumFractionDigits: 2 })
 }
 
+/** *grant*'s money used and granted, formatted, when the service sends both; never converted from credits. */
+function grantMoney(grant: KiroAmounts, currency?: string): { used: string; total: string } | undefined {
+  return currency && grant.usedAmount !== undefined && grant.limitAmount !== undefined
+    ? { used: fmtAmount(grant.usedAmount, currency), total: fmtAmount(grant.limitAmount, currency) }
+    : undefined
+}
+
+/** The small line under a bonus grant or an add-on pack: what is used of it, and the days it has left. */
+function GrantLine({ grant, currency, showUsed = true }: {
+  grant: KiroAmounts & { used: number; total: number; daysLeft?: number }
+  currency?: string
+  showUsed?: boolean
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 text-[11px] text-muted">
+      <span>
+        {showUsed && i18nT('components.kiroAccountModal.used_credits', grantMoney(grant, currency) ?? {
+          used: formatCredits(grant.used),
+          total: formatCredits(grant.total),
+        })}
+      </span>
+      {grant.daysLeft != null && (
+        <span>{i18nT('components.kiroAccountModal.days_until_expiration', { count: fmtNumber(grant.daysLeft) })}</span>
+      )}
+    </div>
+  )
+}
+
 function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; currency?: string }) {
   if (grants.length === 0) return null
 
@@ -261,17 +281,13 @@ function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; cu
       <div className="divide-y divide-border px-3">
         {grants.map((grant, index) => {
           const remaining = Math.max(grant.total - grant.used, 0)
-          // Money when the service sends it; never converted from credits here.
-          const money = currency && grant.usedAmount !== undefined && grant.limitAmount !== undefined
-            ? { used: fmtAmount(grant.usedAmount, currency), total: fmtAmount(grant.limitAmount, currency) }
-            : undefined
           return (
             <div key={`${grant.name}-${index}`} className="py-2.5">
               <div className="flex items-baseline justify-between gap-4">
                 <span className="min-w-0 truncate text-[12px] font-medium text-text" title={grant.name}>
                   {grant.name}
                 </span>
-                {!money && (
+                {!grantMoney(grant, currency) && (
                   <span className="shrink-0 text-[12px] font-semibold text-text">
                     {i18nT('components.kiroAccountModal.remaining_credit_balance', {
                       count: formatCredits(remaining),
@@ -279,21 +295,7 @@ function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; cu
                   </span>
                 )}
               </div>
-              <div className="mt-1 flex items-center justify-between gap-4 text-[11px] text-muted">
-                <span>
-                  {i18nT('components.kiroAccountModal.used_credits', money ?? {
-                    used: formatCredits(grant.used),
-                    total: formatCredits(grant.total),
-                  })}
-                </span>
-                {grant.daysLeft != null && (
-                  <span>
-                    {i18nT('components.kiroAccountModal.days_until_expiration', {
-                      count: fmtNumber(grant.daysLeft),
-                    })}
-                  </span>
-                )}
-              </div>
+              <div className="mt-1"><GrantLine grant={grant} currency={currency} /></div>
             </div>
           )
         })}
@@ -869,11 +871,13 @@ export function CreditUsage({
   // shared pool's user with no personal limit has no balance to draw a bar for.
   const creditsShown = !usage.noLimit && (!usage.windows || usage.limit > 0)
   const addOn = usage.addOnCredits
+  const addOnMoney = addOn && grantMoney(addOn, usage.currency)
+  const packs = packsByUse(addOn?.packs ?? []).filter((pack, _i, all) => all.length > 1 || pack.daysLeft != null)
 
   return (
     <div className="flex flex-col gap-3">
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
-      {usage.windows && <UsageWindowBars windows={usage.windows} />}
+      {usage.windows && <UsageWindows usage={usage} windows={usage.windows} />}
       {usage.windows && !creditsShown && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
       {usage.noLimit && (<>
         <div data-testid="kiro-credits-shared-pool">
@@ -943,16 +947,19 @@ export function CreditUsage({
         <div className="rounded-lg border border-border px-3" data-testid="kiro-credits-add-on">
           <DetailRow
             label={i18nT('components.kiroAccountModal.additional_credits')}
-            value={addOn.usedAmount !== undefined && addOn.limitAmount !== undefined && usage.currency
-              ? i18nT('components.kiroAccountModal.used_credits', {
-                  used: fmtAmount(addOn.usedAmount, usage.currency),
-                  total: fmtAmount(addOn.limitAmount, usage.currency),
-                })
+            value={addOnMoney
+              ? i18nT('components.kiroAccountModal.used_credits', addOnMoney)
               : i18nT('components.kiroAccountModal.additional_credits_value', {
                   left: fmtNumber(addOn.left),
                   total: fmtNumber(addOn.total),
                 })}
           />
+          {packs.length > 0 && (
+            <div className="flex flex-col gap-1.5 py-2.5" data-testid="kiro-credits-add-on-packs">
+              {/* One pack repeats the sum above, so only its days left are new. */}
+              {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={packs.length > 1} />)}
+            </div>
+          )}
         </div>
       )}
       {usage.creditPool && (
