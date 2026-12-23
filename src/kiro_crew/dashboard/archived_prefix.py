@@ -62,6 +62,33 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
+def archived_request(conv_log: ConversationLog, key: str, before: int) -> dict[str, Any] | None:
+    """The newest prompt older than *key*'s chained live row *before*, archived rows included.
+
+    For Continue, whose turn can be longer than the rows a rotation left live, once
+    ``prompt_above.newest_durable_prompt_before`` found none in those. ``None`` when
+    there is none. BLOCKING. Raises ``OSError`` when the archive cannot be read as
+    far as the answer.
+    """
+    from kiro_crew import history_archive_tail as tail
+
+    if not tail.has_archive(conv_log, key, chained=True):
+        return None
+    newer = conv_log.read_messages_chained_page(key, limit=0).total - before
+    user = frozenset({"user"})
+    beyond, skip = tail.after_newest(newer, lambda raw: tail.other_role(raw, user))
+    found, whole = tail.newest_first(
+        conv_log,
+        key,
+        lambda rows: next(filter(prompt_above.is_prompt_row, beyond(rows)), None),
+        chained=True,
+        skip=skip,
+    )
+    if found is None and not whole:
+        raise tail.ArchivedRowsUnreadable(key, [])
+    return found
+
+
 async def live_offset(
     conv_log: ConversationLog | None,
     slot: Any,

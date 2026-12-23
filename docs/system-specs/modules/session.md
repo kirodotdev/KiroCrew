@@ -64,11 +64,15 @@ interruption, so the bulk Resume offers the chat. An error row or notices alone
 over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
 same guard and reads that request from the saved rows off the loop
 (`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
-continuation keeps. On a window with no floor, a request the read does not find
+continuation keeps, and for whether another person sent it
+(`outside_text.older_request_is_outside`). A size rotation may have archived the
+request, so when the live rows hold none the archived ones are read
+(`archived_prefix.archived_request`). On a window with no floor, a request the read does not find
 (a heartbeat prompt opened the turn, or the request is more than
 `PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
 gets a person's authority the request may not have had. When the read fails or an
-older-row count moved before the guard runs, the window alone decides. The slot
+older-row count moved before the guard runs, the window alone decides, and after
+a failed read the continuation is taken as another person's. The slot
 row carries the guard's answer as `has_conversation`, which
 `selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
 Resume's notice gives `slot_empty` a sentence of its own.

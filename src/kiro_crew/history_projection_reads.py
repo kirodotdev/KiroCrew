@@ -145,29 +145,16 @@ class TranscriptReadProjection:
         a step's title in one of these few slots would push the question it
         answered out of the next session's context.
 
-        Read newest first and only until *max_messages* are found: every turn's
-        context build calls this, and a long transcript is not parsed whole.
+        Read newest first and only until *max_messages* are found, on into the rows
+        size rotation archived: every turn's context build calls this, and a long
+        transcript is not parsed whole.
         """
-        from itertools import islice
-
-        def _newest_cited(rows: Iterator[dict]) -> list[dict]:
-            found: list[dict] = []
-            if max_messages <= 0:
-                return found
-            for item in islice(rows, max(0, exclude_last_n), None):
-                if (
-                    item.get("source_thread")
-                    and item.get("role") in ("user", "assistant")
-                    and not is_warm_task_brief_message(item)
-                ):
-                    found.append(item)
-                    if len(found) >= max_messages:
-                        break
-            found.reverse()
-            return found
+        from kiro_crew import history_archive_tail
 
         result: list[dict] = []
-        for message in self.read_newest_first(key, _newest_cited):
+        for message in history_archive_tail.recent_cited(
+            self._log, key, max_messages, exclude_last_n
+        ):
             content = message.get("content") or ""
             snippet = content[:150] + "…" if len(content) > 150 else content
             result.append(
@@ -1548,6 +1535,7 @@ class TranscriptReadProjection:
         returns the newest row's timestamp, as :meth:`last_row_ts` would.
         """
         from kiro_crew.dashboard.system_notices import is_speech_row
+        from kiro_crew.history_archive_tail import has_archive
 
         with self._log._locked(key):
             tail = self._log._read_tail_messages(self._log._path(key), self._SPEECH_TS_WINDOW, None)
@@ -1557,8 +1545,8 @@ class TranscriptReadProjection:
             ):
                 timestamp = row.get("ts")
                 return timestamp if isinstance(timestamp, str) and timestamp else None
-        if len(tail) >= self._SPEECH_TS_WINDOW:
-            # The window may have cut off the newest speech: fail closed (stale).
+        if tail and (len(tail) >= self._SPEECH_TS_WINDOW or has_archive(self._log, key)):
+            # The window or a rotation may have cut off the newest speech: fail closed (stale).
             timestamp = tail[-1].get("ts")
             return timestamp if isinstance(timestamp, str) and timestamp else None
         return None
@@ -1631,6 +1619,7 @@ class TranscriptReadProjection:
         from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
         from kiro_crew.dashboard.state import is_stop_event_row
         from kiro_crew.dashboard.system_notices import is_restart_notice, is_speech_row
+        from kiro_crew.history_archive_tail import has_archive
         from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 
         path = self._log._path(key)
@@ -1733,8 +1722,10 @@ class TranscriptReadProjection:
                     continue
                 return preview, newest_epoch or _row_epoch(data), bool(newest_is_stop), True
             if size <= window:
-                # The window held the whole file: nothing previewable exists.
-                return "", newest_epoch, bool(newest_is_stop), True
+                # The window held the whole file: nothing previewable exists, unless
+                # a rotation archived it.
+                whole = not has_archive(self._log, key)
+                return "", newest_epoch, bool(newest_is_stop), whole
         # Both windows spent, older rows unread: "" is not an answer.
         return "", newest_epoch, bool(newest_is_stop), False
 

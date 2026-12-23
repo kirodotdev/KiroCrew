@@ -349,21 +349,29 @@ async def continue_slot_turn(
         older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
         older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
-        if older_read and counts[0] and state.conversation_log is not None:
+        if older_read and state.conversation_log is not None:
             # Imported here: this module's functions run on chat_handlers' globals.
             import asyncio
 
-            from kiro_crew.dashboard import card_send, outside_text
+            from kiro_crew.dashboard import archived_prefix, card_send, outside_text
+            from kiro_crew.dashboard.restored_rows import chained_older
 
-            older = (state.conversation_log, slot_history_key(slot), counts[0])
+            older = (state.conversation_log, slot_history_key(slot), chained_older(slot))
             try:
                 older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
                 older_outside = await asyncio.to_thread(
                     outside_text.older_request_is_outside, *older, _owner_id
                 )
+                if older_card is None:
+                    # A size rotation may have archived the request.
+                    request = await asyncio.to_thread(archived_prefix.archived_request, *older)
+                    if request is not None:
+                        older_card = card_send.latest_user_row_is_card([request])
+                        older_outside = outside_text.request_is_outside([request], _owner_id)
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
-                older_unread = True
+                # Nobody can say whose request it was, so it takes no chat mode.
+                older_unread = older_outside = True
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
         # Background sub-agents are still running (or waiting to start) for this

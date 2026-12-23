@@ -623,3 +623,155 @@ def test_an_unchanged_archive_folder_is_listed_once(log, monkeypatch):
     assert _contents(log.recent(_KEY, 50, roles=_ROLES)) == said[-50:]
     assert not has_archive(log, "dashboard:chat-2")
     assert has_archive(log, _KEY)
+
+
+def _cited(i: int, role: str, content: str) -> dict:
+    return {**_row(i, role, content), "source_thread": "dashboard"}
+
+
+def _asked_then_worked(turns: int, steps: int = 30) -> list[dict]:
+    """*turns* questions and answers a session may cite, then *steps* tool rows."""
+    rows: list[dict] = []
+    for turn in range(turns):
+        rows.append(_cited(len(rows), "user", f"question {turn}"))
+        rows.append(_cited(len(rows), "assistant", f"answer {turn}"))
+    return rows + [_cited(len(rows) + n, "tool", f"step {n}") for n in range(steps)]
+
+
+@pytest.mark.parametrize("exclude", [0, 7, 45, 200])
+@pytest.mark.parametrize("live", [10, 31])
+def test_a_session_cites_its_archived_messages(log, live, exclude):
+    """Only tool rows left live, or the newest answer too; *exclude* may pass the live rows."""
+    rows = _asked_then_worked(20)
+    _write_rows(log, rows)
+    whole = log.recent_with_provenance(_KEY, max_messages=3, exclude_last_n=exclude)
+    assert len(whole) == (0 if exclude == 200 else 3)
+
+    _write_rows(log, rows, drop=len(rows) - live)
+
+    assert log.recent_with_provenance(_KEY, max_messages=3, exclude_last_n=exclude) == whole
+
+
+def test_messages_that_fill_the_citation_open_no_archive(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+
+    rows = _asked_then_worked(20, steps=2)
+    _write_rows(log, rows, drop=len(rows) - 8)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("the archive was read")
+
+    monkeypatch.setattr(history_archive_tail, "_archived_newest_first", refuse)
+    cited = log.recent_with_provenance(_KEY, max_messages=3, exclude_last_n=2)
+    assert [c["snippet"] for c in cited] == ["answer 18", "question 19", "answer 19"]
+
+
+@pytest.mark.parametrize("site", ["cited", "recent"])
+def test_rows_past_the_excluded_ones_are_passed_over_unparsed(log, monkeypatch, site):
+    """No message to find: the archive is still not parsed whole."""
+    from kiro_crew import history_archive_tail
+
+    rows = [_cited(n, "tool", f"step {n}") for n in range(300)]
+    if site == "cited":
+        rows[:100] = [_row(n, "assistant", f"no source {n}") for n in range(100)]
+    _write_rows(log, rows, drop=280)
+    real, parsed = history_archive_tail.segment_rows_newest_first, []
+
+    def spy(*args):
+        for row in real(*args):
+            parsed.append(row["content"])
+            yield row
+
+    monkeypatch.setattr(history_archive_tail, "segment_rows_newest_first", spy)
+
+    if site == "cited":
+        assert log.recent_with_provenance(_KEY, exclude_last_n=25) == []
+    else:
+        assert history_archive_tail.recent(log, _KEY, 5, _ROLES, 25)[0] == []
+    # The 20 live rows count toward the 25, then 5 archived ones.
+    assert parsed == [f"step {n}" for n in range(279, 274, -1)]
+
+
+def test_an_unreadable_archive_cites_what_was_found(log, caplog):
+    rows = _asked_then_worked(20, steps=2)
+    _write_rows(log, rows, drop=len(rows) - 3)
+    _damage(log, -1)
+
+    with caplog.at_level("WARNING", logger="kiro_crew.history"):
+        cited = log.recent_with_provenance(_KEY)
+
+    assert [c["snippet"] for c in cited] == ["answer 19"]
+    assert "could not be read" in caplog.text
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_chat_whose_speech_is_archived_is_not_said_to_have_none(log, rotated):
+    rows = _asked_then_worked(1)
+    _write_rows(log, rows if rotated else rows[2:], drop=2 if rotated else 0)
+
+    preview, _, _, whole = log.last_speech_info(_KEY)
+
+    assert (preview, whole) == ("", not rotated)
+    # A buttons check takes a chat whose newest speech it cannot see as moved on.
+    assert log.last_speech_row_ts(_KEY) == (rows[-1]["ts"] if rotated else None)
+
+
+async def _continued(tmp_path, monkeypatch, *, damaged: bool = False, meta=None, steps=600):
+    """The queue entry a Continue makes for a turn whose request was archived."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+
+    monkeypatch.setattr(chat_handlers, "sel", MagicMock())
+    monkeypatch.setattr(chat_handlers, "_start_next_queued_turn", AsyncMock(return_value=True))
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    request = {**_row(0, "user", "audit every page"), "meta": {"mid": "m0", **(meta or {})}}
+    rows = [_row(1, "assistant", "before"), request]
+    rows += [_row(2 + n, "tool", f"read page {n}") for n in range(steps)]
+    rows.append(_row(len(rows), "assistant", "so far"))
+    _write_rows(log, rows, drop=2)
+    if damaged:
+        _damage(log, -1)
+    slot = await asyncio.to_thread(_rehydrate_slot_from_history, state, "chat-1")
+    assert not any(m["role"] == "user" for m in slot.messages)
+    await chat_handlers.continue_slot_turn(
+        state, slot, directive_user_origin=True, directive_owner_origin=True
+    )
+    (entry,) = list(slot._queue)
+    return entry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steps", [600, 100])
+@pytest.mark.parametrize("sender", ["owner", "another person", "card"])
+async def test_a_continue_keeps_the_limits_of_its_archived_request(
+    tmp_path, monkeypatch, small, sender, steps
+):
+    """More live rows than the window holds, or all of them in it."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    marks = {"another person": OUTSIDE_TEXT_META_KEY, "card": CARD_ORIGIN_META_KEY}
+    meta = {marks[sender]: True} if sender in marks else None
+
+    entry = await _continued(tmp_path, monkeypatch, meta=meta, steps=steps)
+
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is (sender == "another person")
+    assert bool(entry["meta"].get(CARD_ORIGIN_META_KEY)) is (sender == "card")
+    assert bool(entry.get("_directive_owner_origin")) is (sender == "owner")
+
+
+@pytest.mark.asyncio
+async def test_a_continue_whose_archived_request_cannot_be_read_is_not_the_owners(
+    tmp_path, monkeypatch, small
+):
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    entry = await _continued(tmp_path, monkeypatch, damaged=True)
+
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is True
+    assert not entry.get("_directive_owner_origin")

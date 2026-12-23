@@ -47,6 +47,9 @@ _ATTEMPTS = 3
 #: How every writer starts a message row.
 _ROLE_FIRST = b'{"role": "'
 
+#: The roles :func:`recent_cited` answers.
+_CITED_ROLES = frozenset({"user", "assistant"})
+
 #: How long an archive folder must have been unchanged for its listing to be kept.
 _SETTLED_NS = 2_000_000_000
 
@@ -66,13 +69,18 @@ class _ReadAgain(Exception):
     """What was read so far does not stand: read again from the newest row."""
 
 
+def _whole_row(raw: bytes) -> bool:
+    """Whether *raw* has the shape every writer leaves: its role first, a timestamp, closed."""
+    return raw.startswith(_ROLE_FIRST) and raw.endswith(b"}") and b'"ts": "2' in raw
+
+
 def other_role(raw: bytes, roles: AbstractSet[str]) -> bool:
     """Whether the line *raw* is surely a row of a role not in *roles*, without parsing it.
 
-    Only a whole row in the shape every writer leaves (its role first, a timestamp)
-    is told apart; any other line answers ``False``, for the parser to judge.
+    Only a whole row in the shape every writer leaves is told apart; any other line
+    answers ``False``, for the parser to judge.
     """
-    if not raw.startswith(_ROLE_FIRST) or not raw.endswith(b"}") or b'"ts": "2' not in raw:
+    if not _whole_row(raw):
         return False
     start = len(_ROLE_FIRST)
     end = raw.find(b'"', start, start + 64)
@@ -349,6 +357,56 @@ def read_newest_first(
     )
 
 
+def after_newest(
+    count: int, skip: Callable[[bytes], bool]
+) -> tuple[Callable[[Iterator[dict]], Iterator[dict]], Callable[[bytes], bool]]:
+    """``(beyond, skip)`` for a :func:`newest_first` reader that passes the newest *count* rows by.
+
+    Those count whatever their role, so the returned skip passes no line over until
+    ``beyond`` has been given them all. From there on it is *skip*.
+    """
+    given = 0
+
+    def beyond(rows: Iterator[dict]) -> Iterator[dict]:
+        nonlocal given
+        given = 0  # a reader may start over
+        for row in rows:
+            given += 1
+            if given > count:
+                yield row
+
+    return beyond, lambda raw: given >= count and skip(raw)
+
+
+def recent_cited(
+    log: ConversationLog, key: str, max_messages: int, exclude_last_n: int
+) -> list[dict]:
+    """The newest user and assistant rows of *key* that name their source, oldest first. BLOCKING.
+
+    The rows ``recent_with_provenance`` cites. A save's rotation can leave only a
+    turn's tool rows in the live file, so the archive completes them.
+    """
+    if max_messages <= 0:
+        return []
+
+    def uncited(raw: bytes) -> bool:
+        return other_role(raw, _CITED_ROLES) or (_whole_row(raw) and b'"source_thread"' not in raw)
+
+    beyond, skip = after_newest(exclude_last_n, uncited)
+
+    def newest(rows: Iterator[dict]) -> list[dict]:
+        cited = (
+            row
+            for row in beyond(rows)
+            if row.get("source_thread")
+            and row.get("role") in _CITED_ROLES
+            and not is_warm_task_brief_message(row)
+        )
+        return list(islice(cited, max_messages))[::-1]
+
+    return read_newest_first(log, key, newest, skip=skip)
+
+
 def recent(
     log: ConversationLog,
     key: str,
@@ -365,27 +423,31 @@ def recent(
     if max_messages <= 0 or len(rows) >= max_messages or not has_archive(log, key):
         return rows, True
 
+    wanted = roles or frozenset()
+    beyond, skip = after_newest(
+        exclude_last_n, lambda raw: bool(wanted) and other_role(raw, wanted)
+    )
+
     def newest(found: Iterator[dict]) -> list[dict]:
         kept = (
             {"role": row.get("role"), "content": row.get("content", "")}
-            for row in islice(found, max(0, exclude_last_n), None)
+            for row in beyond(found)
             if not is_warm_task_brief_message(row)
             and (not roles or (row.get("role") in roles and not is_steered_wake(row)))
         )
         return list(islice(kept, max_messages))[::-1]
-
-    def skip(raw: bytes) -> bool:
-        return bool(roles) and exclude_last_n <= 0 and other_role(raw, roles or frozenset())
 
     return newest_first(log, key, newest, skip=skip)
 
 
 __all__ = [
     "ArchivedRowsUnreadable",
+    "after_newest",
     "has_archive",
     "live_or_archived",
     "newest_first",
     "other_role",
     "read_newest_first",
     "recent",
+    "recent_cited",
 ]

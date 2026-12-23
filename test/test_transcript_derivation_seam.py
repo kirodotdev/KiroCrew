@@ -177,7 +177,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # The log's own members, bound from its owners: the append dedup check, the
         # seam itself, the consolidation snapshot and counts, the thread parent probe.
         ("kiro_crew/history_append.py", "_read_messages"),
-        # The archived half of ``recent`` and ``read_newest_first``.
+        # The archived half of ``recent`` and ``read_newest_first``, and with it
+        # recent_with_provenance: a session's OWN cited rows into its OWN prompt.
         ("kiro_crew/history_archive_tail.py", "_read_messages"),
         ("kiro_crew/history_archive_tail.py", "read_newest_first"),
         ("kiro_crew/history_archive_tail.py", "recent"),
@@ -196,9 +197,6 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),
         ("kiro_crew/history_projection_reads.py", "read_messages_chained"),
-        # recent_with_provenance: the live session's OWN cited rows into its OWN
-        # prompt, read newest first (it read them with _read_messages before).
-        ("kiro_crew/history_projection_reads.py", "read_newest_first"),
         # SEL audit log `recent` (the class binds sel_reader's), not a transcript.
         ("kiro_crew/sel.py", "recent"),
         ("kiro_crew/slack/gateway_runtime/nudge_wiring.py", "read_messages"),
