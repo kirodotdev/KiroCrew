@@ -20,7 +20,7 @@ describe('forgetKept', () => {
   it('once its iframe detaches, a replacement on the same port navigates and is not marked ready', () => {
     const kept = refs()
     kept.hold.p = cached.src
-    kept.until.p = Date.now() + 10_000
+    kept.until.p = Number.MAX_SAFE_INTEGER
     kept.heldReady.p = cached.src
     forgetKept(kept, 'p')
     expect(holdKeptSrc(kept, 'p', cached, '7779|new||0', 7779, 0, false)).toBeNull()
