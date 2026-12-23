@@ -2478,7 +2478,8 @@ runs, a person's refused message ends the turn and the Agents go on. Claude Code
 an Agent running when the session is cancelled, so a Stop also sends `session/cancel` for
 each Agent whose row is `working` (`stop_children`), and the turn ends as `cancelled` once
 each one, and each that ended earlier in the turn, reported its end. An Agent first reported
-running after the Stop is stopped and waited for as well (`stop_late_children`). The cancel that
+running after the Stop is stopped and waited for as well (`stop_late_children`). An Agent
+whose process or session was replaced counts as ended (`raw_sdk_tasks.forget_tasks`). The cancel that
 follows a provider error, and one the shared runtime sends for a stalled tool or a session
 being closed (`recovery=True`), is no Stop and sends none of these. Once the last Agent ended,
 Claude is about to answer their results, so a message waits for that. A Stop in a turn a

@@ -1222,6 +1222,7 @@ async def _run_turn(
         # A failed request's text must not mark a steer read.
         _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
     _dispatch = drop_end_token(_turn_events)
+    workflow_steer.start_turn(self, prompted=not agent_started)
     try:
         if self._cancelled and self._prompt_written:
             # A Stop that landed while this prompt was being built wrote its

@@ -215,9 +215,7 @@ async def _dispatch_events(
     # Whether this is the dashboard turn that draws the session's background work.
     # The readers take the per-chat client; they read the fields this handle names alike.
     _raw_reader: Any = self
-    _draws_background = raw_sdk_tasks.begin_draw(
-        _raw_reader, prompted=req_id != AGENT_STARTED_REQUEST_ID
-    )
+    _draws_background = raw_sdk_tasks.begin_draw(_raw_reader)
     try:
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()

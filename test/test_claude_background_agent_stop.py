@@ -33,6 +33,7 @@ from test_claude_shared_runtime import harness  # noqa: F401  (fixture, by name)
 from test_claude_shared_surfaces import _run
 from test_claude_workflow_agent_calls import _call
 
+from kiro_crew.acp import workflow_agent_calls
 from kiro_crew.acp import workflow_steer as ws
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID
@@ -55,6 +56,7 @@ FINISHED = {"state": "idle", "stopReason": "end_turn"}
 def _short_quiet(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(ws, "QUIET_SECS", DEFAULT_INTERVAL_SECS)
     _floor_monkeypatch.setattr(ws, "STOP_POLL_SECS", DEFAULT_INTERVAL_SECS)
+    _floor_monkeypatch.setattr(workflow_agent_calls, "POLL_SECS", DEFAULT_INTERVAL_SECS)
 
 
 def _agent(child: str, state: dict[str, Any], sid: str = "s1") -> dict[str, Any]:
@@ -108,10 +110,25 @@ async def _agents_turn(client: AcpClient, reader: asyncio.StreamReader) -> async
     return turn
 
 
-async def _still_open(turn: asyncio.Future[list]) -> None:
-    """*turn* outlives several quiet times."""
-    done, _ = await asyncio.wait({turn}, timeout=DEFAULT_INTERVAL_SECS * 20)
-    assert not done
+async def _still_open(turn: asyncio.Future[list], reader: Any) -> None:
+    """*turn* is still open after its loop decided on the state as it is now.
+
+    Each pass of the loop calls ``release`` once, ahead of that decision and of a read that
+    ends the turn on silence. So a second pass from here proves that the first one, which
+    saw this state, did not end the turn.
+    """
+    passes = 0
+    release = ws.release
+
+    def _count(who: Any) -> None:
+        nonlocal passes
+        passes += who is reader
+        release(who)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ws, "release", _count)
+        await async_wait_until(lambda: passes >= 2 or turn.done())
+    assert not turn.done()
 
 
 @pytest.mark.asyncio
@@ -125,7 +142,7 @@ async def test_a_stop_stops_each_background_agent_and_ends_the_turn() -> None:
     _feed(reader, _agent(AGENTS[0], STOPPED))
     await async_wait_until(lambda: ws.running_children(client) == {AGENTS[1]})
     # The other one has not reported its end.
-    await _still_open(turn)
+    await _still_open(turn, client)
 
     _feed(reader, _agent(AGENTS[1], STOPPED))
     events = await await_until(turn, what="the stopped turn")
@@ -150,7 +167,7 @@ async def test_an_agent_that_finished_just_before_the_stop_gets_time_to_wake_cla
     await client.cancel_session()
     _feed(reader, _agent(AGENTS[0], STOPPED), _agent(AGENTS[1], FINISHED))
     await async_wait_until(lambda: not ws.running_children(client))
-    await _still_open(turn)
+    await _still_open(turn, client)
 
     monkeypatch.setattr(ws, "STOP_SETTLE_SECS", 0.0)
     events = await await_until(turn, what="the stopped turn")
@@ -174,6 +191,19 @@ async def test_a_stop_after_the_last_agent_ended_still_ends_the_turn() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_stop_does_not_wait_for_an_agent_of_a_process_that_ended() -> None:
+    client, reader, _sent = _steering_client()
+    turn = await _agents_turn(client, reader)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    assert ws.running_children(client) == set(AGENTS)
+
+    client._reset_state()
+    assert not ws.running_children(client)
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
 async def test_an_agent_first_reported_after_the_stop_is_stopped_too() -> None:
     client, reader, _sent = _steering_client()
     written = _written(client)
@@ -183,7 +213,7 @@ async def test_an_agent_first_reported_after_the_stop_is_stopped_too() -> None:
     _feed(reader, _agent("agent-late", RUNNING))
     _feed(reader, *(_agent(child, STOPPED) for child in AGENTS))
     await async_wait_until(lambda: ws.running_children(client) == {"agent-late"})
-    await _still_open(turn)
+    await _still_open(turn, client)
     assert written == [(METHOD_CANCEL, sid) for sid in ("s1", *AGENTS, "agent-late")]
 
     _feed(reader, _agent("agent-late", STOPPED))
@@ -234,7 +264,7 @@ async def test_a_message_waits_once_the_last_agent_ended(ran_workflow: bool) -> 
     _feed(reader, *(_agent(child, FINISHED) for child in AGENTS))
     await async_wait_until(lambda: not ws.running_children(client))
     assert await client.steer("change course") is False
-    await _still_open(turn)
+    await _still_open(turn, client)
     turn.cancel()
     await asyncio.gather(turn, return_exceptions=True)
     await _stop_restarted_reader(client)
@@ -247,7 +277,7 @@ async def test_a_message_waits_while_claude_itself_works() -> None:
     _feed(reader, _chunk("One agent is done."))
     await async_wait_until(lambda: client._raw_sdk.agent_calls.steer.root_worked)
     assert await client.steer("change course") is False
-    await _still_open(turn)
+    await _still_open(turn, client)
     turn.cancel()
     await asyncio.gather(turn, return_exceptions=True)
     await _stop_restarted_reader(client)
@@ -269,15 +299,43 @@ async def test_a_stop_of_a_prompts_turn_leaves_background_agents_alone() -> None
     await _stop_restarted_reader(client)
 
 
-async def _shared_agents_turn(chat: Any, stdout: asyncio.StreamReader) -> asyncio.Future[list]:
-    """:func:`_agents_turn` on a shared runtime's session."""
+async def _shared_agents_work(chat: Any, stdout: asyncio.StreamReader) -> None:
+    """Until a shared runtime's session has a turn the agent started waiting to be read."""
     started: list[None] = []
     assert chat.watch_agent_turns(lambda: started.append(None)) is True
     _feed(stdout, *(_agent(child, RUNNING, "s-a") for child in AGENTS), _agents_call("s-a"))
     await async_wait_until(lambda: started)
+
+
+async def _shared_agents_turn(chat: Any, stdout: asyncio.StreamReader) -> asyncio.Future[list]:
+    """:func:`_agents_turn` on a shared runtime's session."""
+    await _shared_agents_work(chat, stdout)
     turn = asyncio.ensure_future(_collect(chat.stream_unsolicited(), []))
     await async_wait_until(lambda: ws.running_children(chat) == set(AGENTS))
     return turn
+
+
+def test_a_stop_sent_at_a_shared_turns_first_event_stops_its_agents(
+    tmp_path, harness  # noqa: F811
+) -> None:
+    """The dashboard sends the Stop pressed while the turn was being prepared there, and the
+    Agents' announcements read before the turn are that first event."""
+
+    async def scenario(rt, chat, other, stdout) -> None:
+        rt.send_notification = AsyncMock()
+        await _shared_agents_work(chat, stdout)
+        async with contextlib.aclosing(chat.stream_unsolicited()) as events:
+            await await_until(asyncio.ensure_future(anext(events)), what="the first event")
+            await chat.cancel()
+            turn = asyncio.ensure_future(_collect(events, []))
+            await async_wait_until(lambda: rt.send_notification.await_count == 3)
+            sent = [call.args for call in rt.send_notification.await_args_list]
+            assert sent == [(METHOD_CANCEL, {"sessionId": sid}) for sid in ("s-a", *AGENTS)]
+            _feed(stdout, *(_agent(child, STOPPED, "s-a") for child in AGENTS))
+            rest = await await_until(turn, what="the stopped turn")
+        assert (rest[-1].kind, rest[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")
+
+    _run(tmp_path, scenario)
 
 
 def test_a_shared_sessions_cancel_nobody_asked_for_spares_the_agents(
@@ -309,7 +367,7 @@ def test_a_stop_ends_a_shared_sessions_turn_of_background_agents(
         await chat.cancel()
         sent = [call.args for call in rt.send_notification.await_args_list]
         assert sent == [(METHOD_CANCEL, {"sessionId": sid}) for sid in ("s-a", *AGENTS)]
-        await _still_open(turn)
+        await _still_open(turn, chat)
         _feed(stdout, *(_agent(child, STOPPED, "s-a") for child in AGENTS))
         events = await await_until(turn, what="the stopped turn")
         assert (events[-1].kind, events[-1].stop_reason) == (EVENT_COMPLETE, "cancelled")

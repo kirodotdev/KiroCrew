@@ -1142,7 +1142,8 @@ async def _dispatch_events(
     """Shared event dispatch loop for prompts and commands."""
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
-    _draws_background = raw_sdk_tasks.begin_draw(self, prompted=req_id != _AGENT_STARTED_REQUEST_ID)
+    workflow_steer.start_turn(self, prompted=req_id != _AGENT_STARTED_REQUEST_ID)
+    _draws_background = raw_sdk_tasks.begin_draw(self)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
     stats = self.last_prompt_stats

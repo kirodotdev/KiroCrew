@@ -220,6 +220,17 @@ def release(reader: Any) -> None:
 # ── a turn the agent started ──
 
 
+def start_turn(reader: Any, *, prompted: bool) -> None:
+    """Start *reader*'s turn (:func:`start_dispatch`).
+
+    Called ahead of the turn's first event: a Stop pressed while an agent-started turn
+    was being prepared is sent as soon as its consumer gets one.
+    """
+    state = _state(reader)
+    if state is not None:
+        start_dispatch(state, prompted=prompted)
+
+
 def start_dispatch(state: WorkflowSteer, *, prompted: bool) -> None:
     """Start reading a turn: nothing was seen in it yet. A message refused before a
     *prompted* one is its prompt, or behind it."""
