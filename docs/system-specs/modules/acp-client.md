@@ -5035,6 +5035,14 @@ with background jobs on read such a turn. Design record:
   raise, is declined unasked with the host cause `bot_wake_no_asker`: no card is
   mirrored, relayed or waited on, the chat gets `WAKE_DECLINE_NOTICE`, and so does the
   Bot's linked Slack thread. A call the Bot runs without a card runs as before.
+- **Any other chat's wake card says why the mode did not answer.** Where a wake does not
+  follow the chat's mode (`wake_mode_hold`: `wake_shared_crew`, `wake_others_wrote`) and
+  Trust or YOLO is on, the decline is audited (`auto_approve_declined`, tier `trust`, that
+  code as its reason). When the mode could have answered the call, the permission row also
+  carries the code as `mode_set_aside`. `slot_projection` relays it in
+  `pending_approval_info`, so the chat's own card and the conductor's card both name the
+  rule (`website/src/components/ModeSetAsideNote.tsx`). A turn a Dashboard card, an app or
+  an untrusted channel message started carries `card_turn` the same way.
 
 ## Key APIs
 

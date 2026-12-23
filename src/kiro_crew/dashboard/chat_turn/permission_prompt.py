@@ -488,6 +488,9 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
+    if _set_aside := getattr(turn, "_mode_set_aside", ""):
+        # The chat's Trust or YOLO is on and a rule kept it off this call: the card names it.
+        perm_meta["mode_set_aside"] = _set_aside
     if (turn._no_auto_approve or _override_offer is not None) and (
         grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):

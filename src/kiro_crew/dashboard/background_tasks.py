@@ -1327,6 +1327,20 @@ async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
         logger.debug("wake decline not posted to the linked thread", exc_info=True)
 
 
+def wake_mode_hold(slot: Any) -> str:
+    """Which rule of :func:`wake_withholds_grants` holds a job's wake in *slot*, or ``""``.
+
+    The code the approval card and the audit row name (``tool_approval``). A chat an
+    outside turn ran in says so even under the preview: turning the preview off would
+    not bring its mode back, as it does for a chat a teammate may have written in.
+    """
+    if not wake_withholds_grants(slot):
+        return ""
+    if getattr(slot, "_wake_card_wrote", False) is True:
+        return "wake_others_wrote"
+    return "wake_shared_crew"
+
+
 def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
 
@@ -1534,6 +1548,7 @@ __all__ = [
     "wake_withholds_grants",
     "end_outside_mark",
     "wake_takes_no_grant",
+    "wake_mode_hold",
     "creator_vouches",
     "watch",
     "timed_grant_on",

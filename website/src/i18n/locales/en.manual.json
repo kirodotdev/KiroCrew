@@ -3872,6 +3872,11 @@
     "pierreEditorImpl": {
       "highlighting_unavailable_with_reason": "Syntax highlighting is unavailable until you reload. Content remains readable. Last failure: {{classification}} (generation {{generation}}, attempt {{attempt}}): {{reason}}"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Asks even on Trust or YOLO: a background task started this turn, the Shared Crew preview is on, and someone other than the owner or creator may have written in this chat.",
+      "wake_others_wrote": "Asks even on Trust or YOLO: a background task started this turn after a dashboard card, an app, a channel message or a workflow ran in this chat.",
+      "card_turn": "Asks even on Trust or YOLO: a dashboard card, an app or a channel message started this turn."
+    },
     "modelDropdownList": {
       "auto_jev": "Auto (decision model)"
     },

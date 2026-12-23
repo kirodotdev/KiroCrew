@@ -2508,6 +2508,11 @@
       "trusted_channel_still_asks": "Approvato questa volta — per la configurazione della shell di questo host, @{{role}} chiederà comunque ogni volta",
       "title_wants_to_run": "<title/> chiede di essere eseguito"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Chiede anche con Fiducia o YOLO: un’attività in background ha avviato questo turno, l’anteprima Crew condivisa è attiva e qualcuno diverso dal proprietario o dal creatore potrebbe aver scritto in questa chat.",
+      "wake_others_wrote": "Chiede anche con Fiducia o YOLO: un’attività in background ha avviato questo turno dopo che una scheda della dashboard, un’app, un messaggio di un canale o un workflow ha agito in questa chat.",
+      "card_turn": "Chiede anche con Fiducia o YOLO: una scheda della dashboard, un’app o un messaggio di un canale ha avviato questo turno."
+    },
     "approvalSubagent": {
       "asked_by": "Richiesto dal sub-agente {{name}}",
       "task_line": "Attività: {{task}}"

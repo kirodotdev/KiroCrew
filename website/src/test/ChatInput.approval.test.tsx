@@ -86,6 +86,21 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it.each([
+    ['wake_shared_crew', 'the Shared Crew preview is on, and someone other than the owner or creator may have written in this chat'],
+    ['wake_others_wrote', 'after a dashboard card, an app, a channel message or a workflow ran in this chat'],
+    ['card_turn', 'a dashboard card, an app or a channel message started this turn'],
+    ['a_rule_this_build_does_not_know', ''],
+  ])('says why the chat mode did not answer the call: %s', (reason, text) => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { mode_set_aside: reason })
+    renderWithProviders(<ChatInput {...defaultProps} approvalMode="normal" />, { store: createTestStore(state) })
+    if (text) expect(screen.getByTestId('mode-set-aside')).toHaveTextContent(text)
+    else expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+    // The hint points at the mode picker, which does not answer this call.
+    expect(screen.queryByTestId('approval-mode-hint')).toBeNull()
+  })
+
   it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })

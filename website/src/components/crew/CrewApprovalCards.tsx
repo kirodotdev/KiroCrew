@@ -7,6 +7,7 @@ import { useAppSelector } from '../../store'
 import { Btn } from '../ui'
 import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
+import ModeSetAsideNote from '../ModeSetAsideNote'
 import { i18nT } from '../../i18n/t'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useCrewWorkerSummary, crewWorkersQueryKey } from '../../pages/chat/command-center/CrewWorkerList'
@@ -194,6 +195,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <button type="button" className={`${small} ${coversIrreversible(approval.session_allow) ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'}`} disabled={busy} onClick={() => decide('approve')}>{sessionAllowLabel(approval.session_allow) || i18nT('components.crewMode.approval_approve')}</button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
+        <ModeSetAsideNote reason={approval.mode_set_aside} className="pl-[22px]" />
         <SessionRiskLine sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
@@ -248,6 +250,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"
         ><ApprovalInputText text={input} /></pre>
       )}
+      <ModeSetAsideNote reason={approval.mode_set_aside} />
       {/* A failed decision with nothing to lose: the request is already on the
           server and the composer's draft is saved per chat (utils/chatDrafts),
           so the hand-off may navigate. The wording is the per-slot card's

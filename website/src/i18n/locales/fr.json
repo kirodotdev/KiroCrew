@@ -2508,6 +2508,11 @@
       "trusted_channel_still_asks": "Approuvé cette fois — à cause de la configuration du shell de cet hôte, @{{role}} demandera encore à chaque fois",
       "title_wants_to_run": "<title/> demande à s’exécuter"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Demande même en mode Confiance ou YOLO. Une tâche en arrière-plan a lancé ce tour, l’aperçu Crew partagée est activé, et quelqu’un d’autre que le propriétaire ou le créateur a peut-être écrit dans ce chat.",
+      "wake_others_wrote": "Demande même en mode Confiance ou YOLO. Une tâche en arrière-plan a lancé ce tour après l’intervention d’une carte du tableau de bord, d’une application, d’un message de canal ou d’un workflow dans ce chat.",
+      "card_turn": "Demande même en mode Confiance ou YOLO. Une carte du tableau de bord, une application ou un message de canal a lancé ce tour."
+    },
     "approvalSubagent": {
       "asked_by": "Demandé par le sous-agent {{name}}",
       "task_line": "Tâche : {{task}}"

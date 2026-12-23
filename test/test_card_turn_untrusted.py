@@ -183,6 +183,34 @@ async def test_the_withheld_trust_is_written_to_the_audit_log(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("web_ask", ["", "web_fetch"])
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("mode", ["trust", "chat_yolo", "scope"])
+async def test_a_card_names_its_origin_only_where_the_mode_would_have_answered(
+    tmp_path, monkeypatch, mode, readable, web_ask
+):
+    state, client = _runner_state(tmp_path)
+    slot = _trusting_slot(mode)
+    slot._trust_scope = "scope-1" if mode == "scope" else ""
+    monkeypatch.setattr(chat_runner, "safety_override", MagicMock())  # any scope is active
+    # The chat's own YOLO, with no gateway grant: the real ``yolo_reaches`` reads it.
+    monkeypatch.setattr("kiro_crew.dashboard.chat_yolo.any_live", lambda: mode == "chat_yolo")
+    monkeypatch.setattr("kiro_crew.dashboard.chat_yolo.live", lambda _s: mode == "chat_yolo")
+    monkeypatch.setattr("kiro_crew.person_ask.needs_person", AsyncMock(return_value=web_ask))
+    event = "kiro_crew.providers.base.LLMEvent"
+    monkeypatch.setattr(f"{event}.child_unconditional_grant_eligible", readable)
+
+    audit = await _run(tmp_path, state, client, slot, card=True)
+
+    client.approve_tool.assert_not_awaited()
+    assert len(_rows(audit, "auto_approve_declined")) == 1
+    [card] = [m for m in slot.messages if m.get("role") == "permission"]
+    # An organization's rule asks on a trusted turn too; only an app's grant needs a readable call.
+    named = not web_ask and (readable or mode != "scope")
+    assert json.loads(card["cls"]).get("mode_set_aside") == ("card_turn" if named else None)
+
+
+@pytest.mark.asyncio
 async def test_the_session_is_marked_as_running_a_card_turn_for_its_whole_length(tmp_path):
     """The spawn gate reads this mark, not the session's approval policy (other writers
     rewrite that)."""

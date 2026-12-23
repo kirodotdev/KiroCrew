@@ -1031,6 +1031,8 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** The rule that kept the chat's Trust or YOLO off this call (ModeSetAsideNote). */
+  mode_set_aside?: string
   /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */

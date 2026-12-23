@@ -622,6 +622,9 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) offers Trust only then.
                 if str(meta.get("trust_grantable") or "") == "1":
                     pending_approval_info["trust_grantable"] = "1"
+                if meta.get("mode_set_aside"):
+                    # Which rule kept the chat's Trust or YOLO off this call.
+                    pending_approval_info["mode_set_aside"] = redact(str(meta["mode_set_aside"]))
                 pending_approval_info.update(_card_marks(meta, redact))
                 break
         if pending_approval_info is None and coordinator_pending:

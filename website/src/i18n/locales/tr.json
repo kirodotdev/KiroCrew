@@ -2153,6 +2153,11 @@
       "how_approvals_work_link": "Mod ayrıntılarını gör",
       "change_default_mode_link": "Varsayılan modu değiştir"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Güven veya YOLO açıkken de sorar: bu turu bir arka plan görevi başlattı, Paylaşılan Ekip önizlemesi açık ve sahibi veya oluşturucusu dışında biri bu sohbete yazmış olabilir.",
+      "wake_others_wrote": "Güven veya YOLO açıkken de sorar: bu sohbette bir pano kartı, uygulama, kanal mesajı veya iş akışı çalıştıktan sonra bu turu bir arka plan görevi başlattı.",
+      "card_turn": "Güven veya YOLO açıkken de sorar: bu turu bir pano kartı, uygulama veya kanal mesajı başlattı."
+    },
     "approvalSubagent": {
       "asked_by": "Soran alt ajan: {{name}}",
       "task_line": "Görev: {{task}}"

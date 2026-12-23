@@ -2349,6 +2349,11 @@
       "trusted_channel_still_asks": "이번에는 승인됨 — 이 호스트의 셸 설정 때문에 @{{role}}이(가) 매번 다시 확인을 요청합니다",
       "title_wants_to_run": "<title/> 실행을 요청합니다"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "신뢰나 YOLO에서도 묻습니다. 백그라운드 작업이 이 턴을 시작했고 공유 Crew 미리보기가 켜져 있으며, 소유자나 생성자가 아닌 다른 사람이 이 채팅에 글을 썼을 수 있습니다.",
+      "wake_others_wrote": "신뢰나 YOLO에서도 묻습니다. 이 채팅에서 대시보드 카드, 앱, 채널 메시지 또는 워크플로가 실행된 뒤 백그라운드 작업이 이 턴을 시작했습니다.",
+      "card_turn": "신뢰나 YOLO에서도 묻습니다. 대시보드 카드, 앱 또는 채널 메시지가 이 턴을 시작했습니다."
+    },
     "approvalSubagent": {
       "asked_by": "하위 에이전트 {{name}}의 요청",
       "task_line": "작업: {{task}}"

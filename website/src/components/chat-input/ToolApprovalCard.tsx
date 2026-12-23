@@ -6,6 +6,7 @@ import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from '.
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import ModeSetAsideNote from '../ModeSetAsideNote'
 import RejectDropdown from '../RejectDropdown'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
@@ -230,7 +231,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -488,14 +489,15 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
+      <ModeSetAsideNote reason={approvalModeSetAside} className="px-3.5 pb-2 -mt-1" />
       {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended
           sources (the picker governs THIS slot), the ghost state (picker
           unmounted), an override or soft-confirm card, the B2 nudge, a spawn
-          held with a reason (no mode answers it), and once the user has found
-          the picker (this link or a mode change). */}
-      {!showGhost && !approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && approvalMode && (
+          held with a reason or a call the mode was kept off (no mode answers
+          either), and once the user has found the picker (this link or a mode change). */}
+      {!showGhost && !approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && !approvalModeSetAside && approvalMode && (
         <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
           <span>{i18nT('components.chatInput.approval_hint_question')}</span>
           <Btn

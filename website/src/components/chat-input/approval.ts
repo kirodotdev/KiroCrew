@@ -311,6 +311,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** Server word that a reason typed with a rejection reaches the model (the
    *  backend reads one). Without it the reject menu asks for none. */
   const approvalTakesReason = approvalMeta?.rejection_reason_accepted === '1'
+  /** The rule that kept this chat's Trust or YOLO off the call, or empty. */
+  const approvalModeSetAside = typeof approvalMeta?.mode_set_aside === 'string' ? approvalMeta.mode_set_aside : ''
   /** Set when the card is a security-rule override (the server refused the
    *  command by this rule): the bar offers the override scopes and a reject,
    *  and no Allow once / Trust, which the server would read as a refusal. */
@@ -702,7 +704,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
-    approvalActionsRef, approvalSpawnReason,
+    approvalActionsRef, approvalSpawnReason, approvalModeSetAside,
   }
 }
 

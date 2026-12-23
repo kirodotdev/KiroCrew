@@ -220,6 +220,9 @@ class _ChatTurn:
     _session_kinds: "tuple[str, ...]"
     # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
     _bot_limit_held: "bool"
+    # Which rule kept a live Trust or YOLO off this request, for its card, or "";
+    # set with ``_deny_override``.
+    _mode_set_aside: "str"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"

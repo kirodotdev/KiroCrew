@@ -720,6 +720,67 @@ async def test_trust_reads_still_reaches_a_plain_chats_job_wake(tmp_path, monkey
     client.approve_tool.assert_called_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preview,card,mode,reason",
+    [
+        (True, False, "trust", "wake_shared_crew"),
+        (True, False, "yolo", "wake_shared_crew"),
+        (False, True, "trust", "wake_others_wrote"),
+        # Turning the preview off would not bring the mode back.
+        (True, True, "trust", "wake_others_wrote"),
+        # No mode was on, so none was set aside.
+        (True, False, "", ""),
+    ],
+)
+async def test_a_plain_chats_wake_card_names_the_rule_that_set_its_trust_aside(
+    tmp_path, monkeypatch, _jobs_on, preview, card, mode, reason
+):
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: preview)
+    state, client, _slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    plain = _make_slot("chat-1", trust=mode == "trust")
+    # Someone else wrote in the chat; *card*: a Dashboard card's turn ran in it too.
+    plain._wake_foreign_wrote = True
+    plain._wake_card_wrote = card
+    state.is_yolo_active = lambda: mode == "yolo"
+    # As the real one: off for the wake itself, on for work the chat started earlier.
+    state.yolo_reaches = lambda *_a, any_turn=False, **_k: any_turn
+    state._slots = {"chat-1": plain}
+    _kas_jobs_session(monkeypatch)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="git push"), _text("Done."), _complete_event()]
+        )
+    )
+    with (
+        _patch_stats(),
+        patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel,
+    ):
+        await asyncio.wait_for(_run(state, plain, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_not_called()
+    [row] = [m for m in plain.messages if m.get("role") == "permission"]
+    assert json.loads(row["cls"]).get("mode_set_aside", "") == reason
+    declined = [
+        c.kwargs["metadata"]
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if c.kwargs.get("outcome") == "auto_approve_declined"
+    ]
+    assert declined == ([{"reason": reason, "tier": "trust"}] if reason else [])
+
+
+def test_an_unreadable_preview_holds_a_wake_as_the_preview_does(monkeypatch):
+    def unreadable() -> bool:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", unreadable)
+    slot = _make_slot("chat-1")
+    assert dash_bt.wake_mode_hold(slot) == ""
+    slot._wake_foreign_wrote = True
+    assert dash_bt.wake_mode_hold(slot) == "wake_shared_crew"
+
+
 class _GatewayYolo:
     is_cli_launch = False
 

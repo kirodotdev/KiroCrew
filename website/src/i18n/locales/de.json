@@ -2457,6 +2457,11 @@
       "trusted_channel_still_asks": "Diesmal genehmigt — wegen der Shell-Einrichtung dieses Hosts fragt @{{role}} trotzdem jedes Mal nach",
       "title_wants_to_run": "<title/> möchte ausgeführt werden"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Fragt auch bei Vertrauen oder YOLO nach: Eine Hintergrundaufgabe hat diesen Turn gestartet, die Vorschau „Geteilte Crew“ ist an, und jemand anderes als der Besitzer oder Ersteller hat möglicherweise in diesem Chat geschrieben.",
+      "wake_others_wrote": "Fragt auch bei Vertrauen oder YOLO nach: Eine Hintergrundaufgabe hat diesen Turn gestartet, nachdem eine Dashboard-Karte, eine App, eine Kanalnachricht oder ein Workflow in diesem Chat aktiv war.",
+      "card_turn": "Fragt auch bei Vertrauen oder YOLO nach: Eine Dashboard-Karte, eine App oder eine Kanalnachricht hat diesen Turn gestartet."
+    },
     "approvalSubagent": {
       "asked_by": "Angefragt von Sub-Agent {{name}}",
       "task_line": "Aufgabe: {{task}}"

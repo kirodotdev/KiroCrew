@@ -172,6 +172,15 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.queryByRole('button', { name: 'Trust this crew member' })).toBeNull()
   })
 
+  it.each([false, true])('says which rule kept Trust off the call, only when one did (compact %s)', async (compact) => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, mode_set_aside: 'wake_shared_crew' } }, waiting('w2')], compact)
+    const [held, plain] = screen.getAllByTestId('crew-approval-card')
+    expect(within(held).getByTestId('mode-set-aside')).toHaveTextContent('the Shared Crew preview is on, and someone other than the owner or creator may have written in this chat.')
+    expect(within(plain).queryByTestId('mode-set-aside')).toBeNull()
+  })
+
   it('leaves the stack live when the request is decided elsewhere', async () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const store = await renderCards([waiting('w1'), waiting('w2')])

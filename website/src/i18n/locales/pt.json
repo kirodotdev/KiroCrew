@@ -2508,6 +2508,11 @@
       "trusted_channel_still_asks": "Aprovado desta vez — por causa da configuração do shell deste host, @{{role}} continuará pedindo a cada vez",
       "title_wants_to_run": "<title/> quer ser executado"
     },
+    "modeSetAside": {
+      "wake_shared_crew": "Pergunta mesmo com Confiança ou YOLO: uma tarefa em segundo plano iniciou este turno, a prévia da Crew compartilhada está ativada, e alguém além do proprietário ou do criador pode ter escrito neste chat.",
+      "wake_others_wrote": "Pergunta mesmo com Confiança ou YOLO: uma tarefa em segundo plano iniciou este turno depois que um cartão do painel, um app, uma mensagem de canal ou um workflow agiu neste chat.",
+      "card_turn": "Pergunta mesmo com Confiança ou YOLO: um cartão do painel, um app ou uma mensagem de canal iniciou este turno."
+    },
     "approvalSubagent": {
       "asked_by": "Pedido pelo subagente {{name}}",
       "task_line": "Tarefa: {{task}}"
