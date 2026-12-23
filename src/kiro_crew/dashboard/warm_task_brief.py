@@ -83,12 +83,6 @@ _MAX_RENDERS = 3
 _DIGEST_EPOCH = 0.0
 
 
-def _digest_clock(epoch: float | None) -> str:
-    """A time as its whole epoch seconds, for the digest render only: it reads
-    neither "now" nor the configured zone."""
-    return "" if epoch is None else f"{epoch:.0f}"
-
-
 # The quiet line is fixed text, never model output, in the owner's set reply
 # language (``_preferred_language``), else picked by the script of the owner's
 # last three genuine messages; Latin-script and unknown text get English. It is
@@ -786,11 +780,12 @@ async def _warm_cards(state: "DashboardState", slot_key: str) -> bool:
 
 
 def _waiting(state: "DashboardState", slot_key: str, *, cards: bool) -> tuple[dict[str, Any], ...]:
-    """The thread's "Waiting on you" list, read on the loop with no suspension,
-    so a card answered or declined before this call is never listed."""
+    """The thread's whole "Waiting on you" list, read on the loop with no
+    suspension, so a card answered or declined before this call is never listed.
+    Uncapped: the welcome counts every question and caps only what it shows."""
     from kiro_crew.dashboard import member_waiting
 
-    return tuple(member_waiting.waiting_items(state, slot_key, cards=cards))
+    return tuple(member_waiting.waiting_items(state, slot_key, cards=cards, limit=None))
 
 
 async def _snapshot(
@@ -1217,9 +1212,7 @@ async def _run_warm_task_brief(
             break
     # shortcut: past _MAX_RENDERS the newest render posts even if the next read
     # would differ; the next return writes it again.
-    digest = facts.facts_digest(
-        await _compose(state, slot, settled, facts.timeless(live), language, _DIGEST_EPOCH)
-    )
+    digest = await _facts_digest(state, slot, settled, live, language)
     # No await sits between this check and the post.
     if slot.running or not _same_slot(state, slot):
         _skip(slot.key, "changed_during_write")
@@ -1269,6 +1262,21 @@ async def _render(
     return await _compose(state, slot, settled, live, language, checked_epoch)
 
 
+async def _facts_digest(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    settled: TaskSnapshot,
+    live: tuple[dict[str, Any], ...],
+    language: str,
+) -> str:
+    """The "nothing new" digest: every waiting entry, not only the shown few, with
+    each ask's decision facts, read at a fixed clock so time passing alone never
+    changes it."""
+    timeless = facts.timeless(live)
+    text = await _compose(state, slot, settled, timeless, language, _DIGEST_EPOCH, cap_needs=False)
+    return facts.facts_digest(text)
+
+
 async def _compose(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -1276,6 +1284,8 @@ async def _compose(
     live: tuple[dict[str, Any], ...],
     language: str,
     checked_epoch: float,
+    *,
+    cap_needs: bool = True,
 ) -> str:
     """The welcome's markdown, every fact from the gateway's own reads
     (:mod:`warm_task_brief_welcome`); "waits on you" is the Board's own test."""
@@ -1317,9 +1327,7 @@ async def _compose(
         checked_at=inputs.clock(checked_epoch),
         clean=_clean,
         terminal=work_item_is_terminal,
-        # The digest render must not change with the date or the zone: a time that
-        # gains its date tomorrow would re-send an unchanged welcome.
-        clock=_digest_clock if checked_epoch == _DIGEST_EPOCH else inputs.clock,
+        cap_needs=cap_needs,
     )
     # Every ledger string was redacted as it was cleaned; this scan of the exact
     # text the row posts is the last check. A hit returns "": the caller posts
