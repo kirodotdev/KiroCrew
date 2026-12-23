@@ -2199,7 +2199,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Deny Rule Override Card",
-      "help": "When a deny rule refuses the agent's shell command in a dashboard session you drive, show a card that lets you allow it once or for the session. Turn this off to refuse every such command at once, with no card and no wait for an answer; session overrides granted earlier stop applying while it is off and apply again if it is turned back on, until that session ends. Read on each request, so no restart is needed.",
+      "help": "When a deny rule refuses the agent's shell command in one of your dashboard sessions, show a card that lets you allow it once or for the session. On Trust, one yes covers that kind of command for the session; a rule held for you asks each time. Turn this off to refuse every such command at once, with no card and no wait for an answer; session overrides granted earlier stop applying while it is off and apply again if it is turned back on, until that session ends. Read on each request, so no restart is needed.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -6655,6 +6655,55 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "pods",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pods",
+      "help": "How the pods 'kirocrew pod up' starts sign in to Kiro.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in": "host",
+        "host_login_allowed": false
+      }
+    },
+    {
+      "path": "pods.sign_in",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pod sign-in",
+      "help": "How a pod started with 'kirocrew pod up' signs in to Kiro. 'host' (the default) changes nothing: the pod signs in as before. 'api_key' starts each new pod signed in with the Kiro API key saved for pods, with no per-pod setup. The key is saved by the machine owner through POST /api/pods/sign-in and is never stored here. 'host_login' lets each new pod borrow this computer's Kiro Crew sign-in (access tokens only); the machine owner turns it on first. 'kirocrew pod up --sign-in' overrides this for one pod. Read when a pod boots.",
+      "hasChildren": false,
+      "enumValues": [
+        "host",
+        "api_key",
+        "host_login"
+      ],
+      "defaultValue": "host"
+    },
+    {
+      "path": "pods.host_login_allowed",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pods may borrow this computer's sign-in",
+      "help": "True once the machine owner chose 'host_login' for pods from their own dashboard request. While true, a pod whose sign-in is 'host_login' borrows this computer's Kiro Crew sign-in without the pod_host_sign_in Feature Preview, and an app may choose 'host_login'. POST /api/pods/sign-in with host_login_allowed false, from the owner, turns it off. Off in an LTS build.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "mcp_gateway",
@@ -12665,6 +12714,20 @@
       "tags": [],
       "label": "Feature preview: artifact_deploy",
       "help": "Turn on the 'artifact_deploy' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.automations",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: automations",
+      "help": "Turn on the 'automations' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

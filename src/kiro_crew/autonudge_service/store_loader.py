@@ -53,6 +53,7 @@ from kiro_crew.autonudge_service.subject import (
     _PR_FACTS_STILL_COMPUTING,
 )
 from kiro_crew.constants import MAX_BANNER_CHARS
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
@@ -135,7 +136,7 @@ def scrubbed_judge_spec(spec: dict) -> dict:
     for key in ("wake_when", "quiet_when"):
         value = out.get(key)
         if isinstance(value, str) and value:
-            out[key] = scrub_loop_text(value)[:_JUDGE_MAX_CRITERION_CHARS]
+            out[key] = cut_head(scrub_loop_text(value), _JUDGE_MAX_CRITERION_CHARS)
     targets = out.get("targets")  # noqa: F811 -- a local, not the probes.targets module
     if isinstance(targets, (list, tuple)):
         out["targets"] = [

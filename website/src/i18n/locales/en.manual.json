@@ -1168,8 +1168,8 @@
       "trust_scope_tooltip": "Trusted by an app grant for this chat; it expires on its own. Pick Normal in this menu to end it now; the app may grant it again until you turn it off in that app.",
       "trust_desc": "This chat and the sessions it starts can run commands and edit files without asking. They still ask when a tool or safety rule needs your OK.",
       "yolo_label": "YOLO",
-      "yolo_desc": "Approves everything in this chat with no card, including deny rules you turned on.",
-      "yolo_unlocked_deny_rules": "Only two things still refuse: rules you set to the YOLO stop, and the hard floors (deleting / or your home folder, and {{productName}}'s self-protection).",
+      "yolo_desc": "Approves with no card in this chat, including most deny rules you turned on.",
+      "yolo_unlocked_deny_rules": "Only two things still stop a command: rules marked “Asks even in YOLO” that you turned on, and the hard floors (deleting / or your home folder, and {{productName}}'s self-protection).",
       "yolo_expiration_until_shutdown": "Stays on until you stop {{productName}} — no timed expiry. A restart keeps it.",
       "yolo_expiration_timed": "Turns itself off after {{duration}}, then asks again.",
       "all_chats_pill": "Set all chats",
@@ -1193,7 +1193,7 @@
       "mode_not_saved": "The mode could not be saved, so it did not change. Try again.",
       "pick_superseded": "A newer mode pick in this chat replaced this one.",
       "yolo_confirm_title": "Turn on YOLO?",
-      "yolo_approves_everything": "YOLO approves everything with no card, including deny rules you turned on."
+      "yolo_approves_everything": "YOLO approves with no card, including most deny rules you turned on."
     },
     "appstore": {
       "categoryRail": {
@@ -4713,6 +4713,16 @@
       "rule_label": "Rule: {{rule}}",
       "override": "Choose how to allow",
       "allow_once": "Allow once — run this command one time",
+      "scope": {
+        "cloud": "cloud resource changes",
+        "permissions": "file permission changes",
+        "wipe": "erasing files",
+        "download_run": "downloading and running scripts",
+        "database": "database deletes",
+        "file_upload": "sending files off this computer",
+        "discard_changes": "discarding code changes",
+        "rule": "what this rule blocks"
+      },
       "session": {
         "git_publish": "Allow for this session: stop this rule from blocking pushes that could land straight on your main branch, until you close this chat (Session options → Close session) or {{productName}} restarts",
         "self_protection": "Allow for this session: stop this rule from blocking commands that could take control of {{productName}} itself, such as stopping, restarting or updating it, until you close this chat (Session options → Close session) or {{productName}} restarts",
@@ -5035,6 +5045,7 @@
     },
     "softConfirm": {
       "high_risk": "High risk: this cloud command cannot be undone. Allow once lets only this call run.",
+      "high_risk_session": "High risk: this cloud command cannot be undone.",
       "manage_link": "Choose which cloud commands ask first in Settings",
       "always_allow": "Always allow",
       "always_failed": "Could not save this allow. Nothing was approved.",
@@ -5056,7 +5067,7 @@
       "retry": "Retry now"
     },
     "yoloMigrationNotice": {
-      "message": "Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust still asks for held rules, cloud deletes, sub-agent cards and deny rules you turned on. The new YOLO, in Settings > Security, approves everything.",
+      "message": "Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust asks once a session about cloud deletes and most deny rules. The new YOLO, in Settings > Security, asks about only a few deny rules.",
       "message_normal": "YOLO moved to Settings > Security, where it is off. Your organization's policy does not allow Trust, so your chats stay on Normal and ask before each tool.",
       "dismiss_failed": "Could not save that you closed this notice. It may show again."
     },
@@ -5766,7 +5777,8 @@
       "group_knowledge_instructions": "Knowledge & instructions",
       "group_automation": "Automation",
       "templates_label": "Custom agents",
-      "templates_description": "What a bot is built from. Pick one when you add a bot."
+      "templates_description": "What a bot is built from. Pick one when you add a bot.",
+      "automations_label": "Automations"
     },
     "channelPage": {
       "agent_joining_one": "{{count}} agent joining",
@@ -10567,7 +10579,7 @@
           "section_title": "Safety switches",
           "protect_label": "Stop the agent from editing its own permission rules",
           "protect_desc": "On: the agent's file-editing tools can't change the rules that let tools run without asking you. Off: they can.",
-          "protect_terminal_note": "This does not cover commands the agent runs in a terminal: they can change these rules whether this is on or off.",
+          "protect_terminal_note": "Commands that run outside {{productName}}'s sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules.",
           "ask_label": "Ask me before running tools set to auto-approve in a tool server's settings",
           "ask_desc": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
           "restart_note": "Takes effect after {{productName}} restarts.",
@@ -11659,7 +11671,9 @@
         "kas_auto_background_load_failed": "Couldn't load this switch.",
         "kas_auto_background_save_failed": "Couldn't save the switch. Try again.",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
-        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
+        "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work",
+        "automations": "Automations tab",
+        "automations_desc": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

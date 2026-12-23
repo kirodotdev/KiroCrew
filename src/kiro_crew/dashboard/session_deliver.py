@@ -97,6 +97,12 @@ class Origin:
     #: the steer it makes, in memory, so the wake mark can tell the chat's verified
     #: creator (``background_tasks.creator_vouches``); never a queue entry.
     caller_key: str = ""
+    #: The owner's crew did not write the text, so its turn, and the running turn it steers,
+    #: takes no chat mode (``deny_override.opener_is_outside``): it came through a channel
+    #: from someone the gateway did not prove to be the owner (``channel_host.deliver``: a
+    #: listed sender, a crew teammate, the host's note of such a post), or a session whose
+    #: own turn takes none sent it (``outside_text.sender_is_outside``).
+    outside_text: bool = False
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -121,6 +127,7 @@ def peer(
     untrusted: bool = False,
     start_only: bool = False,
     caller_key: str = "",
+    outside_text: bool = False,
     owner: bool = False,
 ) -> Origin:
     """A peer session's text.
@@ -134,6 +141,7 @@ def peer(
     *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
+    *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
     *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
     """
     return Origin(
@@ -147,6 +155,7 @@ def peer(
         untrusted=untrusted,
         start_only=start_only,
         caller_key=caller_key,
+        outside_text=outside_text,
         owner=owner,
     )
 
@@ -535,6 +544,11 @@ async def _deliver_peer(
             steer_into_running_turn,
         )
 
+        if origin.outside_text:
+            from kiro_crew.dashboard.deny_override import note_steer
+
+            # Before the steer's own first wait, as it marks the other texts it takes.
+            note_steer(slot, loop_wake=False, state=state, outside_text=True)
         outcome = await steer_into_running_turn(
             state,
             slot,
@@ -559,6 +573,7 @@ async def _deliver_peer(
         return NOT_DELIVERED
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
@@ -582,6 +597,7 @@ async def _deliver_peer(
                 prompt,
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
+                _outside_text=origin.outside_text,
             )
 
     if origin.start_only:
@@ -602,6 +618,7 @@ async def _deliver_peer(
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
                 **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
+                **({OUTSIDE_TEXT_META_KEY: True} if origin.outside_text else {}),
             },
             relay_meta=relay_meta,
             author=author,

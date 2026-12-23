@@ -40,6 +40,12 @@ export interface SourceLocation {
   source_id: string
   section_title?: string
   chunk_range?: string
+  /** The source's display name. */
+  source_name?: string | null
+  /** The cited file within a folder or vault source. */
+  file_path?: string
+  /** The cited artifact's display name, shown as is: it may hold a slash. */
+  artifact_name?: string
 }
 
 /**

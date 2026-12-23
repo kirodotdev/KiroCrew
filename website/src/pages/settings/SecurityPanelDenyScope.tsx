@@ -3,8 +3,10 @@
  * in every mode from Normal up to its stop (its card shows there and that mode
  * does not answer it) and is skipped above it; Off turns it off. The row shows the
  * stop as a short chip and the slider when expanded; "Set all rules" moves every
- * rule that has a stop at once. Rules with no override card (`scope_fixed`) have
- * no stop and keep their switch. Server: `security.deny_scope`.
+ * rule that has a stop at once. YOLO asks for nothing but the rules held for a person
+ * (`scope_held`) and those the policy holds there, so no other rule's slider reaches
+ * it (`scope_max`). A held rule, and one with no override card (`scope_fixed`), keep
+ * their switch. Server: `security.deny_scope`.
  */
 import { useRef, useState } from 'react'
 import { Lock, SlidersHorizontal } from 'lucide-react'
@@ -41,9 +43,10 @@ export function stopPhrase(stop: DenyScopeStop): string {
   }
 }
 
-/** Whether *rule* has a stop the owner can move (a gateway before scopes sends none). */
+/** Whether *rule* has a stop the owner can move (a gateway before scopes sends none). A
+ *  rule held for a person asks on every call in every mode, so it is only on or off. */
 export function hasMovableStop(rule: DeniedCommandRule | DeniedUserRule): boolean {
-  return rule.scope !== undefined && !rule.scope_fixed
+  return rule.scope !== undefined && !rule.scope_fixed && !rule.scope_held
 }
 
 /** The chip a row shows: what the rule's stop does in plain words, YOLO in the danger color. */
@@ -67,10 +70,11 @@ const stopKeys = /^(Arrow(Left|Right|Up|Down)|Home|End|Page(Up|Down))$/
 /** The keys that step the slider down one stop. */
 const stepDownKeys = /^(ArrowLeft|ArrowDown|PageDown)$/
 
-/** The five-stop slider with its stop names under the track. A stop between Off
- *  and *minStop* (the policy's lowest stop) snaps up to *minStop*, and a lock line
- *  says why. */
-export function ScopeSlider({ value: committed, onChange, onPick, label, disabled, markerDefault, minStop }: { value: DenyScopeStop; onChange: (next: DenyScopeStop) => void; onPick?: () => void; label: string; disabled?: boolean; markerDefault?: boolean; minStop?: DenyScopeStop }) {
+/** The stop slider, from Off to *maxStop*, with its stop names under the track. A stop
+ *  between Off and *minStop* (the policy's lowest stop) snaps up to *minStop*, and a
+ *  lock line says why. */
+export function ScopeSlider({ value: committed, onChange, onPick, label, disabled, markerDefault, minStop, maxStop = 'yolo' }: { value: DenyScopeStop; onChange: (next: DenyScopeStop) => void; onPick?: () => void; label: string; disabled?: boolean; markerDefault?: boolean; minStop?: DenyScopeStop; maxStop?: DenyScopeStop }) {
+  const stops = DENY_SCOPE_STOPS.slice(0, DENY_SCOPE_STOPS.indexOf(maxStop) + 1)
   const locked = minStop !== undefined && minStop !== 'off' && minStop !== 'normal'
   // Dragging moves the knob only; the stop is sent once, when the reader lets
   // go (pointer up, key up or blur), so a drag across stops writes once.
@@ -87,7 +91,8 @@ export function ScopeSlider({ value: committed, onChange, onPick, label, disable
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the slider inside is the control; these only commit its release
     <div
       role="group"
-      className="max-w-[520px]"
+      // The default mark is drawn above the track.
+      className={markerDefault ? 'max-w-[520px] pt-3' : 'max-w-[520px]'}
       onPointerUp={() => { commit(); onPick?.() }}
       onKeyDownCapture={e => { keyStepDown.current = stepDownKeys.test(e.key) }}
       // A key the slider did not act on (disabled, or already at Off) must not
@@ -107,15 +112,21 @@ export function ScopeSlider({ value: committed, onChange, onPick, label, disable
           setDraft(skip ? 'off' : atLeast(proposed, minStop))
         }}
         min={0}
-        max={DENY_SCOPE_STOPS.length - 1}
+        max={stops.length - 1}
         step={1}
         disabled={disabled}
         formatValue={i => stopLabel(DENY_SCOPE_STOPS[i])}
         aria-label={label}
         {...(markerDefault && { markerValue: DENY_SCOPE_STOPS.indexOf(DEFAULT_DENY_STOP), markerLabel: i18nT('pages.settings.securityPanel.denyScope.default_mark') })}
       />
-      <div className="mt-1 flex justify-between text-[11px]" aria-hidden="true">
-        {DENY_SCOPE_STOPS.map(stop => atLeast(stop, minStop) !== stop ? (
+      {/* Half a step at each end and a whole one between, so each name sits under its tick;
+          on a phone a column keeps its longest word. */}
+      <div
+        className="mt-1 grid gap-x-1 text-center text-[11px] *:justify-self-center *:first:justify-self-start *:last:justify-self-end"
+        style={{ gridTemplateColumns: stops.map((_, i) => i === 0 || i === stops.length - 1 ? '1fr' : '2fr').join(' ') }}
+        aria-hidden="true"
+      >
+        {stops.map(stop => atLeast(stop, minStop) !== stop ? (
           // A stop the policy locks: struck out, with the same lock as the line below.
           <span key={stop} className="inline-flex items-center gap-0.5 text-muted line-through" data-testid="deny-scope-locked-stop">
             <Lock size={9} aria-hidden="true" />
@@ -136,7 +147,7 @@ export function ScopeSlider({ value: committed, onChange, onPick, label, disable
         <p className="mt-1 flex items-center gap-1 text-[11px] text-muted" data-testid="deny-scope-min-lock">
           <Lock size={11} aria-hidden="true" />
           {/* Off stays allowed below the minimum; at the top stop there is no "and higher". */}
-          {minStop === 'yolo'
+          {minStop === maxStop
             ? i18nT('pages.settings.securityPanel.denyScope.min_lock_top', { off: stopLabel('off'), stop: stopLabel(minStop) })
             : i18nT('pages.settings.securityPanel.denyScope.min_lock', { off: stopLabel('off'), stop: stopLabel(minStop) })}
         </p>
@@ -159,6 +170,8 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
   const [ack, setAck] = useState(false)
   const rules: Array<DeniedCommandRule | DeniedUserRule> = [...(dc?.builtins ?? []), ...(dc?.user_added ?? [])]
   const movable = rules.filter(hasMovableStop)
+  // Only a rule held for a person, or by the policy, asks in YOLO; an older gateway sends no bound.
+  const maxStop: DenyScopeStop = movable.every(r => r.scope_max !== undefined) ? DEFAULT_DENY_STOP : 'yolo'
   // The server moves only the rules that are on; a rule left off stays off. Off turns them all off.
   const targeted = target === 'off' ? movable : movable.filter(r => r.scope !== 'off')
   // The stop each rule shows after Apply, as the server reads it back (a rule that
@@ -204,7 +217,7 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
           </>
         }
       >
-        <ScopeSlider value={target} onChange={next => { setTarget(next); setAck(false) }} onPick={() => setPicked(true)} label={i18nT('pages.settings.securityPanel.denyScope.set_all')} markerDefault />
+        <ScopeSlider value={target} onChange={next => { setTarget(next); setAck(false) }} onPick={() => setPicked(true)} label={i18nT('pages.settings.securityPanel.denyScope.set_all')} maxStop={maxStop} markerDefault />
         <p className="mt-3 text-[13px] text-text" data-testid="deny-scope-set-all-count">
           {i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
             phrase: stopPhrase(target),

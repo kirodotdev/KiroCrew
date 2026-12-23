@@ -307,6 +307,9 @@ class TestCli:
                 "home": str(c.home_dir("demo")),
                 # The pin names no directory, so there is no checkout to look in.
                 "provisioned": None,
+                # Never booted: no boot recorded a sign-in mode.
+                "sign_in": None,
+                "sign_in_problem": None,
             }
         ]
 
