@@ -104,12 +104,31 @@ def test_a_bad_entry_is_refused_naming_what_is_wrong(entry: dict[str, Any], says
         _canon([entry])
 
 
-def test_a_utf8_coding_line_is_accepted():
-    script = "# -*- coding: utf-8 -*-\n" + SCRIPT
-    assert (
-        _canon([{"type": "ci", "every_min": 10, "script": script}])["refresh"][0]["script"]
-        == script
-    )
+@pytest.mark.parametrize(
+    "head",
+    [
+        # utf-7 could hide code from the body scan, which reads the text as sent.
+        "# coding: utf-7\n",
+        "#!/usr/bin/env python3\n# -*- coding: utf-7 -*-\n",
+        "# vim: set fileencoding=latin-1 :\n",
+        "\ufeff# coding: latin-1\n",
+        "# coding: no-such-codec\n",
+    ],
+)
+def test_a_declared_encoding_python_would_honour_is_refused(head: str):
+    with pytest.raises(ArtifactValidationError, match="source encoding"):
+        _canon([{"type": "ci", "every_min": 10, "script": head + SCRIPT}])
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["# -*- coding: utf-8 -*-\n", "# coding: UTF8\n", "# coding: u8\n", "\n\n# coding: utf-7\n"],
+)
+def test_a_utf8_coding_line_is_accepted(head: str):
+    # A cookie on line 3 is not one: Python reads only lines 1 and 2 (PEP 263).
+    script = head + SCRIPT
+    stored = _canon([{"type": "ci", "every_min": 10, "script": script}])
+    assert stored["refresh"][0]["script"] == script
 
 
 def test_two_entries_for_one_type_and_too_many_entries_are_refused():

@@ -24,6 +24,7 @@ canonicalizes to exactly the bytes it did before refresh scripts existed.
 from __future__ import annotations
 
 import ast
+import codecs
 import io
 import tokenize
 from typing import Any, Final
@@ -44,8 +45,10 @@ MAX_SCRIPT_BYTES: Final = 16 * 1024
 def _source_encoding(source: str) -> str:
     """The encoding Python reads *source*'s UTF-8 bytes with, or ``""`` if unknown."""
     try:
-        return tokenize.detect_encoding(io.BytesIO(source.encode("utf-8")).readline)[0]
-    except SyntaxError:
+        name = tokenize.detect_encoding(io.BytesIO(source.encode("utf-8")).readline)[0]
+        # The codec's own name, so an alias Python accepts (`UTF8`, `u8`) reads as one.
+        return name if name == "utf-8-sig" else codecs.lookup(name).name
+    except (SyntaxError, LookupError):
         return ""
 
 
