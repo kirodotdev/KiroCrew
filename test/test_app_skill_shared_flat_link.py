@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 
 from app_manager_helpers import _make_app_source, app_home_fixture  # noqa: F401 - fixture
 
+from kiro_crew import platform_compat
 from kiro_crew.apps import bridges
 from kiro_crew.apps.bridges_sources import _skills_dir
 from kiro_crew.apps.manager import app_dir, install_app
@@ -46,9 +48,24 @@ def test_a_user_folder_holding_the_same_name_does_not_take_the_flat_link(tmp_pat
     user_target.mkdir()
     user_dir = _skills_dir() / "aaa-user"  # sorts before app-a
     user_dir.mkdir()
-    os.symlink(user_target, user_dir / "shared")
+    platform_compat.symlink_or_junction(str(user_target), str(user_dir / "shared"))
 
     bridges._deregister_skills("app-b")
 
     flat = _skills_dir() / "shared"
     assert os.path.realpath(flat) == os.path.realpath(app_dir("app-a") / "skills" / "shared")
+
+
+def test_a_dangling_link_in_an_installed_app_is_not_handed_the_flat_link(tmp_path, app_home):
+    first = _install_with_skill(tmp_path, "app-a")
+    second = _install_with_skill(tmp_path, "app-b")
+    third = _install_with_skill(tmp_path, "app-c")
+    for name, manifest in (("app-a", first), ("app-b", second), ("app-c", third)):
+        bridges._register_skills(name, manifest, app_dir(name))
+    flat = _skills_dir() / "shared"
+    # Make the link of the app that sorts first dangle: its skill directory is gone.
+    shutil.rmtree(app_dir("app-a") / "skills" / "shared")
+
+    bridges._deregister_skills("app-c")  # the last to register owns the flat link
+
+    assert os.path.realpath(flat) == os.path.realpath(app_dir("app-b") / "skills" / "shared")
