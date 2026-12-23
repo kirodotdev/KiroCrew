@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, release, start_front
 
 from kiro_crew.mcp_gateway import gatewayd, gatewayd_fabric, http_front, http_rule
 from kiro_crew.mcp_gateway.pool import PoolKey
@@ -30,12 +30,9 @@ def _argv(server: str) -> list[str]:
 
 def _frame(*servers: str, **more: Any) -> dict[str, Any]:
     return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "stub_session_token": "stub-29",
-        "caller": {"session_key": "dashboard:c1"},
-        "servers": {name: _argv(name) for name in servers},
+        **grant_frame(
+            TOKEN, "stub-29", "dashboard:c1", servers={name: _argv(name) for name in servers}
+        ),
         **more,
     }
 

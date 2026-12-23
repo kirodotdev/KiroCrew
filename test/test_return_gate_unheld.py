@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from runtime_fabric_fakes import Clock
 from test_return_gate import _list, _Runtime
 
 from kiro_crew import agent_budget as budget_mod
@@ -30,15 +31,7 @@ _WORK_SECS, _SPREAD_SECS, _TICK = 60.0, 120.0, 0.5
 _TRUNK_FINISH = _SPREAD_SECS + _WORK_SECS
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 10_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(clock: _Clock) -> AgentBudget:
+def _budget(clock: Clock) -> AgentBudget:
     return AgentBudget(
         read_free=lambda: 10_000_000,
         read_machine=lambda: 10_000_000,
@@ -71,7 +64,7 @@ async def _mixed(monkeypatch, unheld: int, kind: str, steady: bool, n_kas: int =
     parked, no hooks list: how such a worker counts on a KAS gateway), or ``kas`` (a KAS
     turn of no held kind, back from a park through the hook point). *steady*: each
     unheld turn ending after 300 s is replaced at once."""
-    clock = _Clock()
+    clock = Clock(10000.0)
     budget = _budget(clock)
     monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)  # the hold point's budget
     kas = [f"k-{i}" for i in range(n_kas)]
@@ -132,7 +125,7 @@ async def _mixed(monkeypatch, unheld: int, kind: str, steady: bool, n_kas: int =
 
 @pytest.mark.asyncio
 async def test_an_unmarked_counted_turn_that_ends_leaves_the_held_kind_count_at_zero():
-    budget = _budget(_Clock())
+    budget = _budget(Clock(10000.0))
     await _grant(budget, "u-0")  # counted by the learned cap, never through the hold point
     assert budget.agent_in_flight == 1 and budget.capacity.throttle(ANYONE).held_kind_agents == 0
     budget.release("u-0")
@@ -153,7 +146,7 @@ async def test_held_returns_finish_as_on_the_trunk_beside_unheld_turns(
 
 @pytest.mark.asyncio
 async def test_a_burst_of_returns_keeps_the_held_kind_in_flight_at_the_ceiling():
-    clock = _Clock()
+    clock = Clock(10000.0)
     budget = _budget(clock)
     keys = [f"w-{i}" for i in range(1000)]
     for key in keys:

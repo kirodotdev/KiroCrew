@@ -12,6 +12,7 @@ import asyncio
 import logging
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.agent_budget import PRIORITY_BACKGROUND, AgentBudget
 from kiro_crew.testing.wait import finished
@@ -22,19 +23,11 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 _LOGGER = "kiro_crew.agent_budget"
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(clock: _Clock) -> AgentBudget:
+def _budget(clock: Clock) -> AgentBudget:
     return AgentBudget(read_free=lambda: 200, floor=0, clock=clock, cap_enabled=lambda: True)
 
 
-async def _capped(budget: AgentBudget, clock: _Clock) -> None:
+async def _capped(budget: AgentBudget, clock: Clock) -> None:
     """Two agent turns held and a cap of 2 learned: agent work waits (2 >= 2 - 1)."""
     for i in range(4):
         await finished(budget.acquire(f"h-{i}", priority=PRIORITY_BACKGROUND), "acquire")
@@ -65,7 +58,7 @@ def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_the_queued_line_names_a_throttle_hold(caplog) -> None:
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     budget.note_throttle()  # not per account: a hold of new agent turns
 
@@ -81,7 +74,7 @@ async def test_the_queued_line_names_a_throttle_hold(caplog) -> None:
 
 @pytest.mark.asyncio
 async def test_the_recheck_logs_the_waiting_line_at_most_once_a_minute(caplog) -> None:
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _capped(budget, clock)
     loop = asyncio.get_running_loop()

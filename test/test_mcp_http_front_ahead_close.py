@@ -16,6 +16,7 @@ from collections import deque
 from typing import Any
 
 import pytest
+from mcp_http_front_helpers import grant_frame
 
 from kiro_crew.mcp_gateway import http_front
 from kiro_crew.mcp_gateway.admission import SpawnGate
@@ -41,15 +42,12 @@ class _NoBackend(Exception):
 
 
 def _grant_frame(servers: dict[str, list[str]], *, regrant: bool = False) -> dict[str, Any]:
-    frame: dict[str, Any] = {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-token",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": servers,
-    }
+    frame: dict[str, Any] = grant_frame(
+        TOKEN,
+        "stub-token",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        servers=servers,
+    )
     if regrant:
         frame["regrant"] = True
     return frame

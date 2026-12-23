@@ -18,7 +18,13 @@ from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import (
+    echo_daemon,
+    grant_frame,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_session
 from kiro_crew.testing.wait import finished
@@ -35,30 +41,11 @@ def _clean():
 
 
 def _grant_frame(token: str = TOKEN) -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": token,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": f"stub-{token[:4]}",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
-
-
-async def _daemon(reader: Any, writer: Any, identity: Any) -> None:
-    """The stub handler's answers: registered, ready, then one reply per request."""
-    await reader.readline()
-    writer.write(b'{"type":"registered"}\n')
-    await reader.readline()
-    writer.write(b'{"type":"ready"}\n')
-    await writer.drain()
-    while line := await reader.readline():
-        msg = json.loads(line)
-        if "id" in msg and "method" in msg:
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"m": msg["method"]}}
-            writer.write(json.dumps(reply).encode() + b"\n")
-            await writer.drain()
+    return grant_frame(
+        token,
+        f"stub-{token[:4]}",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+    )
 
 
 @pytest.fixture
@@ -74,11 +61,7 @@ def held(monkeypatch):
         return waiting
 
     monkeypatch.setattr(http_front, "_in_regrant_window", watched)
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     return event
 
 
@@ -93,7 +76,7 @@ async def _initialize(port: int, token: str = TOKEN) -> tuple[int, Any]:
 
 
 async def _front_in_window() -> int:
-    port = await start_front(_daemon, regrant_pending=True)
+    port = await start_front(echo_daemon, regrant_pending=True)
     # The window never ends on its own here: only a grant, the pass's end or the stop.
     http_front._STATE["regrant_until"] = math.inf
     return port
@@ -191,7 +174,7 @@ async def test_the_window_ends_at_the_gateways_grant_timeout(held, monkeypatch):
     monkeypatch.setattr(
         http_session, "_GRANT_TIMEOUT_SECS", 0.3
     )  # flake-ok: the bound under test; its 401 is awaited, never timed
-    port = await start_front(_daemon, regrant_pending=True)
+    port = await start_front(echo_daemon, regrant_pending=True)
     try:
         status, _ = await finished(_initialize(port), "the request at the window's end")
         assert status == 401
@@ -367,7 +350,7 @@ async def test_a_cancelled_hold_leaves_only_what_aiohttp_paused(held, state, cal
 
 @pytest.mark.asyncio
 async def test_outside_the_window_an_unknown_token_gets_401_without_waiting(held):
-    port = await start_front(_daemon)
+    port = await start_front(echo_daemon)
     try:
         status, _ = await finished(_initialize(port), "the request")
         assert status == 401

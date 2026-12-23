@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
+import mcp_http_front_helpers
 import pytest
 
 from kiro_crew.mcp_gateway import http_per_chat, per_chat_record
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import await_until
+
+#: The shared fixture, bound here by name so pytest registers it for this module.
+record_dir = mcp_http_front_helpers.record_dir
 
 _INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kas"}}
 _INIT_RESULT = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}}}
@@ -49,14 +53,6 @@ class _FakeVirtual:
 
     def close(self) -> None:
         self.closed = True
-
-
-@pytest.fixture
-def record_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
-    yield tmp_path
-    for copy in list(http_per_chat._COPIES.values()):
-        copy.close()
 
 
 def _copy(log: list, tools: dict, fail: str = "", key: str = "k1") -> http_per_chat.PerChatCopy:

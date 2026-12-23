@@ -17,7 +17,13 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.mcp_gateway import http_front, http_front_events, http_front_stop, http_listener
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -100,22 +106,12 @@ class _Client:
 
 @pytest_asyncio.fixture
 async def engine(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     server = _Server()
     port = await start_front(server.serve)
-    frame = {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-d",
-        "caller": {"session_key": "dashboard:chat-d", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-    }
+    frame = grant_frame(
+        TOKEN, "stub-d", caller={"session_key": "dashboard:chat-d", "session_type": "dashboard"}
+    )
     assert http_front.apply_grant(frame, os.getpid(), os.getpid())["type"] == "http-granted"
     async with aiohttp.ClientSession() as http:
         client = _Client(http, port, server)

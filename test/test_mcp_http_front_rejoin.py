@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
 from kiro_crew.testing.wait import finished
@@ -141,11 +141,7 @@ class _Daemon:
 
 @pytest.fixture
 def daemon(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     d = _Daemon()
     yield d
     release()
@@ -160,18 +156,16 @@ def _frame(
     servers: tuple = ("fetch",),
     start_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    frame = {
-        "type": "http_grant",
-        "token": token,
-        "pid": pid or os.getpid(),
-        "pid_start_id": start_id,
-        "stub_session_token": f"stub-{token[:4]}",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": {name: [] for name in servers},
-        # No organization sandbox rule is in force for these sessions: the verdict
-        # the gateway names (``http_rule``), which a re-grant carries.
-        "rule": "not_in_force",
-    }
+    frame = grant_frame(
+        token,
+        f"stub-{token[:4]}",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        servers={name: [] for name in servers},
+        pid=pid or os.getpid(),
+        pid_start_id=start_id,
+        # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
+        rule="not_in_force",
+    )
     if regrant:
         frame["regrant"] = True
     return frame
@@ -436,11 +430,7 @@ async def test_delete_of_an_old_id_rebuilds_nothing(daemon):
 
 @pytest.mark.asyncio
 async def test_a_per_chat_server_is_rebuilt_on_the_chats_copy_under_the_old_id(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: (f"c-{name}", "r", launch)
     )
@@ -738,11 +728,7 @@ async def test_a_rebuilt_session_closed_before_its_waiter_resumes_answers_as_unk
 
 @pytest.mark.asyncio
 async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     # Both grants hold the one copy of the chat's server.
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-shared", "r", launch)
@@ -880,11 +866,7 @@ async def test_a_session_that_closes_after_a_good_handshake_answers_404_and_keep
 
 @pytest.mark.asyncio
 async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-rev", "r", launch)
     )
@@ -926,11 +908,7 @@ async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_per_chat_initialize_on_a_grant_revoked_while_its_body_was_read(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_per_chat_keys", lambda name, register, launch: ("c-rev", "r", launch)
     )

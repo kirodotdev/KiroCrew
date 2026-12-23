@@ -25,7 +25,15 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import hold, needs_listener_handoff, release, start_front
+from mcp_http_front_helpers import (  # noqa: F401
+    _held_listeners,
+    grant_frame,
+    hold,
+    needs_listener_handoff,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew.acp import fabric_runtime_session_setup
 from kiro_crew.acp import runtime as acp_runtime
@@ -44,13 +52,6 @@ TOKEN_A = "a" * 64
 TOKEN_B = "b" * 64
 
 
-@pytest.fixture(autouse=True)
-def _held_listeners():
-    """Every listener a test holds is closed after it."""
-    yield
-    release()
-
-
 def _stub(name: str, *extra: str) -> dict[str, Any]:
     """A broker stub element as ``pooled_session_servers`` writes one."""
     return {
@@ -62,17 +63,14 @@ def _stub(name: str, *extra: str) -> dict[str, Any]:
 
 
 def _frame(token: str, key: str, servers: dict[str, list[str]], stub: str) -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": token,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": stub,
-        "caller": {"session_key": key, "session_type": "dashboard"},
-        "servers": servers,
-        # No organization sandbox rule is in force for these sessions (``http_rule``).
-        "rule": http_rule.NOT_IN_FORCE,
-    }
+    return grant_frame(
+        token,
+        stub,
+        caller={"session_key": key, "session_type": "dashboard"},
+        servers=servers,
+        # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
+        rule=http_rule.NOT_IN_FORCE,
+    )
 
 
 #: What the fake daemon does with a register, by server name: "ready", "compat",
@@ -138,11 +136,7 @@ async def front(monkeypatch):
     _VERDICTS.clear()
     _COLD.clear()
     _OPENED.clear()
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(http_session, "_grant", _grant_in_process)
     http_session._GRANTED.clear()
     port = await start_front(
@@ -674,11 +668,7 @@ async def test_a_server_to_client_request_reaches_the_chat_and_its_reply_reaches
             writer.write(json.dumps(answer).encode() + b"\n")
             await writer.drain()
 
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_SSE_KEEPALIVE_SECS", 0.2
     )  # flake-ok: time-scaled stand-in so the event stream ends at teardown

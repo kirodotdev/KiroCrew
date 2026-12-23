@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from acp_tool_silence_helpers import _Turn, install_tick_clock
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, JsonRpcMessage
@@ -31,17 +32,9 @@ _KEY = "dashboard:w1"
 _FIXTURE = Path(__file__).parent / "fixtures/kas_native_subagents/child-permission-requests.jsonl"
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 5000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 @pytest.fixture
 def clock(monkeypatch):
-    fake = _Clock()
+    fake = Clock(5000.0)
     monkeypatch.setattr(AGENT_BUDGET, "_clock", fake)
     monkeypatch.setattr(AGENT_BUDGET, "_cap_enabled", lambda: True)
     monkeypatch.setattr(AGENT_BUDGET, "_read_free", lambda: 200)
@@ -93,7 +86,7 @@ async def _held() -> None:
     await finished(AGENT_BUDGET.acquire(_KEY, priority=PRIORITY_BACKGROUND), "acquire")
 
 
-def _parked_after_wait(clock: _Clock) -> bool:
+def _parked_after_wait(clock: Clock) -> bool:
     clock.now += PARK_SECS
     _ = AGENT_BUDGET.parked  # the line's next read
     return AGENT_BUDGET._held[_KEY].parked

@@ -13,13 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from runtime_fabric_fakes import LiveRuntime
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import limits_off
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
 from kiro_crew.agent_budget import AgentBudget
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``); the
 #: off cases put the switch back off themselves.
@@ -109,14 +109,6 @@ def test_a_zero_cap_is_no_cap():
     assert chat_runtime_cap(sharing_enabled=False, configured=0) == 1
 
 
-class _Runtime:
-    def __init__(self, offset: int) -> None:
-        self.pid = UNALLOCATABLE_PID + offset
-
-    def is_alive(self) -> bool:
-        return True
-
-
 def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch):
     """No chat start waits for another where chats share (the start-place budget is
     lifted there). The start burst stays: it makes no start wait, it sends the next
@@ -130,7 +122,7 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
     counter = itertools.count(1)
 
     async def spawn():
-        return _Runtime(next(counter))
+        return LiveRuntime(next(counter))
 
     async def burst():
         return await asyncio.gather(

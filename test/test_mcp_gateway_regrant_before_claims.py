@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from mcp_http_front_helpers import release, start_front
+from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
 
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import http_front, http_session
@@ -42,27 +42,19 @@ async def _daemon(reader: Any, writer: Any, identity: Any) -> None:
 def clock(monkeypatch):
     fake = SimpleNamespace(now=1000.0)
     monkeypatch.setattr(http_front, "time", SimpleNamespace(monotonic=lambda: fake.now))
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     yield fake
     release()
     http_front._GRANTS.clear()
 
 
 def _person_regrant() -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": PERSON_TOKEN,
-        "pid": ME,
-        "pid_start_id": None,
-        "stub_session_token": "stub-person",
-        "caller": {"session_key": "dashboard:chat-person", "session_type": "dashboard"},
-        "servers": {"kirocrew-core": []},
-        "regrant": True,
-    }
+    return grant_frame(
+        PERSON_TOKEN,
+        "stub-person",
+        caller={"session_key": "dashboard:chat-person", "session_type": "dashboard"},
+        regrant=True,
+    )
 
 
 @pytest.mark.asyncio

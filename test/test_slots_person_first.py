@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
+from runtime_fabric_fakes import Clock
 
 from kiro_crew import cpu_lane
 from kiro_crew import fabric_slots_push as slots_push_fabric
@@ -48,14 +49,6 @@ ROW_S = slots_frame.SLOT_PASS_SLICE_S / ROWS_PER_SLICE
 STEPS = 50
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class _Ws(dict):
     closed = False
 
@@ -72,21 +65,21 @@ class _Turn:
 
 
 @pytest.fixture
-def pass_clock(monkeypatch, tmp_path) -> _Clock:
-    fake = _Clock()
+def pass_clock(monkeypatch, tmp_path) -> Clock:
+    fake = Clock(0.0)
     monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     return fake
 
 
 @pytest.fixture
-def lane_clock(monkeypatch) -> _Clock:
-    fake = _Clock()
+def lane_clock(monkeypatch) -> Clock:
+    fake = Clock(0.0)
     monkeypatch.setattr(cpu_lane, "_now", fake)
     return fake
 
 
-def _state(monkeypatch, clock: _Clock, built: list[str], n: int = ROWS) -> DashboardState:
+def _state(monkeypatch, clock: Clock, built: list[str], n: int = ROWS) -> DashboardState:
     state = DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
@@ -98,7 +91,7 @@ def _state(monkeypatch, clock: _Clock, built: list[str], n: int = ROWS) -> Dashb
 
 
 def _fill(
-    monkeypatch, state: DashboardState, clock: _Clock, built: list[str], n: int
+    monkeypatch, state: DashboardState, clock: Clock, built: list[str], n: int
 ) -> DashboardState:
     """*n* rows on *state*'s list, each built at ROW_S fake seconds, recorded in *built*."""
     state._serving_loop = asyncio.get_running_loop()

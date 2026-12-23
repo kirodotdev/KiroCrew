@@ -15,7 +15,14 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
-from mcp_http_front_helpers import hold, release, start_front
+from mcp_http_front_helpers import (  # noqa: F401
+    _held_listeners,
+    grant_frame,
+    hold,
+    registers_name_only,
+    release,
+    start_front,
+)
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import http_front, http_session
@@ -26,23 +33,13 @@ TOKEN = "a" * 64
 _WAIT = 20.0
 
 
-@pytest.fixture(autouse=True)
-def _held_listeners():
-    """Every listener a test holds is closed after it."""
-    yield
-    release()
-
-
 def _grant_frame(servers: dict[str, list[str]] | None = None) -> dict[str, Any]:
-    return {
-        "type": "http_grant",
-        "token": TOKEN,
-        "pid": os.getpid(),
-        "pid_start_id": None,
-        "stub_session_token": "stub-token",
-        "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
-        "servers": servers or {"kirocrew-core": []},
-    }
+    return grant_frame(
+        TOKEN,
+        "stub-token",
+        caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
+        servers=servers or {"kirocrew-core": []},
+    )
 
 
 async def _fake_daemon(reader, writer, identity) -> None:
@@ -66,11 +63,7 @@ async def _fake_daemon(reader, writer, identity) -> None:
 
 @pytest_asyncio.fixture
 async def front(monkeypatch):
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     port = await start_front(_fake_daemon)
     try:
         yield port
@@ -180,11 +173,7 @@ async def test_a_grant_opens_its_servers_before_kas_asks_and_the_first_initializ
             if len(closed) == 2:
                 both_closed.set()
 
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     port = await start_front(daemon)
     try:
         frame = _grant_frame({"kirocrew-core": [], "kirocrew-cron": []})
@@ -337,11 +326,7 @@ async def test_a_held_call_gets_its_headers_at_once_keepalives_while_held_and_it
     keepalive interval while the call is held well past both, then the answer."""
     global _HOLD
     _HOLD = asyncio.Event()
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_ANSWER_AS_JSON_SECS", 0.2, raising=False
     )  # flake-ok: time-scaled stand-ins for the front's 10 s and 15 s windows
@@ -394,11 +379,7 @@ async def test_a_call_is_never_ended_by_the_front_itself_however_long_it_is_held
     call after 0.3 s answers this one, held 1.5 s, with its own answer."""
     global _HOLD
     _HOLD = asyncio.Event()
-    monkeypatch.setattr(
-        http_front,
-        "_register_for",
-        lambda name, argv, pid, tok: {"type": "register", "server_name": name},
-    )
+    registers_name_only(monkeypatch)
     monkeypatch.setattr(
         http_front, "_REQUEST_TIMEOUT_SECS", 0.3, raising=False
     )  # flake-ok: time-scaled stand-ins for the front's 10 s and 15 s windows

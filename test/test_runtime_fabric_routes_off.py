@@ -38,15 +38,6 @@ MAINS_CLOSE_WORKER = {
 }
 
 
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
-
-
 @pytest.mark.asyncio
 async def test_a_close_with_close_worker_is_refused_off_and_closes_nothing(fabric, monkeypatch):
     ids = await two_by_two()

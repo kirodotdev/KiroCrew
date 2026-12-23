@@ -10,20 +10,9 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from kiro_crew import agent
 
 GRANT = "@kirocrew-dashboard/work_grant_mcp"
-
-
-@pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric(request) -> bool:
-    if request.param:
-        request.getfixturevalue("runtime_fabric_on")
-    else:
-        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    return request.param
 
 
 def test_the_installed_conductor_specs_grant_work_grant_mcp_only_on(fabric, tmp_path, monkeypatch):

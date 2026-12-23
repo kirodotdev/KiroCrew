@@ -13,6 +13,7 @@ import asyncio
 import random
 
 import pytest
+from runtime_fabric_fakes import Clock
 
 from kiro_crew.agent_budget import (
     PARK_SECS,
@@ -29,15 +30,7 @@ from kiro_crew.testing.wait import async_wait_until, finished
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _budget(clock: _Clock, on: bool = True) -> AgentBudget:
+def _budget(clock: Clock, on: bool = True) -> AgentBudget:
     return AgentBudget(
         read_free=lambda: 200,
         read_machine=lambda: 4000,  # a machine of 4,000 slots, whatever this host has
@@ -64,7 +57,7 @@ def _check(budget: AgentBudget) -> None:
     assert budget.parked == sum(1 for held in budget._held.values() if held.parked) >= 0
 
 
-async def _capped_at(budget: AgentBudget, clock: _Clock, n: int) -> int:
+async def _capped_at(budget: AgentBudget, clock: Clock, n: int) -> int:
     """Hold *n* agent turns and teach a cap from one throttle; the cap."""
     await _hold(budget, n)
     budget.note_throttle(key="w-0", per_account=True)
@@ -75,7 +68,7 @@ async def _capped_at(budget: AgentBudget, clock: _Clock, n: int) -> int:
 
 @pytest.mark.asyncio
 async def test_a_turn_parked_past_park_secs_frees_a_place_under_the_cap():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     cap = await _capped_at(budget, clock, 10)
     waiter = asyncio.create_task(budget.acquire("w-new", priority=PRIORITY_BACKGROUND))
@@ -103,7 +96,7 @@ async def test_the_line_s_own_recheck_admits_a_waiter_when_every_holder_parks(mo
     monkeypatch.setattr(
         agent_budget, "_RECHECK_MIN_SECS", 0.01
     )  # flake-ok: the recheck delay; the test waits on the waiter
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _capped_at(budget, clock, 10)
     waiter = asyncio.create_task(budget.acquire("w-new", priority=PRIORITY_BACKGROUND))
@@ -117,7 +110,7 @@ async def test_the_line_s_own_recheck_admits_a_waiter_when_every_holder_parks(mo
 
 @pytest.mark.asyncio
 async def test_a_returning_turn_counts_again_at_once_even_over_the_cap():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     cap = await _capped_at(budget, clock, 10)
     for i in range(10):
@@ -140,7 +133,7 @@ async def test_a_returning_turn_counts_again_at_once_even_over_the_cap():
 async def test_a_status_read_counts_a_due_park_and_parks_nothing():
     """A status read runs on worker threads too, and only the loop may park a turn: a read
     that raced the call's end would mark a turn parked that is running again."""
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 3)
     budget.note_in_tool("w-0", True)
@@ -155,7 +148,7 @@ async def test_a_status_read_counts_a_due_park_and_parks_nothing():
 
 @pytest.mark.asyncio
 async def test_a_dispatch_restarts_the_wait():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 1)
     budget.note_in_tool("w-0", True)
@@ -171,7 +164,7 @@ async def test_a_dispatch_restarts_the_wait():
 
 @pytest.mark.asyncio
 async def test_park_return_end_and_park_end_and_park_prompt_clear():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 3)
     for key in ("w-0", "w-1", "w-2"):
@@ -190,7 +183,7 @@ async def test_park_return_end_and_park_end_and_park_prompt_clear():
 
 @pytest.mark.asyncio
 async def test_park_then_retry_sleep_and_retry_sleep_then_park():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _capped_at(budget, clock, 4)
     # Park, then a retry sleep: the sleep changes no count, and on waking it stays parked.
@@ -216,7 +209,7 @@ async def test_park_then_retry_sleep_and_retry_sleep_then_park():
 
 @pytest.mark.asyncio
 async def test_a_throttle_on_a_parked_turn_cuts_from_the_turns_that_count():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 10)
     for i in range(6):
@@ -230,7 +223,7 @@ async def test_a_throttle_on_a_parked_turn_cuts_from_the_turns_that_count():
 
 @pytest.mark.asyncio
 async def test_with_no_cap_parking_is_tracked_and_admission_is_unchanged():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 150)
     for i in range(100):
@@ -246,7 +239,7 @@ async def test_with_no_cap_parking_is_tracked_and_admission_is_unchanged():
 
 @pytest.mark.asyncio
 async def test_with_the_setting_off_nothing_is_tracked():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock, on=False)
     await _hold(budget, 3)
     budget.note_in_tool("w-0", True)
@@ -257,7 +250,7 @@ async def test_with_the_setting_off_nothing_is_tracked():
 
 @pytest.mark.asyncio
 async def test_a_person_and_a_conductor_are_never_touched():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await finished(budget.acquire("person", priority=PRIORITY_PERSON), "person")
     await finished(budget.acquire("cond", priority=PRIORITY_CONDUCTOR), "cond")
@@ -270,7 +263,7 @@ async def test_a_person_and_a_conductor_are_never_touched():
 
 @pytest.mark.asyncio
 async def test_a_parkable_report_for_a_key_with_no_slot_is_counted_and_changes_nothing():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await _hold(budget, 1)
     budget.note_in_tool("dashboard:nobody", True)
@@ -284,7 +277,7 @@ async def test_a_parkable_report_for_a_key_with_no_slot_is_counted_and_changes_n
 
 @pytest.mark.asyncio
 async def test_a_legacy_slack_key_reaches_its_canonical_slot():
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     await finished(budget.acquire("slack:1700000000.123456", priority=PRIORITY_CHILD), "acq")
     budget.note_in_tool("1700000000.123456", True)
@@ -295,7 +288,7 @@ async def test_a_legacy_slack_key_reaches_its_canonical_slot():
 @pytest.mark.asyncio
 async def test_a_random_sequence_keeps_the_count_equal_to_the_turns_that_count():
     rng = random.Random(20261129)
-    clock = _Clock()
+    clock = Clock()
     budget = _budget(clock)
     keys = [f"w-{i}" for i in range(12)]
     held: set[str] = set()
@@ -408,7 +401,7 @@ def test_a_turn_that_joins_a_pre_warms_slot_is_not_agent_work(priority) -> None:
     so the cap does not count it and the place it leaves goes to waiting agent work."""
 
     async def run() -> None:
-        clock = _Clock()
+        clock = Clock()
         budget = _budget(clock)
         await finished(budget.acquire("chat", priority=PRIORITY_BACKGROUND), "the pre-warm")
         assert budget.agent_in_flight == 1
@@ -427,7 +420,7 @@ def test_a_turn_that_joins_a_pre_warms_slot_is_not_agent_work(priority) -> None:
 
 def test_the_place_a_persons_turn_leaves_goes_to_waiting_agent_work() -> None:
     async def run() -> None:
-        clock = _Clock()
+        clock = Clock()
         budget = _budget(clock)
         cap = await _capped_at(budget, clock, 8)
         waiting = asyncio.ensure_future(budget.acquire("late", priority=PRIORITY_BACKGROUND))
