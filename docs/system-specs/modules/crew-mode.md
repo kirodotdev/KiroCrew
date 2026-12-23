@@ -8160,8 +8160,27 @@ resolved `member` selection on the conductor into the worker's record shape (a
 `template` selection on `kirocrew-mate-worker`; member, store, memory mode and
 app kept), the shape a hand-off and a scheduled turn give it. Answered from the
 record alone, so it reads no file on the loop. The run is never looked up by
-name (`_validate_agent` is unchanged, so neither the conductor nor the worker
-can be spawned as `agent=`); the run turn publishes the session as the
+name (`_validate_agent` is unchanged, so the conductor cannot be spawned as
+`agent=`). A spawn that names `kirocrew-mate-worker` where the omitted agent
+resolves to that Bot's worker is the omitted spawn: `resolve_spawn_agent`
+(`gate_execution`) drops the name and takes the omitted spawn's execution, and
+anywhere else the name is refused `agent_not_found` as before. A spawn that
+targets a crewmate (`crew` or `target_member`), an app spawn and a
+continuation keep the name, so the app-ownership check and governance's agent
+scope still judge it. A spawn with no name that runs the caller's own worker,
+the named worker included, is judged by the agent scope as `kirocrew-mate-worker`
+(`mate_worker.spawn_policy_agent`), the name its turn is judged by, so a policy
+that leaves the worker out refuses it at admission. A spawn that selects a
+`crew` is not judged that way, since its turn is judged by the crew's name. That
+decision is
+made once, from the parent's execution: a gate re-entry carries the child record
+the first pass wrote, which a kept name already rewrote into the worker's shape,
+so it keeps the name (`/api/spawn` marks the execution it hands over as the
+parent's, `_execution_is_parent`). `/api/spawn` also counts that name as
+omitted for the light tier, so a `light` spawn naming the worker gets the same
+pins as one that omits it, from the worker or from its Bot's conductor chat:
+both ask the one predicate, `mate_worker.names_own_worker`. The run turn
+publishes the session as the
 Bot's worker (`note_worker_session`), so its backend selection and kit
 follow the Bot, and refuses a worker whose backend cannot carry its kit
 (`worker_kit_backend_refusal` over `crewmate_worker_backend`, or the spawn's own
