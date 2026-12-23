@@ -23,6 +23,7 @@ from kiro_crew.acp import client_copilot as _client_copilot
 from kiro_crew.acp import client_elicitation as _client_elicitation
 from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_mcp_array as _client_mcp_array
+from kiro_crew.acp import client_mimocode_session as _client_mimocode_session
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_native_children as _client_native_children
 from kiro_crew.acp import client_new_conversation_base as _client_new_conversation_base
@@ -1530,7 +1531,7 @@ class AcpClient:
     new_conversation = _client_new_conversation_base.new_conversation
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
-    _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission
+    _defer_mimocode_shell_permission = _client_mimocode_session._defer_mimocode_shell_permission
     _prompt_loop = _client_turn._prompt_loop
     _consult_liveness_model_wait = _client_turn._consult_liveness_model_wait
     send_message = _client_turn.send_message

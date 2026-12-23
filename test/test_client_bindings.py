@@ -100,7 +100,12 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_consult_liveness_model_wait": ("function", True, "0329a680bb66", "client_turn"),
     "_copilot_session_mcp_servers": ("function", False, "f5423acdeebc", "client_mcp_array"),
     "_decline_elicitation": ("function", True, "87459833bc5c", "client_elicitation"),
-    "_defer_mimocode_shell_permission": ("function", True, "7c70a056d5ef", "client_turn"),
+    "_defer_mimocode_shell_permission": (
+        "function",
+        True,
+        "7c70a056d5ef",
+        "client_mimocode_session",
+    ),
     "_defer_shell_permission": ("function", True, "7c70a056d5ef", "client_class"),
     "_defers_shell_permission": ("data", False, "", ""),
     "_delegate_launch_failure": ("function", True, "35f56320d7d1", "client_lifecycle"),

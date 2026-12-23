@@ -451,6 +451,40 @@ async def test_a_credential_failure_of_an_earlier_steer_fails_the_turn_with_its_
         assert cancels == ["cancel"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["end_turn", "error"])
+async def test_a_late_answer_to_a_steer_already_settled_changes_nothing(late: str):
+    """Its record is gone, so a repeat neither reports it again nor ends the turn, which
+    goes on as the steer still outstanding."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        first = await _steer(client, wire, "first change")
+        second = await _steer(client, wire, "second change")
+        wire.answer(PROMPT_ID)
+        wire.put(_text("First done.", "msg-1"))
+        wire.answer(first)
+        await async_wait_until(lambda: len(turn.consumed()) == 1)
+        record = client._steer_turn
+        assert record is not None and set(record.steers) == {second}
+        if late == "error":
+            wire.put(JsonRpcMessage(id=first, error=_BOOM))
+        else:
+            wire.answer(first)
+        await _read_all(wire)
+        assert not turn.task.done()
+        assert set(record.steers) == {second} and record.answers == {}
+        wire.put(_text("Second done.", "msg-2"))
+        wire.answer(second)
+        await turn.done()
+        assert turn.consumed() == [_wrapped("first change"), _wrapped("second change")]
+        texts = [e.text for e in turn.events if e.kind == EVENT_TEXT_CHUNK]
+        assert texts == ["First done.", "Second done."]
+        assert turn.events[-1].stop_reason == "end_turn"
+        assert not _waits(client)
+
+
 def _hold_writes(client: AcpClient, wire: _Wire) -> asyncio.Future[None]:
     """Hold each later write in its drain, its frame already with the adapter, until the
     returned future is done; an exception set on it fails the write."""
