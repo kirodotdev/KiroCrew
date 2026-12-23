@@ -549,6 +549,23 @@ async def test_a_grant_asked_again_after_a_failed_reload_is_delivered_again(recs
     assert "delivery" not in third and told == [grant.granted_text(["puppeteer"])] * 2
 
 
+@pytest.mark.asyncio
+async def test_a_second_failed_grant_keeps_the_first_ones_retry(recs, monkeypatch):
+    item_id = _open_item()
+    told: list[str] = []
+
+    async def deliver(state, slot, session_key, backend, notice, *, reload_row):
+        told.append(notice)
+        return grant.NOT_DELIVERED
+
+    monkeypatch.setattr(grant, "deliver", deliver)
+    state = SimpleNamespace(_slots={WORKER_KEY: object()})
+    monkeypatch.setattr(grant, "_undelivered", lambda _s, real=grant._undelivered: real(state))
+    for server in ("puppeteer", "slack", "puppeteer"):
+        await _grant({"item_id": item_id, "servers": [server]})
+    assert told[1:] == [grant.granted_text(["puppeteer", "slack"])] * 2
+
+
 @pytest.mark.parametrize(
     ("answer", "says"),
     [

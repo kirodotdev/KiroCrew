@@ -1180,6 +1180,19 @@ async def test_a_release_in_the_gap_skips_the_answer(records, delivered, monkeyp
     assert not item.worker_session_key and not item.decision, item
 
 
+async def test_a_persons_steer_is_not_answered_by_a_grant(records, delivered, monkeypatch):
+    """A steer sent while the grant is delivered moves no field of the item, and a decision
+    after it would read as the conductor's answer to it."""
+    item_id = _open_item()
+    _in_the_gap(monkeypatch, lambda: wl.apply_person_steer(CONDUCTOR, item_id, text="use blue"))
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and "steer waits" in body["note"], body
+    assert _granted(records) == ("puppeteer",)
+    assert not wl.read_work_item(CONDUCTOR, item_id).decision
+
+
 async def test_a_single_grant_still_quotes_the_decision_it_read(records, delivered):
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "decide", item_id=item_id, decision="D0")
