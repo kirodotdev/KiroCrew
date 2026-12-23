@@ -2953,7 +2953,16 @@ read-your-writes should add it deliberately, with its own tests.
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
   or `[`, never shared by two of the spec's documents other than a `PreCompact`,
-  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`); an object-form
+  entry a Bot's move or repair wrote for such a document is also the name its old
+  agent knew it by, kept in the entry's `_crewHookName` key (`CARRIED_NAME_KEY`),
+  honoured only on that Bot's worker session and only when the Bot-move ledger's
+  rows for that Bot list the name with the entry's event, command and matcher
+  (`carried_identity`, `mate_restriction_carry.session_hook_names`; every other
+  reader, and every entry the rows do not list, reads by its own number). While the
+  ledger is damaged on disk, or the session's record or its member id cannot be
+  read, such a `preToolUse` entry blocks the turn's tool calls and one on another
+  event does not run. Its old number is not kept.
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either

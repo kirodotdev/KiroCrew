@@ -7204,9 +7204,39 @@ each one the worker keeps exactly is written into the Bot's file and runs on KAS
 form) is written as the object-form entry Crew fires the same way, with its
 `timeout` in seconds as `timeout_ms`, and one switched off (`enabled: false`) is
 left out, since it runs nowhere (`mate_spec_policy.object_form_hooks`); an `agent`
-action, a trigger with no object-form event, `confirm: true` and a document with a
-name of its own have no such entry (the object form has no slot for the name the
-`hooks` governance list knows it by, `<agent>/<Event>/<name>`).
+action, a trigger with no object-form event and `confirm: true` have no such entry.
+A document with a name of its own keeps the name the old agent's `hooks` governance
+list knew it by, `<old agent>/<Event>/<name>`, in the entry's Crew-only
+`_crewHookName` key (`mate_spec_policy.hook_names`), so a rule written for that
+name still applies on the worker; one whose name the list cannot use alone (two of
+its documents share it) has no such entry. Its number on the old agent
+(`<old agent>/<Event>/<n>`) is not kept: like every carried hook, it is numbered
+on the worker. The Bot's own sessions can edit its file, so the key alone names
+nothing: the name is honoured only from the Bot-move ledger's rows for that Bot
+(`migrated.json` `carried_hook_names.<member_id>`, each a name with the event,
+command and matcher of the entry carried for it, `hook_event_governance.carried_identity`,
+sealed read-only to every sandboxed process).
+The move and the repair write a Bot's rows under the ledger lock with its hold
+(`mate_restriction_carry.record_carry`), from the old agent's own documents and
+only for an entry the carry wrote, never from a key the file already held; a
+failed repoint undoes them with the hold, and a person's release of a hold keeps
+them. A repair that leaves the file as it is (nothing missing, or a recheck that
+keeps its hold) still drops each row for a name the old agent does not give now
+for an entry the file holds.
+A Bot's worker session reads its Bot's rows, for the `member_id` its merged
+spec was built for, in both readers that judge its hooks by name (the turn's
+`crew_fired_spec_hooks` and the sub-agent cover's `kas_target_hooks.session_hooks`;
+`mate_restriction_carry.session_hook_names`); every other reader (a user-level,
+project or folder agent's turn, a sub-agent target) reads every entry by its own
+number, and so does the worker for an entry the rows do not list, one a template
+copied included. While the ledger is damaged on disk (a file that cannot be read,
+or a row of that Bot of another shape or missing a field), or the session's record
+or its member id cannot be read, that name cannot be confirmed: a `preToolUse`
+entry whose `_crewHookName` holds a name fails both readers as a spec that cannot be
+read does (a gated turn's tool calls are blocked, the cover covers nothing), and
+such an entry on another event does not run; a ledger file that cannot be read also
+makes every call of a Bot the ledger names ask a person (below). No spec Crew sends
+kiro-cli or KAS carries the Bot file's hooks.
 Each other one, and every one of a Bot whose
 worker backend applies none of them (`applies_restrictions`), is **held** instead,
 never written in a form that would stop the worker from starting. A held

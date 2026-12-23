@@ -4493,7 +4493,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   same order and each matched by an entry of its own, and the agent declares no
   hook on another event. The policy's `hooks` list judges a hook by its agent's
   name, so it must also let each of the agent's hooks run under the agent's own
-  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`).
+  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`),
+  never one an entry's `_crewHookName` key holds: only a Bot's worker, as the
+  session agent, is known by those, from its Bot-move ledger rows
+  (`kas_target_hooks.session_hooks`, see crew-mode's move section).
   A refusal, or an answer that cannot be had, leaves the agent out, at
   projection and at each claim-time re-check; with no `hooks` list and the
   capability on, every name is permitted. These checks write no decision row

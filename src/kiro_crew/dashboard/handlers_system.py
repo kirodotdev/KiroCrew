@@ -367,6 +367,10 @@ async def api_status(request: web.Request) -> web.Response:
             data["rum"] = rum_config
     except Exception:
         logger.debug("frontend_rum_config lookup failed; RUM omitted", exc_info=True)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # as frozen at start, not the saved switch; off sends no key
+        data["runtime_fabric_at_start"] = True
     return web.json_response(data)
 
 

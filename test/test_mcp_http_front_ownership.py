@@ -267,6 +267,20 @@ async def test_a_frame_that_stalled_writes_leave_no_room_for_is_refused(monkeypa
     assert queue.admit(late) == [] and queue.qsize() == 1
 
 
+async def test_a_frame_too_large_for_the_bound_evicts_nothing(monkeypatch):
+    """No eviction makes room for it, so the questions that wait keep their places."""
+    small = _question(1)
+    big = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"t": "x" * 4000}}
+    monkeypatch.setattr(http_front_events, "MAX_QUEUED_BYTES", 1000)
+    queue = http_front_events.EventQueue()
+    assert queue.admit(small) == []
+    assert queue.admit(big) == [big] and queue.qsize() == 1
+    assert await queue.take() is small
+    assert queue.admit(big) == [big]  # a stream still holds the question
+    queue.written(small)
+    assert queue.admit(big) == [] and queue.qsize() == 1  # alone, it is taken
+
+
 # -- a shared server's question -------------------------------------------------
 @pytest.mark.parametrize("by", ["count", "bytes"])
 async def test_frames_given_back_pass_no_bound(monkeypatch, by):

@@ -100,10 +100,11 @@ class EventQueue(asyncio.Queue):  # type: ignore[type-arg]
 
     def admit(self, frame: Any) -> list[Any]:
         """Queue *frame*, taking off the oldest until it fits; the frames that lost their
-        place, for refusal. *frame* is one of them when what streams took and have not
-        written leaves it no room: no frame taken off the queue would make any."""
+        place, for refusal. *frame* is the one, and none is taken off, when an empty queue
+        would not hold it beside what streams took and have not written. Alone, with
+        nothing waiting or taken, it is queued whatever its size."""
         size = frame_bytes(frame) + self.taken_bytes
-        if self.taken and (self.taken >= self.maxsize or size > MAX_QUEUED_BYTES):
+        if (self.taken or self.qsize()) and (self.taken >= self.maxsize or size > MAX_QUEUED_BYTES):
             return [frame]
         dropped = []
         while self.qsize() and (

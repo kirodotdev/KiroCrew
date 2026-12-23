@@ -1,6 +1,6 @@
 /**
  * The per-harness sharing switches: shown under main's ACP runtime sharing row while
- * that preview or Runtime Fabric is on, each reading and writing
+ * that preview is on or the gateway runs with Runtime Fabric on, each reading and writing
  * `agent.chat_runtime_sharing_harnesses.<name>`, KAS on when nothing is stored.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -224,5 +224,36 @@ describe('where the per-harness switches show', () => {
     expect(screen.queryAllByRole('switch', { name: /Chats using Kiro Agent/i })).toHaveLength(rows)
     if (under === 'sharing') expect(underOnly(sharingRow(), fabricRow())).toBe(true)
     if (under === 'fabric') expect(underOnly(fabricRow(), sharingRow())).toBe(true)
+  })
+})
+
+describe('a saved Runtime Fabric flip the gateway has not restarted for', () => {
+  const sharingRow = () => screen.getByRole('switch', { name: /ACP runtime sharing/i })
+  const fabricRow = () => screen.getByRole('switch', { name: /Runtime Fabric/i })
+  // The gateway names the field only while it runs with the fabric on.
+  const statusOf = (inForce: boolean) => (inForce ? { runtime_fabric_at_start: true } : {}) as never
+
+  function expectSharing(inForce: boolean) {
+    expect(sharingRow().getAttribute('aria-checked')).toBe(String(inForce))
+    expect(sharingRow().getAttribute('aria-disabled')).toBe(inForce ? 'true' : null)
+    expect(screen.queryAllByTestId('chat-sharing-harnesses')).toHaveLength(inForce ? 1 : 0)
+  }
+
+  it.each([
+    { saved: true, before: false },
+    { saved: false, before: true },
+  ])('saved $saved, running $before: sharing follows the gateway until the restart', async ({ saved, before }) => {
+    mockConfig()
+    const status = vi.spyOn(api, 'status').mockResolvedValue(statusOf(before))
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, saved) })
+    const first = renderSection()
+    await waitFor(() => expectSharing(before))
+    expect(fabricRow().getAttribute('aria-checked')).toBe(String(saved))
+
+    first.unmount()
+    status.mockResolvedValue(statusOf(saved))
+    renderSection()
+    await waitFor(() => expectSharing(saved))
+    expect(fabricRow().getAttribute('aria-checked')).toBe(String(saved))
   })
 })

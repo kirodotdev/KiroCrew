@@ -264,7 +264,7 @@ export function FeaturePreviewsSection() {
   // still needs a restart after a reload; the baseline is what it started with.
   const slackV2StatusQuery = useQuery({
     queryKey: ['slack-v2-at-start'],
-    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown },
+    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown; runtime_fabric_at_start?: unknown },
     // Re-read on a timer too: a restart from outside this row keeps the page, and
     // the new gateway's start value replaces the baseline.
     staleTime: 30_000,
@@ -292,6 +292,9 @@ export function FeaturePreviewsSection() {
   const restartBadge = <RestartRequiredBadge />
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const runtimeFabric = usePreviewFlag(PREVIEW_RUNTIME_FABRIC)
+  // The value the gateway runs with, which a saved flip does not move until the restart.
+  // Its status names the field only while on; before any status answer, the saved value.
+  const runtimeFabricInForce = slackV2Status ? slackV2Status.runtime_fabric_at_start === true : runtimeFabric
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)
@@ -796,17 +799,15 @@ export function FeaturePreviewsSection() {
             NO ingress button: there is no new page, only fewer processes. Its
             per-harness switches show only while it is on, inside the same row;
             the gateway checks both. With Runtime Fabric on the gateway shares
-            whatever this stores, so the row shows on and is locked.
-            shortcut: reads the SAVED Fabric flag, not the value the gateway froze
-            at start, so between saving Fabric and the restart it shows what holds
-            after the restart; serve the frozen value if that gap matters. */}
+            whatever this stores, so the row shows on and is locked: by the value
+            the gateway started with, so a saved Fabric flip moves it at the restart. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
               hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
-              checked={chatRuntimeSharing || runtimeFabric}
-              disabled={runtimeFabric}
+              checked={chatRuntimeSharing || runtimeFabricInForce}
+              disabled={runtimeFabricInForce}
               onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
             />
             {chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
@@ -816,7 +817,8 @@ export function FeaturePreviewsSection() {
             (`edition_locks.freeze_runtime_fabric`), so it applies after a restart.
             Chat sharing follows it, and the gateway reads the per-harness switches
             then too (`chat_share_fabric.resolve_chat_share`): they show here while
-            it is on, unless the sharing row above already shows them. */}
+            the gateway runs with it on, unless the sharing row above already shows
+            them. The switch itself shows the saved value. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
@@ -827,7 +829,7 @@ export function FeaturePreviewsSection() {
               checked={runtimeFabric}
               onChange={v => setPreviewFlag(PREVIEW_RUNTIME_FABRIC, v)}
             />
-            {runtimeFabric && !chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
+            {runtimeFabricInForce && !chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
           </div>
         )}
         {/* KAS sub-agents (`kas_subagents`): a gateway switch read at each KAS

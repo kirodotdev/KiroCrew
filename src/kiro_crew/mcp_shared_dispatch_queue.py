@@ -49,13 +49,17 @@ def _answer_waited_too_long(
 def _take_next_call(
     _pending_calls: Any,
     _req_caller: Callable[[dict[str, Any]], "CallerContext | None"],
+    _ranks: dict[int, int],
 ) -> dict[str, Any]:
     """The queued call to run next: a person's, then a conductor's, then any; oldest first.
 
     One backend serves every session of the gateway, so a person's call
     (memory, ``send_message``) otherwise waited behind every worker call
     queued before it (1000-worker run). *_pending_calls* is the loop's own queue,
-    and the chosen call is deleted from it. With the runtime fabric off: the oldest,
+    and the chosen call is deleted from it. *_ranks* keeps each queued call's rank by
+    ``id(call)``, so its caller block is parsed once however long it waits: the gateway
+    writes the origin into the frame, and nothing edits a queued frame. The caller drops
+    a rank when its call leaves the queue. With the runtime fabric off: the oldest,
     main's arrival order.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -66,10 +70,13 @@ def _take_next_call(
 
     best_index, best_rank = 0, len(ORIGINS)
     for index, queued in enumerate(_pending_calls):
-        params = queued.get("params") if isinstance(queued, dict) else None
-        ctx = _req_caller(params) if isinstance(params, dict) else None
-        origin = ctx.origin if ctx is not None else ""
-        rank = ORIGINS.index(origin) if origin in ORIGINS else len(ORIGINS)
+        rank = _ranks.get(id(queued))
+        if rank is None:
+            params = queued.get("params") if isinstance(queued, dict) else None
+            ctx = _req_caller(params) if isinstance(params, dict) else None
+            origin = ctx.origin if ctx is not None else ""
+            rank = ORIGINS.index(origin) if origin in ORIGINS else len(ORIGINS)
+            _ranks[id(queued)] = rank
         if rank < best_rank:
             best_index, best_rank = index, rank
             if rank == 0:
