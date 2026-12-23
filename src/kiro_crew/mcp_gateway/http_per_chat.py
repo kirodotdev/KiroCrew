@@ -315,6 +315,8 @@ class PerChatCopy:
         self._starting: Any = None
         self.sessions: dict[str, "PerChatSession"] = {}
         self.init_request: Optional[dict[str, Any]] = None
+        #: The running server's handshake answer; ``None`` for one too large to keep.
+        self.handshake: Any = None
         self.initialized_seen = False
         self.log_level: Any = None
         #: Lists this chat was answered, from the record or by a copy since ended, with
@@ -420,6 +422,8 @@ class PerChatCopy:
                         raise ConnectionError(
                             str((reply.get("error") or {}).get("message") or "no handshake")
                         )
+                    small = len(json.dumps(reply["result"])) <= per_chat_record.MAX_ANSWER_BYTES
+                    self.handshake = reply["result"] if small else None
                     await asyncio.to_thread(
                         per_chat_record.note_handshake,
                         self.record_key,
@@ -1049,7 +1053,7 @@ class PerChatCopy:
                 self.init_request = {k: v for k, v in msg.items() if k != "id"}
             result = None
             if self.running and params == self.init_request.get("params"):
-                result = await self._running_handshake()
+                result = self.handshake or await self._running_handshake()
             if result is None:
                 result = await asyncio.to_thread(
                     per_chat_record.recorded_handshake, self.record_key, method, params

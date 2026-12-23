@@ -587,7 +587,7 @@ kiro_crew.mcp_tools.control	_AskStep.step	9bb705846afd54aa	ungated	L5b-2	SAME (u
 kiro_crew.mcp_tools.control	_await_ask_outcome	57166249b932d055	main	L5b-2		kiro_crew.mcp_tools.control:_await_ask_outcome	57166249b932d055	e3b0c44298fc1c14
 kiro_crew.mcp_tools.control	task_run	839b7921f2c7d06b	main	L5b-2		kiro_crew.mcp_tools.control:task_run	839b7921f2c7d06b	e3b0c44298fc1c14
 kiro_crew.mcp_tools.control_parts.schemas	schemas	a598975626458c7f	shaped	L2	equals main once single-use locals are inlined	kiro_crew.mcp_tools.control_parts.schemas:schemas	15d53f38cdf3109a	a5ee0ad228cb13eb
-kiro_crew.mcp_tools.messaging	file_send	9de7df0710836565	shaped	L5b-2	I2: state written off and read only on (computes `relative` (no I/O) and reads it only in `relative and runtime_fabric_on()`)	kiro_crew.mcp_tools.messaging:file_send	14865ba2073e7bdc	4bbbab6853f7f074
+kiro_crew.mcp_tools.messaging	file_send	85a0862880081e50	shaped	L5b-2	I2: state written off and read only on (computes `relative` (no I/O) and reads it only in `relative and runtime_fabric_on()`)	kiro_crew.mcp_tools.messaging:file_send	14865ba2073e7bdc	c8c07c1804532399
 kiro_crew.mcp_tools.spawn	_live_adaptive_state	a3b529f0073a33af	ungated	L4	SAME (unread-rows-2.md row 47)	kiro_crew.mcp_tools.spawn:_live_adaptive_state	0b6c3e1ae9046706	92d703ae39213d3b
 kiro_crew.mcp_tools.spawn	_spawn_run_receipt	79388b191ebf4827	ungated	L4	SAME (unread-rows-2.md row 48)	kiro_crew.mcp_tools.spawn:_spawn_run_receipt	8894e73717306445	c5c73d6179edbd30
 kiro_crew.mcp_tools.spawn	resource_status	f35dfa7dca8cf515	shaped	L4	P1: a local fixed to a literal off, read only in an on branch or passed through (no new parameter; the differing lines are locals fixed to a literal off and passed through; caller check (Guard 2's _guarded over every call that passes the new keyword at the tip))	kiro_crew.mcp_tools.spawn:resource_status	46945d1500dd00e3	552087559b5a6c32
@@ -658,7 +658,7 @@ kiro_crew.providers.mirrors.identity	control_plane_instance_env	768fce40bbabd0e6
 kiro_crew.recall_pool	RecallPool._free_memory_mb_now	b7d759eb0220a641	shaped	L3	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return self._free_memory_mb`: main's constant, main's call, or its input unchanged)			
 kiro_crew.recall_pool	RecallPool._spawn	07000a485d694683	ungated	L3	SAME (unread-rows-2.md row 70)	kiro_crew.recall_pool:RecallPool._spawn	8b57de4d2b7ef755	c2570c61dd51aad5
 kiro_crew.resource_status	adaptive_state	28b559dff71732a8	shaped	L3	equals main once single-use locals are inlined	kiro_crew.resource_status:adaptive_state	4369681a31e154b5	436424f28b3134d7
-kiro_crew.resource_status	adaptive_summary_lines	a09596efbddeee85	ungated	L3	SAME (unread-rows-2.md row 71)	kiro_crew.resource_status:adaptive_summary_lines	cf048b1bee7693d2	22b898fa4361d6ba
+kiro_crew.resource_status	adaptive_summary_lines	47344e06e4939274	ungated	L3	SAME (unread-rows-2.md row 71)	kiro_crew.resource_status:adaptive_summary_lines	cf048b1bee7693d2	bf70296123fb0187
 kiro_crew.resource_status	admission_check	609496fc86ab4a10	main	L3		kiro_crew.resource_status:admission_check	609496fc86ab4a10	e3b0c44298fc1c14
 kiro_crew.resource_status	inject_xdist_auto_cap	287c0de1db4683b8	main	L3		kiro_crew.resource_status:inject_xdist_auto_cap	287c0de1db4683b8	e3b0c44298fc1c14
 kiro_crew.resource_status	prewarm_allowance	d9a97cc374def343	main	L3		kiro_crew.resource_status:prewarm_allowance	d9a97cc374def343	e3b0c44298fc1c14

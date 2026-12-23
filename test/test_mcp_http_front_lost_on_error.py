@@ -172,7 +172,7 @@ async def test_a_per_chat_cancel_settles_the_call_through_the_copys_own_id(
     virtual = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "browser")  # type: ignore[arg-type]
     sent: list[dict[str, Any]] = []
 
-    async def _write(frame: dict[str, Any]) -> None:
+    async def _write(frame: dict[str, Any], asker: Any = None) -> None:
         sent.append(frame)
 
     virtual._write = _write  # type: ignore[method-assign]

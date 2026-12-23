@@ -732,7 +732,7 @@ async def test_a_slow_answer_holds_no_subscription_back_after_a_start(servers, m
 
 @pytest.mark.parametrize("pad", [0, per_chat_record.MAX_ANSWER_BYTES])
 async def test_a_running_copy_answers_a_handshake_from_its_own_server(servers, monkeypatch, pad):
-    """Not from the record another chat's copy wrote since, and it keeps none itself."""
+    """Not from the record another chat's copy wrote since, and it keeps no huge one itself."""
     server = servers[0]
     copy = _copy(servers)
     own = {"capabilities": {"tools": {}, "resources": {}}, "instructions": "x" * pad}
@@ -748,4 +748,4 @@ async def test_a_running_copy_answers_a_handshake_from_its_own_server(servers, m
     again = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": _INIT}
     result = (await _session(copy).request(again))["result"]
     assert "resources" in result["capabilities"] and len(result["instructions"]) == pad
-    assert own not in vars(copy).values()
+    assert (own in vars(copy).values()) is (pad == 0)
