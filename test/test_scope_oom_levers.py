@@ -147,8 +147,15 @@ def _stop_unit(unit: str) -> None:
 
 
 _GROW = shlex.join([sys.executable, "-c", "b = bytearray(400 * 1024 * 1024)"])
-#: The engine (sh) ends well only when it saw its tool die of the kernel's SIGKILL.
-_KILLED = f"{_GROW}; test $? -eq {128 + getattr(signal, 'SIGKILL', 9)}"
+#: The scope's own exit status where the kernel holds no memory line for it.
+_NO_LIMIT = 77
+#: The engine (sh) ends well only when it saw its tool die of the kernel's SIGKILL, and
+#: starts no tool where its cgroup has not the 96 MiB line it was asked for.
+_KILLED = (
+    "own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); "
+    f'[ "$(cat "$own/memory.max")" = {96 * _MIB} ] || exit {_NO_LIMIT}; '
+    f"{_GROW}; test $? -eq {128 + getattr(signal, 'SIGKILL', 9)}"
+)
 
 
 def _policy_or_skip(monkeypatch) -> str:
@@ -172,6 +179,8 @@ def test_a_tool_killed_by_the_kernel_leaves_its_engine_running(
     policy = _policy_or_skip(monkeypatch)
     rc, unit = _run_in_scope(seeded_rng, sb._agents_slice_name(), _KILLED, policy)
     _stop_unit(unit)
+    if rc == _NO_LIMIT:
+        pytest.skip("no memory limit holds on a user scope here (no delegated controller)")
     assert rc == 0  # the engine (sh) outlived its killed tool and exited on its own
 
 

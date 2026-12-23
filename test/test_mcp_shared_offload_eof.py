@@ -24,6 +24,7 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 def test_pooled_calls_that_finish_inside_the_join_are_answered(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="kiro_crew.mcp_shared")
+    monkeypatch.setattr(mcp_shared, "_EOF_JOIN_SECS", FALLBACK_TIMEOUT_SECS)
     spy = _ReadSpy(monkeypatch)
     started = threading.Event()
 
@@ -38,6 +39,7 @@ def test_pooled_calls_that_finish_inside_the_join_are_answered(monkeypatch, capl
         assert started.wait(FALLBACK_TIMEOUT_SECS)
     finally:
         harness.close()
+    harness._thread.join(FALLBACK_TIMEOUT_SECS)
     assert not harness._thread.is_alive(), "the loop did not exit at EOF"
     assert [r[0] for r in harness.responses] == [702]
     assert _abandoned_lines(caplog) == []

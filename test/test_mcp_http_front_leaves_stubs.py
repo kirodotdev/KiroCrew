@@ -26,7 +26,7 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.fabric_session_verdict import Tri
 from kiro_crew.mcp_gateway import http_front, http_front_probes, http_session
 from kiro_crew.mcp_gateway.pool import PoolKey
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 TOKEN = "54" * 32
 _NO_WAIT = 0.0
@@ -69,14 +69,25 @@ async def _served(frame: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_rf_row_54_a_grant_waits_for_a_backend_another_chat_is_starting(up):
+async def test_rf_row_54_a_grant_waits_for_a_backend_another_chat_is_starting(up, monkeypatch):
+    looked: list[float] = []
+    look_again = asyncio.Event()
+
+    async def between_looks(secs: float) -> None:
+        looked.append(secs)
+        await look_again.wait()
+
+    waits = SimpleNamespace(**{**vars(asyncio), "sleep": between_looks})
+    monkeypatch.setattr(http_front_probes, "asyncio", waits)
     # The first chat's stub starts it: nothing to wait for.
     assert await finished(_served(_frame("third")), "the first grant") == []
     second = asyncio.ensure_future(_served(_frame("third", token="5" * 64)))
     third = asyncio.ensure_future(_served(_frame("third", token="4" * 64)))
-    await asyncio.sleep(0)
+    # Each has found the backend down and waits to look again.
+    await async_wait_until(lambda: len(looked) == 2 or second.done() or third.done())
     assert not second.done() and not third.done()
     up.add("third")
+    look_again.set()
     assert await finished(second, "the second grant") == ["third"]
     assert await finished(third, "the third grant") == ["third"]
 

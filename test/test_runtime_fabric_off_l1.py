@@ -165,15 +165,18 @@ def test_off_the_stub_set_is_mains_and_reads_no_fabric_module(monkeypatch):
     from kiro_crew.config.integration_sections import _resolve_stub_servers
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    monkeypatch.delitem(sys.modules, "kiro_crew.config.integration_sections_fabric", raising=False)
+    fabric = "kiro_crew.config.integration_sections_fabric"
     inputs = ({}, {"enabled": True}, {"stub_overrides": {"kirocrew-core": True}})
-    # MAIN_BASE value: [_resolve_stub_servers(d) for d in inputs]
-    assert [_resolve_stub_servers(d) for d in inputs] == [
-        [],
-        [],
-        _CORE_AND_FOLLOWERS[1:] + ["kirocrew-core"],
-    ]
-    assert "kiro_crew.config.integration_sections_fabric" not in sys.modules
+    # Put back before the switch goes on, so that no second copy of it is ever loaded.
+    with monkeypatch.context() as unloaded:
+        unloaded.delitem(sys.modules, fabric, raising=False)
+        # MAIN_BASE value: [_resolve_stub_servers(d) for d in inputs]
+        assert [_resolve_stub_servers(d) for d in inputs] == [
+            [],
+            [],
+            _CORE_AND_FOLLOWERS[1:] + ["kirocrew-core"],
+        ]
+        assert fabric not in sys.modules
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert _resolve_stub_servers({"enabled": True}) == _CORE_AND_FOLLOWERS
 

@@ -49,16 +49,31 @@ os.read(int(pipes[0]), 1)
 
 #: An engine: one command per session id in argv, each named in its environment.
 _ENGINE = """
-import json, os, subprocess, sys, threading
+import ctypes, json, os, subprocess, sys, threading
+# A command's child whose parent was killed is this engine's to reap, not the host's.
+PR_SET_CHILD_SUBREAPER = 36
+assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 command, pipes, out = sys.argv[1], sys.argv[2:4], {}
 for sid in sys.argv[4:]:
     p = subprocess.Popen([sys.executable, "-c", command, *pipes], stdout=subprocess.PIPE,
                          pass_fds=[int(p) for p in pipes],
                          env={**os.environ, "KIRO_SESSION_ID": sid})
     out[sid] = [p.pid, int(p.stdout.readline())]
-    threading.Thread(target=p.wait, daemon=True).start()
+
+
+def reap():
+    while True:
+        try:
+            os.wait()
+        except ChildProcessError:
+            return
+
+
+reaper = threading.Thread(target=reap)
+reaper.start()
 print(json.dumps(out), flush=True)
 os.read(int(pipes[0]), 1)
+reaper.join()
 """
 
 

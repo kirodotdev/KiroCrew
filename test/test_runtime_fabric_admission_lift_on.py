@@ -95,7 +95,11 @@ async def test_a_committed_row_is_re_vetted_after_its_awaits_with_the_floor_lift
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(("mode", "vets"), [("persistent", 2), ("incognito", 1), ("no-store", 1)])
 async def test_only_a_committed_row_reads_for_its_re_vet_with_the_floor_lifted(
-    monkeypatch: pytest.MonkeyPatch, floor_lifted: None, mode: str, vets: int
+    monkeypatch: pytest.MonkeyPatch,
+    floor_lifted: None,
+    reading_lands: None,
+    mode: str,
+    vets: int,
 ) -> None:
     """Main's census (``test_the_memory_read_re_entry_is_not_a_second_submission``) on
     the lifted floor. A committed row (persistent) still stops at the read and is vetted
@@ -105,6 +109,7 @@ async def test_only_a_committed_row_reads_for_its_re_vet_with_the_floor_lifted(
     as a gateway with work has: without one the gate stops for it."""
     from kiro_crew.agent_budget import AGENT_BUDGET
 
+    monkeypatch.setattr(AGENT_BUDGET, "_measure", lambda: (100, 50, False))
     await AGENT_BUDGET.fresh_reading()
     assert not AGENT_BUDGET.below_danger_line(), "fixture: the host is above the danger line"
     from test_spawn_admission_verdict_census import _PARENT, _manager, _teardown, _until

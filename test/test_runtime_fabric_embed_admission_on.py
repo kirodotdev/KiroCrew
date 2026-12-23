@@ -57,14 +57,24 @@ async def test_on_a_timed_out_reserved_admission_logs_mains_warning(monkeypatch,
             lambda: _admission().waiting == 1, describe=lambda: "the queued call never waited"
         )
         clock.now += 30.0
-        reserving = asyncio.ensure_future(executors.acquire_embed_admission(0.01))
-        await async_wait_until(
-            lambda: _admission().waiting == 2 or reserving.done(),
-            describe=lambda: "the reserved wait was never counted",
-        )
-        assert _admission().waiting == 2
-        with pytest.raises(executors.EmbedAdmissionTimeout):
-            await reserving
+        expire = asyncio.Event()
+
+        async def ends_when_told(futures, timeout=None):
+            await expire.wait()
+            return set(), set(futures)
+
+        with monkeypatch.context() as patched:
+            window = SimpleNamespace(**{**vars(asyncio), "wait": ends_when_told})
+            patched.setattr("kiro_crew.executors_fabric.asyncio", window)
+            reserving = asyncio.ensure_future(executors.acquire_embed_admission(0.01))
+            await async_wait_until(
+                lambda: _admission().waiting == 2 or reserving.done(),
+                describe=lambda: "the reserved wait was never counted",
+            )
+            assert _admission().waiting == 2
+            expire.set()
+            with pytest.raises(executors.EmbedAdmissionTimeout):
+                await await_until(reserving, what="the reserved wait")
         assert _admission().waiting == 1
     finally:
         gate.set()

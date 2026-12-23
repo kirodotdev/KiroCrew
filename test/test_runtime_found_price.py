@@ -349,18 +349,25 @@ def test_warm_secs_is_the_spawn_gates_settle_window():
 
 
 class _Shifted:
-    """One injected clock for the budget and the loop: real time plus a shift the test moves."""
+    """One injected clock for the budget and the loop: it stands still until the test moves
+    it on, then runs with real time, so a wait's own bound can still end it."""
 
     def __init__(self, monkeypatch, budget: _Budget) -> None:
         import time as real_time
 
         self.shift = 0.0
         self._real = real_time.monotonic
+        self._stopped: float | None = self._real()
         monkeypatch.setattr(agent_budget, "time", SimpleNamespace(monotonic=self.now))
         budget.budget._limit_at = self.now()
 
     def now(self) -> float:
-        return self._real() + self.shift
+        real = self._real() if self._stopped is None else self._stopped
+        return real + self.shift
+
+    def advance(self, secs: float) -> None:
+        self.shift += secs
+        self._stopped = None
 
     def on(self, loop: asyncio.AbstractEventLoop, monkeypatch) -> None:
         monkeypatch.setattr(loop, "time", self.now)
@@ -384,7 +391,7 @@ def test_a_held_founding_looks_again_at_the_next_reading_with_no_place_event(tab
         await _settle()
         assert len(reads) == seen  # nothing changed: no look, no re-read, no spin
         # The founding's charge ages out; no lease, start or engine event happens.
-        clock.shift += agent_budget.WARM_SECS + agent_budget.LIMIT_TTL_SECS
+        clock.advance(agent_budget.WARM_SECS + agent_budget.LIMIT_TTL_SECS)
         await finished(tasks[2], "the held founding")
         assert len(made) == 2 and len(reads) == seen + 1  # one look for the new reading
 
@@ -551,7 +558,7 @@ def test_held_floor_foundings_never_park_for_ever(table, monkeypatch, caplog):
         assert len(ro.table()._place_waiters) == 1
         for i in range(4):
             budget.budget.release(f"subagent:c{i}")
-        clock.shift += agent_budget.LIMIT_TTL_SECS + 1
+        clock.advance(agent_budget.LIMIT_TTL_SECS + 1)
         await finished(tasks[1], "the held start once the claims end")
         assert len(made) == 2 and ro.table()._place_waiters == []
 

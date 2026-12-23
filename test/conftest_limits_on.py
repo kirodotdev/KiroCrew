@@ -54,6 +54,16 @@ def runtime_fabric_off(request, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
+@pytest.fixture
+def reading_lands(monkeypatch):
+    """A host reading taken on a thread is waited for to its end: the case is about what
+    the gate does with the reading, not about one that comes late."""
+    from kiro_crew import agent_budget
+    from kiro_crew.testing.wait import default_timeout
+
+    monkeypatch.setattr(agent_budget, "READING_WAIT_SECS", default_timeout())
+
+
 @pytest.fixture(params=["off", "on"])
 def fabric_off_and_on(request) -> bool:
     """Run the test twice, off as on main and on; the value says which."""
