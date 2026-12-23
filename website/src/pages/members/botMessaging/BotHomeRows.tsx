@@ -99,6 +99,8 @@ function Author({ id, name, isBot }: { id: string; name: string; isBot: boolean 
   )
 }
 
+const HUMAN: Record<string, unknown> = { human: true }
+
 const content = (m: Msg) => (c: string, mt: Record<string, unknown> | undefined) =>
   renderUserContent({ content: c, meta: mt, messageTs: iso(m.ts) })
 
@@ -142,7 +144,8 @@ export function HomeRow({ msgs, rows, index, bot, team, names }: {
   } else if (m.by === me) {
     row = (
       <div className={pos === 'single' || pos === 'start' ? 'mt-3' : 'mt-1.5'}>
-        <UserMessage content={m.text} tone="accent" continuesRun={!opens} messageTs={iso(m.ts)} renderContent={content(m)} hideSteerBadge />
+        {/* A person's own post: never read a session delivery line off its text. */}
+        <UserMessage content={m.text} meta={HUMAN} tone="accent" continuesRun={!opens} messageTs={iso(m.ts)} renderContent={content(m)} hideSteerBadge />
       </div>
     )
   } else {

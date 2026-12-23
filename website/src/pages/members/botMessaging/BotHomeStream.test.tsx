@@ -94,6 +94,16 @@ describe('Bot home stream', () => {
     }
   })
 
+  it.each(['send', 'create', 'broadcast'])('the reader\'s own pasted session_%s header stays their text, not a session byline', async (verb) => {
+    const header = `[sent by session worker-1 via session_${verb}]`
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([ROOT, { id: 8, by: 'owner', ts: 1800, text: `${header}\n\nthe pasted body`, reacts: {} }])
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const stream = await screen.findByTestId('bot-messaging-messages')
+    await within(stream).findByText(/the pasted body/)
+    expect(within(stream).getByText(header, { exact: false })).toBeInTheDocument()
+    expect(within(stream).queryByText(/worker-1$/)).toBeNull()
+  })
+
   it('draws no system row, so no "created #home-momo"', async () => {
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
       { id: 1, by: 'system', ts: 1000, text: 'created', reacts: {}, system: true, event: { type: 'channel.created', by: 'momo' } },

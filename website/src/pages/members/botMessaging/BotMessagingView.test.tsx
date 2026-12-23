@@ -113,6 +113,15 @@ describe('Bot messaging channel pane', () => {
     await act(async () => {})
   })
 
+  it('the composer follows the Settings > Chat spellcheck switch', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ spellcheck: false }))
+    onTestFinished(() => { localStorage.removeItem('mc-chat-config') })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await screen.findByTestId('bot-messaging-input')
+    expect(box.getAttribute('spellcheck')).toBe('false')
+  })
+
   it('a picked mention inserts the Bot id, which is what the server matches', async () => {
     renderPane()
     await screen.findByText('hi')

@@ -4,6 +4,7 @@
  * everything through `botMessagingApi`.
  */
 import { useComposerSendMode } from '../../../hooks/useComposerSendMode'
+import { useComposerSpellcheck } from '../../../hooks/useComposerSpellcheck'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatMessage } from '../../../types'
 import { useTranslation } from 'react-i18next'
@@ -233,6 +234,7 @@ const MENTION_QUERY = /(?<![A-Za-z0-9_@])@([a-z0-9_-]*)$/i
 
 function Composer({ c, bot }: { c: Channel; bot: string }) {
   const sendMode = useComposerSendMode()
+  const spellCheck = useComposerSpellcheck()
   const { t } = useTranslation()
   const { me, name: userName, isBot } = useBotMessagingUsers()
   // A home channel names its own people (a teammate is in no user list).
@@ -379,6 +381,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           // mc-message-font-text: the reader's message size where a host sets it
           // (a Bot's home stream), else the 14px default.
           className="flex-1 resize-none bg-transparent mc-message-font-text text-text outline-none placeholder:text-muted"
+          spellCheck={spellCheck}
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
