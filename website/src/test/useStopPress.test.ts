@@ -524,6 +524,21 @@ describe('useStopPress (pressMemo)', () => {
     expect(kept).toBeUndefined()
   })
 
+  it('forgets the press once the turn ends even after the server took the stop over, with no turn number', async () => {
+    let kept: number | undefined
+    const memo: PressMemo = { get: () => kept, set: (at) => { kept = at } }
+    const sendStop = vi.fn(async (): Promise<StopOutcome> => ({ kind: 'ok' }))
+    const view = renderHook((p: { running: boolean; server?: StopPhase }) => useStopPress({
+      slotKey: 's1', busy: p.running, serverStopState: p.server, sendStop, turnScoped: true, turnKey: undefined, pressMemo: memo,
+    }), { initialProps: { running: true } as { running: boolean; server?: StopPhase } })
+    act(() => view.result.current.onStop())
+    await act(async () => {})
+    // The server's own soft_pending ends the optimistic state first.
+    view.rerender({ running: true, server: 'soft_pending' })
+    view.rerender({ running: false, server: 'idle' })
+    expect(kept).toBeUndefined()
+  })
+
   it('forgets the press once the turn ends', async () => {
     let kept: number | undefined
     const memo = { get: () => kept, set: (at: number | undefined) => { kept = at } }

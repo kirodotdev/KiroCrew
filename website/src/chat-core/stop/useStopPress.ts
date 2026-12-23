@@ -202,8 +202,11 @@ export function useStopPress({
   useEffect(() => {
     if (!optimistic) return
     if (!busy || isEscalationState(serverStopState)) setOptimistic(false)
-    if (!busy) memoRef.current?.set(undefined)
   }, [optimistic, busy, serverStopState])
+  // A turn that ends retires the kept press whatever answered it: a turn with
+  // no number cannot retire it by a turn change, and a later turn's mount
+  // would read it back as pending.
+  useEffect(() => { if (!busy) memoRef.current?.set(undefined) }, [busy])
 
   // turnScoped: a finished turn retires its failure notice and its decline,
   // and a reply that lands after it is about a turn that is over.
