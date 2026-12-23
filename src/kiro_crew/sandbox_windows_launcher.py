@@ -145,6 +145,14 @@ class Refusal(Exception):
     """The mask cannot be applied, so the harness must not run."""
 
 
+class NoWriteOwner(OSError):
+    """A label that has to change on an entry this account may not relabel.
+
+    Writing a label takes WRITE_OWNER on the entry, and its access list can withhold
+    that right from the entry's own owner (:func:`open_entry`).
+    """
+
+
 def _last_error():  # pragma: no cover
     """The calling thread's Win32 error, or 0 where there is none to read."""
     getter = getattr(ctypes, "get_last_error", None)
@@ -741,10 +749,21 @@ def open_entry(kernel32, path):  # pragma: no cover
     it, and that handle is kept once it is shown to be the same object. A file
     another program holds open for deletion is opened with full sharing; a folder in
     that state is refused. Raises ``OSError`` with the Win32 error.
+
+    A label write takes WRITE_OWNER, which an access list can withhold from the entry's
+    own owner (an SSH key on Windows often gives its owner Modify alone). Such an entry is
+    opened to read its label only: a label already right passes, and one that has to
+    change is refused by the write (:class:`NoWriteOwner`).
     """
     plain = _READ_CONTROL | _WRITE_OWNER
     careful = _FILE_SHARE_READ | _FILE_SHARE_WRITE
-    handle, share = _open_no_follow(kernel32, path, plain, (careful, _FILE_SHARE_ALL))
+    try:
+        handle, share = _open_no_follow(kernel32, path, plain, (careful, _FILE_SHARE_ALL))
+    except OSError as exc:
+        if exc.errno != _ERROR_ACCESS_DENIED:
+            raise
+        plain = _READ_CONTROL
+        handle, share = _open_no_follow(kernel32, path, plain, (careful, _FILE_SHARE_ALL))
     held = _INVALID_HANDLE
     try:
         attributes, identity = _entry_facts(kernel32, handle)
@@ -850,7 +869,11 @@ def write_label(advapi32, handle, wanted, is_dir):  # pragma: no cover
     if not advapi32.SetSecurityDescriptorSacl(descriptor, True, acl, False):
         raise OSError(_last_error(), "SetSecurityDescriptorSacl")
     if not advapi32.SetKernelObjectSecurity(handle, _LABEL_SECURITY_INFORMATION, descriptor):
-        raise OSError(_last_error(), "SetKernelObjectSecurity")
+        error = _last_error()
+        if error == _ERROR_ACCESS_DENIED:
+            # The handle holds no WRITE_OWNER: open_entry could only open it to read.
+            raise NoWriteOwner(error, "SetKernelObjectSecurity")
+        raise OSError(error, "SetKernelObjectSecurity")
     if not label_matches(read_label(advapi32, handle), wanted, is_dir):
         raise OSError(0, "the label did not stay on the object")
     return True
@@ -955,27 +978,36 @@ class Mask:
                 "a folder the harness must write could not be prepared "
                 f"(error {exc.errno}); the harness was not started"
             ) from exc
-        failed = []
-        first_error = 0
+        failed: list = []
+        # A policy file that is not held answers "access denied" (_ceiling_held).
+        first_error = OSError(_ERROR_ACCESS_DENIED, "not held")
         started = self._clock()
         for path in self._hide:
             if self._in_other_low_state(path):
                 continue
             error = self._hide_with_retry(path)
             if error is not None:
+                if not failed:
+                    first_error = error
                 failed.append(path)
-                first_error = first_error or error
         for path in self._ceiling_paths:
             if path not in failed and not self._ceiling_held(path):
                 failed.append(path)
-                first_error = first_error or _ERROR_ACCESS_DENIED
         # This was a full walk; the keeper's next one is due as after any other.
         self._trees_due = self._clock() + tree_walk_delay(self._clock() - started)
         if failed:
-            # The count and the error only: a hidden path can itself be a secret.
+            # The count, the error and the right a label write lacked only: a hidden
+            # path can itself be a secret.
+            why = f"first error {first_error.errno or -1}"
+            if isinstance(first_error, NoWriteOwner):
+                why = (
+                    "a file or folder in one needs its label written, which takes the "
+                    "WRITE_OWNER right, and its access list does not give this account "
+                    f"that right; error {first_error.errno}"
+                )
             raise Refusal(
-                f"{len(failed)} hidden path(s) could not be protected (first error "
-                f"{first_error}); the harness was not started"
+                f"{len(failed)} hidden path(s) could not be protected ({why}); the "
+                "harness was not started"
             )
 
     def _stamp_plan(self):
@@ -1032,7 +1064,7 @@ class Mask:
         return False
 
     def _hide_with_retry(self, path):
-        """Hide *path*; the Win32 error when it stays unprotected, else ``None``."""
+        """Hide *path*; the ``OSError`` it stays unprotected with, else ``None``."""
         for attempt in range(3):
             try:
                 self._hide_path(path)
@@ -1041,7 +1073,7 @@ class Mask:
                 if exc.errno in _GONE:
                     return None  # Not there yet: the keeper labels it when it appears.
                 if attempt == 2:
-                    return exc.errno or -1
+                    return exc
                 # A file in the middle of being deleted answers "access denied".
                 self._kernel32.Sleep(50)
         return None

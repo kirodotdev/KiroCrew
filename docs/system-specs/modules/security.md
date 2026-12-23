@@ -4088,7 +4088,12 @@ stdlib-only and does four things:
    its ordinary spelling first (`_plain`): it starts like any other, and the user
    folder named that way is still refused. The kernel checks a label before the access list, and a
    process below the level cannot change it. No access list on a hidden path is
-   edited. The plan's `ceiling` names each policy file a governance variable names
+   edited. Writing a label takes WRITE_OWNER on the entry, and an access list can
+   withhold that right from the entry's own owner: an SSH key set up on Windows
+   often gives its owner Modify alone, so only an elevated gateway gets it there,
+   from the Administrators entry. Such an entry is opened to read its label only. A label
+   that is already right passes, and one that has to change refuses the start
+   (`NoWriteOwner`), the refusal naming WRITE_OWNER but not the entry. The plan's `ceiling` names each policy file a governance variable names
    that is an existing regular file (a missing name or a folder is left out until a
    later start finds a file there), as its loader spells it and resolved. After the
    hide pass, at the start and on every keeper tick, each spelling refuses like any

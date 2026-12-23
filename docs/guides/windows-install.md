@@ -498,6 +498,14 @@ What to know before you rely on it:
   managers create) to a place outside the mask stops the session from starting:
   the harness could read through the link. Replace the link with the file, or
   keep the linked file inside a masked folder.
+- Writing a label takes the WRITE_OWNER (take ownership) right on the file or folder.
+  SSH keys set up on Windows often give their owner Modify and nothing more
+  (`icacls` lists `(M)` for you), which lacks it, so a Kiro Crew that is not elevated
+  cannot label such a key. A key or folder that already carries the label is fine.
+  One that does not stops the session from starting, and the message names
+  WRITE_OWNER but not the path, since a credential's name can itself be a
+  secret; it is most often `.ssh` itself, a folder in it, or a key anywhere
+  below it, and never a link, since Kiro Crew labels no link.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
 - `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
