@@ -191,8 +191,7 @@ OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
 )
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
-#: ``function`` is the dotted qualified name (``Class.method``, ``outer.inner``).
-#: Lanes add their seams from their hand-over notes (seam pattern h).
+#: ``function`` is the dotted qualified name (``Class.method``); lanes add theirs (pattern h).
 #: Guard 1: switch proxies, module-level functions whose answer is the switch read
 #: (``return runtime_fabric_on()``), by name -> home module. A call to one counts as a
 #: switch read at its caller, which must then be on ``SWITCH_SEAMS``.
