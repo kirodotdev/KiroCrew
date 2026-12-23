@@ -65,6 +65,8 @@ def add_create_fields(payload: dict[str, Any], args: dict[str, Any]) -> None:
     """``session_create``'s fabric fields into the create *payload*."""
     if args.get("ledger_item_id"):
         payload["ledger_item_id"] = args["ledger_item_id"]
+    if args.get("dispatch_seed"):
+        payload["dispatch_seed"] = args["dispatch_seed"]
     if args.get("mcp_servers") is not None:
         payload["mcp_servers"] = args["mcp_servers"]
 
@@ -81,6 +83,8 @@ def dispatch_create_fields(args: dict[str, Any], item_id: str) -> dict[str, Any]
     return {
         # Not counted against the create window: the item bounds it.
         "ledger_item_id": item_id,
+        # The gateway sends it when this process dies first (``dispatch_handover_fabric``).
+        "dispatch_seed": args["seed"],
         **({"mcp_servers": args["mcp_servers"]} if args.get("mcp_servers") is not None else {}),
     }
 
