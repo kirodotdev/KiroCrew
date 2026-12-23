@@ -370,10 +370,15 @@ def _walk_claude_imports(
     return reached_all
 
 
+#: Links followed from one name before it counts as a circle, as the Linux kernel does.
+_LINK_HOPS = 40
+
+
 def _local_canonical(path: Path, masks: tuple[str, ...]) -> str | None:
     """*path* with its links followed, or ``None`` when the path gate refuses it, it is on
-    a network path, or one of its links or its target is under one of *masks*. On Windows
-    the gate reads each link itself, so a share it refuses is not contacted."""
+    a network path, one of its links or its target is under one of *masks*, or its links
+    go in a circle. On Windows the gate reads each link itself, so a share it refuses is
+    not contacted."""
     from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 
     canonical = validate_file_path(_share_as_drive(str(path)), canonical_gate=True)
@@ -383,7 +388,7 @@ def _local_canonical(path: Path, masks: tuple[str, ...]) -> str | None:
     if plain.startswith(("//", "/net/", "/Network/")):
         return None
     hop = os.fspath(path)
-    while True:
+    for _ in range(_LINK_HOPS):
         folder, name = os.path.split(hop)
         hop = os.path.join(os.path.realpath(folder), name)
         if f"{hop}{os.sep}".casefold().startswith(masks):
@@ -391,6 +396,7 @@ def _local_canonical(path: Path, masks: tuple[str, ...]) -> str | None:
         if not os.path.islink(hop):
             return canonical
         hop = os.path.join(os.path.dirname(hop), os.readlink(hop))
+    return None
 
 
 def _changed_ns(path: Path) -> int:

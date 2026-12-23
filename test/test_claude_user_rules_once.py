@@ -160,6 +160,7 @@ def _turn(
     fresh: bool = True,
     resumed: bool = False,
     reinject: bool | None = None,
+    agent: str | None = None,
     label=PROVIDER_CLAUDE_CODE,
 ) -> str:
     builder = ContextBuilder(
@@ -173,6 +174,7 @@ def _turn(
         project=str(tmp_path / "project"),
         needs_reinjection=not fresh if reinject is None else reinject,
         resumed=resumed,
+        agent=agent,
         context_provider=provider,
     )
     return message
@@ -860,6 +862,29 @@ def test_the_rules_walk_is_bounded_and_ends_on_a_link_loop(home, monkeypatch):
     monkeypatch.setattr(plan, "_CLAUDE_IMPORT_TARGETS", 4)
     # ``CLAUDE.md`` takes one of the four places.
     assert len(plan.claude_user_memory_files(None)) == 3
+
+
+@pytest.mark.parametrize("ring", [("x.md",), ("a.md", "b.md"), ("x",), ("a", "b")])
+def test_links_that_go_in_a_circle_end_the_walk(home, ring):
+    rules = home / ".claude/rules"
+    kept = _write(rules / "own.md", "rule\n")
+    for name, target in zip(ring, ring[1:] + ring[:1]):
+        _link(rules / name, rules / target)
+    assert plan._local_canonical(rules / ring[0], ()) is None
+    assert plan.claude_user_memory_files(None) == {kept.resolve()}
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_a_named_agents_project_memory_leaves_out_a_loaded_rule(home, tmp_path, fresh):
+    """Crew sends the project's ``CLAUDE.md`` when the session leaves the ``project``
+    source out; as a link to a rule Claude Code loaded, it is that rule again."""
+    _linked_rule(home)
+    _link(tmp_path / "project/CLAUDE.md", home / ".kiro/steering/team.md")
+    provider = _provider(tmp_path / "project", "excluded")
+    assert provider.user_memory_loaded
+    assert RULE not in _turn(tmp_path, provider, fresh=fresh, agent="reviewer")
+    (home / ".claude/rules/team.md").unlink()
+    assert _turn(tmp_path, provider, fresh=fresh, agent="reviewer").count(RULE) == 1
 
 
 def test_the_scan_takes_no_more_names_or_imports_than_its_bound(home, monkeypatch):

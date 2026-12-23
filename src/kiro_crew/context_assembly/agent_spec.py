@@ -422,7 +422,7 @@ def steering_resource_documents(
             return _admitted_documents(
                 [*resources, *_claude_memory_imports(resources, project_root)],
                 project_root,
-                set(),
+                set(harness_loaded),
                 linked_anywhere=frozenset(resources),
             )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"

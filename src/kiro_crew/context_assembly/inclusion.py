@@ -445,6 +445,11 @@ def steering_resources_part(
     ):
         # A member or named-agent session carries its own steering, but still needs
         # those memory files, which Claude Code would otherwise load.
+        loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, project, user_memory_loaded=user_memory_loaded
+        )
+        if loaded:
+            memory["harness_loaded"] = loaded
         return ctx._load_steering_resources(project, claude_memory_only=True, **memory)
     if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
