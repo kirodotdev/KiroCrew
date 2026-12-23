@@ -22218,7 +22218,10 @@
       "unread_count_other": "{{count}} mensagens não lidas",
       "retry": "Tentar novamente",
       "needs_answer": "Responder a {{name}}",
-      "home_open_failed": "Não foi possível abrir as mensagens de {{name}}. Mostrando o chat no lugar."
+      "home_open_failed": "Não foi possível abrir as mensagens de {{name}}. Mostrando a transcrição de trabalho no lugar.",
+      "stop": "Parar",
+      "unanswered_here": "{{name}} não respondeu aqui.",
+      "unanswered_transcript": "A resposta pode estar na transcrição de trabalho."
     },
     "automationsPage": {
       "group_time": "Tempo",

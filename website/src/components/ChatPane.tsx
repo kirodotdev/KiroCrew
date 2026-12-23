@@ -94,7 +94,7 @@ import { useIsMobile } from '../hooks/useIsMobile'
 import { tryQuickSend } from '../lib/quickSend'
 import { mergeReplyIntoDraft } from '../utils/chatDrafts'
 import { COMPOSE_SEND_EVENT, type ComposeSendDetail } from './chat/GrillCard'
-import { mergeCarriedDraft } from '../utils/pasteTokens'
+import { expandAll, mergeCarriedDraft } from '../utils/pasteTokens'
 import { useSelectionQuoteAsk } from '../chat-core/composer/selectionActions'
 import FlyingQuote from './FlyingQuote'
 import { revealComposer } from '../pages/chat/composerFocus'
@@ -118,6 +118,7 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
+import { useParkQuoteOnUnmount } from './useParkQuoteOnUnmount'
 import { READ_ONLY_DROP, READ_ONLY_RESUME, ReadOnlyApprovalCard, useReadOnlyTranscriptGuard } from './ChatPaneReadOnly'
 import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
@@ -196,6 +197,7 @@ export default function ChatPane({
   appSessionControls = false,
   readOnly = false,
   readOnlyFooter,
+  parkQuoteOnUnmount = false,
 }: ChatPaneProps) {
   const dispatch = useAppDispatch()
   const provider = useProvider()
@@ -207,6 +209,9 @@ export default function ChatPane({
     input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, carryIntoComposer,
     slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, isApplied,
   } = draft
+  // Read only, the unsent draft shown to copy: its text with each collapsed
+  // paste spelled out, then its attached files, one per line.
+  const readOnlyKept = readOnly ? [input.trim() ? expandAll(input, composerPastes.blocks) : '', ...pendingFiles].filter(Boolean).join('\n') : ''
   // In-pane report of a title rename / regenerate that did not land (#9727):
   // the main header routes the same failure into its action banner.
   const [titleError, setTitleError] = useState<{ title: string; message: string } | null>(null)
@@ -860,6 +865,7 @@ export default function ChatPane({
     slotKey, crewmate, dispatch, draft, composerRef, busy, running, paneSlot, scrollToBottom, openSideChat, agentLocked, paneAgentName, pendingQuestion, markCrewmateSent, announceSent,
   })
   const { recoverInto: recoverQuoteInto } = messageQuote
+  useParkQuoteOnUnmount(parkQuoteOnUnmount, messageQuote.pendingQuote, slotKeyRef)
   // A Bot's conversation starters stand in an empty chat only: nothing said (the
   // transcript is loaded and holds no row, the Bot's own filter included), no turn
   // running or awaited, and no notice owning the pane. A press sends that prompt.
@@ -1658,13 +1664,14 @@ export default function ChatPane({
                 </div>
               )}
             </div>
-            {/* The chat's unsent draft, not a failure: shown plain, to copy. */}
+            {/* The chat's unsent draft, not a failure: shown plain, to copy, with
+                each collapsed paste spelled out (there is no composer to open it in). */}
             <StatusNotice
               tone="info"
               className="mx-4 mb-2 select-text max-h-[30vh] overflow-y-auto"
               testId="chat-pane-read-only-kept-answer"
-              message={input.trim() && hiddenDraft !== input ? `${i18nT('components.chatPane.read_only_kept_answer')}\n${input}` : null}
-              onDismiss={() => setHiddenDraft(input)}
+              message={readOnlyKept && hiddenDraft !== readOnlyKept ? `${i18nT('components.chatPane.read_only_kept_answer')}\n${readOnlyKept}` : null}
+              onDismiss={() => setHiddenDraft(readOnlyKept)}
             />
             {readOnlyFooter}
           </div>

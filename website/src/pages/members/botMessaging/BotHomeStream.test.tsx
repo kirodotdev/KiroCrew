@@ -23,6 +23,9 @@ import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
 import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, useBotHomeStream } from './BotHomeStream'
 import { botMessagingView, setBotMessagingDraft } from './useBotMessaging'
+import { __resetHandedOffForTests, useParkQuoteOnUnmount } from '../../../components/useParkQuoteOnUnmount'
+import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
+import { formatToken } from '../../../utils/pasteTokens'
 
 const HOME: Conversation = {
   id: 'home-momo', kind: 'channel', name: 'home-momo', homeOf: 'momo', members: ['owner', 'p-joe', 'momo'], unread: 0, listen: { momo: 'all' },
@@ -57,6 +60,8 @@ afterEach(() => {
   cleanup()
   botMessagingView.setTranscript(null)
   setBotMessagingDraft('home-momo', '')
+  __resetHandedOffForTests()
+  __resetPaneDraftsForTests()
   localStorage.clear()
   vi.restoreAllMocks()
 })
@@ -155,6 +160,8 @@ describe('Bot home stream', () => {
     const line = await screen.findByTestId('bot-home-status-line')
     expect(line.dataset.working).toBe('true')
     expect(line.textContent).toContain('Running tests')
+    // The armed square carries a visible word, not an icon alone.
+    expect(within(line).getByTestId('bot-home-stop-label')).toHaveTextContent('Stop')
     // The Bot's own turn can be stopped from here with the chat composer's own
     // Stop control and press (soft first).
     const stopCall = vi.spyOn(api, 'stopChatSlot').mockResolvedValue({ ok: true } as never)
@@ -235,6 +242,13 @@ describe('Bot home stream', () => {
     expect(result.current.transcript).toBe(true)
   })
 
+  it('the transcript footer names the view and leaves the way back to the header switch', () => {
+    render(<TranscriptReadOnlyBar />, { wrapper: wrap })
+    const bar = screen.getByTestId('bot-home-transcript-bar')
+    expect(bar).toHaveTextContent('Working transcript')
+    expect(bar.textContent).not.toContain('Back to messages')
+  })
+
   it('the transcript footer, opened to answer, focuses the first answer card control', async () => {
     render(
       <>
@@ -313,23 +327,93 @@ describe('Bot home stream', () => {
     const onRetry = vi.fn()
     render(<BotHomeOpenFailed bot="momo" error={new ApiError(503, 'bot messaging host is not running', '')} onRetry={onRetry} />, { wrapper: wrap })
     const notice = screen.getByTestId('bot-home-open-failed')
-    await waitFor(() => expect(notice.textContent).toContain("Couldn't open Momo's messages. Showing its chat instead."))
+    await waitFor(() => expect(notice.textContent).toContain("Couldn't open Momo's messages. Showing its working transcript instead."))
     expect(notice.textContent).not.toContain('not running')
     fireEvent.click(within(notice).getByTestId('bot-home-open-retry'))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('an answer to a different question asked in the Bot\'s own chat never shows as a home reply link', async () => {
-    // Joe asked in the home channel at 1700; separately the owner asked the Bot
-    // something else in its own chat, and it answered there at 1800.
+  it('an unanswered post with the Bot idle says so once, and its link opens the transcript', async () => {
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const cue = await screen.findByTestId('bot-home-unanswered')
+    expect(cue).toHaveTextContent("Momo hasn't replied here. Its answer may be in the working transcript.")
+    expect(screen.getAllByTestId('bot-home-unanswered')).toHaveLength(1)
+    const open = vi.spyOn(botMessagingView, 'setTranscript')
+    fireEvent.click(within(cue).getByTestId('bot-home-unanswered-open'))
+    expect(open).toHaveBeenCalledWith('momo')
+  })
+
+  it('says nothing while the Bot works', async () => {
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />, { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+  })
+
+  it('says nothing once the Bot posted after the person', async () => {
+    vi.mocked(botMessagingApi.listMessages).mockResolvedValue([LATER, { ...ROOT, id: 7, ts: 1800, text: 'Bumped.' }])
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bumped.')
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+  })
+
+  it('waits on a fresh post: no line until the Bot ends a turn after it', async () => {
+    vi.mocked(botMessagingApi.listMessages).mockResolvedValue([ROOT, { ...LATER, ts: Date.now() }])
+    const view = render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />)
+    expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    view.rerender(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />)
+    expect(await screen.findByTestId('bot-home-unanswered')).toBeInTheDocument()
+  })
+
+  it('an answer to a different question in the Bot\'s own chat never changes the line\'s words or where it leads', async () => {
+    // Joe asked in the home channel; separately the owner asked the Bot
+    // something else in its own chat, and it answered there.
     act(() => { store.dispatch(hydrateSlotMessages({ slot: 'member-momo-direct', messages: [
       { role: 'user', content: 'What is on my calendar?', ts: new Date(1750).toISOString() },
       { role: 'assistant', content: 'Two meetings.', ts: new Date(1800).toISOString(), meta: { mid: 'm-2' } },
     ] as never, hasMore: false })) })
     render(<BotHomeStream bot="momo" slotKey="member-momo-direct" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
-    const stream = await screen.findByTestId('bot-messaging-messages')
-    await within(stream).findByText('Bump the version?')
-    expect(within(stream).queryByTestId('bot-home-chat-only')).toBeNull()
+    const cue = await screen.findByTestId('bot-home-unanswered')
+    expect(cue).toHaveTextContent("Momo hasn't replied here. Its answer may be in the working transcript.")
+    expect(cue.textContent).not.toContain('Two meetings')
+    const open = vi.spyOn(botMessagingView, 'setTranscript')
+    const answer = vi.spyOn(botMessagingView, 'answerInTranscript')
+    fireEvent.click(within(cue).getByTestId('bot-home-unanswered-open'))
+    // The transcript opens at its end: no message is named as the reply.
+    expect(open).toHaveBeenCalledWith('momo')
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it('takes the draft the fallback chat handed off: text, spelled-out paste and quote join the home composer', async () => {
+    const block = { id: 'p-h-1', seq: 1, lines: 2, content: 'log line 1\nlog line 2' }
+    writePaneDraft('member-momo', { text: `half typed ${formatToken(block)}`, files: ['/w/shot.png'], pastes: [block] })
+    const quote = { role: 'assistant' as const, text: 'On it.' }
+    const fallback = renderHook(() => useParkQuoteOnUnmount(true, quote as never, { current: 'member-momo' }))
+    fallback.unmount()
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
+    await waitFor(() => expect(box.value).toMatch(/^> On it\./))
+    expect(box.value).toContain('half typed log line 1\nlog line 2')
+    // The files stay with the Bot's chat (its read-only footer lists them); the text moved.
+    expect(readPaneDraft('member-momo')).toMatchObject({ text: '', files: ['/w/shot.png'] })
+  })
+
+  it('leaves a draft no fallback chat handed off where it is', async () => {
+    writePaneDraft('member-momo', { text: 'for the Bot alone', files: [], pastes: [] })
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={IDLE} />, { wrapper: wrap })
+    const box = await screen.findByTestId('bot-messaging-input') as HTMLTextAreaElement
+    await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
+    expect(box.value).toBe('')
+    expect(readPaneDraft('member-momo').text).toBe('for the Bot alone')
+  })
+
+  it('keeps the home composer\'s draft in the tab\'s storage, so a reload hands it back', () => {
+    setBotMessagingDraft('home-momo', 'still typing')
+    expect(JSON.parse(sessionStorage.getItem('mc-bot-messaging-drafts') ?? '{}')).toMatchObject({ 'home-momo': 'still typing' })
+    setBotMessagingDraft('home-momo', '')
+    expect(JSON.parse(sessionStorage.getItem('mc-bot-messaging-drafts') ?? '{}')).not.toHaveProperty('home-momo')
   })
 
   it('asks nothing with the Feature Preview off', async () => {

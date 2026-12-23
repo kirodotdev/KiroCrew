@@ -22435,7 +22435,10 @@
       "unread_count_other": "{{count}} okunmamış mesaj",
       "retry": "Yeniden dene",
       "needs_answer": "{{name}} için yanıtla",
-      "home_open_failed": "{{name}} mesajları açılamadı. Bunun yerine sohbeti gösteriliyor."
+      "home_open_failed": "{{name}} mesajları açılamadı. Bunun yerine çalışma dökümü gösteriliyor.",
+      "stop": "Durdur",
+      "unanswered_here": "{{name}} burada yanıt vermedi.",
+      "unanswered_transcript": "Yanıtı çalışma dökümünde olabilir."
     },
     "automationsPage": {
       "group_time": "Zaman",

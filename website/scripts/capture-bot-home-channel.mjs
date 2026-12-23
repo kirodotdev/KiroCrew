@@ -6,7 +6,8 @@
  * lib/bot-messaging-fixtures.mjs. Each frame asserts its state before writing:
  *   bot-home-<theme>            radar's page, a team chat (the owner and two teammates):
  *                               today's Bot chat bubbles, each left-side run under its
- *                               author's face and name (light and dark)
+ *                               author's face and name, and under the owner's newest
+ *                               post radar's "hasn't replied here" line (light and dark)
  *   bot-home-solo-<theme>       fixer's page, a solo chat: exactly today's Bot chat look
  *   bot-home-wide-team / -solo  the same two (light) in a 2200px window: messages and
  *                               composer keep the Bot chat's content width, centred
@@ -142,6 +143,9 @@ for (const theme of ['light', 'dark']) {
   // Idle: no status line; the header's switch is the one way to the transcript.
   const idleLine = await page.getByTestId('bot-home-status-line').count()
   check(`home-${theme} idle`, idleLine === 0, `status lines=${idleLine}`)
+  // The newest post is the owner's and radar is idle: one quiet line under it.
+  const unanswered = await page.getByTestId('bot-home-unanswered').count()
+  check(`home-${theme} unanswered`, unanswered === 1, `unanswered lines=${unanswered}`)
   await page.waitForTimeout(500)
   await page.screenshot({ path: `${OUT}/bot-home-${theme}.png` })
 
@@ -167,7 +171,8 @@ for (const theme of ['light', 'dark']) {
     check('transcript read only', composer === 0, `textareas=${composer}`)
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/bot-home-transcript.png` })
-    await page.getByTestId('bot-home-transcript-back').click()
+    // The header's switch is the one way back (the footer names the view only).
+    await page.getByTestId('bot-home-transcript-toggle').click()
     await page.getByTestId('bot-home-stream').waitFor()
     check('transcript back', true, 'home stream again')
   }
@@ -258,7 +263,7 @@ for (const theme of ['light', 'dark']) {
   const retry = await page.getByTestId('bot-home-open-retry').count()
   const stream = await page.getByTestId('bot-home-stream').count()
   const said = ((await page.getByTestId('bot-home-open-failed').textContent()) || '').replace('Retry', '').trim()
-  check('open failed', retry === 1 && stream === 0 && said.startsWith("Couldn't open radar's messages. Showing its chat instead."), `retry=${retry} home stream=${stream} notice="${said}"`)
+  check('open failed', retry === 1 && stream === 0 && said.startsWith("Couldn't open radar's messages. Showing its working transcript instead."), `retry=${retry} home stream=${stream} notice="${said}"`)
   await page.waitForTimeout(400)
   await page.screenshot({ path: `${OUT}/bot-home-open-failed.png` })
   await page.close()

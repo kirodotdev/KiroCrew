@@ -21184,7 +21184,10 @@
       "unread_count_other": "未読メッセージ {{count}} 件",
       "retry": "再試行",
       "needs_answer": "{{name}} に回答",
-      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりにチャットを表示しています。"
+      "home_open_failed": "{{name}} のメッセージを開けませんでした。代わりに作業記録を表示しています。",
+      "stop": "停止",
+      "unanswered_here": "{{name}} はここではまだ返信していません。",
+      "unanswered_transcript": "回答は作業記録にあるかもしれません。"
     },
     "automationsPage": {
       "group_time": "時間",

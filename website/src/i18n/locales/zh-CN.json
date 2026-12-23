@@ -21184,7 +21184,10 @@
       "unread_count_other": "{{count}} 条未读消息",
       "retry": "重试",
       "needs_answer": "回复 {{name}}",
-      "home_open_failed": "无法打开 {{name}} 的消息。改为显示它的聊天。"
+      "home_open_failed": "无法打开 {{name}} 的消息。改为显示它的工作记录。",
+      "stop": "停止",
+      "unanswered_here": "{{name}} 没有在这里回复。",
+      "unanswered_transcript": "它的回答可能在工作记录里。"
     },
     "automationsPage": {
       "group_time": "时间",

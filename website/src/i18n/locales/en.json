@@ -3893,7 +3893,10 @@
       "unread_count_other": "{{count}} unread messages",
       "retry": "Retry",
       "needs_answer": "Answer {{name}}",
-      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its chat instead."
+      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
+      "stop": "Stop",
+      "unanswered_here": "{{name}} hasn't replied here.",
+      "unanswered_transcript": "Its answer may be in the working transcript."
     },
     "agentsPage": {
       "failed": "Failed"

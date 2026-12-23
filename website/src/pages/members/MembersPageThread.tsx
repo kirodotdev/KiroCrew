@@ -1228,6 +1228,10 @@ export function MembersPageThreadColumn({
                         // The Working transcript is a read-only debug view (owner's call).
                         readOnly={home.transcript}
                         readOnlyFooter={<TranscriptReadOnlyBar />}
+                        // The chat shown while the home channel failed to open:
+                        // a successful Retry, or the notice's Ask the agent,
+                        // swaps it out, so a staged quote goes with its draft.
+                        parkQuoteOnUnmount={!!home.error}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the

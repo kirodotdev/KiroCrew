@@ -657,6 +657,8 @@ export interface HomeParts {
   topInset: number
   /** Over the composer: the Bot's live status line. */
   aboveComposer?: ReactNode
+  /** Under the last row, given the rows drawn. */
+  belowRows?: (msgs: readonly Msg[]) => ReactNode
 }
 
 function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, headerLead, notice, noticeShown = false, onReached, older, home }: {
@@ -743,6 +745,17 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
     if (!home || !el || !following.current) return
     el.scrollTop = el.scrollHeight
   }, [home, newest])
+  // A line drawn under the rows (`belowRows`) adds no message: at the end, the
+  // pane keeps the end in view as it grows.
+  const rowsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = pane.current
+    const rows = rowsRef.current
+    if (!home || !el || !rows || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { if (following.current) el.scrollTop = el.scrollHeight })
+    observer.observe(rows)
+    return () => observer.disconnect()
+  }, [home])
   const onPaneScroll = () => {
     const el = pane.current
     if (el) following.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
@@ -791,12 +804,13 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
           {older}
           {home ? (
             // The chat's reading measure, as the Bot chat's transcript keeps it.
-            <div className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
+            <div ref={rowsRef} className="mx-auto w-full px-4" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="bot-home-rows">
               {homeMsgs.map((m, i) => (
                 <div key={m.id} data-msg-id={m.id}>
                   <HomeRow msgs={homeMsgs} rows={chatRows} index={i} bot={bot} team={team} names={c.names} />
                 </div>
               ))}
+              {home.belowRows?.(homeMsgs)}
             </div>
           ) : msgs.map(m => (
             <div key={m.id} data-msg-id={m.system ? undefined : m.id}>

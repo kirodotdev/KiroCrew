@@ -29,7 +29,11 @@ import { useAppDispatch, useAppSelector } from '../../../store'
 import { slotRowByKey } from '../../../store/slotIndex'
 import HeaderControl from '../HeaderControl'
 import { Conversation } from './BotMessagingView'
-import { botMessagingView, useBotHome, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
+import { BotHomeUnanswered } from './BotHomeUnanswered'
+import { botMessagingView, getBotMessagingDraft, setBotMessagingDraft, useBotHome, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
+import { takeHandedOffDraft } from '../../../components/useParkQuoteOnUnmount'
+import { writePaneDraft } from '../../../utils/chatPaneDrafts'
+import { expandAll } from '../../../utils/pasteTokens'
 
 /** What the Bot page asks: show the home stream, today's chat (a gateway with no
  *  home channels), or the open's failure with a retry. */
@@ -48,7 +52,8 @@ export function BotHomeOpenFailed({ bot, error, onRetry }: { bot: string; error:
   const name = useBotMessagingUsers().name(bot)
   // One plain sentence and Retry (2026-12-21 decision): what failed and what
   // shows instead. The gateway's reason rides in the hand-off's report, not on
-  // screen. The hand-off is safe: the chat below parks its draft per slot.
+  // screen. The hand-off is safe: the chat below parks its draft, quote too
+  // (`parkQuoteOnUnmount`), and the home stream takes it once it opens.
   const message = error.message || t('pages.botMessaging.read_failed')
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 pb-2" data-testid="bot-home-open-failed">
@@ -102,7 +107,9 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
         </>
       )}
       {working && ownTurn && (
-        <span className="ml-auto flex shrink-0 items-center" data-testid="bot-home-stop">
+        <span className="ml-auto flex shrink-0 items-center gap-1" data-testid="bot-home-stop">
+          {/* The armed square says what it does; the later phases say it themselves. */}
+          {(!stop.paneStopState || stop.paneStopState === 'idle') && <span className="text-danger" aria-hidden="true" data-testid="bot-home-stop-label">{t('pages.botMessaging.stop')}</span>}
           <StopControls stopState={stop.paneStopState} killingEscaped={killingEscaped} stopWithTap={stop.onStop} guideTarget={false} />
         </span>
       )}
@@ -148,6 +155,21 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
     return () => { window.removeEventListener('focus', reload); window.removeEventListener('mc-config-changed', reload) }
   }, [])
   const column = chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, useIsMobile())
+  // The chat shown while this channel failed to open hands its draft over
+  // here (a successful Retry, or a return after Ask the agent): what was
+  // typed there, with its pastes spelled out and any quote, joins this
+  // composer, the page's one composer now. Its files stay with the Bot's chat,
+  // whose read-only footer lists them: this composer takes none.
+  useEffect(() => {
+    const handed = takeHandedOffDraft(slotKey)
+    if (!handed) return
+    const text = expandAll(handed.text, handed.pastes).trim()
+    if (text) {
+      const kept = getBotMessagingDraft(channelId).trim()
+      setBotMessagingDraft(channelId, [kept, text].filter(Boolean).join('\n\n'))
+    }
+    if (handed.files.length) writePaneDraft(slotKey, { text: '', files: handed.files, pastes: [] })
+  }, [slotKey, channelId])
   return (
     <div
       className="relative flex h-full min-h-0 min-w-0"
@@ -162,6 +184,7 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
         home={{
           topInset,
           aboveComposer: <StatusLine bot={bot} slotKey={slotKey} activity={activity} needsYou={needsYou} />,
+          belowRows: msgs => <BotHomeUnanswered msgs={msgs} bot={bot} slotKey={slotKey} idle={activity.kind === 'idle' && !needsYou} />,
         }}
       />
     </div>
@@ -227,8 +250,8 @@ function focusAnswerCards(from: HTMLElement | null): boolean {
 }
 
 /** The read-only working transcript's footer, in the composer's place: one line
- *  that says so and leads back to the home channel. Opened to answer a waiting
- *  card, it takes the reader to that card once the pane draws it. */
+ *  that says so (the header's switch leads back to the home channel). Opened to
+ *  answer a waiting card, it takes the reader to that card once the pane draws it. */
 export function TranscriptReadOnlyBar() {
   const { t } = useTranslation()
   const { answer } = useBotMessagingView()
@@ -251,9 +274,6 @@ export function TranscriptReadOnlyBar() {
     <div ref={barRef} className="pointer-events-auto mx-auto flex w-fit items-center gap-2 rounded-full border border-border bg-bg-elevated px-3 py-1.5 mb-3 text-[12.5px] text-muted shadow-sm" data-testid="bot-home-transcript-bar">
       <ScrollText className="lucide-inline" aria-hidden="true" />
       <span>{t('pages.botMessaging.working_transcript')}</span>
-      <Clickable onClick={() => botMessagingView.setTranscript(null)} className="text-accent hover:underline cursor-pointer" data-testid="bot-home-transcript-back">
-        {t('pages.botMessaging.back_to_messages')}
-      </Clickable>
     </div>
   )
 }

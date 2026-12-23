@@ -378,7 +378,18 @@ export const botMessagingView = {
  *  so switching channels or going back never loses it; it goes only once sent
  *  or cleared. An "Ask the agent" hand-off leaves the page, so every bot
  *  messaging error notice offers none while one is held. */
-let drafts: ReadonlyMap<string, string> = new Map()
+// Kept in this tab's sessionStorage too, as the chat's own drafts are
+// (chatPaneDrafts): a reload (a gateway restart after an update reloads every
+// tab) hands the text back.
+const DRAFTS_KEY = 'mc-bot-messaging-drafts'
+function readStoredDrafts(): ReadonlyMap<string, string> {
+  try {
+    const raw: unknown = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? '{}')
+    if (!raw || typeof raw !== 'object') return new Map()
+    return new Map(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]))
+  } catch { return new Map() }
+}
+let drafts: ReadonlyMap<string, string> = readStoredDrafts()
 const draftListeners = new Set<() => void>()
 export function setBotMessagingDraft(channelId: string, text: string): void {
   if ((drafts.get(channelId) ?? '') === text) return
@@ -386,6 +397,8 @@ export function setBotMessagingDraft(channelId: string, text: string): void {
   if (text) next.set(channelId, text)
   else next.delete(channelId)
   drafts = next
+  // Storage full or blocked: the draft still lives here for this page.
+  try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(next))) } catch { /* kept in memory */ }
   draftListeners.forEach(l => l())
 }
 /** The unsent text left in *channelId*'s message box, or ''. */

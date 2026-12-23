@@ -22735,7 +22735,10 @@
       "unread_count_other": "{{count}} непрочитанного сообщения",
       "retry": "Повторить",
       "needs_answer": "Ответить {{name}}",
-      "home_open_failed": "Не удалось открыть сообщения {{name}}. Вместо них показан чат."
+      "home_open_failed": "Не удалось открыть сообщения {{name}}. Вместо них показана рабочая запись.",
+      "stop": "Остановить",
+      "unanswered_here": "Ответа от {{name}} здесь нет.",
+      "unanswered_transcript": "Ответ может быть в рабочей записи."
     },
     "automationsPage": {
       "group_time": "Время",

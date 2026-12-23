@@ -21701,7 +21701,10 @@
       "unread_count_other": "{{count}}টি অপঠিত বার্তা",
       "retry": "আবার চেষ্টা করো",
       "needs_answer": "{{name}}-কে উত্তর দিন",
-      "home_open_failed": "{{name}}-এর বার্তাগুলো খোলা যায়নি। তার বদলে এর চ্যাট দেখানো হচ্ছে।"
+      "home_open_failed": "{{name}}-এর বার্তাগুলো খোলা যায়নি। তার বদলে এর কাজের ট্রান্সক্রিপ্ট দেখানো হচ্ছে।",
+      "stop": "থামাও",
+      "unanswered_here": "{{name}} এখানে উত্তর দেয়নি।",
+      "unanswered_transcript": "এর উত্তর কাজের ট্রান্সক্রিপ্টে থাকতে পারে।"
     },
     "automationsPage": {
       "group_time": "সময়",

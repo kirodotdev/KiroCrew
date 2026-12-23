@@ -21701,7 +21701,10 @@
       "unread_count_other": "{{count}} अपठित संदेश",
       "retry": "फिर से कोशिश करो",
       "needs_answer": "{{name}} को जवाब दो",
-      "home_open_failed": "{{name}} के संदेश नहीं खुल सके। इसकी जगह उसकी चैट दिख रही है।"
+      "home_open_failed": "{{name}} के संदेश नहीं खुल सके। इसकी जगह उसका कार्य लॉग दिख रहा है।",
+      "stop": "रोको",
+      "unanswered_here": "{{name}} ने यहाँ जवाब नहीं दिया।",
+      "unanswered_transcript": "इसका जवाब कार्य लॉग में हो सकता है।"
     },
     "automationsPage": {
       "group_time": "समय",

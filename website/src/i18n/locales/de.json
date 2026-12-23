@@ -21701,7 +21701,10 @@
       "unread_count_other": "{{count}} ungelesene Nachrichten",
       "retry": "Erneut versuchen",
       "needs_answer": "{{name}} antworten",
-      "home_open_failed": "Die Nachrichten von {{name}} ließen sich nicht öffnen. Stattdessen siehst du den Chat."
+      "home_open_failed": "Die Nachrichten von {{name}} ließen sich nicht öffnen. Stattdessen siehst du das Arbeitsprotokoll.",
+      "stop": "Stoppen",
+      "unanswered_here": "{{name}} hat hier nicht geantwortet.",
+      "unanswered_transcript": "Die Antwort steht vielleicht im Arbeitsprotokoll."
     },
     "automationsPage": {
       "group_time": "Zeit",

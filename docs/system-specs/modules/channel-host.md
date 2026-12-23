@@ -497,16 +497,18 @@ longer its parent.
   (`BotHomeRows.tsx`: the chat's bubbles in its content width, a teammate's outlined on the left, and each
   left-side run under its author's face and name once two people or more are in it,
   and no system row; `BotHomeStream.tsx`). A reply the Bot wrote only in its own
-  chat (an assistant row after the person's post it answers, with no post by the
-  Bot in the channel since, `chatOnlyReply`) is not copied in: one muted row says
-  the Bot replied in its working transcript and opens the transcript on that reply
-  (ChatPane's `jumpTo`). The reply counts as delivered when the Bot posted in the
-  channel any time since its turn opened (matched by time: posts carry no turn id).
+  chat is not copied in and has no row in the stream: a transcript turn carries no
+  id of the post that started it, so the stream cannot pair the two, and the Bot
+  is not bound to post in the channel. When the newest post is a person's and the
+  Bot is idle, one quiet line under it (`BotHomeUnanswered.tsx`) says the Bot has
+  not replied here and that its answer may be in the working transcript; its link
+  opens the transcript at its end. It shows only once a turn of the Bot has ended
+  since the post, or 30 s after it, so it does not flash before the Bot wakes.
   The roster row keeps its unread dot for the Bot's own chat when the home count is
   0. The Bot's
-  status line, only while it works or waits (the identity pill's reading, with Stop for its turn, the same
-  press as the transcript's: `chat-core/stop/useSlotStop.ts` keeps a soft press per
-  slot and turn) and its
+  status line, only while it works or waits (the identity pill's reading, with a labelled Stop for its turn, the same
+  press protocol as the transcript's, `chat-core/stop/useSlotStop.ts`, each surface
+  holding its own press) and its
   Background tasks bar sit over the composer, its roster row shows the channel's
   unread, the Bot's own chat is read only while it or its Working transcript is on
   screen (the home stream does not draw its rows),
@@ -519,9 +521,15 @@ longer its parent.
   "Waiting for your answer" opens the transcript at those cards. A
   `PUT bots/{bot}/home` answered 404 (a gateway without home channels) keeps today's
   chat; any other failure shows that chat under one plain sentence ("Couldn't open
-  radar's messages. Showing its chat instead."), Retry and the usual Ask the
-  agent hand-off (the chat below parks its draft, so leaving loses nothing). The header's switch is
-  the only Working transcript control (2026-12-21 owner decision).
+  radar's messages. Showing its working transcript instead."), Retry and the usual Ask the
+  agent hand-off. That chat parks its draft and any staged quote (ChatPane's
+  `parkQuoteOnUnmount`) when a successful Retry or the hand-off swaps it out,
+  and the home stream, once open, takes that text into its composer
+  (`takeHandedOffDraft`); attached files stay with the Bot's chat, whose
+  read-only footer lists them with the text. The home composer's draft is kept
+  per channel in the tab's sessionStorage, so a reload keeps it. The header's
+  switch is the only Working transcript control (2026-12-21 owner decision); the
+  transcript's footer names the view and holds no way back of its own.
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
   every channel server's are (below).
 
