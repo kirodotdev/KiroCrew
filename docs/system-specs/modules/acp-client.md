@@ -3754,7 +3754,8 @@ server sends the matching `list_changed`, that answer is dropped and the server 
 again at once, so the file that declares the next session holds the new list; `ping` and `logging/setLevel` are
 answered locally; an open `subscriptions/listen` is re-sent to a restarted process
 and does not keep one alive. Any other request starts the server again with the
-recorded handshake replayed. A server that refuses that handshake, never reads it, or
+recorded handshake replayed, once a process still being stopped has ended
+(`_Backend.stopped`): the two may need one port or lock file. A server that refuses that handshake, never reads it, or
 leaves it unanswered for `_REPLAY_TIMEOUT_SECS` is let go (`LazyServer._drop`), and the
 next request starts another. A server stays from its first such request
 (`resources/subscribe` included) until its process is closed, so its state lives as

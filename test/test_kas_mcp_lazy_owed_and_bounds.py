@@ -35,6 +35,7 @@ class _Backend:
         self.ready_ok = True
         self.replayed_listen = False
         self.stopping = False
+        self.stopped = threading.Event()
         self.slot: int | None = None
         self.marked: list[bool] = []
 
@@ -198,6 +199,7 @@ class _Stubborn:
     def __init__(self) -> None:
         self.signals: list[str] = []
         self.stops = 0
+        self.stopped = threading.Event()
         self.proc = SimpleNamespace(wait=self._wait)
 
     @staticmethod
@@ -330,6 +332,7 @@ def test_a_server_that_crashed_has_its_group_ended_before_the_launcher_goes(monk
     backend: Any = SimpleNamespace(
         proc=SimpleNamespace(stdout=io.BytesIO(b""), wait=lambda: 7),
         stopping=False,
+        stopped=threading.Event(),
         ready=SimpleNamespace(set=lambda: None),
         release_slot=lambda: None,
         stop=lambda: order.append("group ended"),

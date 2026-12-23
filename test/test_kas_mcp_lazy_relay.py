@@ -239,6 +239,7 @@ class _Relay:
                 relay.servers.append(server)
                 self.proc = _Proc(server)  # type: ignore[assignment]
                 self.stopping = False
+                self.stopped = threading.Event()
                 self.write_broken = False
                 self._write_lock = threading.Lock()
                 self._writes = queue.SimpleQueue()
