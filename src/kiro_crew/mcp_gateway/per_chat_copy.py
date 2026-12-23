@@ -532,6 +532,27 @@ def live_scopes() -> list[tuple[int, Optional[str], str]]:
     return [(pid, start, unit) for unit, (pid, start) in _LIVE_SCOPES.items()]
 
 
+#: How often a process is asked whether it exited while its pipes are still open.
+_EXIT_POLL_SECS = 1.0
+
+
+async def _exited(process: Any) -> None:
+    """Return once *process* has exited, whoever still holds its pipes.
+
+    ``Process.wait`` also waits for each pipe's end, and a child the server left running
+    keeps its stderr open: that child is what the scope stop ends, so it cannot be waited
+    for. ``returncode`` is set at the exit itself.
+    """
+    import asyncio
+
+    waited = asyncio.ensure_future(process.wait())
+    try:
+        while not waited.done() and process.returncode is None:
+            await asyncio.wait({waited}, timeout=_EXIT_POLL_SECS)
+    finally:
+        waited.cancel()
+
+
 def discard_wrap_on_exit(backend: Any, path: str | None, unit: str | None = None) -> None:
     """Once the copy's process has exited: remove its wrap file and stop its scope.
 
@@ -545,7 +566,7 @@ def discard_wrap_on_exit(backend: Any, path: str | None, unit: str | None = None
 
     async def _after_exit() -> None:
         try:
-            await backend.process.wait()
+            await _exited(backend.process)
         finally:
             _discard(path)
             if unit:

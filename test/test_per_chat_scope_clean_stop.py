@@ -40,6 +40,8 @@ def _clean() -> Iterator[None]:
 class _Copy:
     """A copy's process: it ends when the pool shuts down, as ``shutdown_all`` ends it."""
 
+    returncode = None
+
     def __init__(self, ended: asyncio.Event) -> None:
         self._ended = ended
 
