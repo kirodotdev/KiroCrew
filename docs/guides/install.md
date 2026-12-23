@@ -294,7 +294,9 @@ interpreter cannot be downloaded and a usable system Python 3.12+ exists, the
 run falls back to it with a warning (and retries the managed default next
 time); air-gapped hosts can point `KIROCREW_UV_URL` at a mirror of the uv
 release tree and `UV_PYTHON_INSTALL_MIRROR` at a mirror of the interpreter
-archives — the pinned SHA-256 digests are enforced either way. Behind a
+archives — the pinned SHA-256 digests are enforced either way. With no usable
+system Python, a failed download stops the install, and its last line names the
+download that failed and these settings. Behind a
 TLS-intercepting proxy, uv's own bundled certificate roots refuse the
 interpreter download (`UnknownIssuer`) even when the system trusts the proxy's
 CA, so the installer retries that download once on the system certificate store
@@ -437,6 +439,9 @@ resolution backtrack or the package fail at import. `ensure-python.sh` also
 skips any interpreter whose throwaway `--without-pip` venv cannot run python,
 such as a shared-libpython build behind a launcher wrapper (Toolbox's kirocrew
 Python), and moves on to the next candidate or mise.
+
+`setup.sh` asks before it adds `~/.local/bin` to `~/.bashrc` or `~/.zshrc`; it
+only ever appends to them, and on `n` leaves them untouched.
 
 `make.ps1` resolves the same toolchain but installs none of it: the bootstrap
 scripts' install paths are `curl … | sh`, so on Windows it searches (`py`

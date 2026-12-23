@@ -483,14 +483,15 @@ def _record_lock_path(name: str) -> Path:
 
 
 @contextmanager
-def app_record_lock(name: str) -> Iterator[None]:
+def app_record_lock(name: str, *, timeout: float | None = None) -> Iterator[None]:
     """Hold *name*'s cross-process record lock; reentrant within one thread.
 
     POSIX ``flock`` / Windows ``msvcrt.locking`` via ``platform_compat.file_lock``,
     bounded and FAIL-CLOSED: a lock that cannot be taken raises, so no writer
     proceeds unserialized. A nested acquire in the same thread (a transaction
     calling ``_write_installed``) reuses the held lock instead of deadlocking on
-    a second descriptor.
+    a second descriptor. *timeout* is how long to wait, ``file_lock``'s own ceiling
+    when ``None``; 0 tries once.
     """
     held: dict[str, int] = getattr(_record_lock_state, "held", None) or {}
     _record_lock_state.held = held
@@ -507,7 +508,7 @@ def app_record_lock(name: str) -> Iterator[None]:
     ensure_directory(path.parent)
     fd = platform_compat.open_create_or_existing(path, os.O_RDWR)
     try:
-        with platform_compat.file_lock(fd, exclusive=True):
+        with platform_compat.file_lock(fd, exclusive=True, timeout=timeout):
             held[name] = 1
             try:
                 yield

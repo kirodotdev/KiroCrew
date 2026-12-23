@@ -590,7 +590,11 @@ class AcpProvider(LLMProvider):
         from kiro_crew.agent_sdk.backends import known_limitation_issue
 
         backend = str(getattr(self._client, "backend", "") or "")
-        return known_limitation_issue(backend, getattr(self._client, "acp_config_options", None))
+        return known_limitation_issue(
+            backend,
+            getattr(self._client, "acp_config_options", None),
+            str(getattr(self._client, "agent_version", "") or ""),
+        )
 
     @property
     def agent_prompt_upgrade_notice(self) -> str:
@@ -647,6 +651,13 @@ class AcpProvider(LLMProvider):
             after = started_without_own_notice(failures, notice)
             notice = "\n\n".join(n for n in (notice, after) if n)
         return notice
+
+    @property
+    def shell_refused_notice(self) -> str:
+        """The part of that notice saying the agent's own file refuses every shell
+        command, else ``""``. Recorded when the session was created, not on a load."""
+        notice = getattr(self._client, "shell_refused_notice", "")
+        return notice if isinstance(notice, str) else ""
 
     @property
     def zero_tool_ban_notice(self) -> str:

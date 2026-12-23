@@ -142,8 +142,8 @@ def _forget_parsed_app_declarations(_floor_monkeypatch):
 def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
-    ``local_authorization._STOPPED`` (the grants each record's last write held
-    stopped, and those a write in progress stops) and ``crew_api_grant._RECORD_WRITES``
+    ``local_authorization._STOPPED`` (the grants each record's last write or read
+    held stopped, and those a write in progress stops) and ``crew_api_grant._RECORD_WRITES``
     and ``_RECORD_WRITERS`` (each App's record writes,
     and the writers holding its lock now) live at
     module level and are read by an unattended call's last check

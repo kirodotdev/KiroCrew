@@ -39,6 +39,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -625,7 +626,11 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {
@@ -904,9 +909,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -1072,11 +1077,7 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);

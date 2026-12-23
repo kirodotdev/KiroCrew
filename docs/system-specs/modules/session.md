@@ -1381,14 +1381,16 @@ An **`agent.env` change** is the third trigger. The runtime carries the
 environment it was spawned with, and the factory rebuild `refresh_defaults()`
 runs for a `_FACTORY_CONFIG_PATHS` change never reaches it, so without this it
 would serve the old map until it went stale. `SessionManager._on_config_change`
-calls `retire_for_agent_env_change()` after `refresh_defaults()` when the change
+calls `retire_for_spawn_change()` after `refresh_defaults()` when the change
 touches `agent.env`: under `_bg_runtime_lock` it parks the current runtime, busy
 or idle, with `park_only=True` and the spawn-identity park grace
 (`mark_identity_parked`), for the same claim window, and the next
 `get_bg_session()` spawns a replacement that reads the new map. The persistent
 `_bg` session of a backend without a shared runtime, and `_hb`, are registered
 sessions (`_PERSISTENT_KEYS`) and keep the environment they started with, like
-any running session. A stricter `agent.sandbox` parks the runtime the same way,
+any running session. A change of `agent.codex_external_sandbox`, in either direction,
+takes the same path for a runtime on Codex only (`backend=ACP_BACKEND_CODEX`), because
+Codex is told of it at spawn. A stricter `agent.sandbox` parks the runtime the same way,
 from `get_bg_session`'s reuse check (the fourth trigger; see
 [A stricter `agent.sandbox` recycles a session at its next turn](#a-stricter-agentsandbox-recycles-a-session-at-its-next-turn)).
 
@@ -7776,12 +7778,12 @@ vs Windows `msvcrt`). On POSIX the behavior is unchanged.
 
 ## Bytecode-Cache GC (periodic sweep hook)
 
-The desktop app launches an unpackaged or Linux gateway with
-`PYTHONPYCACHEPREFIX` pointed at `<data home>/cache/pycache`; a packaged macOS or
-Windows build passes an empty prefix instead (adjacent caches), and macOS also sets
+The desktop app starts every gateway with an empty `PYTHONPYCACHEPREFIX`
+(adjacent caches), and a packaged macOS build also sets
 `PYTHONDONTWRITEBYTECODE=1` so nothing is written inside the signed bundle
-(`website/electron/gateway-env.js`). CPython only ever adds to that PEP 3147 mirror, so the
-periodic sweep in `_cleanup_loop()` owns eviction: it calls
+(`website/electron/gateway-env.js`). `<data home>/cache/pycache` holds the PEP 3147
+mirror of installs whose gateway kept its bytecode there. CPython only ever adds to
+such a mirror, so the periodic sweep in `_cleanup_loop()` owns eviction: it calls
 `pycache_gc.prune_pycache` (mtime TTL + oldest-first total-size cap; limits
 owned by `pycache_gc.py`) on the maintenance executor, gated to at most once
 per `PYCACHE_GC_INTERVAL_SECS` because the prune walks the whole cache tree —
@@ -8009,7 +8011,7 @@ Each computation samples `kirocrew.taskq.depth{state}`,
 `kirocrew.taskq.pressure_reason{reason}` -- every attribute a closed-set value.
 
 **Refresh signal.** The verdict is not only computed on request. Every
-computation goes through `handlers/sessions.py::refresh_session_health` (the
+computation goes through `handlers/sessions_parts/health.py::refresh_session_health` (the
 one owner of the payload cache and of the signal), which digests the verdict
 with `health_verdict_fingerprint` and, when the digest differs from the one last
 signalled, broadcasts the WS frame `session_health_changed` with the payload

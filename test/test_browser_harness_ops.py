@@ -572,10 +572,55 @@ def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser)
     }
     out = run(ops.run_op("type", {"text": "users \u00d7 spend"}, fake.ctx()))
     assert out["ok"] is True
-    assert fake.calls[-2:] == [
+    # Focus is asked for again in between: the page may move it as the selection goes.
+    sent = [c for c in fake.calls if c[0] in ("press_key", "type_text")]
+    assert sent == [
         ("press_key", {"key": "Delete", "modifiers": 0}),
         ("type_text", {"text": "users \u00d7 spend"}),
     ]
+
+
+def test_type_refused_after_its_delete_says_the_selection_is_gone(fake: FakeBrowser) -> None:
+    fields = [
+        {"focused": True, "tag": "div", "selected": True},
+        {"focused": True, "tag": "input", "password": True},
+    ]
+    fake.page["activeField"] = lambda: fields.pop(0)
+    out = run(ops.run_op("type", {"text": "abc"}, fake.ctx()))
+    assert out["code"] == "password_field" and "type_text" not in fake.helper_names()
+    assert "Delete was sent for the selected text and no replacement was typed" in out["error"]
+
+
+def test_type_with_an_object_in_focus_asks_what_it_shows(fake: FakeBrowser) -> None:
+    """With no live view a page in it cannot be asked; one that shows an image has none."""
+    held = {"focused": True, "tag": "object"}
+    fake.page["activeField"] = held
+    assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["code"] == "focus_in_frame"
+    assert "type_text" not in fake.helper_names()
+    fake.page["activeField"] = {**held, "pageless": True}
+    assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["ok"] is True
+
+
+@pytest.mark.parametrize("sent", ["Delete", "text"])
+def test_a_page_that_leaves_for_a_refused_site_mid_type_is_answered_with_what_was_done(
+    fake: FakeBrowser, sent: str
+) -> None:
+    """The refusal is raised here, not returned: the tab itself went to another site."""
+    fake.page["activeField"] = {"focused": True, "tag": "div", "selected": sent == "Delete"}
+    left = {"Delete": "press_key", "text": "type_text"}[sent]
+    fake.helpers["current_tab"] = lambda: {
+        "url": "https://other.example/" if left in fake.helper_names() else "https://ok.example/"
+    }
+    ctx = _gated_ctx(fake, lambda url: url.startswith("https://ok.example/"))
+    ctx.sites = ("https://ok.example/*",)
+    out = run(ops.run_op("type", {"text": "abc", "submit": True}, ctx))
+    assert out["code"] == "redirect_refused"
+    if sent == "Delete":
+        assert "Delete was sent for the selected text and no replacement was typed" in out["error"]
+        assert "type_text" not in fake.helper_names()
+    else:
+        assert "all 3 characters were typed; Enter was not sent" in out["error"]
+        assert out["chars_typed"] == 3 and "press_key" not in fake.helper_names()
 
 
 def test_type_at_a_caret_sends_no_delete(fake: FakeBrowser) -> None:

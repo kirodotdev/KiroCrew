@@ -51,6 +51,7 @@ from kiro_crew.acp import (
     kas_wire,
     mcp_block_refresh,
     raw_sdk_tasks,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
     add_credits,
@@ -109,6 +110,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
     METHOD_KAS_SESSION_COMPACT,
@@ -1291,7 +1293,7 @@ async def _run_turn(
                     # caller queue it again.
                     _held.append(_incoming)
                     continue
-                if _held and _incoming.runtime_global:
+                if _held and (_incoming.runtime_global or _incoming.kind == EVENT_TOOL_CALL_FACTS):
                     # Another tenant's fanned-out frame on a shared process
                     # says nothing about how THIS turn ended: pass it through
                     # and keep holding.
@@ -1446,6 +1448,7 @@ async def _run_turn(
             _mark(self._session_id, False)
         self._agent_turn_reading = False
         self._first_event_due_since = None
+        workflow_steer.end_turn(self)
         if not self._turn_done.is_set():
             self._turn_done.set()
         # A cycle the agent began while this turn read is handed off now: a second

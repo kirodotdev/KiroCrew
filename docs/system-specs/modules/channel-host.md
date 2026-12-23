@@ -660,7 +660,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   is matched with the spaces around it removed. A list that is not a list of up
   to 500 ids, or that holds a blank id, skips that bot with a warning; read as
   empty it would hear every conversation. The list limits what a bot hears, not
-  where it may post, and like the rest of the entry it is read at start.
+  where it may post, and like the rest of the entry it is read at start. On a
+  server several entries share, each conversation goes to one bot instead
+  (`ServerSpec.takes`; see One connection per chat app below).
 - **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
   `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
@@ -1107,7 +1109,11 @@ decision through, rather than on a second relay.
   model-tool calls until the host says that bot may post (`set_posting`, a
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
-  `channels` member), and it passes every string argument through the same
+  `channels` member). The calls for one bot are sent one at a time, so a removed bot's
+  no is the last one sent: the removal waits for a yes in flight, at most `REVOKE_WAIT_SECS`
+  (90 s) with its own call, and past that the restart alone takes the keys away. A yes
+  the host gave up on may still land after the no; the same restart ends it. The
+  server also passes every string argument through the same
   `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
   that scrub from the package it ships in, the Rust build asks it of its posture
   gate process and refuses the call when that gate gives no answer, and a real
@@ -1153,7 +1159,8 @@ gate (`_channel_transport_permitted`) by its `channel_type` (the entry's name wh
 unset), so a policy that denies a chat app's channel name denies every entry of
 that `channel_type`. Two bots on one chat app are two entries (for example
 `<app>-a` and `<app>-b`), each with its own token, process, port, key file, cursor
-file and state directory, and both carry the app's `channel_type`. The host
+file and state directory, and both carry the app's `channel_type`; entries that
+hold the same tokens are run as one server (One connection per chat app). The host
 passes that member to the server as `CHANNEL_TYPE`, and the shipped Slack server
 refuses to start on real Slack unless it is `slack`, so naming an entry otherwise
 cannot move it out from under an administrator's Slack deny or posture. The host starts each server in its
@@ -1178,6 +1185,91 @@ broker stops, cancels the host, which stops every server
 (`platform_compat.terminate_and_reap`) and removes the key files. The host also
 registers that stop with `pre_exec_stops` (`channel-host`), so the in-place restart's
 exec, which skips `_shutdown`, does not leave a server holding its state lock.
+
+## One connection per chat app
+
+Slack hands each event to one of an app's open connections, never to all of
+them. Two entries on the same tokens would be two connections, and each would
+miss the events the other got. So the host runs the entries that hold one app's
+credentials as one server (`channel_host/grouping.py::group_servers`), each time
+it reads the entries: at its start and at each `boot.apply_config`.
+`config.json` is not changed: an entry stays one Bot's own. A partial restart
+includes the named entry, its shared server and that server's other entries.
+Other servers stay untouched only while the grouping, its credential
+references and the entries left unstarted for serving no bot match what the
+host runs. If any changed since the last apply, the restart applies every
+waiting change.
+
+```mermaid
+flowchart LR
+  A["slack-momo<br/>tokens T, lists C1"] --> G{"same chat app,<br/>command and<br/>resolved env?"}
+  B["slack-nana<br/>tokens T, no list"] --> G
+  G -- yes --> S["one server<br/>slack-shared-&lt;digest&gt;<br/>bots: momo, nana"]
+  G -- no --> O["each entry<br/>runs alone"]
+  S --> M["C1 → momo"]
+  S --> N["direct messages and<br/>every other channel → nana"]
+```
+
+- **Which entries.** Entries are one group when their whole start is the same:
+  `channel_type`, `command`, and `env` with every `secret://` reference resolved.
+  Entries that share a credential but not the rest (the same app-level token with
+  another bot token, say) run alone, with a warning. An entry with no credential
+  in its `env`, or whose reference does not resolve, is never grouped. An entry
+  that serves no bot and holds the credentials of one that does is not started:
+  it would only take a share of the app's events.
+  Entries with `SLACK_RUST_SERVER=1` run alone with a warning because that server
+  has no conversation filter before its queue.
+- **Tokens.** The resolved values are compared as keyed digests (`blake2b` under
+  a key made per process and never saved). No log line, state file, error or
+  server name is made from a value or a reference name. The save route reads no
+  token to compare. Before a shared child starts, the host resolves every member's
+  environment again; a mismatch or unreadable reference refuses that start without
+  exposing credentials. It schedules one re-read of the entries, so entries whose
+  credentials differ can run separately.
+- **The server.** Its name is `<channel_type>-shared-<digest of the entry names>`;
+  its key files, cursors and state directory are under that name, and a Bot's
+  facade connects to it. A hand-written `connect --server <entry>` does not reach
+  an entry inside a shared server; use the shared server's name (tracked in issue #56833).
+  Each bot keeps its own keys, cursor, `allow_senders`
+  and `owner_id`: a sender is trusted for a bot only when that bot's own list
+  names it, wherever the message was sent. The row's `server` on the Bots page
+  is this name, so a restart of the connection restarts it for every Bot on it.
+- **Who takes a conversation** (`ServerSpec.takes`, asked by the delivery and
+  Stop gates). A shared server queues a message only when the Bot that takes its
+  conversation allows its sender. Reply-only grants still follow sender lists.
+  A bot that lists conversations takes exactly those. The one bot
+  with no list takes every conversation no bot lists, one-to-one direct
+  messages included. A direct message that no bot takes is dropped with one log
+  line; an explicitly listed direct message reaches its bot without a drop log.
+  A server of one entry is unchanged: the bot's own
+  list, and a direct message always passes.
+- **Refused.** Two bots that list the same conversation, or two with no list,
+  would both take one conversation. The group is not started, the log says which
+  bots, and each Bot's card says why (`refused`: `shared_conversation` or
+  `shared_no_list`). The save route refuses the same two cases with those codes
+  when the entry is in a group the host already runs and its tokens are unchanged;
+  the host's own check is the one that holds, since a hand edit skips the route.
+  A bot that lists the same conversation more than once does not clash with itself.
+- **Starting from now.** An entry that joins or leaves a group does not read the
+  state of the server it ran under before: `grouping.clear_stale` removes the
+  inbox, journal, keys, cursors and queue of an entry of a group and of a group no
+  entries form now, keeping `server.log`. A stale server that still runs is only
+  named under `channel-host/stale/`, and removed by the next read that finds it
+  stopped, so it cannot write its marks back as it stops. A group whose entries
+  change gets a new name, so every bot of it starts from now. Configured membership,
+  not permission to run, determines stale state, so a policy denial keeps an unchanged
+  group's state. Refused groups do not retire their entries' standalone state.
+  A read with an unresolved reference skips the orphan-group sweep, but still
+  retires confirmed group members' state and removes already marked state once
+  its server has stopped. The orphan sweep also waits on a refused group, a dropped
+  entry or Bot row, an unresolved grant, or same-token entries that cannot run as one.
+  Existing marks are also processed on relay and partial-config starts, with the
+  cursor removed before the inbox.
+- **Not over the relay.** While the built-in Slack runs over the Kiro relay
+  (`slack.transport: relay`), no entries are grouped.
+- **Reply-only mode** (`SLACK_REPLY_ONLY=1`) grants a reply by sender, not by
+  conversation, so a bot may answer in a conversation another bot of the server
+  takes. Two connections on one app allow the same.
 
 ## The Bots page
 
@@ -1271,12 +1363,15 @@ gateway restart, as before. A Bot chat is reloaded once its servers listen,
 when its grants changed or a server of its was given another command or
 environment (a new token can change its tools); one owed a reload for a server
 still down gets it at the next apply. The read's `live` says a host runs. Each
-connection then has its own Restart button, `POST
+non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
-It applies the saved entry of that one server and restarts it, with every Bot the
-server serves; every other server keeps what it runs, a waiting change included.
+The route identifies the row by `server`, then follows its stable `entry` name
+through the apply and its result. Entries sharing that connection restart together.
+Unrelated servers keep what they run, a waiting change included, only while the
+grouping and its credential references match what the host runs. If either changed
+since the last apply, the restart applies every waiting change as well.
 A server that does not listen afterwards answers `502 not_listening`, one the
-policy denies `409 denied`. With no
+policy denies `409 denied`, and a refused row answers `409` with its `refused` code. With no
 host running (the switch was off at the gateway's start), a change waits for a
 gateway restart.
 
@@ -1287,7 +1382,15 @@ while the entry differs from the one the host last read: the host keeps
 but runs that entry, and an entry edited by hand since is not in it, so neither
 the key file's age nor a clock is the test. An entry the `channels` policy denied
 at that read (`boot.config_denied`) reads `denied` instead, never `restart_needed`,
-and its row says the organization's policy turned it off. While a row needs a
+and its row says the organization's policy turned it off. An entry the host runs with
+others as one server (`boot.config_shared`; One connection per chat app) reads that
+server's name as `server` and looks for its key file there, with `shared_with`
+(the other Bots on it) and `direct_messages` (the Bot that takes them, empty for
+none): the row says "Connected, shared with ..." and, when no Bot takes direct
+messages, says so. One the host did not start reads `refused`, `refused_bot` and
+`refused_conversation`, never `restart_needed`: the row names the other Bot and
+the channel, and a save, not a restart, clears it. A row written since the host
+read it carries none of these. While a row needs a
 restart and no host runs, the group asks again every 15 s, since nothing announces
 a key file, and shows the About tab's two-step Restart button (`POST /api/restart`)
 under the group.
@@ -1416,7 +1519,12 @@ message delivered under Trust or YOLO, its tool call at the approval card),
 sender's live message under Trust and YOLO, one not proven live, a sender heard
 only through `*`, the look-alikes, the owner's label),
 `test/test_bot_channels.py` (the Bots page
-catalog, the grant and the routes) and `test/test_channel_host_auto_events.py` (the
+catalog, the grant and the routes),
+`test/test_channel_host_shared_connection.py` (two Bots on one Slack app: each
+gets its own channel's messages, who takes a direct message, whose sender list
+decides trust, starting from now), `test/test_channel_host_grouping.py` (which
+entries form one server, the refusals, no token in a log, the stale state, what
+the Bots page reads) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own
 `cargo test` for its Rust build. Kiro bot messaging: `test/channel_bot_messaging/`

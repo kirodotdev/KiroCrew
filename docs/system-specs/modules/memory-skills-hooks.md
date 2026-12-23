@@ -1596,7 +1596,7 @@ nothing reads either. New code for a member goes to the module that owns it. In
 | `bulk_ingest` | The writer loops of `migrate_from_markdown`, `import_memory` and `promote_episodic_patterns` |
 | `store_bookkeeping` | Record revisions and eligibility (`_record_mutation`, `with_record_metadata`, `_eligible_rows`), the `memory_events` audit trail (`_log_event`, `get_events`, `rotate_events`, `get_rejection_stats`) and the `memory_meta` helpers |
 | `derived_state` | Vector-space currency (the embedding token and the config guard a managed vector is published under) and the invalidation of both resident scoring sets (the semantic one is patched for a keyed write) |
-| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, kept per store under a change token and recounted only when it moves (see *Row counts* below) |
+| `count_cache` | The row counts `memory_stats`, `count_lessons` and `embedding_repair_state` report, and the fact rows V2 recall scans, kept per store under a change token and read again only when it moves (see *Row counts* below) |
 | `consolidation_relevance` | What a consolidation pass reads about the rows its bounded semantic table cannot show whole: each row's relevance to the span (`score_consolidation_rows`: one embed of the span's user text against the stored vectors, the chat path's hybrid score, keywords alone without a vector) and the cursor its rotating slice resumes from, the `memory_meta` key `consolidation.semantic_rotation_after` (`consolidation_rotation_cursor`, and the compare-and-set `advance_consolidation_rotation`) |
 
 Beside the facade, and bound the same way, live the owners a runtime module may not
@@ -1627,12 +1627,32 @@ counts per call, on the reader pool as before. A new connection's counters start
 again, so the token also carries `_connection_generation`, which `close` and a
 repeated `init` both move when they replace the connection, and both empty the
 cache. No token from one connection can match another's, a reopened or restored file
-is counted afresh, and a count that ran across a swap is not stored. The `/api/memory/stores` picker counts open their
+is counted afresh, and a count is stored only while its token is still the live one, so one that ran across a swap or a write is not. The `/api/memory/stores` picker counts open their
 own read-only connection per call and are not cached. A recall's `lessons_count` is not
 `count_lessons`: it is `lessons.count_session_lessons`, the lessons the session may
 be shown (eligible now, decoding to text, in scope for its project), the same
 total as the lesson block's `Showing N of M lessons` line. Eligibility is judged at
 recall time, so that count is not cached.
+
+**Fact rows.** With no answering memory index, V2 fact recall
+(`recall_rows.fact_rows`) scores every live fact, embedding included. That read is
+kept in the same cache under the entry `fact_rows`, so recalls on an unchanged store
+share one scan. Its token also leaves out the rows a lesson tier change writes
+(`_fact_rows_ignored`, added by `count_cache.note_fact_neutral_write` while
+`update_lesson_applies` holds `_db_lock` across its write and commit): that write
+touches no fact row, so a run of re-tiers keeps the rows. Every other write moves the
+token as for the counts. A read larger than `_semantic_scoring_max_bytes()` is
+answered and not kept (`keep=`); the outer tuple is charged once, then
+`sys.getsizeof` charges each row object, a SQLite row's backing tuple and every
+value, so text Python stores at four bytes a character counts at four. The refusal
+drops a held entry only when its token is no longer the live one; rows another recall kept for the live token stay. That
+budget is separate from the resident semantic scoring set's, so one store can hold up
+to twice it. The fill is single-flight (`single_flight=True`): a recall reads the token
+by waiting for `_db_lock`, and one that misses while a fill for the same token is
+running (`_count_cache_fills`) waits for it and returns its rows, so a burst of recalls
+on a cold token does one full read. A caller on an event loop thread, or one that
+already holds `_db_lock`, does not wait and takes the non-blocking path; when that path
+misses the lock it reads the facts itself.
 
 A runtime function that works on a store takes it as its first argument. Every
 statement it runs, its commits and its `memory_meta` and `memory_events` writes
@@ -9542,6 +9562,29 @@ needs the body most — one matching no metadata — would be the one that reads
 `SKILL.md` present, at a cost following total body bytes rather than the number of
 matches. Global metadata is persisted beside body terms with the same file identity
 fingerprint; a new loader can reuse both without reading unchanged skill files.
+Metadata rows are keyed by path and a listing only adds them, so after a catalog
+build has stored and published its list, the metadata prune drops the rows (and
+their `skill_meta_term` rows) whose `SKILL.md` is missing. The build releases its
+waiters at publication and leaves the prune as a job (`_prune_job`) for the catalog
+worker, which runs one batch of it (`SkillSearchIndex.prune_metadata_batch`) at a
+time and only when no build is queued, so no waiter and no other scope waits on
+its stats. While a batch runs it holds the index handle (`_metadata_pruning`), so a
+`close()` that lands meanwhile leaves shutting the index down to that batch. It checks only
+paths under the building loader's own roots or an app provider's skill roots, and
+leaves every other row alone, because loaders with other roots share the file. Each
+such path with a `..` part is refused, since the root check compares text. The rest go
+through `validate_file_path` first, which refuses a Windows UNC share
+or a link to one before anything resolves it; a refused path keeps its row, and only
+the canonical path it returns is stat'ed, after a check that it too sits under those
+roots. A row is deleted only when that stat says
+the file does not exist; a permission or I/O error keeps it. Each batch is a window
+of at most 500 rows by rowid, cut before any field is checked, so a run of rejected
+rows cannot widen it. Inside the window SQL returns no field for a path or fingerprint that is not text of at most 4,096
+bytes, counted on the stored bytes so a NUL does not end the count, and returns the
+rest as bytes. Each row is decoded on its own, and a row that is not valid UTF-8 or
+holds a NUL is skipped while the sweep goes on. The stats run outside the index lock, and the delete names the
+fingerprint read with the row, so a row a listing rewrote in between keeps its new
+value.
 Metadata also stores a digest of the complete global skill file. Ranked search
 uses that digest to collapse byte-identical mirrors without reopening their bodies;
 paginated listing and exact-key reads retain every key. Schema changes rebuild this
@@ -9733,7 +9776,13 @@ served skill (it yields no candidate, or its candidates resolve to no served
 file, such as a relative path the gateway's own working directory resolves
 elsewhere) is therefore logged at info with the tool and the count of its
 candidate paths, never its arguments: the one signal that separates tool-name
-drift or a missed credit from a legitimately non-reading call.
+drift or a missed credit from a legitimately non-reading call. A shell verb is
+read as Windows runs it (`program_name.windows_program_name`: case-folded, its
+directory and a `.exe`/`.com` suffix dropped), and `cmd /c` or `/k`
+(`argv_rules._cmd_line_args`) hands the test to the line it runs, quoted or not,
+so PowerShell's `Get-Content`/`gc`, `cmd /c type` and
+`C:\Windows\System32\more.com` count as reads. A read of an NTFS alternate stream
+(`Get-Content -Stream`, `SKILL.md:<stream>`) delivers no body and does not count.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every

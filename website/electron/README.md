@@ -182,9 +182,9 @@ runs the gateway, so a reserved chord can always be given back.
   cannot take it; released on disable, on a change, when the gateway is no longer
   this app's, and at quit.
 - `panel-window.js`: a `type: "panel"` window, content-protected, always on top
-  and on every Space, at the top center of the display under the pointer, shown
-  with `showInactive()`. Kiro Crew keeps its Dock tile, and stays the active
-  app, while the panel shows and after it hides: the panel's
+  and on every Space, its orb at the top center of the display under the
+  pointer, shown with `showInactive()`. Kiro Crew keeps its Dock tile, and
+  stays the active app, while the panel shows and after it hides: the panel's
   `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
   without it Electron turns the app into an accessory, which takes the tile out
   of the Dock and hands activation to the next app (`app-window-host.js` passes
@@ -201,7 +201,10 @@ runs the gateway, so a reserved chord can always be given back.
   panel `desktop-agent:panel-hidden`, never kept for a later document, so the
   panel ends its listening; a screen lock, which leaves the window on screen,
   and a panel that reports listening while its window is hidden or the screen
-  is locked are told the same. Either notice drops a press still waiting for
+  is locked are told the same. Its `show` event, a display change that
+  places it again and an unlock send
+  `desktop-agent:panel-shown`, on which a card's buttons wait their half second
+  again and an ending counts as seen. Either notice of a hide drops a press still waiting for
   the panel's document to load, and behind a locked screen a press or the
   tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
@@ -211,16 +214,28 @@ runs the gateway, so a reserved chord can always be given back.
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
-  taken it: the page asks for room before its surface grows and for less once
+  taken it, or the room the page has when its display holds less: the page asks for room before its surface grows and for less once
   it has shrunk. `clampPanelSize` ignores anything but two finite numbers and
-  clamps the width to 120 to 480 and the height to 56 to 360, rounded up. A
-  fit keeps the top edge (8 px under the menu bar) and the horizontal center
-  and never animates the window; a size the window already has still redraws
-  the shadow, as the surface may have changed shape inside it. The size is
-  kept across a hide, so the panel shows again at the size it last had. A
-  display added, removed or changed (`screen` `display-added`,
+  clamps the width to 36 to 480 and the height to 36 to 360, rounded up; the
+  first size is the 36 by 36 orb (`PANEL_ORB_SIZE`). The page has the dashboard's
+  zoom, so the window takes that size in points at the page's zoom. A fit keeps the window's
+  top-left corner, the orb's spot from `panel-placement.js`, so a face grows
+  right and down, and never animates the window. The preload says so with the
+  literal `desktopAgentAPI.pinsPanelOrigin: true`, and the page pins its frame
+  at the left edge only when it sees it, so a new page in an older shell, whose
+  window keeps its top center, stays centered; a size the window already
+  has still redraws the shadow, as the surface may have changed shape inside
+  it. The size is kept across a hide, so the panel shows again at the size it
+  last had. A display added, removed or changed (`screen` `display-added`,
   `display-removed`, `display-metrics-changed`) while the panel shows places it
-  again as a show does, at the top center of the display under the pointer.
+  again on its display while that display is there, and on the display under
+  the pointer once it is gone.
+- `panel-placement.js`: where the panel's orb goes on a display, pure. The
+  window's left edge is the display's center (`bounds`, where a notch's camera
+  housing is) minus half the orb, 8 pt inside the work area's sides; its top is
+  8 pt under the menu bar. The menu bar's height is the one shown now, kept by
+  display id (`rememberInset`) for when the menu bar hides, and 38 pt on a
+  built-in display or 25 pt on another one never seen with its menu bar.
 - `tray-items.js`: "Ask Kiro Crew", with the shortcut beside it, while the agent
   is on, and "Stop" while a run is live and this app runs its gateway, the agent
   turned off or its panel gone included, placed by the owner-agnostic
@@ -230,6 +245,18 @@ runs the gateway, so a reserved chord can always be given back.
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
+  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
+  the panel, which stays on screen, so it has no face of its own),
+  and the owner puts the template image `agent-<face>Template.png` (with its
+  `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
+  face is the crew mark with one badge in place of its top-right head; `rest`
+  is `trayTemplate.png` itself. The image changes only when the face or the
+  tray object does; an image that did not load changes nothing and counts as
+  not shown, so it is tried again. The owner puts the face on again each time the tray
+  rebuilds its menu, so an icon turned off and on gets it back. While the
+  agent cannot show the panel and nothing is live the face is `rest`, and
+  while a lost panel's run waits for the shell's stop it is `rest` too.
 - `run-stop.js`: the shell's own stop. `POST /api/computer-use/desktop-agent/stop`,
   then, when that fails, `GET /api/computer-use/desktop-agent`, each signed in
   with a token `mintLocalToken` mints for that one request, sent as `?token=` to
@@ -245,15 +272,18 @@ runs the gateway, so a reserved chord can always be given back.
 - `ipc.js`: every `desktop-agent:*` channel behind `assertLocalDashboard`, top
   document only. An invoke never rejects; the panel's own calls (its state, its
   hide, its mic claim, `desktop-agent:panel-size`) count only from the panel, in
-  arrival order. A size passes on its `width` and `height` alone, and anything
-  else, or a size from anyone but the panel, answers `false`. Sizes coalesce:
+  arrival order. The state's `tray` is a face from `tray-face.js`'s closed
+  list; a missing or unknown one reads as `rest`. A size passes on its
+  `width` and `height` alone, and anything else, or a size from anyone but the
+  panel, answers `false`. Sizes coalesce:
   while one from the panel's top document waits for its turn, a newer one takes
   its place and the older answers `false`, so a burst costs one resize.
 - `mic-owner.js`: which renderer holds the mic, each watched for going away
   once. A claim sends `desktop-agent:stop-other-voice` to every other dashboard
   document. The setup step asks macOS only right after a real click
   (`watchRealInput` in `computer-use-grant.js`, shared with the grant asks).
-- `ask-app.js` and `native/ask-app/`: the Ask app, a small launcher nested at
+- `ask-app.js` and `native/ask-app/`: the Ask app, which no build ships now
+  ([desktop-app](../../docs/build/desktop-app.md)), a small launcher nested at
   `Contents/Applications/Ask <display name>.app` that shows the panel. It opens
   `kirocrew://ask` at the app it sits in, and `deep-link-handler.js` hands that
   to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
@@ -273,11 +303,7 @@ runs the gateway, so a reserved chord can always be given back.
   Settings' Open sends
   `desktop-agent:open-ask-app`, and the owner opens, with `shell.openPath`, the
   one `.app` in its own bundle's `Contents/Applications`, the rule both signing
-  lanes use, so the name staging gave it is never computed. Every macOS
-  electron-builder run builds it (`scripts/ask-app-stage.js`, the `beforePack`
-  hook, which runs `bash packaging/desktop-ask-app.sh`), so the builds below
-  carry it with no extra step. How it is built and signed:
-  [desktop-app](../../docs/build/desktop-app.md).
+  lanes use, so the name staging gave it is never computed.
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
@@ -370,9 +396,6 @@ APP_DIR=$([ "$(uname -m)" = "arm64" ] && echo "dist/mac-arm64" || echo "dist/mac
 sudo rm -rf /Applications/KiroCrew.app
 sudo cp -R "$APP_DIR/KiroCrew.app" /Applications/KiroCrew.app
 ```
-
-The build also stages the nested Ask app (`Contents/Applications`), which needs
-the Xcode command line tools (`xcode-select --install`).
 
 Launch via Spotlight (Cmd+Space → "KiroCrew"), Dock, or `open /Applications/KiroCrew.app`.
 Right-click the Dock icon → Options → Keep in Dock to pin it.

@@ -38,6 +38,11 @@ export type Approval = {
     tool?: string;
 };
 
+/**
+ * Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+ */
+export type ApprovalCallTruncated = boolean | null;
+
 export type ApprovalDecisionRequest = {
     decision: 'allow' | 'deny';
 };
@@ -52,6 +57,28 @@ export type ApprovalList = {
     last_id?: string | null;
     object: 'list';
 };
+
+export type ApprovalOption = {
+    id: string | null;
+    /**
+     * allow_once, allow_always, reject_once or reject_always. Open set.
+     */
+    kind: string | null;
+    /**
+     * The engine's text for the option, redacted. Null when it gave none, or for its size.
+     */
+    label: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
+ */
+export type ApprovalOptions = Array<ApprovalOption> | null;
+
+/**
+ * Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
+ */
+export type ApprovalOptionsTruncated = boolean | null;
 
 /**
  * Only these four values are used. When a turn is cancelled, the approval it was waiting on becomes expired with reason turn_cancelled.
@@ -331,6 +358,10 @@ export type Capabilities = {
         instance_events?: boolean;
         mcp_tools?: boolean;
         mid_turn_question?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
+         */
+        tool_call_details?: boolean;
         webhooks?: boolean;
         [key: string]: boolean | undefined;
     };
@@ -829,7 +860,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -1323,10 +1354,24 @@ export type McpApprovalRequestItem = {
      * Summary.
      */
     arguments?: string;
+    crew?: McpApprovalRequestItemCrew;
     id: string;
     name: string;
     server_label: string;
     type: 'mcp_approval_request';
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.
+ */
+export type McpApprovalRequestItemCrew = {
+    options?: ApprovalOptions;
+    options_truncated?: ApprovalOptionsTruncated;
+    /**
+     * The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it.
+     */
+    tool_call_id?: string | null;
+    tool_call_id_truncated?: ApprovalCallTruncated;
 };
 
 /**
@@ -1363,11 +1408,53 @@ export type McpCallItem = {
 };
 
 /**
- * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.
  */
 export type McpCallItemCrew = {
     /**
-     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
+     * Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.
+     */
+    diffs?: Array<ToolCallDiff> | null;
+    /**
+     * Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call.
+     */
+    diffs_truncated?: boolean | null;
+    /**
+     * Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with "[REDACTED: redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.
+     */
+    input?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.
+     */
+    input_truncated?: boolean | null;
+    /**
+     * The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in "…", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none.
+     */
+    kind?: string | null;
+    /**
+     * Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.
+     */
+    locations?: Array<ToolCallLocation> | null;
+    /**
+     * Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call.
+     */
+    locations_truncated?: boolean | null;
+    /**
+     * Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.
+     */
+    output_bytes?: number | null;
+    /**
+     * Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known.
+     */
+    output_truncated?: boolean | null;
+    /**
+     * The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these.
+     */
+    status?: 'pending' | 'in_progress' | 'completed' | 'failed' | null;
+    /**
+     * Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes.
      */
     tool_call_id?: string | null;
     /**
@@ -1579,6 +1666,7 @@ export type OwnerApproval = {
      * When the gateway gave the id.
      */
     created_at: number;
+    crew?: OwnerApprovalCrew;
     decided_at?: number | null;
     /**
      * Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart.
@@ -1613,6 +1701,23 @@ export type OwnerApproval = {
     reason?: string;
     state: OwnerApprovalState;
     tool?: string;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
+ */
+export type OwnerApprovalCrew = {
+    /**
+     * The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+     */
+    chat: string | null;
+    options: ApprovalOptions;
+    options_truncated: ApprovalOptionsTruncated;
+    /**
+     * The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes.
+     */
+    tool_call_id: string | null;
+    tool_call_id_truncated: ApprovalCallTruncated;
 };
 
 export type OwnerApprovalDecision = {
@@ -2081,6 +2186,10 @@ export type Response = {
          * How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
          */
         omitted_tool_items?: number;
+        /**
+         * Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself.
+         */
+        stop_reason?: string | null;
     };
     error?: {
         code?: string;
@@ -2188,6 +2297,29 @@ export type ScheduleSpec = unknown & {
 export type Timestamp = number;
 
 export type Tool = FunctionTool | McpTool;
+
+/**
+ * Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.
+ */
+export type ToolCallDiff = {
+    new_text: string | null;
+    /**
+     * Null beside a `new_text` for a file the edit makes.
+     */
+    old_text: string | null;
+    path: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.
+ */
+export type ToolCallLocation = {
+    /**
+     * The line as the engine counts it.
+     */
+    line: number | null;
+    path: string;
+};
 
 /**
  * Changing content creates a new version.
