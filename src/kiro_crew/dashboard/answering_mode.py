@@ -216,14 +216,14 @@ def of_session(
     launch = step_launch(session_key, state)
     if launch is not None:
         return launch.answer()
-    channel = is_channel_session_key(session_key)
-    crews = not channel
+    crews = not is_channel_session_key(session_key)
     if session_key.startswith("cron:"):
         crews = run_mode.own_turn(session_key) if started is None else started
         # The job's live mode alone, for its own work: a stored "auto" outlives an edit.
         auto = run_mode.trusts(session_key) if crews else auto
-    # ``gateway --approval yolo``'s grant is not a channel conversation's.
-    if _gateway_yolo(state) and not (channel and safety_override().is_cli_launch is True):
+    # ``gateway --approval yolo``'s grant is not a channel conversation's, a reply under a
+    # scheduled job's post included.
+    if _gateway_yolo(state) and (crews or safety_override().is_cli_launch is not True):
         return Answer(YOLO, passes_rules=crews)
     return Answer(TRUST if auto else "", passes_rules=crews)
 

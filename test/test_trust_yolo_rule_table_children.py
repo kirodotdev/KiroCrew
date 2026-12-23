@@ -59,7 +59,7 @@ from kiro_crew import mate_held_rules
 from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
 from kiro_crew.aws_vend import access
 from kiro_crew.cron_service import run_mode
-from kiro_crew.dashboard import chat_handlers, cron_deny_allow
+from kiro_crew.dashboard import answering_mode, chat_handlers, cron_deny_allow
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DENY_OVERRIDE_ONCE,
@@ -289,6 +289,18 @@ async def test_yolo_reaches_a_step_of_a_scheduled_jobs_workflow_and_its_sub_agen
     for key in ("subagent:a1", STEP):
         assert browser_card_ask.trusts_all_tools(run.state, key, "js") is True
     assert (await run.call(shell(1, CHMOD, **_ROUTED))).approved and run.cards == []
+
+
+@pytest.mark.parametrize("launch, reply", [(True, ""), (False, "yolo")], ids=["launch", "picked"])
+def test_a_slack_reply_under_a_job_takes_no_yolo_the_gateway_was_launched_with(
+    monkeypatch, launch, reply
+):
+    grant = SimpleNamespace(is_cli_launch=launch)
+    monkeypatch.setattr("kiro_crew.safety_override.safety_override", lambda: grant)
+    state = SimpleNamespace(is_yolo_active=lambda: True, yolo_reaches=lambda _slot: True)
+    assert answering_mode.of_session(state, CRON).mode == reply
+    run_mode.begin(CRON, lambda: "")  # the job's own turn
+    assert answering_mode.of_session(state, CRON).mode == "yolo"
 
 
 @pytest.mark.asyncio

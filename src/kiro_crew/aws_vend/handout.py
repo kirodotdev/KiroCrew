@@ -95,15 +95,24 @@ def _follows_no_mode(host: Any, dashboard: Any) -> bool:
     """Whether an agent that no mode may answer for has a turn on *host*'s process now, by
     what the gateway's *dashboard* state records of it.
 
-    A sub-agent or a workflow's step that a Dashboard card's, an app's, a channel's or
-    a teammate's turn started (``answering_mode.run_takes_mode``, ``RunLaunch.lender``).
+    A turn that a Dashboard card, an app, a channel or a teammate opened and that runs on
+    the chat's or the job's own session (``deny_override.spawned_child_follows_chat_mode``),
+    or a sub-agent or a workflow's step such a turn started
+    (``answering_mode.run_takes_mode``, ``RunLaunch.lender``).
     """
     from kiro_crew.dashboard import answering_mode
-    from kiro_crew.dashboard.deny_override import live_run_on
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.dashboard.deny_override import live_run_on, spawned_child_follows_chat_mode
     from kiro_crew.dashboard.workflow_step_mode import step_launch
     from kiro_crew.runtime_ownership import session_keys_bound_to_pid
 
     for key in session_keys_bound_to_pid(host._process.pid):
+        busy = key.startswith("cron:")
+        if key.startswith("dashboard:") and callable(getattr(dashboard, "get_slot", None)):
+            slot = dashboard.get_slot(dashboard_slot_key(key))
+            busy = getattr(slot, "running", False) is True
+        if busy and not spawned_child_follows_chat_mode(dashboard, key):
+            return True
         run = live_run_on(dashboard, key) if key.startswith("subagent:") else None
         if run is not None:
             followed = answering_mode.followed_session(run, dashboard)

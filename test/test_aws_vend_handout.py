@@ -761,6 +761,32 @@ async def test_a_modes_confirm_serves_no_process_with_an_agent_that_follows_no_m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["dashboard:chat-1", "cron:job-1"])
+async def test_a_turn_no_mode_answers_for_gets_nothing_trust_confirmed(
+    fake_aws, audit, monkeypatch, session
+):
+    """A card's turn in the chat, or a Slack reply under the job's post, asks on the very
+    process and session whose Trust confirmed the identity."""
+    from kiro_crew import runtime_ownership
+    from kiro_crew.dashboard import deny_override
+
+    runtime = _runtime("sid-a")
+    state.register_bearer(BEARER, runtime, "/made-up/config")
+    state.confirm(KEY, session, "trust")
+    state.note_session(runtime, session)
+    monkeypatch.setattr(runtime_ownership, "session_keys_bound_to_pid", lambda _pid: {session})
+    dashboard = _Thing(get_slot=lambda _key: _Thing(running=True))
+    follows = [True]
+    monkeypatch.setattr(
+        deny_override, "spawned_child_follows_chat_mode", lambda _state, _key: follows[0]
+    )
+    assert (await handout.hand_out(BEARER, "", HERE, dashboard=dashboard))["ok"] is True
+    follows[0] = False
+    answer = await handout.hand_out(BEARER, "", HERE, dashboard=dashboard)
+    assert answer == {"ok": False, "error": handout.MIXED_PROCESS}
+
+
+@pytest.mark.asyncio
 async def test_the_listener_hands_over_the_state_it_was_started_with(short_dir, monkeypatch):
     path = os.path.join(short_dir, "h.sock")
     monkeypatch.setattr(listener, "socket_path", lambda port: __import__("pathlib").Path(path))
