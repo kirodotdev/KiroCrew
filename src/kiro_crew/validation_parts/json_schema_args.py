@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from kiro_crew.validation_parts.field_engine import ValidationError
@@ -206,8 +206,11 @@ _NAMED_SCHEMA_KEYWORDS = frozenset(
 )
 #: Keywords that hold values, not subschemas.
 _SAMPLE_KEYWORDS = frozenset({"enum", "const", "default", "examples"})
-#: ``$schema`` of a draft in which a ``$ref`` hides every rule beside it: Draft 7 and older.
-_LONE_REF_DRAFT = re.compile(r"https?://json-schema\.org/draft-0[0-7]/")
+#: The ``$schema`` values whose drafts give each keyword applied here the meaning it has here,
+#: except that in Draft 7 a ``$ref`` hides every rule beside it. Draft 4 has no ``const``.
+_READ_DRAFT = re.compile(
+    r"https?://json-schema\.org/(draft-07|draft/2019-09|draft/2020-12)/schema#?"
+)
 # RFC 6901: what splits a ``$ref`` into keys. Not a file path, so the same on every OS.
 _JSON_POINTER_SEPARATOR = "/"
 
@@ -300,9 +303,11 @@ class _Walk:
             raise error
         self.unsure = self.unsure or error
 
-    @functools.cached_property
-    def rebased(self) -> bool:
-        """Whether a subschema names its own ``$id``, which changes what a ``$ref`` in it means."""
+    def nodes(self, *, samples: bool) -> Iterator[dict]:
+        """Every object of the root schema that can be a subschema.
+
+        With *samples* also those in sample values and ``x-`` keys, which a ``$ref`` can name.
+        """
         todo = [self.root]
         while todo:
             node = todo.pop()
@@ -310,14 +315,25 @@ class _Walk:
                 todo.extend(node)
             if not isinstance(node, dict):
                 continue
-            if node is not self.root and isinstance(node.get("$id"), str):
-                return True
+            yield node
             for key, below in node.items():
                 if key in _NAMED_SCHEMA_KEYWORDS and isinstance(below, dict):
                     todo.extend(below.values())
-                elif key not in _SAMPLE_KEYWORDS and not key.startswith("x-"):
+                elif samples or (key not in _SAMPLE_KEYWORDS and not key.startswith("x-")):
                     todo.append(below)
-        return False
+
+    @functools.cached_property
+    def rebased(self) -> bool:
+        """Whether a subschema names its own ``$id``, which changes what a ``$ref`` in it means."""
+        below = (node for node in self.nodes(samples=False) if node is not self.root)
+        return any(isinstance(node.get("$id"), str) for node in below)
+
+    @functools.cached_property
+    def drafts(self) -> set[str | None]:
+        """The drafts the schema declares anywhere, ``None`` for one this check does not read."""
+        named = [node["$schema"] for node in self.nodes(samples=True) if "$schema" in node]
+        read = (isinstance(uri, str) and _READ_DRAFT.fullmatch(uri) for uri in named)
+        return {found[1] if found else None for found in read}
 
 
 def _is_index(key: str) -> bool:
@@ -353,14 +369,18 @@ def _refuse_rule_beside_old_ref(schema: dict, walk: _Walk, path: str) -> None:
 
     This check applies such a rule, so ``oneOf`` could count one match where there are two.
     """
-    draft = walk.root.get("$schema") if isinstance(walk.root, dict) else None
-    if not isinstance(draft, str) or not _LONE_REF_DRAFT.match(draft):
+    if "draft-07" not in walk.drafts:
         return
     notes = _ANNOTATION_SCHEMA_KEYWORDS | {"$ref", "$defs", "definitions"}
     if any(key not in notes and not key.startswith("x-") for key in schema):
         raise SchemaUnusable(
             path, "schema has a rule beside a `$ref`, which its draft ignores; failing closed"
         )
+
+
+def _reads_alike(text: str) -> bool:
+    """Whether Python and ECMAScript agree on ``\\d``, ``\\s``, ``\\b``, ``.`` and ``$`` in *text*."""
+    return text.isascii() and text.isprintable()
 
 
 def _rewrite_whole(holder: Any, key: Any, walk: _Walk) -> None:
@@ -539,9 +559,11 @@ def validate_mcp_tool_arguments(
       :class:`SchemaUnusable` — constraints are never silently dropped.
       Annotation-only keywords (``title``, ``description``, ``format``, any
       ``x-`` extension, …) are ignored.
+    * ``$ref``, ``anyOf``, ``oneOf``, ``$defs``, ``definitions`` and ``x-`` need a schema
+      that declares no draft, or only Draft 7, 2019-09 or 2020-12.
     * An alternative loses only when the schema itself forbids the value. One this
-      check cannot decide (a pattern on too long a string, a key nobody lists)
-      refuses the value, unless it is in an ``anyOf`` that another one accepts.
+      check cannot decide (a pattern on too long a string or on one with a character
+      outside printable ASCII, a key nobody lists) refuses the value, unless it is in an ``anyOf`` that another one accepts.
       Any other reason (a cap, the budget, an unusable schema) refuses the call.
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
       dangling one and a loop reject the call.
@@ -607,6 +629,12 @@ def _check(
     }
     _reject_unsupported_keywords(schema, _path)
     _reject_malformed_keyword_shapes(schema, _path)
+    if len(schema) != len(composed) and None in walk.drafts:
+        # Another draft may ignore a rule applied here, so ``oneOf`` could count one match
+        # where there are two. Only a schema with a keyword left out above can meet that.
+        raise SchemaUnusable(
+            _path, "schema composes under a `$schema` this check does not read; failing closed"
+        )
     listed, closed = _check_composed(arguments, composed, _path, _depth, walk, hops + 1)
 
     declared_type = schema.get("type")
@@ -632,7 +660,9 @@ def _check(
         if isinstance(max_len, int) and len(arguments) > max_len:
             raise _Mismatch(_path, f"exceeds maxLength {max_len}")
         pattern = schema.get("pattern")
-        if isinstance(pattern, str):
+        if isinstance(pattern, str) and walk.trying and not _reads_alike(arguments):
+            walk.doubt(ValidationError(_path, "pattern constraint could not be safely evaluated"))
+        elif isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
                 walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
                 walk.matched[pattern, arguments] = _bounded_pattern_search(

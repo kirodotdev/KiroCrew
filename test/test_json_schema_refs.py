@@ -365,7 +365,7 @@ _S = {"definitions": {"s": {"type": "string"}}}
 )
 @pytest.mark.parametrize(
     "draft",
-    ["http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft-04/schema"],
+    ["http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft-07/schema"],
 )
 def test_an_old_draft_with_a_rule_beside_a_ref_makes_the_schema_unusable(draft, beside):
     sub = {"$ref": "#/definitions/s", **beside}
@@ -389,6 +389,104 @@ def test_a_newer_draft_applies_the_rule_beside_a_ref():
     validate_mcp_tool_arguments({"a": "abc"}, schema)
     with pytest.raises(ValidationError, match="minLength"):
         validate_mcp_tool_arguments({"a": "ab"}, schema)
+
+
+_REF_OR_NONE = {"anyOf": [{"$ref": "#/definitions/s"}, {"type": "null"}]}
+_DRAFT_4 = "http://json-schema.org/draft-04/schema#"
+_UNREAD = "does not read"
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        _DRAFT_4,
+        "https://json-schema.org/draft-06/schema",
+        "http://json-schema.org/schema#",
+        "https://json-schema.org/draft/2030-01/schema",
+        "https://vendor.example/draft-07/schema",
+        "",
+        7,
+    ],
+)
+@pytest.mark.parametrize(
+    "sub, value",
+    [
+        # Draft 4 has no ``const``, so both schemas take the value there.
+        ({"oneOf": [{"type": "string"}, {"const": "fixed"}]}, "other"),
+        ({"anyOf": [{"type": "string"}]}, "s"),
+        ({"$ref": "#/definitions/s"}, "s"),
+        ({"type": "string", "x-note": 1}, "s"),
+        ({"type": "string", "$defs": {}}, "s"),
+    ],
+)
+def test_a_draft_this_check_does_not_read_makes_the_new_keywords_unusable(draft, sub, value):
+    plain = _one({"type": "string"}, **{"$schema": draft})
+    validate_mcp_tool_arguments({"a": value}, plain)
+    root = {"definitions": {"s": {"type": "string"}}} if "$ref" in sub else {}
+    with pytest.raises(jsa.SchemaUnusable, match=_UNREAD):
+        validate_mcp_tool_arguments({"a": value}, _one(sub, **root, **{"$schema": draft}))
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(
+            _one({"$ref": "#/$defs/s"}, **{"$defs": {"s": {"$schema": _DRAFT_4}}}), id="ref-target"
+        ),
+        pytest.param(
+            _one({"$ref": "#/x-parts/s"}, **{"x-parts": {"s": {"$schema": _DRAFT_4}}}),
+            id="ref-target-in-an-extension",
+        ),
+        pytest.param(
+            _one({"$ref": "#/default/s"}, default={"s": {"$schema": _DRAFT_4}}),
+            id="ref-target-in-a-default",
+        ),
+        pytest.param(
+            _one({"oneOf": [{}, {"$id": "http://e/i", "$schema": _DRAFT_4, "const": 1}]}),
+            id="nested-id",
+        ),
+        pytest.param(
+            _one({"$schema": _DRAFT_4, "items": {"anyOf": [{}]}}), id="above-the-alternatives"
+        ),
+    ],
+)
+def test_a_draft_named_anywhere_in_the_schema_counts(schema):
+    with pytest.raises(jsa.SchemaUnusable, match=_UNREAD):
+        validate_mcp_tool_arguments({"a": ["s"]}, schema)
+
+
+def test_a_property_called_schema_names_no_draft():
+    schema = {**_props("$schema"), "anyOf": [{}]}
+    validate_mcp_tool_arguments({"$schema": _DRAFT_4}, schema)
+
+
+@pytest.mark.parametrize("draft", ["draft-07", "draft/2019-09", "draft/2020-12"])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("end", ["", "#"])
+def test_the_drafts_this_check_reads(draft, scheme, end):
+    schema = _one(_REF_OR_NONE, **_S)
+    schema["$schema"] = f"{scheme}://json-schema.org/{draft}/schema{end}"
+    validate_mcp_tool_arguments({"a": "s"}, schema)
+    with pytest.raises(ValidationError, match="matches none"):
+        validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+@pytest.mark.parametrize("value", ["\u0663", "3\u00e9", "3\x1c", "3\n"])
+def test_a_pattern_on_text_the_dialects_read_apart_is_undecided_in_an_alternative(value):
+    """``\\d``, ``\\s``, ``\\b``, ``.`` and ``$`` differ between Python and ECMAScript there."""
+    word = {"type": "string", "pattern": "^\\S+$"}
+    with pytest.raises(ValidationError, match="could not be safely evaluated"):
+        validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [{"type": "string"}, word]}))
+    with pytest.raises(ValidationError, match="could not be safely evaluated"):
+        validate_mcp_tool_arguments({"a": value}, _one({"anyOf": [word, {"type": "null"}]}))
+    validate_mcp_tool_arguments({"a": value}, _one({"anyOf": [word, {"type": "string"}]}))
+
+
+def test_a_pattern_outside_an_alternative_reads_such_text_as_before():
+    schema = _one({"pattern": "^caf\u00e9$"})
+    validate_mcp_tool_arguments({"a": "caf\u00e9"}, schema)
+    with pytest.raises(ValidationError, match="does not match pattern"):
+        validate_mcp_tool_arguments({"a": "th\u00e9"}, schema)
 
 
 @pytest.mark.parametrize("source", ["raise MemoryError", "import json,re,sys\nsys.exit(1)", "("])
