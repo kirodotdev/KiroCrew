@@ -776,6 +776,17 @@ describe('KiroSignInCard', () => {
     expect(screen.getByTestId('kiro-sign-in-hero')).toBeInTheDocument()
   })
 
+  it('a sign-out made elsewhere reads the engine status again', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    await screen.findByTestId('kiro-sign-in-summary')
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    // Another tab signs out: this card learns it only from the status read.
+    act(() => { queryClient.setQueryData(['kas-login'], SIGNED_OUT) })
+    expect(await screen.findByTestId('kiro-sign-in-hero')).toBeInTheDocument()
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kas-bundle'] }))
+  })
+
   it('signed in on KAS before the reading arrives: gray placeholders for the avatar and name, with the actions right away', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_IN)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)

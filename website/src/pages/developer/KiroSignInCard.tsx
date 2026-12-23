@@ -416,6 +416,9 @@ export function KiroSignInCard() {
     if (observed === undefined) return
     if (lastAuthenticated.current !== null && lastAuthenticated.current !== authenticated) {
       void queryClient.invalidateQueries({ queryKey: SOURCES_QUERY_KEY })
+      // A sign-in or sign-out made elsewhere (another tab) changes whether a
+      // key signs the engine in, and beside a Bot nothing polls that status.
+      void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     }
     lastAuthenticated.current = authenticated
   }, [authenticated, observed, queryClient])
