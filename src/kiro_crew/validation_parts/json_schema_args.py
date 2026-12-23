@@ -2,7 +2,9 @@
 
 :func:`validate_mcp_tool_arguments` enforces a fail-closed JSON Schema subset for
 callers that are not the model (an MCP App iframe relaying ``tools/call``); a schema
-``pattern`` is matched in a killable child process.
+``pattern`` is matched in a killable child process. It is not the ``jsonschema`` library
+because it is stricter (a key nobody lists is refused), hands an ``integer`` slot ``3`` for
+``3.0``, and bounds the time a schema from outside can take.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
 module never imports that facade.
@@ -14,6 +16,7 @@ import functools
 import json
 import subprocess
 import sys
+import urllib.parse
 from typing import Any
 
 from kiro_crew.validation_parts.field_engine import ValidationError
@@ -183,6 +186,14 @@ _APPLIED_SCHEMA_KEYWORDS = frozenset({"$defs", "definitions", "$ref", "anyOf", "
 _MCP_ARGS_MAX_STEPS = 100_000
 #: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
 _MCP_ARGS_MAX_HOPS = 16
+#: Keywords that hold subschemas by name, so a key in there is no keyword.
+_NAMED_SCHEMA_KEYWORDS = frozenset(
+    {"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"}
+)
+#: Keywords that hold values, not subschemas.
+_SAMPLE_KEYWORDS = frozenset({"enum", "const", "default", "examples"})
+# RFC 6901: what splits a ``$ref`` into keys. Not a file path, so the same on every OS.
+_JSON_POINTER_SEPARATOR = "/"
 
 
 class SchemaUnusable(ValidationError):
@@ -195,12 +206,28 @@ class _Walk:
     def __init__(self, root: Any) -> None:
         self.root = root
         self.left = _MCP_ARGS_MAX_STEPS
-        #: Inside an alternative, which may lose: nothing in the value is rewritten.
+        #: Inside an alternative, whose failure need not refuse the call.
         self.trying = False
+        #: Why the alternative being tried has no verdict so far: :meth:`doubt`.
+        self.unsure: ValidationError | None = None
+        #: The members to hand the tool as ``int``: their container, by its id and their key.
+        self.ints: dict[tuple[int, Any], Any] = {}
         #: The number just checked is a ``3.0`` that an ``integer``-only slot took.
         self.whole = False
         #: Each pattern's verdict on a string, so alternatives start no second child for it.
         self.matched: dict[tuple[str, str], bool | None] = {}
+
+    def doubt(self, error: ValidationError) -> None:
+        """Refuse for a reason that does not show the value breaks the schema.
+
+        ``oneOf`` accepts a value because the other schemas do NOT match it, so an alternative
+        that was not decided must not count as one that failed. The check goes on, since a rule
+        the value does break settles it. The depth and string caps need no doubt: outside the
+        alternatives every part of the value meets them again.
+        """
+        if not self.trying:
+            raise error
+        self.unsure = self.unsure or error
 
     @functools.cached_property
     def rebased(self) -> bool:
@@ -208,12 +235,17 @@ class _Walk:
         todo = [self.root]
         while todo:
             node = todo.pop()
-            if isinstance(node, dict):
-                if node is not self.root and isinstance(node.get("$id"), str):
-                    return True
-                todo.extend(node.values())
-            elif isinstance(node, list):
+            if isinstance(node, list):
                 todo.extend(node)
+            if not isinstance(node, dict):
+                continue
+            if node is not self.root and isinstance(node.get("$id"), str):
+                return True
+            for key, below in node.items():
+                if key in _NAMED_SCHEMA_KEYWORDS and isinstance(below, dict):
+                    todo.extend(below.values())
+                elif key not in _SAMPLE_KEYWORDS and not key.startswith("x-"):
+                    todo.append(below)
         return False
 
 
@@ -224,20 +256,23 @@ def _local_ref(ref: Any, walk: _Walk, path: str) -> Any:
     if walk.rebased:
         raise SchemaUnusable(path, "schema uses a `$ref` with a nested `$id`; failing closed")
     node = walk.root
-    for part in ref[2:].split("/"):
-        key = part.replace("~1", "/").replace("~0", "~")
-        if not isinstance(node, dict) or key not in node:
+    for part in urllib.parse.unquote(ref[2:]).split(_JSON_POINTER_SEPARATOR):
+        key = part.replace("~1", _JSON_POINTER_SEPARATOR).replace("~0", "~")
+        if isinstance(node, dict) and key in node:
+            node = node[key]
+        elif isinstance(node, list) and key in map(str, range(len(node))):
+            node = node[int(key)]
+        else:
             raise SchemaUnusable(path, "schema uses a `$ref` that names nothing; failing closed")
-        node = node[key]
     if not isinstance(node, (dict, bool)):
         raise SchemaUnusable(path, "schema uses a `$ref` to no schema; failing closed")
     return node
 
 
 def _rewrite_whole(holder: Any, key: Any, walk: _Walk) -> None:
-    """Give the tool the ``int`` its schema promised, for the member just checked."""
-    if walk.whole and not walk.trying:
-        holder[key] = int(holder[key])
+    """Note the ``int`` the schema promised the tool, for the member just checked."""
+    if walk.whole:
+        walk.ints[id(holder), key] = holder
     walk.whole = False
 
 
@@ -265,31 +300,40 @@ def _check_composed(
             and all(isinstance(b, (dict, bool)) for b in branches)
         ):
             raise SchemaUnusable(path, f"malformed `{keyword}` keyword shape")
-        whole = walk.whole
+        outer = walk.whole, walk.trying, walk.unsure, walk.ints
         accepted = []
-        outer, walk.trying = walk.trying, True
+        doubts: list[ValidationError] = []
+        walk.trying = True
         try:
             for branch in branches:
-                walk.whole = False
+                walk.whole, walk.unsure, walk.ints = False, None, {}
                 try:
                     found = _check(value, branch, path, depth, walk, hops)
                 except SchemaUnusable:
                     raise
                 except ValidationError:
                     continue
-                accepted.append((branch, found, walk.whole))
+                if walk.unsure:
+                    doubts.append(walk.unsure)
+                else:
+                    accepted.append((found, walk.whole, walk.ints))
         finally:
-            walk.trying = outer
-        if not accepted or (keyword == "oneOf" and len(accepted) > 1):
+            whole, walk.trying, walk.unsure, walk.ints = outer
+        walk.whole = whole
+        exact = keyword == "oneOf"
+        if (exact and len(accepted) > 1) or not (accepted or doubts):
             count = len(accepted) or "none"
             raise ValidationError(path, f"matches {count} of the `{keyword}` schemas")
-        if len(accepted) == 1 and isinstance(value, (dict, list)) and not walk.trying:
-            # The one schema that took the value: check again, now rewriting ``3.0`` inside it.
-            # With two or more it stays ``3.0``, which each of them accepts.
-            _check(value, accepted[0][0], path, depth, walk, hops)
-        walk.whole = whole or all(took for _, _, took in accepted)
-        keys = keys.union(*(names for _, (names, _), _ in accepted))
-        closed = closed or all(shut for _, (_, shut), _ in accepted)
+        if doubts and (exact or not accepted):
+            two = ValidationError(path, "may match more than one of the `oneOf` schemas")
+            walk.doubt(two if accepted else doubts[0])
+            continue
+        walk.whole = whole or all(took for _, took, _ in accepted)
+        # Only what every schema that took the value calls an ``integer``.
+        shared = set.intersection(*(set(ints) for _, _, ints in accepted))
+        walk.ints.update((at, accepted[0][2][at]) for at in shared)
+        keys = keys.union(*(names for (names, _), _, _ in accepted))
+        closed = closed or all(shut for (_, shut), _, _ in accepted)
     return keys, closed
 
 
@@ -400,6 +444,8 @@ def validate_mcp_tool_arguments(
       :class:`SchemaUnusable` — constraints are never silently dropped.
       Annotation-only keywords (``title``, ``description``, ``format``, any
       ``x-`` extension, …) are ignored.
+    * An alternative this check cannot decide (a pattern on too long a string, a
+      key nobody lists) is not one that failed: ``oneOf`` refuses the value.
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
       dangling one and a loop reject the call.
     * A key counts as declared when the object's own schema, its ``$ref`` or an
@@ -415,7 +461,10 @@ def validate_mcp_tool_arguments(
     Schema. In an ``integer``-only slot it is rewritten IN PLACE to ``int``
     inside ``arguments``, so the tool receives ``3``.
     """
-    _check(arguments, input_schema, _path, _depth, _Walk(input_schema))
+    walk = _Walk(input_schema)
+    _check(arguments, input_schema, _path, _depth, walk)
+    for (_, key), holder in walk.ints.items():
+        holder[key] = int(holder[key])
 
 
 def _check(
@@ -503,8 +552,10 @@ def _check(
                 # Oversized input, invalid pattern, or wall-clock timeout
                 # (possible ReDoS) — fail closed rather than forward a value
                 # whose declared constraint could not be safely checked.
-                raise ValidationError(_path, "pattern constraint could not be safely evaluated")
-            if not verdict:
+                walk.doubt(
+                    ValidationError(_path, "pattern constraint could not be safely evaluated")
+                )
+            elif not verdict:
                 raise ValidationError(_path, "does not match pattern")
 
     if isinstance(_integral_float_as_int(arguments, schema), int) and isinstance(arguments, float):
@@ -590,14 +641,16 @@ def _check(
             if sub is not None:
                 _check(value, sub, f"{_path}.{key}", _depth + 1, walk)
                 _rewrite_whole(arguments, key, walk)
-            elif additional is False or (closed and not hops and key not in listed):
+            elif additional is False:
                 # Fail-closed: an explicit ``additionalProperties: false``
                 # rejects every undeclared key even when the schema declares
-                # NO ``properties`` map at all (i.e. it accepts only ``{}``),
-                # and schemas that enumerate properties reject unlisted keys
-                # unless additionalProperties opts in or a schema composed
-                # here lists the key.
+                # NO ``properties`` map at all (i.e. it accepts only ``{}``).
                 raise ValidationError(f"{_path}.{key}", "unknown field")
+            elif closed and not hops and key not in listed:
+                # Schemas that enumerate properties reject unlisted keys
+                # unless additionalProperties opts in or a schema composed
+                # here lists the key. JSON Schema itself would take the key.
+                walk.doubt(ValidationError(f"{_path}.{key}", "unknown field"))
             elif isinstance(additional, dict):
                 _check(value, additional, f"{_path}.{key}", _depth + 1, walk)
                 _rewrite_whole(arguments, key, walk)

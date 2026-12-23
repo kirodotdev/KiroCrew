@@ -281,3 +281,91 @@ def test_an_extension_key_is_a_note_and_other_unknown_keys_are_not():
     validate_mcp_tool_arguments({"a": "o"}, _one({"type": "string", "x-mcp-header": "owner"}))
     with pytest.raises(jsa.SchemaUnusable):
         validate_mcp_tool_arguments({"a": "o"}, _one({"type": "string", "multipleOf": 2}))
+
+
+_LONG = "admin" + "x" * jsa._PATTERN_VALUE_MAX_LEN
+_ADMIN = {"type": "string", "pattern": "^admin"}
+_DEEP = {"$ref": "#/$defs/deep"}
+_DEEP_DEFS = {"$defs": {"deep": {"type": "object", "additionalProperties": _DEEP}}}
+
+
+def _nest(levels: int) -> dict:
+    value: dict = {}
+    for _ in range(levels):
+        value = {"n": value}
+    return value
+
+
+@pytest.mark.parametrize(
+    "unsure, value",
+    [
+        pytest.param(_ADMIN, _LONG, id="value-too-long-for-a-pattern"),
+        pytest.param({"type": "string", "pattern": "("}, "a", id="invalid-pattern"),
+        pytest.param({"anyOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-anyOf"),
+        pytest.param({"oneOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-oneOf"),
+        pytest.param(_one(_props("p")), {"a": {"q": 1}}, id="key-nobody-lists"),
+        pytest.param(_DEEP, _nest(jsa._MCP_ARGS_MAX_DEPTH + 1), id="too-deep"),
+        pytest.param({"type": "string"}, "x" * (jsa._MCP_ARGS_MAX_STRING + 1), id="too-long"),
+    ],
+)
+def test_one_of_does_not_count_a_branch_it_cannot_decide_as_a_miss(unsure, value):
+    schema = _one({"oneOf": [unsure, {}]}, **_DEEP_DEFS)
+    with pytest.raises(ValidationError) as caught:
+        validate_mcp_tool_arguments({"a": value}, schema)
+    assert not isinstance(caught.value, jsa.SchemaUnusable)
+
+
+def test_any_of_takes_a_value_another_branch_accepts_beside_an_undecided_one():
+    validate_mcp_tool_arguments({"a": _LONG}, _one({"anyOf": [_ADMIN, {"type": "string"}]}))
+    with pytest.raises(ValidationError, match="could not be safely evaluated"):
+        validate_mcp_tool_arguments({"a": _LONG}, _one({"anyOf": [_ADMIN, {"type": "null"}]}))
+
+
+def test_a_branch_that_also_breaks_a_rule_is_a_miss_whatever_came_first():
+    def kind(name: str, key: str) -> dict:
+        return {"type": "object", "properties": {"o": _props(key), "kind": {"const": name}}}
+
+    schema = _one({"oneOf": [kind("p", "p"), kind("q", "q")]})
+    validate_mcp_tool_arguments({"a": {"o": {"q": 1}, "kind": "q"}}, schema)
+    with pytest.raises(ValidationError, match="p: unknown field"):
+        validate_mcp_tool_arguments({"a": {"o": {"p": 1}, "kind": "q"}}, schema)
+
+
+def test_a_pointer_is_percent_decoded_and_may_step_into_a_list():
+    defs = {"$defs": {"space key": {"type": "string"}, "either": {"anyOf": [{}, _INT]}}}
+    validate_mcp_tool_arguments({"a": "s"}, _one({"$ref": "#/$defs/space%20key"}, **defs))
+    second = _one({"$ref": "#/$defs/either/anyOf/1"}, **defs)
+    validate_mcp_tool_arguments({"a": 1}, second)
+    with pytest.raises(ValidationError, match="expected integer"):
+        validate_mcp_tool_arguments({"a": "s"}, second)
+    for index in ("2", "-1", "01", "x", "\u0661"):
+        with pytest.raises(jsa.SchemaUnusable, match="names nothing"):
+            ref = {"$ref": f"#/$defs/either/anyOf/{index}"}
+            validate_mcp_tool_arguments({"a": 1}, _one(ref, **defs))
+
+
+@pytest.mark.parametrize("note", ["examples", "default", "enum", "const", "x-sample"])
+def test_an_id_in_sample_data_does_not_move_a_ref(note):
+    data = {"$id": "invoice-1"}
+    sample = {note: [data] if note in ("examples", "enum") else data}
+    schema = _one({"$ref": "#/$defs/i"}, **{"$defs": {"i": _INT, "s": sample}})
+    validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+@pytest.mark.parametrize("name", ["examples", "default", "x-sample"])
+def test_an_id_under_a_property_named_like_sample_data_still_counts(name):
+    inner = {"type": "object", "properties": {name: {"$id": "http://e/i"}}}
+    schema = _one({"$ref": "#/$defs/i"}, **{"$defs": {"i": _INT, "s": inner}})
+    with pytest.raises(jsa.SchemaUnusable, match="nested `.id`"):
+        validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+def test_a_whole_float_inside_a_value_two_branches_take_is_an_int_when_both_say_so():
+    ints = {"type": "array", "items": _INT}
+    arguments = {"a": [3.0]}
+    validate_mcp_tool_arguments(arguments, _one({"anyOf": [ints, {**ints, "minItems": 1}]}))
+    assert type(arguments["a"][0]) is int
+    numbers = {"type": "array", "items": {"type": "number"}}
+    arguments = {"a": [3.0]}
+    validate_mcp_tool_arguments(arguments, _one({"anyOf": [ints, numbers]}))
+    assert type(arguments["a"][0]) is float
