@@ -56,6 +56,7 @@ from kiro_crew.dashboard.state import (
     read_worker_execution,
     worker_cap_refusal,
 )
+from kiro_crew.dashboard.yolo_inheritance import carry_to_new
 from kiro_crew.mate_worker_conducts import thread_fork_conducts
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
@@ -430,6 +431,9 @@ async def fork_session(
         # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
         # its Profile seeds holds the Profile's mode, not the caller's.
         child._posture_inherited = not seeded_from_profile
+        if not seeded_from_profile:
+            carry_to_new(child, live_caller)
+            posture["trust"] = bool(child._trust)
         if clean_title:
             child.title = clean_title
             child._titled = True

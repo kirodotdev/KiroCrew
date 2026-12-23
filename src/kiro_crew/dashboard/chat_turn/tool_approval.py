@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
+from kiro_crew.dashboard.approval_posture import only_lent
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
@@ -1690,7 +1691,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows)
+        _yolo_only = not afm_allows and (not slot_trusted or only_lent(slot))
         _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.

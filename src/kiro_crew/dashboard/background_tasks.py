@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, TypeGuard
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard.approval_posture import lent_slots, only_lent, yolo_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -484,11 +485,14 @@ def _end_pending_calls(state: Any, *, every: bool) -> None:
 
 
 def _chat_yolo_left(session_key: str) -> int:
-    """Seconds left on chat *session_key*'s own YOLO: -1 until shutdown, 0 when none."""
+    """Seconds left on chat *session_key*'s own YOLO, or the longest one lent to it as Trust
+    (``yolo_inheritance``): -1 until shutdown, 0 when none."""
     try:
         from kiro_crew.dashboard import chat_yolo
 
-        return chat_yolo.remaining_secs(session_key) if session_key else 0
+        lent = map(yolo_sessions, lent_slots(session_key))
+        left = [chat_yolo.remaining_secs(s) for s in {session_key}.union(*lent) if session_key]
+        return -1 if -1 in left else max(left, default=0)
     except Exception:  # noqa: BLE001 -- unknown: no grant of its own
         return 0
 
@@ -543,8 +547,9 @@ def grant_chat(slot: Any, turn: Any) -> str:
 
 
 def timed_grant_chat(slot: Any, turn: Any) -> str | None:
-    """:func:`grant_chat` when a time-limited grant reaches it, its own or the gateway's."""
-    chat = grant_chat(slot, turn)
+    """:func:`grant_chat` when a time-limited grant reaches it, its own or the gateway's.
+    A chat on lent Trust is named itself: the YOLOs lent to it hold its calls."""
+    chat = turn.session_key if only_lent(slot) else grant_chat(slot, turn)
     return chat if _timed_for(chat) else None
 
 

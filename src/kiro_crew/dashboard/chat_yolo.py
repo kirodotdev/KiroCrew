@@ -926,10 +926,14 @@ def refuses_auto(session: str) -> bool:
     """
     if not session:
         return False
+    # circular import: approval_posture imports this module at module level.
+    from kiro_crew.dashboard.approval_posture import lent_auto_ended
+
+    lent = lent_auto_ended(session)  # a worker's, from its creator's YOLO
     with _store.lock:
         # Read before ``live``: a lapse it finds runs the change callback, whose
         # re-derive may clear ``unsynced`` before the check below.
-        held = session in _store.grants or session in _store.unsynced
+        held = lent or session in _store.grants or session in _store.unsynced
         if live(session):
             return False
         refused = held or session in _store.grants or session in _store.unsynced

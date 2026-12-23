@@ -1489,6 +1489,21 @@ moves. A Bot's own worker is skipped: its Profile decides. Descendants are
 the creation tree, not the sidebar tree `session_adopt` rearranges. The picker's
 `reads_desc` and `trust_desc` name this scope.
 
+**A chat's own YOLO keeps its workers on Trust while it lives** (`yolo_inheritance`).
+The grant (`chat_yolo`) stays that chat's, so a deny-rule override card in a worker still
+asks. Turning it on runs the same walk with Trust as the posture handed down, under the same
+raise rules, and answers the raised workers' open prompts, but a job wake's that does not
+follow the worker's mode. A background job lent Trust alone approved stops when the last YOLO
+lent to the worker ends (`background_tasks._chat_yolo_left`). A child created, forked or revived
+on a turn the YOLO reaches is born with it. Such a Trust is marked with each session whose
+YOLO it rests on (`approval_posture.lend_trust`), and `_ChatSlot._trust` reads back False once
+none is live (an expiry, another pick, Settings off, a policy deny or mask), so the worker
+returns to the Reads or Normal it held. A walk from further up keeps what a nearer creator's
+own YOLO lent. `trust_carries` does not pass a merely lent Trust on (so not to a workflow);
+`carry_to_new` does, marked, but not from a turn a channel, cron, app or card opened, nor from
+a worker's non-owner turn under Shared Crew. After a restart the workers ask until YOLO is
+picked again; one whose own kept mode came back is no longer marked inherited.
+
 `kirocrew-dashboard` rather than `kirocrew-core`, because these tools are not a
 capability every session should carry. That server is an **assignable set**: it
 is absent from the default agent's spec unless the owner mounts it from Settings >

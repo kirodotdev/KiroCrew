@@ -36,6 +36,8 @@ from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
 from kiro_crew.dashboard import chat_yolo
+from kiro_crew.dashboard.background_tasks import wake_follows_chat_mode
+from kiro_crew.dashboard.yolo_inheritance import hand_down
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -1149,6 +1151,12 @@ async def chat_yolo_pick(
             continue
         _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
         swept.add(s.key)
+    for worker in hand_down(state, slot, audit_caller):
+        # A job's wake off the worker's mode keeps its card (``wake_takes_no_grant``).
+        if not worker._turn_kas_wake_sid or wake_follows_chat_mode(worker):
+            # Marked "yolo", so a job the answer starts ends with that YOLO.
+            _sweep_pending_approvals(state, worker, "yolo", audit_caller)
+            swept.add(worker.key)
     # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
     # a card names its chat, not its run, so none is answered while a run under the
     # chat came from a turn its YOLO does not reach (as for the ordinary cards below).

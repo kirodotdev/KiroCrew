@@ -1159,13 +1159,8 @@ def _apply_inherited_postures(
     trusted: set[str] = set()
     for change in plan:
         key = effective_session_key(change.slot)
-        targets = [s for s in state._slots.values() if effective_session_key(s) == key]
-        for _target in targets:
-            _target._trust = change.posture == "trust"
-            _target._trust_owner_set = False
-            _target._trust_card_scoped = False
-            _target._trust_reads = change.posture == "trust_reads"
-            _target._posture_inherited = True
+        for _target in [s for s in state._slots.values() if effective_session_key(s) == key]:
+            change.write_to(_target)
         if change.posture == "trust":
             trusted.add(change.slot.key)
     if plan:

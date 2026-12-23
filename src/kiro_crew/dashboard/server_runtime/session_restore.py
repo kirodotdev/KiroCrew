@@ -70,11 +70,13 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # expiry. ``chat_yolo`` calls back from any thread, often under its lock:
         # the resync is scheduled on this loop, never run there. The watch task
         # ends a lapsed grant the moment nobody reads it (``chat_yolo.sweep``).
+        from kiro_crew.dashboard import yolo_inheritance
         from kiro_crew.dashboard.chat_handlers import sync_session_policies
 
         _loop = asyncio.get_running_loop()
 
         def _resync() -> None:
+            yolo_inheritance.drop_ended(state)
             sync_session_policies(state)
             state.push_slots_update()
 

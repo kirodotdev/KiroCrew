@@ -936,10 +936,12 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
             approve_for_me_keys(state).add(entry.session)
         for other in sharing:
             other._mode_own_pick = entry.own_pick
+            other._posture_inherited = False
         _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
         return True
     for other in sharing:
         other._mode_own_pick = entry.own_pick
+        other._posture_inherited = False
         if entry.mode == "trust":
             # The owner's own Trust stays theirs: a kept one answers the same
             # override cards it answered before the exit. Set before ``_trust``,

@@ -599,6 +599,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
     from kiro_crew.dashboard.state import worker_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
+    from kiro_crew.dashboard.yolo_inheritance import carry_to_new  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
     from kiro_crew.execution_context import ExecutionContext  # noqa: F401

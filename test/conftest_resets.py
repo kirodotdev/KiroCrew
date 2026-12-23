@@ -574,6 +574,8 @@ def _reset_kept_grants() -> None:
     for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
         if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
             module._reset_for_tests()
+    if (posture := sys.modules.get("kiro_crew.dashboard.approval_posture")) is not None:
+        posture._YOLO_SESSIONS.clear()
 
 
 @per_test_guard

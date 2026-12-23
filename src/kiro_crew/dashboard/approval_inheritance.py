@@ -38,7 +38,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from kiro_crew.dashboard.approval_posture import trust_carries
+from kiro_crew.dashboard.approval_posture import lend_trust, only_lent, trust_carries, yolo_sessions
 
 Posture = Literal["trust", "trust_reads", "normal"]
 
@@ -51,6 +51,17 @@ class PostureChange:
 
     slot: Any
     posture: Posture
+    between: frozenset[str] = frozenset()  # sessions of the creators below the root
+
+    def write_to(self, target: Any) -> None:
+        """Give *target* the posture, keeping the Trust a nearer creator's own YOLO lent it."""
+        lent = yolo_sessions(target) & self.between
+        target._trust = self.posture == "trust"
+        target._trust_owner_set = target._trust_card_scoped = False
+        target._trust_reads = self.posture == "trust_reads"
+        target._posture_inherited = True
+        for session in lent:
+            lend_trust(target, session)
 
 
 def carried_posture(slot: Any) -> Posture:
@@ -83,6 +94,10 @@ def inherit_posture(child: Any, creator: Any) -> None:
         running_asks_nobody(creator)
     )
     child._posture_inherited = True
+    # circular import: yolo_inheritance imports this module at module level.
+    from kiro_crew.dashboard.yolo_inheritance import carry_to_new
+
+    carry_to_new(child, creator)
 
 
 def _verified_child(child: Any, parent_key: str) -> bool:
@@ -113,12 +128,13 @@ def is_profile_worker(slot: Any) -> bool:
 
 
 def plan_descendant_postures(
-    slots: Iterable[Any], root: Any, *, may_raise: bool
+    slots: Iterable[Any], root: Any, *, may_raise: bool, carried: Posture | None = None
 ) -> list[PostureChange]:
     """What each inheriting descendant of *root* should hold after *root*'s change.
 
     *root* already carries its new mode. *may_raise* is False for a caller that may
     set only *root* itself (an app or a cron); then the plan only ever lowers.
+    *carried* is the posture to hand down in place of *root*'s (``yolo_inheritance``).
     """
     live = [s for s in slots if s is not root]
     by_creator: dict[str, list[Any]] = {}
@@ -135,10 +151,11 @@ def plan_descendant_postures(
     plan: list[PostureChange] = []
     seen: set[int] = {id(root)}
     # (creator key, the posture that creator now carries, whether every edge
-    # from *root* down to that creator is gateway-authored)
-    frontier: list[tuple[str, Posture, bool]] = [(str(root.key), carried_posture(root), True)]
+    # from *root* down to that creator is gateway-authored, the sessions on that path)
+    first: Posture = carried or carried_posture(root)
+    frontier = [(str(root.key), first, True, frozenset[str]())]
     while frontier:
-        parent_key, target, path_verified = frontier.pop()
+        parent_key, target, path_verified, between = frontier.pop()
         for child in by_creator.get(parent_key, []):
             if id(child) in seen or is_profile_worker(child):
                 continue
@@ -149,7 +166,9 @@ def plan_descendant_postures(
                 # children follow it when ITS mode changes, never past it from here,
                 # so a walk from above cannot re-hand a grant someone else set on it.
                 continue
-            raising = _RANK[target] > _RANK[current]
+            # Lending Trust, or giving a lasting one over a lent one, raises a trusted child too.
+            grants = bool(carried) or (target == "trust" and only_lent(child))
+            raising = grants or _RANK[target] > _RANK[current]
             # A raise also needs the child to be the only slot on its session: the
             # session's stored policy is written once per sharing slot, and a slot
             # that shares it through a link vouches for nothing.
@@ -161,8 +180,9 @@ def plan_descendant_postures(
             if raising and (shared or not verified):
                 # Not raised, so nothing below it is raised by this walk either.
                 continue
-            if target != current:
-                plan.append(PostureChange(child, target))
+            if grants or target != current:
+                plan.append(PostureChange(child, target, between))
             # An inherited child carries what it was just given.
-            frontier.append((str(child.key), target, verified))
+            below = between | {effective_session_key(child)}
+            frontier.append((str(child.key), target, verified, below))
     return plan
