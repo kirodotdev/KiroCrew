@@ -10,7 +10,6 @@ stand for a second process by resetting the in-memory stand-in between calls.
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import os
 import secrets
@@ -37,8 +36,11 @@ def noreplace_rename_here(tmp_path: Path) -> None:
         pytest.skip("the no-hardlink fallback is POSIX-only")
     probe = tmp_path / "rename-probe"
     probe.write_text("", encoding="utf-8")
-    with contextlib.suppress(OSError):
+    try:
         os.chmod(probe, 0o600)
+    except OSError:
+        probe.unlink()
+        pytest.skip("this filesystem refuses chmod, so the fallback refuses to publish")
     if stat.S_IMODE(probe.stat().st_mode) & 0o077:
         probe.unlink()
         pytest.skip("this filesystem keeps files readable by others")
