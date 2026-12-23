@@ -154,6 +154,20 @@ def _fresh_macos_keyboard_layout():
 
 
 @per_test_guard
+def _fresh_screen_lock_spell(_floor_monkeypatch):
+    """Start every test with no locked spell and no owed notice (``session_macos``).
+
+    A refusal on a locked Mac opens a spell and owes the owner one note, both in module
+    state. Left behind, they would decide for a later test on the same worker whether
+    a call reads the lock and whether the invoke handler rings the bell.
+    """
+    session_macos = sys.modules.get("kiro_crew.computer_use.session_macos")
+    if session_macos is not None:
+        _floor_monkeypatch.setattr(session_macos, "_in_locked_spell", False)
+        _floor_monkeypatch.setattr(session_macos, "_notice_owed_to", None)
+
+
+@per_test_guard
 def _fresh_windows_uia_client_facts():
     """Start and end every test with no UI Automation client fact remembered.
 

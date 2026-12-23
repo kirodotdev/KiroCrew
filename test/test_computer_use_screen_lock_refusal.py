@@ -9,11 +9,14 @@ until a locked run of every tool is recorded, so most tests put one tool in it.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from computer_use_api_helpers import _make_app
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable
@@ -35,8 +38,12 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-_LOCKED = session_macos.REFUSAL_SCREEN_LOCKED.format(tool=TOOL_CLICK)
+_LOCKED = (
+    "The Mac's screen is locked, so computer_click was not sent and nothing was done. "
+    "Ask the owner to unlock the Mac, then call it again."
+)
 _CLICK = {"app": FAKE_FILES_APP.name, "element_index": 1}
 
 
@@ -113,7 +120,88 @@ def test_the_session_refusal_answers_first(read: _Read, own: str) -> None:
             return own
 
     assert _NoSession().session_refusal_for_call(TOOL_CLICK) == own
-    assert read.count == 0
+    assert (read.count, session_macos.take_lock_notice()) == (0, False)
+
+
+def test_one_notice_per_locked_spell_and_any_unlocked_read_ends_it(read: _Read) -> None:
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.take_lock_notice() is True
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.lock_refusal(TOOL_GET_STATE) is None  # read, never refused
+    assert session_macos.take_lock_notice() is False
+    read.value = False
+    assert session_macos.lock_refusal(TOOL_GET_STATE) is None
+    read.value = True
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.take_lock_notice() is True
+    read.value = False
+    session_macos.lock_refusal(TOOL_CLICK)  # the spell ends; its notice was taken above
+    assert session_macos.take_lock_notice() is False
+
+
+def test_an_unlocked_read_drops_a_notice_not_yet_taken(read: _Read) -> None:
+    session_macos.lock_refusal(TOOL_CLICK)  # the spell's first refusal owes a notice
+    read.value = False
+    assert session_macos.lock_refusal(TOOL_GET_STATE) is None  # any call's unlocked read
+    assert session_macos.take_lock_notice() is False
+
+
+def test_the_notice_is_owed_to_the_call_that_was_refused(read: _Read) -> None:
+    """A thread with another id, as a request dispatched at the same time has, cannot take it."""
+    with ThreadPoolExecutor(max_workers=1) as dispatch:
+        refusal = dispatch.submit(session_macos.lock_refusal, TOOL_CLICK)
+        assert refusal.result(timeout=FALLBACK_TIMEOUT_SECS) == _LOCKED
+        assert session_macos.take_lock_notice() is False
+        taken = dispatch.submit(session_macos.take_lock_notice)
+        assert taken.result(timeout=FALLBACK_TIMEOUT_SECS) is True
+
+
+def test_the_test_floor_clears_the_spell_and_the_owed_notice(
+    read: _Read, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later test on the same worker starts with no spell and no notice a test left owed."""
+    from conftest_resets_computer_use import _fresh_screen_lock_spell
+
+    session_macos.lock_refusal(TOOL_CLICK)  # opens a spell and owes this thread a notice
+    _fresh_screen_lock_spell(monkeypatch)
+    assert session_macos.take_lock_notice() is False
+    assert session_macos.lock_refusal(TOOL_GET_STATE) is None and read.count == 1
+
+
+def test_an_unknown_read_keeps_the_spell_and_the_notice_it_owes(read: _Read) -> None:
+    read.value = None
+    assert session_macos.lock_refusal(TOOL_CLICK) is None  # at the start: no spell opens
+    assert session_macos.take_lock_notice() is False
+    read.value = True
+    session_macos.lock_refusal(TOOL_CLICK)
+    read.value = None
+    assert session_macos.lock_refusal(TOOL_CLICK) is None  # in the middle: never a refusal
+    assert session_macos.take_lock_notice() is True  # the notice the spell still owed
+    read.value = True
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.take_lock_notice() is False  # locked, unknown, locked: one notice
+    read.value = None
+    session_macos.lock_refusal(TOOL_GET_STATE)  # at the end, outside the set: still open
+    read.value = True
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.take_lock_notice() is False
+    read.value = False
+    session_macos.lock_refusal(TOOL_GET_STATE)  # only an unlocked read ends the spell
+    read.value = True
+    session_macos.lock_refusal(TOOL_CLICK)
+    assert session_macos.take_lock_notice() is True
+
+
+@pytest.mark.parametrize("error", [OSError, AttributeError])
+def test_a_lock_read_that_raises_is_an_unknown_read(
+    read: _Read, monkeypatch: pytest.MonkeyPatch, error: "type[Exception]"
+) -> None:
+    """Frameworks that will not load raise ``OSError``; a missing symbol, ``AttributeError``."""
+    session_macos.lock_refusal(TOOL_CLICK)
+    failing = MagicMock(side_effect=error("the read failed"))
+    monkeypatch.setattr(session_macos.macos_ffi, "session_screen_locked", failing)
+    assert (session_macos.screen_locked(), session_macos.lock_refusal(TOOL_CLICK)) == (False, None)
+    assert session_macos.take_lock_notice() is True
 
 
 def test_the_default_and_linux_ignore_the_tool_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,3 +253,22 @@ class TestDispatch:
         assert backend.calls != []
         out = _dispatch(TOOL_END_TURN)
         assert out == cu_tools.END_TURN_TEXT.format(tool=TOOL_GET_STATE)
+
+    @pytest.mark.asyncio
+    async def test_the_invoke_handler_relays_the_dispatcher_s_refusal(
+        self, read: _Read, keystone: Path, registered: Any
+    ) -> None:
+        """Handler, dispatcher, service and lock check as shipped, with no stand-in between."""
+        _enable(keystone)
+        backend = _LockedFake()
+        registered(backend)
+        app = _make_app()
+        app["state"].notify = MagicMock()
+        body = {"tool": TOOL_CLICK, "args": _CLICK, "session_key": "dashboard:main"}
+        headers = {"X-Session-Key": "dashboard:main"}
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/computer-use/invoke", json=body, headers=headers)
+            text = (await resp.json())["text"]
+        assert (resp.status, text) == (200, f"{ERROR_PREFIX}{_LOCKED}")
+        assert backend.calls == []
+        assert app["state"].notify.call_count == 1

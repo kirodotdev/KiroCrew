@@ -37,8 +37,9 @@ A third fact, read the same way, is whether the session's screen is locked
 (:func:`screen_locked`). While it is, macOS shows no app's windows, so ``snapshot_macos``
 asks it when a window read comes back empty and names the lock (:data:`SCREEN_LOCKED_TEXT`)
 instead of the launch hint, and the live view refuses a frame. The dispatch chokepoint
-asks it too, through :class:`LockCheck`, but only for a tool in
-:data:`SCREEN_LOCK_REFUSAL_TOOLS`. Only a definite yes counts: an unknown read changes no
+makes the same read through :func:`_lock_read`, which :func:`screen_locked` wraps, in
+:class:`LockCheck`: for a tool in :data:`SCREEN_LOCK_REFUSAL_TOOLS`, and for any tool
+while a locked spell is open. Only a definite yes counts: an unknown read changes no
 message and refuses nothing.
 
 No ctypes here: the CoreGraphics reads live in ``macos_ffi_window``, and the
@@ -50,6 +51,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import TYPE_CHECKING
 
 from kiro_crew.computer_use import macos_ffi
@@ -134,6 +136,15 @@ def window_server_session() -> "bool | None":
         return None
 
 
+def _lock_read() -> "bool | None":
+    """The lock read: ``True`` locked, ``False`` unlocked, ``None`` unknown. Never raises."""
+    try:
+        return macos_ffi.session_screen_locked()
+    except Exception:
+        logger.debug("reading the macOS screen-lock state failed", exc_info=True)
+        return None
+
+
 def screen_locked() -> bool:
     """Whether the Mac's screen is locked, read fresh on every call.
 
@@ -141,11 +152,7 @@ def screen_locked() -> bool:
     a fault in the read all answer ``False``, so a wrong read can only cost a message
     its lock wording. Never raises.
     """
-    try:
-        return macos_ffi.session_screen_locked() is True
-    except Exception:
-        logger.debug("reading the macOS screen-lock state failed", exc_info=True)
-        return False
+    return _lock_read() is True
 
 
 #: The tools refused at the dispatch chokepoint while the screen is locked: each one a
@@ -162,15 +169,52 @@ REFUSAL_SCREEN_LOCKED = (
 )
 
 
+_notice_lock = threading.Lock()
+#: A locked spell runs from a refusal until a call's read says unlocked. Only a call for
+#: a tool in the set starts one, so neither value moves while the set is empty.
+_in_locked_spell = False
+#: The id of the thread whose call opened the spell, until a call on a thread with that
+#: id takes the notice or a read says unlocked.
+_notice_owed_to: "int | None" = None
+
+
 def lock_refusal(tool_name: str) -> "str | None":
     """:data:`REFUSAL_SCREEN_LOCKED` for *tool_name* while the screen reads locked.
 
-    A tool outside :data:`SCREEN_LOCK_REFUSAL_TOOLS` is not read at all, and only a
-    definite locked read refuses: an unknown read refuses nothing.
+    Outside a locked spell a tool outside :data:`SCREEN_LOCK_REFUSAL_TOOLS` is not read
+    at all. During one every call reads the lock. A read that says unlocked ends the
+    spell, so the next refusal owes the owner a notice again. An unknown read refuses
+    nothing and keeps the spell and a notice it still owes. The refusal that opens a
+    spell owes the notice to the thread it ran on (:func:`take_lock_notice`).
     """
-    if tool_name not in SCREEN_LOCK_REFUSAL_TOOLS or not screen_locked():
+    global _in_locked_spell, _notice_owed_to
+    refused = tool_name in SCREEN_LOCK_REFUSAL_TOOLS
+    if not refused and not _in_locked_spell:
         return None
+    with _notice_lock:
+        locked = _lock_read()
+        if locked is False:
+            _in_locked_spell, _notice_owed_to = False, None
+        if locked is not True or not refused:
+            return None
+        if not _in_locked_spell:
+            _in_locked_spell, _notice_owed_to = True, threading.get_ident()
     return REFUSAL_SCREEN_LOCKED.format(tool=tool_name)
+
+
+def take_lock_notice() -> bool:
+    """True once per locked spell, on a thread with the opening call's thread id. Never raises.
+
+    The invoke handler asks on the dispatch thread twice: before the call, which drops a
+    notice an earlier call left owed to that thread id, and right after it. So a note
+    it sends carries the session whose call was refused, never another request's.
+    """
+    global _notice_owed_to
+    with _notice_lock:
+        owed = _notice_owed_to == threading.get_ident()
+        if owed:
+            _notice_owed_to = None
+    return owed
 
 
 class LockCheck(_Backend):
@@ -218,5 +262,6 @@ __all__ = [
     "lock_refusal",
     "refusal_cause",
     "screen_locked",
+    "take_lock_notice",
     "window_server_session",
 ]

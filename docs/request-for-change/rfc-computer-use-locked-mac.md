@@ -6,7 +6,7 @@ created: 2026-12-12
 last-audited: 2026-12-22
 audited-at: 7eba187a2e
 doc-pr: 51661
-implementation-prs: [57107]
+implementation-prs: [57107, 57153]
 tracking-issues: [51618]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,8 @@ superseded-by: []
 
 # RFC: Computer Use on a locked Mac
 
-**Status:** `draft`. Phase 1's dispatch seam is built with an empty refusal set, so no call is
-refused yet; nothing else is built. Current state was measured before Phase 1, against main `7eba187a2e`. It answers
+**Status:** `draft`. Phase 1's dispatch seam and its note to the owner are built with an empty
+refusal set, so no call is refused and no note is sent yet; nothing else is built. Current state was measured before Phase 1, against main `7eba187a2e`. It answers
 [#51618](https://github.com/kirodotdev/KiroCrew/issues/51618) (`tier:T3`, parked). Maintainer
 bolichen97's triage there calls it a design change and names three points a design must answer: an
 unattended unlock changes what a locked screen protects, an unlock secret would be kept on the Mac,
@@ -136,11 +136,14 @@ silent install; Macs without a Secure Enclave; installs outside the signed deskt
 
 ### 1. The per-tool lock refusal (Phase 1)
 
-- **The read** is `session_macos.screen_locked()`, unchanged; only a definite yes refuses.
+- **The read** is the one `session_macos.screen_locked()` makes, and that function's contract is
+  unchanged: true only on a definite yes, and it never raises. The chokepoint makes the read through
+  `session_macos._lock_read()`, which `screen_locked()` wraps, so it can tell an unlocked read from an
+  unknown one. Only a definite yes refuses.
 - **The seam.** `session_refusal_for_call` gains an optional `tool_name` on `ComputerUseBackend`, on
   `ComputerUseService` (passed through) and on `LinuxBackend`'s override (accepted, ignored); step 1b
   passes it. `MacOSBackend` overrides `session_refusal_for_call`: its existing `session_refusal`
-  answer first, then `REFUSAL_SCREEN_LOCKED` when `screen_locked()` is true and the tool is in the
+  answer first, then `REFUSAL_SCREEN_LOCKED` when that read is a definite yes and the tool is in the
   refusal set. `session_refusal` stays tool-blind, because the live view asks it and already refuses
   on the lock. `computer_end_turn` still skips step 1b.
 - **The refusal set** is each tool P2 shows failing or misdirected locked, and nothing else. A route
