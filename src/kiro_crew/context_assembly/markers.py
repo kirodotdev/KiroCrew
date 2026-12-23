@@ -360,11 +360,23 @@ def _member_normalized_view(text: str) -> str:
     the ignorable/dash passes stay because NFKC preserves grapheme joiners,
     variation selectors, and most dashes. Kept as the fail-closed floor for
     :func:`_scrub_member_payload`.
+
+    Every pass leaves an ASCII character as it is (no ASCII character is
+    ignorable, none is in ``_MULTIBYTE_TABLE``, and ``-`` is the only ASCII
+    ``Pd``), so only the non-ASCII characters of the NFKC form are visited.
     """
+    if text.isascii():
+        return text
+    return _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", text))
+
+
+def _member_view_fold(match: re.Match[str]) -> str:
+    """One non-ASCII character of the NFKC form, as :func:`_member_normalized_view` reads it."""
+    ch = match.group()
+    if _is_marker_ignorable(ch):
+        return ""
     return "".join(
         "-" if unicodedata.category(folded) == "Pd" else folded
-        for ch in unicodedata.normalize("NFKC", text)
-        if not _is_marker_ignorable(ch)
         for folded in ch.translate(_MULTIBYTE_TABLE)
     )
 

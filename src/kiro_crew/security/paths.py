@@ -139,6 +139,10 @@ def _path_in_home_dirs(
     :func:`_candidate_forms`'s answer for these arguments, and *roots*
     :func:`_decision_roots`'s, from a caller that matches one path against several
     lists (:func:`_matches_gate_rows`), so one decision resolves each once.
+
+    A candidate at a floor entry in a profile of a WSL users folder the target set fences
+    (its drive has no usable listing, :func:`paths_wsl_profiles._wsl_windows_profiles`), or
+    under one, is a stall, not a match (:func:`_raise_if_fenced`).
     """
     if not path_str:
         return False
@@ -149,6 +153,7 @@ def _path_in_home_dirs(
         # The anchors are bounded the same way (see _rebuild_targets_bounded):
         # a stall with no prior canonical resolution to serve refuses too.
         sensitive_targets = _home_dir_targets(home_dirs, inline=pre_resolved, roots=roots)
+        _raise_if_fenced(candidates, sensitive_targets)
         from kiro_crew.config.paths import scratch_root_override_path_hint
 
         scratch_override = scratch_root_override_path_hint()
@@ -189,6 +194,29 @@ def _path_in_home_dirs(
     # A target is the candidate or one of its ancestors: look those up rather than
     # scanning every target (:func:`_has_target_ancestor`).
     return any(_has_target_ancestor(cand.casefold(), sensitive_targets) for cand in candidates)
+
+
+def _raise_if_fenced(candidates: set[str], targets: set[str], *, parents: bool = False) -> None:
+    """Raise the stall of a fenced WSL users folder with a candidate in one of its profiles
+    whose spelling there (:func:`paths_wsl_profiles._wsl_fence_spellings`) is one of
+    *targets* or under one, or under *parents* sits directly in one. Any other candidate
+    under the folder is left to the caller's usual match.
+    """
+    fences = _wsl_fenced_folders()
+    for cand in candidates if fences else ():
+        for folder, spelled in _wsl_fence_spellings(cand.casefold(), fences):
+            if (
+                os.path.dirname(spelled) in targets
+                if parents
+                else _has_target_ancestor(spelled, targets)
+            ):
+                # Aliased: bare, these names are facade-mirror exports (_loggable_stall_prefix).
+                from .paths_resolver import StallCause as _StallCause
+                from .paths_resolver import StallStage as _StallStage
+                from .paths_resolver import _stall_prefix as _prefix
+
+                cause, stage = _StallCause.INLINE_TIMEOUT, _StallStage.TARGETS
+                raise PathResolutionStalled(folder, _prefix(folder), cause=cause, stage=stage)
 
 
 def _is_keystone_publish_artifact(
@@ -236,6 +264,8 @@ def _is_keystone_publish_artifact(
         )
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
+        artifacts = {c for c in candidates if c.casefold().endswith(_KEYSTONE_ARTIFACT_SUFFIXES)}
+        _raise_if_fenced(artifacts, artifact_parents, parents=True)
     except PathResolutionStalled:
         if strict:
             raise
@@ -418,7 +448,15 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
 
     A wedged mount therefore does not surface here as a refusal: it blocks the
     calling thread inside ``realpath``, exactly as that thread's own walk of the
-    same mount would. Nothing is admitted while it blocks.
+    same mount would. Nothing is admitted while it blocks. On WSL the mount table and the
+    fixed ``/mnt/c/Users`` are read on the calling thread too, so that folder blocks as
+    ``$HOME`` does (a table that cannot be read lists that folder alone), and each other
+    Windows drive is listed, its profiles' floor entries resolved, on a thread of its own
+    (:func:`paths_wsl_profiles._wsl_windows_profiles`). A drive is decided by its newest
+    listing that finished; while it has none, or that one failed for a reason other than a
+    missing users folder, this answers True for only a floor entry in any profile of its
+    users folder, the paths under one and the publish temp or lock beside one (at once while
+    a listing that missed the budget runs); every other path is decided as usual.
     """
     token = _resolve_expanded_inline.set(follow_expansions)
     try:
@@ -458,7 +496,8 @@ def is_sensitive_canonical_path(resolved: str) -> bool:
 def canonical_path_refusal(resolved: str) -> str | None:
     """:func:`is_sensitive_canonical_path` as reason-or-``None``: same gate per thread.
 
-    Only the on-loop (bounded) gate can stall, so only it can return the stall wording.
+    Only the on-loop (bounded) gate can return the stall wording: off the loop a stall (a
+    floor entry in a fenced WSL users folder) is refused with the match wording.
     """
     try:
         asyncio.get_running_loop()
@@ -673,7 +712,10 @@ def path_contains_sensitive(
     and any ``KIROCREW_HOME`` re-anchoring, plus the installed apps' declared
     credential masks) are matched against the directory's candidate forms by a
     set lookup of the directory among the targets' ancestors, so the check costs
-    the same whatever the size of the tree under *dir_str*. Shares :func:`_candidate_forms` and
+    the same whatever the size of the tree under *dir_str*; on WSL a folder in a profile of
+    a users folder the target set fences counts too when its spelling there
+    (``_wsl_fence_spellings``) holds a floor entry, as the forward gate refuses those
+    entries in every profile there. Shares :func:`_candidate_forms` and
     :func:`_home_dir_targets` with :func:`_path_in_home_dirs` so the
     symlink/casefold hardening cannot drift between the two directions.
 
@@ -700,19 +742,22 @@ def path_contains_sensitive(
         candidates = _candidate_forms(dir_str, base_dir, pre_resolved=pre_resolved)
     except PathResolutionStalled:
         return True  # fail closed: see _path_in_home_dirs
+    fences = _wsl_fenced_folders()
     for cand in candidates:
         # Normalize away a trailing separator so `/home/u/` and `/home/u`
         # produce the same prefix (a bare `/` or `C:\` root rstrips to ""/"C:",
         # whose prefix form still matches everything under it — correct: every
         # sensitive path is inside the filesystem root).
         cand_cf = cand.casefold().rstrip(os.sep)
+        # In a profile of a fenced WSL users folder, also as its targets spell it there.
+        spellings = [cand_cf, *(s for _, s in _wsl_fence_spellings(cand_cf, fences))]
         for targets in target_sets:
             # Equality (the dir IS the sensitive path) is is_sensitive_path's
             # job, but including it here fails safe for callers using only this
             # gate. A target lies under the directory exactly when the directory
             # is one of that target's ancestors (:func:`_target_ancestors`), so it
             # is looked up rather than every target scanned.
-            if cand_cf in targets or cand_cf in _target_ancestors(targets):
+            if any(s in targets or s in _target_ancestors(targets) for s in spellings):
                 return True
     return False
 
@@ -1051,6 +1096,7 @@ from .paths_targets import (  # noqa: E402
     _ResolvedRoots,
     _target_ancestors,
 )
+from .paths_wsl_profiles import _wsl_fence_spellings, _wsl_fenced_folders  # noqa: E402
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
@@ -1210,10 +1256,22 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
+        _ANY_PROFILE,
+        _MOUNTINFO,
         _WSL_LISTING_LOCK,
         _WSL_WINDOWS_USERS,
+        _anchored_under,
+        _Anchors,
+        _Answer,
+        _answered,
+        _folded,
+        _Profiles,
         _profiles_under,
+        _started,
+        _wsl_drive_targets,
+        _wsl_fences,
         _wsl_listing,
+        _wsl_users_folders,
         _wsl_windows_profiles,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
