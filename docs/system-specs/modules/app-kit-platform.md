@@ -15210,8 +15210,10 @@ records add no saved floor; unreadable, malformed, wrong-key or unknown-tier rec
 open and start. Transcript edits, compaction and vouch withdrawal leave floors intact.
 
 Both open-slot restore drivers warm valid floor records before publishing slots; the
-async driver does that off-loop. Bad records are logged and skipped at boot, and the
-per-key read still refuses them. `bind_transcript` propagates cached source floors to
+async driver does that off-loop with `restoring_open_slots` held, so readers cannot
+mistake an unrebuilt tab for a closed worker. A failed or cancelled read clears that
+guard without marking the open-tab set restored. Bad records are logged and skipped
+at boot, and the per-key read still refuses them. `bind_transcript` propagates cached source floors to
 newly linked keys without IO, including a link landing during admission. Every start
 still reads the target and its live slots' own/adopted transcript records off-loop;
 restore also persists a stricter source on the target. Companion and sub-agent starts

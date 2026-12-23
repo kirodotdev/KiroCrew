@@ -832,6 +832,63 @@ async def test_boot_restore_warms_status_before_any_start(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["restored", "cancelled", "error"])
+async def test_boot_floor_read_holds_restore_guard(tmp_path, monkeypatch, outcome):
+    from kiro_crew.dashboard import chat_persistence as persistence
+    from kiro_crew.ledger_wake import worker_closed
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    state = _state(tmp_path / "sessions", monkeypatch)
+    await ChatSlotSDK(APP).open(state, KEY, sandbox="strict")
+    await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": [KEY], "ts": 0.0}))
+    monkeypatch.setattr(chat_sandbox_floor, "_FLOORS", {})
+    restored = _state(tmp_path / "sessions", monkeypatch)
+    entered, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    warm = chat_sandbox_floor.warm_saved_floors
+
+    def parked():
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            assert release.wait(30), "floor read never released"
+            if outcome == "error":
+                raise OSError("floor read failed")
+            warm()
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(chat_sandbox_floor, "warm_saved_floors", parked)
+    task = asyncio.create_task(persistence.restore_open_slots_async(restored))
+    try:
+        await await_until(entered)
+        assert restored.restoring_open_slots is True
+        assert restored.get_slot(KEY) is None
+        assert restored.slot_exists(KEY)
+        assert not worker_closed(restored, KEY)
+        assert not restored.open_slots_restored
+        if outcome == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(task)
+        else:
+            release.set()
+            if outcome == "error":
+                with pytest.raises(OSError, match="floor read failed"):
+                    await await_until(task)
+            else:
+                assert await await_until(task) == 1
+                assert chat_sandbox_floor.slot_floor(restored.get_slot(KEY)) == "strict"
+        assert restored.restoring_open_slots is False
+        assert restored.open_slots_restored is (outcome == "restored")
+    finally:
+        release.set()
+        await await_until(asyncio.gather(task, return_exceptions=True))
+        await await_until(finished)
+
+
+@pytest.mark.asyncio
 async def test_pending_open_survives_delete_between_write_and_mint(tmp_path, monkeypatch):
     state = _state(tmp_path, monkeypatch)
     await asyncio.to_thread(state.conversation_log.update_metadata, SESSION, {"app": APP})

@@ -716,7 +716,6 @@ async def restore_open_slots_async(state: DashboardState) -> int:
     """
     from kiro_crew.chat_sandbox_floor import warm_saved_floors
 
-    await asyncio.to_thread(warm_saved_floors)
     restored = 0
     state.restoring_open_slots = True
     # Whether this restore reached the END of the seed, which is the only thing that
@@ -733,6 +732,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
     # pending_backfills note, and restore_recent_sessions_async's equivalent drain.
     pending_backfills: list[tuple[str, dict]] = []
     try:
+        await asyncio.to_thread(warm_saved_floors)
         # No conversation log means persistence is a no-op this process, but the
         # restore has still "run": fall through to the finally so the latch
         # flips and the persist writers resume pruning instead of staying in the
