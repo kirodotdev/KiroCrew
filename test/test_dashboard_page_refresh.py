@@ -273,6 +273,42 @@ def test_the_start_up_sync_removes_jobs_of_a_bot_that_is_gone(monkeypatch, tmp_p
     assert [j.managed_by for j in store.jobs] == [page_refresh.managed_key("ada-bot", "ci")]
 
 
+def test_the_start_up_sweep_stops_the_runs_it_removed_when_a_later_removal_fails(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.cron_service import removed_runs
+
+    store = _Store()
+    for job_id, bot in (("old1", "gone-a"), ("old2", "gone-b")):
+        store.jobs.append(
+            _StoredJob(
+                job_id,
+                page_refresh.managed_key(bot, "ci"),
+                "x:refresh",
+                "gone",
+                _Schedule(every_secs=600),
+            )
+        )
+    real_remove = store.remove_job_async
+
+    async def remove(job_id, **kw):
+        if job_id == "old2":
+            raise RuntimeError("cron store busy")
+        return await real_remove(job_id, **kw)
+
+    stopped: list[list[str]] = []
+
+    async def end(_crons, ids):
+        stopped.append(list(ids))
+
+    monkeypatch.setattr(store, "remove_job_async", remove)
+    monkeypatch.setattr(removed_runs, "end_removed_runs", end)
+    monkeypatch.setattr(page_refresh, "_bot_slugs", lambda: ({}, set()))
+    with pytest.raises(RuntimeError):
+        asyncio.run(page_refresh.sync_all(store))
+    assert stopped == [["old1"]]
+
+
 def test_a_paused_job_stays_paused_with_its_history(monkeypatch, tmp_path) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
@@ -585,6 +621,38 @@ def test_a_removal_that_fails_part_way_still_stops_the_runs_it_removed(
     with pytest.raises(RuntimeError):
         asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert stopped == [[first]]
+
+
+def test_a_failed_reschedule_after_a_removal_still_stops_the_removed_run(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.cron_service import removed_runs
+
+    store = _Store()
+    two = [
+        {"type": "alarms", "every_min": 10, "script": _SRC + "# a\n"},
+        {"type": "ci", "every_min": 10, "script": _SRC},
+    ]
+    _applied(monkeypatch, tmp_path, 3, two)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    retired = next(j.id for j in store.jobs if j.managed_by.endswith(":alarms"))
+
+    async def busy(_job_id, **_kw):
+        raise RuntimeError("cron store busy")
+
+    stopped: list[list[str]] = []
+
+    async def end(_crons, ids):
+        stopped.append(list(ids))
+
+    # The new page drops `alarms` (removed first) and reschedules `ci`, which fails.
+    store.jobs.sort(key=lambda j: j.managed_by)
+    monkeypatch.setattr(store, "update_job_async", busy)
+    monkeypatch.setattr(removed_runs, "end_removed_runs", end)
+    _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 30, "script": _SRC}])
+    with pytest.raises(RuntimeError):
+        asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert stopped == [[retired]]
 
 
 def test_a_job_deleted_during_the_reschedule_is_added_again(monkeypatch, tmp_path) -> None:

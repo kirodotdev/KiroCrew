@@ -493,31 +493,29 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     await asyncio.to_thread(_write_scripts, slug, entries)
     kept: set[str] = set()
     removed: list[str] = []
-    for job in jobs:
-        type_name = job.managed_by[len(prefix) :]
-        want = wanted.get(type_name)
-        if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
-            if not _matches(job, *want):
-                # Same script, new interval: rescheduled in place, so the job keeps
-                # its id, run history and the owner's on/off state. A job deleted
-                # meanwhile is not kept: it is added again below.
-                if await crons.update_job_async(job.id, every_secs=want[1]) is None:
-                    continue
-            kept.add(type_name)
-            counts["kept"] += 1
-            continue
-        try:
+    try:
+        for job in jobs:
+            type_name = job.managed_by[len(prefix) :]
+            want = wanted.get(type_name)
+            if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
+                if not _matches(job, *want):
+                    # Same script, new interval: rescheduled in place, so the job keeps
+                    # its id, run history and the owner's on/off state. A job deleted
+                    # meanwhile is not kept: it is added again below.
+                    if await crons.update_job_async(job.id, every_secs=want[1]) is None:
+                        continue
+                kept.add(type_name)
+                counts["kept"] += 1
+                continue
             await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
-        except BaseException:
-            # A removal that already committed loses its id from the store, so its run
-            # is stopped now, before the failure goes up: no later sync could.
-            await _end_runs(crons, removed)
-            raise
-        removed.append(job.id)
-        counts["removed"] += 1
-    # A run of a retired job is stopped, as a Schedule delete stops it, so the old
-    # script never runs beside its replacement.
-    await _end_runs(crons, removed)
+            removed.append(job.id)
+            counts["removed"] += 1
+    finally:
+        # A run of a retired job is stopped, as a Schedule delete stops it, so the old
+        # script never runs beside its replacement. In a `finally`: a removed job's id
+        # is gone from the store, so when a later update or removal in this loop fails,
+        # no later sync could stop its run.
+        await _end_runs(crons, removed)
     for type_name, (script, every_secs) in sorted(wanted.items()):
         if type_name in kept:
             continue
@@ -610,18 +608,20 @@ async def sync_all(crons: Any) -> None:
     # An unreadable store lists as empty; going on would decide from nothing.
     crons.raise_if_store_unreadable()
     gone: dict[str, list[str]] = {}
-    for job in jobs:
-        managed = getattr(job, "managed_by", "")
-        if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
-            continue
-        slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
-        if slug not in present:
-            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
-            gone.setdefault(slug, []).append(job.id)
+    try:
+        for job in jobs:
+            managed = getattr(job, "managed_by", "")
+            if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+                continue
+            slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
+            if slug not in present:
+                await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+                gone.setdefault(slug, []).append(job.id)
+    finally:
+        # The same rule as `_sync`: a removal that committed before a later one failed
+        # still has its run stopped.
+        await _end_runs(crons, [i for ids in gone.values() for i in ids])
     if gone:
-        from kiro_crew.cron_service.removed_runs import end_removed_runs
-
-        await end_removed_runs(crons, [i for ids in gone.values() for i in ids])
         for slug in gone:
             await asyncio.to_thread(remove_scripts, slug)
     for slug, member in bots.items():
