@@ -68,6 +68,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
         "redaction_seams.py",
+        # It redacts a tool's output only to count its bytes for `dashboard/crew_tool_data.py`;
+        # the text is not kept.
+        "acp/tool_call_facts.py",
         # Pinned memory redacts a pinned record's text before it goes into the
         # agent's prompt, as recalled memory is; the module emits nothing off the
         # host.
@@ -82,6 +85,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # on a coalesced line only to see whether it would be rewritten, and emits
         # nothing; the SEL writer is the egress.
         "decisions/audit_batch.py",
+        # The cut the decision points share: it reads the credential plan only to learn
+        # WHERE credentials are, so that no cut parts one, and puts an ellipsis in place
+        # of a key the gate would not read in the request. It sends nothing. The text
+        # leaves through its callers. decisions/points/message_steer.py,
+        # compaction_keep.py, memory_recall.py and browser_harness/judge.py are
+        # registered sinks, whose rows say which scanners run. The others (chat history,
+        # skills_select.py, nudge_wake.py, irq.py, probes/gh_pr.py and the browser's
+        # decide.py, reflex.py and frames.py) run no redactor of their own for a request:
+        # decisions/gate.py (below) refuses one with a key it reads.
+        "credential_cut.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.
@@ -133,6 +146,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
+        # Pure derivation: `collect` redacts each trigger row's name, owner and
+        # target as it builds the inventory and emits nothing; the
+        # `GET /api/automations` route that serves the rows is the egress.
+        "automations_inventory.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the
@@ -937,6 +954,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A grant's Allow once on an override offer: the rule key in its SEL row,
         # redacted as the permission card's own row redacts it.
         "dashboard/chat_turn/grant_override.py",
+        # A host refusal's notice and an override offer's card fields: the title, reason
+        # and rule text redacted before the runner appends the row that shows them.
+        "dashboard/chat_turn/host_refusals.py",
+        "dashboard/chat_turn/override_card.py",
+        # A held Bot limit's text, as an approval card's allow button names it.
+        "dashboard/session_approvals.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/model_fallback.py",
@@ -1075,7 +1098,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/server.py composes).
         "dashboard/server_runtime/owner_notices.py",
         "dashboard/server_runtime/workflow_startup.py",
-        "dashboard/handlers/sessions.py",
         "dashboard/handlers/sessions_parts/history_reads.py",
         # Search all chats: the same redacted titles and excerpts on the same
         # dashboard history surface as history_reads.py.
@@ -1088,6 +1110,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "history_vectors_search.py",
         "dashboard/handlers/sessions_parts/summaries.py",
         "dashboard/handlers/sessions_parts/tool_policy.py",
+        "dashboard/handlers/sessions_parts/usage_refresh.py",
         "dashboard/handlers/sessions_parts/usage_scrape.py",
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,

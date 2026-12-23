@@ -39,6 +39,7 @@ from urllib.parse import quote, urlencode
 from kiro_crew import (
     __version__,
     agent_scratch,
+    bounded_read,
     diagnostics_host_name,
     diagnostics_issue_note,
     diagnostics_kiro_home_logs,
@@ -506,9 +507,9 @@ def _kiro_cli_chat_log() -> Path | None:
     return None
 
 
-def _kiro_cli_extra_logs() -> list[Path]:
+def _kiro_cli_extra_logs(*, every_kept: bool = False) -> list[Path]:
     # kiro-cli 3.x's per-process logs go after the kiro-log ones; readers name them by folder.
-    home_logs = diagnostics_kiro_home_logs.protocol_logs()
+    home_logs = diagnostics_kiro_home_logs.protocol_logs(every_kept=every_kept)
     out: list[Path] = []
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):
@@ -738,6 +739,18 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     ``S_ISREG`` check then rejects it. It is a no-op for the regular-file case
     (``O_NONBLOCK`` has no effect on regular-file reads).
     """
+    fd = _open_log_checked(path)
+    if fd is None:
+        return None
+    try:
+        raw = _tail_fd(fd, max_bytes)
+    finally:
+        os.close(fd)
+    return None if raw is None else raw.decode("utf-8", errors="replace")
+
+
+def _open_log_checked(path: Path) -> int | None:
+    """The descriptor :func:`_read_log_tail` tails, checked as it describes; None on refusal."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         # lstat BEFORE the open, and do not follow the final component: this is
@@ -746,12 +759,21 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
     except OSError:
         return None
     try:
-        fd = os.open(str(path), flags)
+        if platform_compat.IS_WINDOWS:  # shares delete, so holding it never blocks a delete
+            fd = platform_compat.open_file_for_shared_read(path)
+        else:
+            fd = os.open(str(path), flags)
     except OSError:
         # ELOOP (final component is a symlink, where O_NOFOLLOW is honored) lands
         # here too — refuse, do not fall back to a following open.
         return None
+    ok = False
     try:
+        # Windows: text mode, as a CRT open is (CRLF reads as LF); no O_TEXT off Windows.
+        if platform_compat.IS_WINDOWS and (o_text := getattr(os, "O_TEXT", None)) is not None:
+            import msvcrt
+
+            msvcrt.setmode(fd, o_text)  # type: ignore[attr-defined,unused-ignore]
         st = os.fstat(fd)
         if not stat_module.S_ISREG(st.st_mode):
             return None
@@ -762,11 +784,24 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             # the whole Windows defense, where there is no O_NOFOLLOW to refuse
             # a junction at open time, and it costs one stat on every platform.
             return None
-        size = st.st_size
+        ok = True
+        return fd
+    except OSError:
+        return None
+    finally:
+        if not ok:
+            os.close(fd)
+
+
+def _tail_fd(fd: int, max_bytes: int) -> bytes | None:
+    """The newest at most *max_bytes* of *fd*, cut as :func:`_read_log_tail` cuts; None on error."""
+    try:
+        size = os.fstat(fd).st_size
+        # From a byte before the window, so one opening right after a newline keeps its first line.
+        os.lseek(fd, max(0, size - max_bytes - 1), os.SEEK_SET)
         if size > max_bytes:
-            os.lseek(fd, size - max_bytes, os.SEEK_SET)
             marker = b"...[truncated: showing last %d bytes]...\n" % max_bytes
-            raw = os.read(fd, max_bytes)
+            raw = bounded_read.bounded_read_fd(fd, max_bytes + 1)
             # Drop the partial line the offset landed inside (line-boundary cut).
             nl = raw.find(b"\n")
             if nl == -1:
@@ -792,7 +827,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             # the MCP process is OOM-killed. The world-writable log directory is
             # exactly where a local writer can do that, and it is the same
             # adversary O_NOFOLLOW and O_NONBLOCK are here for. `max_bytes` is a
-            # hard ceiling on every branch, not only the truncating one.
+            # hard ceiling on every branch, plus the one byte before the truncating window.
             chunks: list[bytes] = []
             remaining = max_bytes
             while remaining > 0:
@@ -804,9 +839,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> str | None:
             raw = b"".join(chunks)
     except OSError:
         return None
-    finally:
-        os.close(fd)
-    return raw.decode("utf-8", errors="replace")
+    return raw
 
 
 def _tail_lines(text: str, tail: int) -> str:
@@ -1270,6 +1303,20 @@ _ALIGNMENT_NOT_CHECKED = (
 )
 
 
+def _machine_line() -> str:
+    """``versions.txt``'s ``machine:`` value: the process architecture, and on Windows
+    the host's beside it when they differ (``AMD64 (emulated on ARM64)``), the same
+    label the System page shows."""
+    machine = platform.machine()
+    if sys.platform != "win32":
+        return machine
+    # Lazy: this module loads in every chat helper server, whose module set is
+    # budgeted (test_mcp_helper_after_first_calls_budget), and only Windows needs it.
+    from kiro_crew.dashboard import system_windows_probes
+
+    return system_windows_probes.windows_machine_label(machine)
+
+
 def _versions_text(
     note: str, identity: release_channel.Provenance, version_alignment: str | None = None
 ) -> str:
@@ -1289,7 +1336,7 @@ def _versions_text(
         f"kas_engine: {_kas_engine_version()}",
         f"python: {platform.python_version()}",
         f"platform: {platform.platform()}",
-        f"machine: {platform.machine()}",
+        f"machine: {_machine_line()}",
         f"collected_at: {datetime.now(timezone.utc).isoformat()}",
         f"data_home: {config_dir()}",
     ]
@@ -1566,7 +1613,7 @@ def collect_bundle(
         for log in _scratch_kiro_chat_logs():
             # Named for its scratch dir: every per-process log is `kiro-chat.log`.
             text_sources.append((f"kiro-chat/{_scratch_log_dir_name(log)}.log", log, True))
-        for extra in _kiro_cli_extra_logs():
+        for extra in _kiro_cli_extra_logs(every_kept=True):
             # Named for its folder, like the scratch chat logs above, when it has one.
             folder = diagnostics_kiro_home_logs.folder_of(extra)
             member = f"kiro-cli-{extra.stem}/{folder}.log" if folder else f"kiro-cli-{extra.name}"

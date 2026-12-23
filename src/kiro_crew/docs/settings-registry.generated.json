@@ -942,6 +942,15 @@
       "guidable": true
     },
     {
+      "id": "chat.default-approval-mode",
+      "label": "Default Approval Mode",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
+      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "configKey": "dashboard.default_approval_mode",
+      "guidable": false
+    },
+    {
       "id": "chat.default-for-new-sessions",
       "label": "Default for New Sessions",
       "tab": "chat",
@@ -1175,6 +1184,16 @@
       "tab": "chat",
       "route": "/settings/chat/transcript?highlight=chat.minimap-location",
       "hint": "When located on the right edge, the minimap replaces the scroll bar.",
+      "guidable": true
+    },
+    {
+      "id": "chat.move-long-commands-to-the-background-automatically",
+      "label": "Move long commands to the background automatically",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Aagent.kas_auto_background",
+      "description": "Each job that ends starts a turn, which uses credits.",
+      "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+      "configKey": "agent.kas_auto_background",
       "guidable": true
     },
     {
@@ -1930,6 +1949,14 @@
       "guidable": true
     },
     {
+      "id": "developer.automations-tab",
+      "label": "Automations tab",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
+      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+      "guidable": true
+    },
+    {
       "id": "developer.bot-messaging",
       "label": "Bot messaging",
       "tab": "developer",
@@ -2003,15 +2030,6 @@
       "guidable": false
     },
     {
-      "id": "developer.kiro-agent-background-jobs",
-      "label": "Kiro Agent background jobs",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-background-jobs",
-      "description": "Each job that ends starts a turn, which uses credits.",
-      "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-      "guidable": true
-    },
-    {
       "id": "developer.kiro-agent-sub-agents",
       "label": "Kiro Agent sub-agents",
       "tab": "developer",
@@ -2051,15 +2069,7 @@
       "label": "Let installed Apps chat with your Bots",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
-      "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
-      "guidable": true
-    },
-    {
-      "id": "developer.mark-out-of-date-dashboard-fields",
-      "label": "Mark out-of-date Dashboard fields",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields",
-      "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+      "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
       "guidable": true
     },
     {
@@ -2075,7 +2085,7 @@
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
-      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
+      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
       "guidable": true
     },
     {
@@ -2088,36 +2098,11 @@
       "guidable": true
     },
     {
-      "id": "developer.move-long-commands-to-the-background-automatically",
-      "label": "Move long commands to the background automatically",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=key%3Aagent.kas_auto_background",
-      "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
-      "configKey": "agent.kas_auto_background",
-      "guidable": true
-    },
-    {
-      "id": "developer.pause-agent-work-until-your-usage-limit-resets",
-      "label": "Pause agent work until your usage limit resets",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.pause-agent-work-until-your-usage-limit-resets",
-      "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
-      "guidable": true
-    },
-    {
       "id": "developer.phone-widgets",
       "label": "Phone widgets",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.phone-widgets",
       "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.quick-worker-check-before-a-hard-choice",
-      "label": "Quick worker check before a hard choice",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.quick-worker-check-before-a-hard-choice",
-      "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
       "guidable": true
     },
     {
@@ -2181,28 +2166,11 @@
       "guidable": true
     },
     {
-      "id": "developer.usage-limit-windows",
-      "label": "Usage limit windows",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.usage-limit-windows",
-      "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
-      "guidable": true
-    },
-    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.wake-bots-to-update-out-of-date-fields",
-      "label": "Wake bots to update out-of-date fields",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.wake-bots-to-update-out-of-date-fields",
-      "description": "Uses model credits.",
-      "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
       "guidable": true
     },
     {
@@ -2219,13 +2187,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
       "configKey": "decisions.nudge_wake.provider",
-      "guidable": true
-    },
-    {
-      "id": "developer.worker-guidance-for-conductor-chats",
-      "label": "Worker guidance for conductor chats",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.worker-guidance-for-conductor-chats",
       "guidable": true
     },
     {
@@ -2359,14 +2320,6 @@
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.font-size",
       "hint": "Text size in the built-in terminal, measured in pixels.",
-      "guidable": true
-    },
-    {
-      "id": "display.keep-the-roster-open-on-the-bots-page",
-      "label": "Keep the roster open on the Bots page",
-      "tab": "display",
-      "route": "/settings/display/dock?highlight=display.keep-the-roster-open-on-the-bots-page",
-      "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
       "guidable": true
     },
     {

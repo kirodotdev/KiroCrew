@@ -38,6 +38,11 @@ export type Approval = {
     tool?: string;
 };
 
+/**
+ * Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+ */
+export type ApprovalCallTruncated = boolean | null;
+
 export type ApprovalDecisionRequest = {
     decision: 'allow' | 'deny';
 };
@@ -52,6 +57,28 @@ export type ApprovalList = {
     last_id?: string | null;
     object: 'list';
 };
+
+export type ApprovalOption = {
+    id: string | null;
+    /**
+     * allow_once, allow_always, reject_once or reject_always. Open set.
+     */
+    kind: string | null;
+    /**
+     * The engine's text for the option, redacted. Null when it gave none, or for its size.
+     */
+    label: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
+ */
+export type ApprovalOptions = Array<ApprovalOption> | null;
+
+/**
+ * Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
+ */
+export type ApprovalOptionsTruncated = boolean | null;
 
 /**
  * Only these four values are used. When a turn is cancelled, the approval it was waiting on becomes expired with reason turn_cancelled.
@@ -331,6 +358,10 @@ export type Capabilities = {
         instance_events?: boolean;
         mcp_tools?: boolean;
         mid_turn_question?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
+         */
+        tool_call_details?: boolean;
         webhooks?: boolean;
         [key: string]: boolean | undefined;
     };
@@ -519,6 +550,20 @@ export type CreateArtifactRequest = {
     kind?: ArtifactKind;
     name: string;
     tags?: Array<string>;
+};
+
+/**
+ * Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+ */
+export type CreateBotRequest = {
+    /**
+     * The new Bot's name, held to the dashboard's Bot name rules.
+     */
+    name: string;
+    /**
+     * The name of one of the App's own agents, as its agent file declares it.
+     */
+    template: string;
 };
 
 export type CreateCommentRequest = {
@@ -815,7 +860,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -951,12 +996,20 @@ export type Grant = {
         day?: string;
     }>;
     wake_limits?: WakeLimits;
+    /**
+     * The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
  * The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
  */
 export type GrantBots = {
+    /**
+     * With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+     */
+    app_created_ids?: Array<string>;
     /**
      * With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
      */
@@ -1034,6 +1087,10 @@ export type GrantRequest = {
      * Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
      */
     granted_scopes?: Array<string>;
+    /**
+     * Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
+     */
+    granted_workspace_roots?: Array<string>;
     id: string;
     /**
      * The group this record belongs to. Stored on every record; today it has one fixed value.
@@ -1053,6 +1110,10 @@ export type GrantRequest = {
      */
     requested_entitlements?: Array<Entitlement>;
     requested_scopes: Array<string>;
+    /**
+     * The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
+     */
+    requested_workspace_roots?: Array<string>;
     /**
      * Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
      */
@@ -1100,6 +1161,10 @@ export type GrantRequestDecision = {
      * Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
      */
     scopes?: Array<string>;
+    /**
+     * Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**
@@ -1120,6 +1185,10 @@ export type GrantRequestStatus = 'pending' | 'approved' | 'denied' | 'expired';
  */
 export type GrantSelf = {
     bots?: {
+        /**
+         * With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+         */
+        app_created_ids?: Array<string>;
         ids?: Array<string>;
         mode?: 'selected' | 'app_created' | 'all';
     };
@@ -1156,7 +1225,7 @@ export type GrantSelf = {
      */
     status: 'active' | 'throttled' | 'paused';
     /**
-     * The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+     * The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed).
      */
     workspace_roots?: Array<string>;
 };
@@ -1274,7 +1343,7 @@ export type ListEnvelope = {
 };
 
 /**
- * The id is the instance-wide approval id.
+ * The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
  */
 export type McpApprovalRequestItem = {
     /**
@@ -1285,10 +1354,24 @@ export type McpApprovalRequestItem = {
      * Summary.
      */
     arguments?: string;
+    crew?: McpApprovalRequestItemCrew;
     id: string;
     name: string;
     server_label: string;
     type: 'mcp_approval_request';
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.
+ */
+export type McpApprovalRequestItemCrew = {
+    options?: ApprovalOptions;
+    options_truncated?: ApprovalOptionsTruncated;
+    /**
+     * The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it.
+     */
+    tool_call_id?: string | null;
+    tool_call_id_truncated?: ApprovalCallTruncated;
 };
 
 /**
@@ -1301,7 +1384,7 @@ export type McpApprovalResponseInput = {
 };
 
 /**
- * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+ * Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
  */
 export type McpCallItem = {
     /**
@@ -1317,15 +1400,61 @@ export type McpCallItem = {
      */
     output?: string | null;
     server_label: string;
+    /**
+     * Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first.
+     */
+    status?: 'in_progress' | 'completed' | 'incomplete';
     type: 'mcp_call';
 };
 
 /**
- * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+ * Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.
  */
 export type McpCallItemCrew = {
     /**
-     * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
+     * Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.
+     */
+    diffs?: Array<ToolCallDiff> | null;
+    /**
+     * Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call.
+     */
+    diffs_truncated?: boolean | null;
+    /**
+     * Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with "[REDACTED: redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.
+     */
+    input?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.
+     */
+    input_truncated?: boolean | null;
+    /**
+     * The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in "…", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none.
+     */
+    kind?: string | null;
+    /**
+     * Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.
+     */
+    locations?: Array<ToolCallLocation> | null;
+    /**
+     * Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call.
+     */
+    locations_truncated?: boolean | null;
+    /**
+     * Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.
+     */
+    output_bytes?: number | null;
+    /**
+     * Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known.
+     */
+    output_truncated?: boolean | null;
+    /**
+     * The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these.
+     */
+    status?: 'pending' | 'in_progress' | 'completed' | 'failed' | null;
+    /**
+     * Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes.
      */
     tool_call_id?: string | null;
     /**
@@ -1468,6 +1597,14 @@ export type OwnerApproval = {
          */
         deny_override_family?: string;
         /**
+         * Set when the refused command cannot be undone. The high-risk row's reason.
+         */
+        deny_override_irreversible?: string;
+        /**
+         * Set when an allow covers this one call only.
+         */
+        deny_override_once_only?: string;
+        /**
          * The rule's reason.
          */
         deny_override_reason?: string;
@@ -1475,6 +1612,10 @@ export type OwnerApproval = {
          * Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
          */
         deny_override_rule?: string;
+        /**
+         * Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+         */
+        deny_override_session_only?: string;
         /**
          * The id the job gave the request. It can recur; instance names this request.
          */
@@ -1488,6 +1629,10 @@ export type OwnerApproval = {
          * The task run a task gate belongs to.
          */
         run_task_id?: string;
+        /**
+         * Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
+         */
+        session_allow?: string;
         /**
          * Names the high-risk row the call matched, set when a person must confirm it.
          */
@@ -1521,6 +1666,7 @@ export type OwnerApproval = {
      * When the gateway gave the id.
      */
     created_at: number;
+    crew?: OwnerApprovalCrew;
     decided_at?: number | null;
     /**
      * Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart.
@@ -1555,6 +1701,23 @@ export type OwnerApproval = {
     reason?: string;
     state: OwnerApprovalState;
     tool?: string;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
+ */
+export type OwnerApprovalCrew = {
+    /**
+     * The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+     */
+    chat: string | null;
+    options: ApprovalOptions;
+    options_truncated: ApprovalOptionsTruncated;
+    /**
+     * The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes.
+     */
+    tool_call_id: string | null;
+    tool_call_id_truncated: ApprovalCallTruncated;
 };
 
 export type OwnerApprovalDecision = {
@@ -1793,6 +1956,48 @@ export type OwnerBotGoals = {
     } | null;
 };
 
+/**
+ * The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+ */
+export type OwnerBotRegister = {
+    approval_mode?: string;
+    description?: string;
+    display_name?: string;
+    /**
+     * The agent the Bot boots from. Required when the Bot is created.
+     */
+    kiro_agent?: string;
+    model?: string;
+    reasoning_effort?: string;
+    session_color?: string;
+    source?: string;
+    triggers?: string;
+    workspace?: string;
+};
+
+export type OwnerBotRegistered = {
+    /**
+     * true when this call made the Bot.
+     */
+    created: boolean;
+    /**
+     * The new Bot's immutable identity. Only on a create.
+     */
+    member_id?: string;
+    /**
+     * The Bot's config name.
+     */
+    name: string;
+    /**
+     * The Bot's slug, the path value of its other Owner routes.
+     */
+    slug: string;
+    /**
+     * The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+     */
+    warnings?: Array<string>;
+};
+
 export type OwnerBotRemoved = {
     ok: boolean;
 };
@@ -1977,6 +2182,14 @@ export type Response = {
      */
     crew?: {
         ignored_parameters?: Array<string>;
+        /**
+         * How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
+         */
+        omitted_tool_items?: number;
+        /**
+         * Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself.
+         */
+        stop_reason?: string | null;
     };
     error?: {
         code?: string;
@@ -2000,7 +2213,7 @@ export type Response = {
 export type ResponseStatus = 'queued' | 'in_progress' | 'requires_action' | 'completed' | 'failed' | 'cancelled' | 'incomplete';
 
 /**
- * SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know.
+ * SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it.
  */
 export type ResponseStreamEvent = {
     arguments?: string;
@@ -2086,6 +2299,29 @@ export type Timestamp = number;
 export type Tool = FunctionTool | McpTool;
 
 /**
+ * Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.
+ */
+export type ToolCallDiff = {
+    new_text: string | null;
+    /**
+     * Null beside a `new_text` for a file the edit makes.
+     */
+    old_text: string | null;
+    path: string | null;
+};
+
+/**
+ * Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.
+ */
+export type ToolCallLocation = {
+    /**
+     * The line as the engine counts it.
+     */
+    line: number | null;
+    path: string;
+};
+
+/**
  * Changing content creates a new version.
  */
 export type UpdateArtifactRequest = {
@@ -2135,6 +2371,10 @@ export type UpdateGrantRequest = {
      */
     status?: 'paused';
     wake_limits?: WakeLimits;
+    /**
+     * The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 export type UpdateScheduleRequest = {
@@ -2157,7 +2397,7 @@ export type UpdateScheduleSpec = unknown & {
 };
 
 /**
- * Filled when token counts are known; otherwise the whole field is null, never 0.
+ * Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
  */
 export type Usage = {
     /**
@@ -2327,7 +2567,7 @@ export type CreateConversationErrors = {
      */
     403: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2395,7 +2635,7 @@ export type DeleteConversationErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2527,7 +2767,7 @@ export type UpdateConversationErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -2932,7 +3172,7 @@ export type CreateArtifactErrors = {
      */
     403: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -3283,7 +3523,7 @@ export type CreateArtifactCommentErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -3388,6 +3628,72 @@ export type ListArtifactVersionsResponses = {
 };
 
 export type ListArtifactVersionsResponse = ListArtifactVersionsResponses[keyof ListArtifactVersionsResponses];
+
+export type GetBotMessagingHomeData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's member slug
+         */
+        bot: string;
+    };
+    query?: never;
+    url: '/v1/crew/bot-messaging/bots/{bot}/home';
+};
+
+export type GetBotMessagingHomeErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetBotMessagingHomeError = GetBotMessagingHomeErrors[keyof GetBotMessagingHomeErrors];
+
+export type GetBotMessagingHomeResponses = {
+    /**
+     * The Bot's home channel, made on first open, with the caller among its people
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type GetBotMessagingHomeResponse = GetBotMessagingHomeResponses[keyof GetBotMessagingHomeResponses];
 
 export type CreateBotMessagingChannelData = {
     body: {
@@ -4248,6 +4554,77 @@ export type ListBotsResponses = {
 
 export type ListBotsResponse = ListBotsResponses[keyof ListBotsResponses];
 
+export type CreateBotData = {
+    body: CreateBotRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/bots';
+};
+
+export type CreateBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    413: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CreateBotError = CreateBotErrors[keyof CreateBotErrors];
+
+export type CreateBotResponses = {
+    /**
+     * The Bot that was created; it joins this grant's app_created range automatically
+     */
+    201: Bot;
+};
+
+export type CreateBotResponse = CreateBotResponses[keyof CreateBotResponses];
+
 export type ListBotGoalsData = {
     body?: never;
     headers?: {
@@ -4426,7 +4803,7 @@ export type CreateBotWakeErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -5853,6 +6230,70 @@ export type UpdateOwnerBotResponses = {
 
 export type UpdateOwnerBotResponse = UpdateOwnerBotResponses[keyof UpdateOwnerBotResponses];
 
+export type CreateOwnerBotData = {
+    body: OwnerBotRegister;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's name. A Bot whose config name or slug is this value is the one registered; a new one is created under this name, which must be a Bot id (1-64 letters, digits, '-' or '_').
+         */
+        slug: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/bots/{slug}';
+};
+
+export type CreateOwnerBotErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
+     */
+    409: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotError = CreateOwnerBotErrors[keyof CreateOwnerBotErrors];
+
+export type CreateOwnerBotResponses = {
+    /**
+     * The Bot was already there; nothing was written
+     */
+    200: OwnerBotRegistered;
+    /**
+     * Created
+     */
+    201: OwnerBotRegistered;
+};
+
+export type CreateOwnerBotResponse = CreateOwnerBotResponses[keyof CreateOwnerBotResponses];
+
 export type CreateOwnerBotAvatarData = {
     body: OwnerBotAvatarUpload;
     headers?: {
@@ -7124,7 +7565,7 @@ export type CreateScheduleErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7320,7 +7761,7 @@ export type RunScheduleErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7511,7 +7952,7 @@ export type CreateWorkflowRunErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7888,7 +8329,7 @@ export type CreateResponseErrors = {
      */
     404: Error;
     /**
-     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     * 409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03, proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     409: Error;
     /**
@@ -7948,7 +8389,7 @@ export type GetResponseData = {
          */
         stream?: boolean;
         /**
-         * Resume after the Nth stream event (sequence_number).
+         * Resume after the Nth stream event (sequence_number). Never an empty stream; N at the last event sends that event alone, and N past it (a cursor the live stream gave after a tool call) sends the whole stream again from response.created, so the client rebuilds the reply from it.
          */
         starting_after?: number;
     };

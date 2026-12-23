@@ -370,18 +370,16 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._rejection_reasons = {}
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
-    # ("Trust this crew member"). That grant covers this slot and the subagents it
-    # spawns; the sessions and forks it creates later are born asking
-    # (``approval_posture.trust_carries``). Any direct trust of this slot clears it.
+    # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
+    # creates included (``approval_posture.trust_carries``); the mark keeps it out of
+    # the modes a restart restores. Any direct trust of this slot clears it.
     self._trust_card_scoped = False
     # True only while ``_trust`` is the one the machine owner set from their own
     # dashboard (mode picker or a card's Trust press). Every other writer of
-    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False, and
-    # only it lets Trust stand in for the owner's click on an override card
-    # (``grant_answers.grant_answering``). A restart restore of the owner's own
-    # Trust keeps it (``chat_trust_restart``).
+    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False. A restart
+    # restores only the owner's own Trust, and keeps it (``chat_trust_restart``).
     self._trust_owner_set = False
-    # The mode is the chat's own pick, so All chats leaves it (``all_chats_mode``).
+    # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
@@ -410,6 +408,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # only, never persisted and never written to ``denied_commands.json``: it
     # ends with this slot or a gateway restart.
     self._deny_waivers = set()
+    # The kinds of card a person said yes to under Trust, for the rest of the session
+    # (``kiro_crew.dashboard.session_approvals``). In memory only, as those keys are.
+    self._session_approvals = set()
     # Depth of the current unbroken Stop-hook continuation run: 0 on a normal
     # turn, incremented on each consecutive hook-continuation turn, reset by
     # any turn that is not a hook continuation. Surfaced to Stop hooks as

@@ -138,10 +138,9 @@ def _kick_display_verdicts(state: DashboardState) -> None:
 def _kick_kiro_cli_carry_over(state: DashboardState) -> None:
     """Carry an install that used Kiro CLI over to Kiro Crew's engine, post-bind, off the loop.
 
-    Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), which
-    decides whether an unset ``agent.kas_api_key_sign_in`` signs in with
-    ``KIRO_API_KEY``, then copies the MCP sign-ins the Kiro CLI harness kept into the
-    grant vault (``mcp_grant_import``), once per data home. Both read the config and
+    Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), then
+    copies the MCP sign-ins the Kiro CLI harness kept into the grant vault
+    (``mcp_grant_import``), once per data home. Both read the config and
     the file system, so they run on a worker thread once the listener is serving.
     """
 
@@ -163,7 +162,7 @@ def _kick_kiro_cli_carry_over(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
-def _kick_owner_only_sweep(state: DashboardState) -> None:
+def _kick_owner_only_sweep(state: DashboardState, *, after: asyncio.Event | None = None) -> None:
     """Repair the data home's file modes as a tracked background task, post-bind.
 
     ``tighten_data_home`` walks the data home's session, log and memory stores, so
@@ -176,12 +175,19 @@ def _kick_owner_only_sweep(state: DashboardState) -> None:
     so it releases no lock a store's connection holds. ``shutdown_event`` ends the
     walk at its next entry, so a stopping gateway does not wait out the sweep's
     budget in the executor.
+
+    *after* is the event set once the saved chats are back; the walk starts then rather
+    than beside their restore. A restore that fails or is cancelled midway sets it too,
+    and the wait is bounded, so the repair also runs when nothing ever sets it.
     """
 
     def _sweep_in_thread() -> None:
         tighten_data_home(data_home(), should_stop=shutdown_event.is_set)
 
     async def _owner_only_sweep() -> None:
+        from kiro_crew.dashboard.saved_chats_gate import wait_for_saved_chats
+
+        await wait_for_saved_chats(after, "the owner-only file sweep")
         try:
             await asyncio.to_thread(_sweep_in_thread)
         except Exception:  # noqa: BLE001 -- a permission repair never fails the gateway
@@ -192,7 +198,9 @@ def _kick_owner_only_sweep(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
-def _kick_session_search_index(state: DashboardState) -> None:
+def _kick_session_search_index(
+    state: DashboardState, *, after: asyncio.Event | None = None
+) -> None:
     """Keep the session search candidate index caught up, in its OWN process.
 
     Without an indexer the index never gets built and search silently stays on
@@ -225,6 +233,10 @@ def _kick_session_search_index(state: DashboardState) -> None:
     A failure to keep a child running is logged once and then left alone: a
     missing row costs one scanned file, so the honest response to an indexer that
     will not stay up is to keep serving searches from the transcripts.
+
+    The child starts at once. The warm-up runs in this process and holds the GIL the
+    startup restore needs, so it waits for *after*, the event set once the chats are back,
+    for a bounded time.
     """
 
     # The child's own pass cadence lives with the loop that honours it, in
@@ -321,6 +333,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
             return
         # Deferred import, per ``no-new-work-on-gateway-boot-path``: this module
         # is reached only once the listener is already serving.
+        from kiro_crew.dashboard.saved_chats_gate import wait_for_saved_chats
         from kiro_crew.history_index_worker import SessionIndexWorkerSupervisor
 
         # The supervisor refuses a transcript directory that is not an existing
@@ -339,6 +352,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
             # directory that is not there, sets ``gave_up`` inside ``start`` and so
             # exits immediately.
             await asyncio.to_thread(supervisor.start)
+            await wait_for_saved_chats(after, "the search warm-up")
             await asyncio.to_thread(_warm_search)
             if not supervisor.gave_up:
                 # The fill drains what the worker chunks, so it lives as long as

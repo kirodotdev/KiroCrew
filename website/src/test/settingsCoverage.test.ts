@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalModes.tsx': "the top of the Security tab's How approvals work: the full text of each approval mode, read-only, no setting",
   'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
@@ -228,6 +229,10 @@ type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
  * settingsManual.ts entry; "transient" means it is not a persistent setting.
  */
 const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string }> = {
+  'DefaultApprovalModeSetting.tsx': {
+    counts: { Toggle: 1 },
+    reason: '"Apply to open chats" is an action, not a stored setting: it applies the default to open chats once and is off again after a reload, so search lands on the Default Approval Mode row it sits in (dashboard.default_approval_mode)',
+  },
   'BrowserCredentialDomains.tsx': {
     counts: { Input: 1 },
     reason: "the chip editor's entry field for a new sign-in domain -- part of the browser.credentials.domains composite the extractor indexes whole (the list carries the configKey)",
@@ -279,6 +284,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'CustomSoundsSection.tsx': {
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
+  },
+  'NotificationsBatteryLevel.tsx': {
+    counts: { Select: 1 },
+    reason:
+      'the Host battery level Select renders on the runtime-fetched system.battery ' +
+      'channel row and writes power.low_battery_pct (manual: notifications.sources)',
   },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },

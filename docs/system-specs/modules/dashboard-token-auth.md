@@ -37,7 +37,7 @@ the app manifest declares this API prefix. The browser's
 
 ### Multi-tab grace window (chain-head-only)
 
-Rotation-on-use races when a refresh POST is duplicated (network retry / double-fire) or two tabs sharing one cookie jar fire near-simultaneously: tab A refreshes `jti1→jti2`, and the just-consumed `jti1` is presented again. To avoid falsely revoking the whole session on this benign single-refresh race, `RefreshStateManager` retains **exactly one** recently-consumed jti per chain — the single most-recently-rotated one (the **chain head**) — together with its freshly-minted replacement pair. `grace_replacement()` accepts a replay **only when the presented jti equals that chain head**, subject to same-source-IP and the 60s window, and re-serves the head's replacement pair (which carries the current live, not-yet-consumed refresh token) instead of minting another rotation. Each consumption overwrites the entry, so the retained pair is always the live head and a slow response can never roll the shared jar back to an already-consumed jti.
+Rotation-on-use races when a refresh POST is duplicated (network retry / double-fire) or two tabs sharing one cookie jar fire near-simultaneously: tab A refreshes `jti1→jti2`, and the just-consumed `jti1` is presented again. To avoid falsely revoking the whole session on this benign single-refresh race, `RefreshStateManager` retains **exactly one** recently-consumed jti per chain — the single most-recently-rotated one (the **chain head**) — together with its freshly-minted replacement pair. `grace_replacement()` accepts a replay **only when the presented jti equals that chain head**, subject to same-source-IP and the 60s window (measured from when the refresh handler starts on the request, on both the wall clock and a clock that keeps counting through a suspend, `platform_compat.deadline_now()`, so setting the wall clock back cannot extend it, even across a suspend; `test_refresh_grace_clock.py`), and re-serves the head's replacement pair (which carries the current live, not-yet-consumed refresh token) instead of minting another rotation. Each consumption overwrites the entry, so the retained pair is always the live head and a slow response can never roll the shared jar back to an already-consumed jti.
 
 **Reuse-detection posture:** Grace is chain-head-only: only the most recently consumed `jti` can receive the live replacement pair under the source-IP grace conditions; replay of an older rotated `jti` is token reuse and revokes the chain (`test_tr_u_22a_grace_accepts_only_chain_head`). The accepted trade is multi-tab UX: a second stale tab can be logged out after another tab rotates the chain. `_client_ip` is `request.remote`, following `X-Forwarded-For` only where the deployment trusts it. The grace entry is in-memory only, so a gateway restart drops the entry and a lagging tab re-mints via the token URL. Any change to the chain-head-only rule, to `_client_ip`/XFF trust, or to head-serving behavior changes this security contract and must update this section in the same commit.
 
@@ -777,13 +777,18 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`chat.turn.completed` for the chats its chat list shows,
      `crew_api_chat_turn_events`, and `chat.created`, `chat.updated`,
      `chat.closed` and `chat.turn.started` for the same chats,
-     `crew_api_chat_list_events`) or `bots:wake` (`bot.turn.completed` for its
-     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either,
-     and `403 owner_only` for a chat's own stream (`?chat=`,
+     `crew_api_chat_list_events`), `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`) or `conversations:read`
+     (`response.completed`, `response.failed`, `response.incomplete` and
+     `response.cancelled` for its own background turns,
+     `crew_api_response_background`), `403 insufficient_scope` without any of
+     them, and `403 owner_only` for a chat's own stream (`?chat=`,
      `crew_api_chat_events`), which serves the machine owner alone; the
      credential is judged again
-     (`app_credential_refusal_now`) while its stream or its wait is open (a
-     revoke also removes the grant's instance stream, which wakes them), and
+     (`app_credential_refusal_for`) while its stream or its wait is open (a
+     revoke also removes the grant's instance stream, which wakes them; a
+     conversation or instance read ends as well when the credential lost a
+     scope that gave it its events), and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`
@@ -903,7 +908,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    grant's id (`stop_turns_of_grant`), and `POST /oauth/revoke` and a refused
    `POST /oauth/token` (a code or a rotated-out refresh token that came back) stop
    the turns of every grant that no longer works (`stop_turns_of_ended_grants`,
-   `LocalAuthorization.works_now`). While a turn's session compacts, a cooperative
+   `LocalAuthorization.works_now`). A `background: true` turn is also stopped at once
+   when the owner takes its Bot, a scope it needs or the work folder it runs in from a
+   grant that still works, or deletes the Bot, and every 5 minutes its lease asks the
+   same (`crew_api_grant_turn.may_continue`), which stops one whose grant ran out. While a turn's session compacts, a cooperative
    stop is declined, so this stop, and a pause's, is forced then (`_stop_grant_turn`):
    the compaction is cancelled and that one request's session restarts, its agent
    keeping only a recent excerpt of the conversation, as after the owner's forced Stop.
@@ -1395,8 +1403,12 @@ avoid it on a shared host is in the security model's
 [posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
 
 Making the link single-use was considered and not adopted (a maintainer
-decision). Besides the breakage above (iframe re-navigation, self-nudge polling),
-it would not stop a reader who redeems the link first: the owner's own browser
+decision). For the gateway's startup link the cost is the printed link: a
+gateway started in a terminal prints the same link that auto-open hands to the
+browser (`service_boot.py` builds one `dashboard_url` for both), so consuming
+it on the first exchange would refuse the printed link when it is opened in
+another browser or profile inside the window. Single use would also not stop
+a reader who redeems the link first: the owner's own browser
 would be the one refused. No hand-off that keeps the link off the launcher's
 command line was found that works with a snap-confined browser and adds no step
 for the user. `try_consume` is the primitive a single-use link would use.
@@ -1605,7 +1617,7 @@ published, even when the file cannot be read
 
 **Who can mint one.** `validate_app_secret` first requires the owner-enable marker `<crew-home>/host-exec-grants/<name>` (`apps/host_exec_grants.py`), which only an owner-authenticated action writes (`enable_app`, a first owner `POST /api/apps/register`, and the next owner registration of a self-managed record carried over from a release that kept the secret in the app's folder) and every disabling write and uninstall revoke. The directory is a top-level crew-home leaf, sealed read-only in the sandbox, pre-created and no-follow, so no record written under the agent-writable `apps/<name>/` can mint a token for an app the owner did not enable. Only then is the secret compared with the gateway's own record, `member-records/app-secrets/<name>` (`read_app_secret`), which every sandbox masks; the agent-readable `apps/<name>/` holds no secret. An `apps/<name>/.app_secret` an older version left is never read, and a read never replaces it. Only the places where the app gets what the secret grants do: the backend spawn (`replace_legacy_app_secret`, delivered as `KIROCREW_PROXY_SECRET`), the load of an app's in-process hooks (`hooks_integration._prepare_hook_load`), and an owner registration (returned in its response). Code that runs in the gateway process holds no secret: its `AppContext.app_token()` mints the same app token behind the same owner-enable marker (`issue_in_process_app_token`), audited as `app_token_exchange` with source `app_context`. Both mints, and the exchange's re-check after its body read (`app_crew_api_token.still_this_install`), also require the rule every request with an app token applies (`app_token_cutoff`: the install record says the app is installed and on, and no owner disable stands), through one helper, `app_token_mintable`; so an app whose folder is gone or whose record cannot be read gets no token, the refused exchange answers the same 403 a turned-off app gets, and the refusal reads only, so nothing is revoked or written and the next mint after a repair succeeds (`test/test_app_token_mint_matches_use.py`). Both mints refuse an app named `local-app` or `local-startup` whatever its marker: an app token's subject is the app's name, and those are the local owner's own subjects, which the owner check admits when no owner id is configured. Both names are reserved app names (`apps/manifest_names.py`), so only an app installed before the reservation can carry one. The app-scope check re-reads the marker on every request (off the event loop), so a disable ends an existing token's API grants at once. An app enabled before the marker existed cannot mint until the owner enables it again. A self-managed app registered by a release that kept its secret in the app's folder gets the marker from its next owner registration instead, when its record has no stored secret, the upgrade's one-time import sealed its grant set, no owner disable stands, and governance permits the app. A record planted after the upgrade under a name with no sealed set does not qualify, and neither does one this route registered, which has a stored secret.
 
-**The Crew API audience.** The same exchange, with the body `{"audience": "crew-api"}`, answers instead, while the `installed_app_crew_api` feature preview is on, a 5-minute Crew API access token of the App's installed grant (off, the exchange reads no body and answers the App Kit token exactly as before; `dashboard/app_crew_api_token.py`; app-kit-platform, "An installed App calls the Crew API with a grant the gateway made"). The secret is checked first, as above. Before reading the body, the exchange captures the install identity from that validated secret. Before signing, `access_token` requires the grant's recorded install to match both that identity and the current install. A mismatch answers 403 `crew_api_grant_missing`, so a reinstall during the body read gives no token for the replacement install. An App Kit token asked for with the preview on is checked the same way after the body read: the App must still be on and still the install whose secret was presented, or the answer is 403 `invalid secret`. The identity is never logged or returned. A body that is neither empty nor a JSON object, or that names another audience, is 400 with no token of either kind; an App with no live installed grant is 403 `crew_api_grant_missing`, one whose grant is paused 403 `grant_paused`. No refresh token is issued. `AppContext.crew_api_token()` mints the same token in process behind the same owner-enable marker (`issue_in_process_crew_api_token`). Both are audited as `app_token_exchange` with `audience=crew-api` in the row's resources, never with the token.
+**The Crew API audience.** The same exchange, with the body `{"audience": "crew-api"}`, answers instead, while the `installed_app_crew_api` feature preview is on, a 5-minute Crew API access token of the App's installed grant (off, the exchange reads no body and answers the App Kit token exactly as before; `dashboard/app_crew_api_token.py`; app-kit-platform, "An installed App calls the Crew API with a grant the gateway made"). The secret is checked first, as above. Before reading the body, the exchange captures the install identity from that validated secret. Before signing, `access_token` requires the grant's recorded install to match both that identity and the current install. A mismatch answers 403 `crew_api_grant_missing`, so a reinstall during the body read gives no token for the replacement install. A request with no body, what every App Kit client sends, asks for the App Kit token and its body is not read. An App Kit token asked for while the preview is on is checked the same way after the body read: the App must still be on and still the install whose secret was presented, or the answer is 403 `invalid secret`. The identity is never logged or returned. The preview is on by default. Only a body that is a JSON object of at most 1 KiB whose `audience` is exactly `"crew-api"` changes the answer: every other body (empty, too long, not JSON, not an object, no `audience`, another value) gets the App Kit token exactly as before, which that App could get with an empty body anyway. An App with no live installed grant is 403 `crew_api_grant_missing`, one whose grant is paused 403 `grant_paused`. No refresh token is issued. `AppContext.crew_api_token()` mints the same token in process behind the same owner-enable marker (`issue_in_process_crew_api_token`). Both are audited as `app_token_exchange` with `audience=crew-api` in the row's resources, never with the token.
 
 Installed token issuance, verification, Bot visibility and turn admission share
 `local_authorization._effective_scopes`: stored scopes intersected with the live
@@ -1628,6 +1640,7 @@ An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-
 - On an `/api/` path the 403 body says why and what clears it (`app_scope_refusal.py`): `code` is `app_disabled` when the owner-enable marker is gone (the prime and the allowlist read both record it, and it outranks every other cause), `app_permission_not_approved` when a declared entry the owner has not approved covers the path, `app_permission_not_declared` when no declared entry covers it, and `app_permission_unavailable` when the grant could not be read or an update is swapping the app's files. `error` holds the cause and the steps in text the app can log; for the first three codes that includes the app's page (`/apps/detail/<name>`) where the owner clicks "Enable" or "Approve new permissions", and `pending_approval` lists the held-back entries that cover the path. The wording reads only what the allowlist read stored beside its entry under the same timestamp (`_app_grant_facts`, filled by `_read_grant_facts` through `apps.manager.held_back_app_grants`), so the refusal path reads no disk, and a failure there never changes the allowlist. Any other path keeps `_deny`'s sign-in page with its fixed reason, because that page quotes the reason unescaped.
 - It is enforced in **every** middleware branch that admits a token (the normal cookie/query-param flow and the cross-app `/apps/<other>/api` reverse-proxy re-check) — otherwise an app token could reach a mixed internal path (e.g. `/api/chat`, `/api/spawn`) with no app identity set and be mistaken for the dashboard user (privilege escalation).
 - It is a **no-op for dashboard-user tokens** (empty `app` claim), which bypass the gate entirely.
+- The internal-secret branch publishes the app it derives from the calling session (`derive_caller_app`) for the ownership checks and does not apply this scope. PUT and DELETE `/api/mcp/servers/{name}` apply it in the handler (`handlers/mcp.py` `api_mcp_server_detail`): an attested internal caller whose session belongs to an installed app gets the same 403 and `app_scope_check` row as that app's token. A local grant's claim (`local-grant:<id>`) has no `permissions.api` and is not held to one.
 
 ### 2. `urls.py` / `origin.py` — Dashboard URL & Bind Address Resolution
 
@@ -2398,7 +2411,20 @@ the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banne
 shows only if that answer is not `tokenAccepted`. The try is spent until a request
 proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
 the banner, so an exchange that is accepted without restoring requests, or a
-refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
+refused one, reaches the banner on the next 403 instead of asking again. A
+terminal refresh answering `no_refresh_cookie` means this browser holds no
+session at all (a first visit, cookies gone, or a page reloaded after a revoked
+chain, whose refresh cookie the gateway cleared), so nothing expired:
+`website/src/api/refreshOnce.ts` records that in `website/src/api/signInState.ts`,
+and the two surfaces raised after that answer, the banner lead and the gateway
+status capsule, say "not signed in" (the capsule with no claim about the
+gateway). Any other terminal answer keeps the expiry wording, and the first 2xx
+clears the flag. The sign-in sentence an auth-refused request's `ApiError`
+carries and the prerequisite gate's sign-in screen are built before the refresh
+answers, so they use one sentence that gives only the sign-in step, which fits
+both cases, and no request waits on the refresh. Every one of them names only
+the `kirocrew token` command: a gateway started off a terminal prints its
+Dashboard link without a token. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also

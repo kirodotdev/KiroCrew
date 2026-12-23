@@ -5,7 +5,13 @@
  * them from the client module.
  */
 
-export interface KiroBonusCreditGrantPayload {
+/** Money used and granted, in the reading's `currency`; sent only when the service sends both. */
+export interface KiroAmountsPayload {
+  used_amount?: number
+  limit_amount?: number
+}
+
+export interface KiroBonusCreditGrantPayload extends KiroAmountsPayload {
   name: string
   used: number
   total: number
@@ -14,20 +20,26 @@ export interface KiroBonusCreditGrantPayload {
 
 /**
  * One usage window in the gateway's own normalized shape, never the usage
- * service's: the gateway maps whatever the service sends into this.
- * `window` is `five_hour`, `weekly` or `monthly`; `percent` is the
- * share used (0 up, may pass 100); `resets_at` is epoch seconds.
+ * service's. `name` is the service's label for it, shown as sent; `percent`
+ * is the share used (0 to 100); `resets_at` is epoch seconds, absent while
+ * the window has not started.
  */
 export interface KiroUsageWindowPayload {
-  window: string
+  name: string
   percent: number
   resets_at?: number
 }
 
-/** An add-on credit pack: the share used, and when it ends (epoch seconds). */
-export interface KiroUsagePackPayload {
-  percent: number
-  resets_at?: number
+/** The add-on credit packs, summed: credits left and the total, and money when the service sends it. */
+export interface KiroAddOnCreditsPayload extends KiroAmountsPayload {
+  left: number
+  total: number
+}
+
+/** The organization's shared credit pool (`dimensionType: POOLED`). */
+export interface KiroCreditPoolPayload {
+  used: number
+  total?: number
 }
 
 export interface KiroUsagePayload {
@@ -46,14 +58,23 @@ export interface KiroUsagePayload {
   credits_covered?: number
   credits_overage?: number
   credits_plan?: number
+  /** A shared credit pool's user with no personal limit: `credits_used` is the whole reading. */
+  credits_no_limit?: boolean
+  add_on_credits?: KiroAddOnCreditsPayload
+  /** The shared credit pool's own entry: the whole pool's use, and its limit when it has one. */
+  credit_pool?: KiroCreditPoolPayload
   resets?: string
   plan?: string
   cost_usd?: number
   overage_rate?: number | string
   bonus_credits?: KiroBonusCreditGrantPayload[]
-  /** Usage windows, present only when the usage service reports them. */
+  /**
+   * Usage windows, present only when the usage service reports them. A reading
+   * with windows carries none of the monthly credit fields.
+   */
   windows?: KiroUsageWindowPayload[]
-  pack?: KiroUsagePackPayload
+  /** The currency of every `used_amount` / `limit_amount`, when any is sent. */
+  currency?: string
   stale?: boolean
   account?: string
   email?: string
@@ -70,7 +91,13 @@ export interface KiroUsageRefreshResponse {
   retry_after?: number
 }
 
-export interface KiroBonusCreditGrant {
+/** Money used and granted, in the reading's `currency`; both set or neither. */
+export interface KiroAmounts {
+  usedAmount?: number
+  limitAmount?: number
+}
+
+export interface KiroBonusCreditGrant extends KiroAmounts {
   name: string
   used: number
   total: number
@@ -88,25 +115,44 @@ export interface KiroUsageBar {
 }
 
 export interface KiroUsageWindow extends KiroUsageBar {
-  window: 'five_hour' | 'weekly' | 'monthly'
+  name: string
+}
+
+export interface KiroAddOnCredits extends KiroAmounts {
+  left: number
+  total: number
+}
+
+export interface KiroCreditPool {
+  used: number
+  total?: number
 }
 
 export interface KiroCreditUsage {
   used: number
   limit: number
   overage: number
+  /**
+   * A shared credit pool's user with no personal limit: `used` is the reading,
+   * and `limit` is 0 because there is no balance to draw it against.
+   */
+  noLimit?: boolean
+  /** Purchased credit packs; absent when the service lists none. */
+  addOnCredits?: KiroAddOnCredits
+  /** The organization's shared pool, never the user's own figure; absent when the service lists none. */
+  creditPool?: KiroCreditPool
   resets?: string
   plan?: string
   costUsd?: number
   overageRate?: number
   bonusCredits: KiroBonusCreditGrant[]
   /**
-   * Set only when the gateway sent at least one window (it sends them only
-   * while the `usage_limit_windows` Feature Preview is on). With no credit plan in the reading, `limit` is 0 and
-   * these bars are the whole reading.
+   * Set only when the gateway sent at least one window. Such a reading has no
+   * monthly credit numbers: `limit` is 0 and these bars stand in for them.
    */
   windows?: KiroUsageWindow[]
-  pack?: KiroUsageBar
+  /** The currency of every money amount in the reading; set only when one is sent. */
+  currency?: string
   stale: boolean
   account?: string
   email?: string

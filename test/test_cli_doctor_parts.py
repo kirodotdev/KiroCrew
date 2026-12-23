@@ -75,7 +75,7 @@ _BASE_SURFACE: dict[str, dict[str, str]] = {
         "_linger_enabled": "(user: 'str') -> 'bool | None'",
         "_report_node": (
             "(issues: 'list[str]', *, bundle_route: 'bool' = False, "
-            "bundle_node_version: 'str | None' = None) -> 'None'"
+            "bundle_node_version: 'str | None' = None, node_unused: 'bool' = False) -> 'None'"
         ),
         "_venv_deps_ok": "(venv_py: 'Path') -> 'bool'",
     },

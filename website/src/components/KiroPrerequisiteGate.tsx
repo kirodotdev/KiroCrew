@@ -33,7 +33,7 @@ import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
 import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
 import RemoteCrewSetupSkip from './RemoteCrewSetupSkip'
 import { AgentSpecsMissing, AgentSpecsRejected } from './KiroPrerequisiteAgentSpecs'
-import { LtsSignInRequired, SessionSignInRequired, SetupShell } from './KiroPrerequisiteSetupShell'
+import { LtsSignInRequired, SessionSignInRequired, SetupScreenUnlessOffline, SetupShell } from './KiroPrerequisiteSetupShell'
 import { KasBundleSetup } from './KiroPrerequisiteKasSetup'
 import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
 import { KIRO_PREREQUISITE_KEY, kiroPrerequisiteIsBlocking, useKiroPrerequisite } from '../hooks/useKiroPrerequisite'
@@ -44,6 +44,7 @@ import {
   AgentStatusBadge,
   CopyCommand,
   WorkloadPodSandboxHint,
+  localizedServerCopy,
   type AgentNotReadyReason,
 } from './agentHarness'
 
@@ -1004,6 +1005,7 @@ function OtherCodingAgents({
                         switching={false}
                         onRecheck={() => recheckMut.mutate(configuredProbe.id)}
                         rechecking={recheckMut.isPending && recheckMut.variables === configuredProbe.id}
+                        stillMissing={recheckMut.isSuccess && recheckMut.variables === configuredProbe.id && configuredProbe.installed === 'missing'}
                       />
                       {/* No hand-off: preserve the unsaved agent choice in picked; this
                           setup gate also hides the chat the hand-off would open. */}
@@ -1111,11 +1113,10 @@ function OtherCodingAgents({
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
                             </p>
                           )}
-                          {/* Server-owned sentence, rendered verbatim like Settings → Agent Harness
-                              does: it names this harness's own sign-in, which Kiro Crew
-                              neither performs nor can check. */}
+                          {/* Server-owned sentence, rendered like Settings → Agent Harness does: it
+                              names this harness's own sign-in, which Kiro Crew neither performs nor can check. */}
                           {shown.auth?.signs_in_separately && shown.auth.sign_in_remedy ? (
-                            <p className="text-[12px] leading-relaxed text-muted">{shown.auth.sign_in_remedy}</p>
+                            <p className="text-[12px] leading-relaxed text-muted">{localizedServerCopy(shown.auth.sign_in_remedy)}</p>
                           ) : null}
                           {/* Nothing to re-check on an agent that is installed, ready
                               and allowed to start: the only action left is to use it.
@@ -1134,6 +1135,7 @@ function OtherCodingAgents({
                                 : () => recheckMut.mutate(shown.id)
                             }
                             rechecking={recheckMut.isPending && recheckMut.variables === shown.id}
+                            stillMissing={recheckMut.isSuccess && recheckMut.variables === shown.id && shown.installed === 'missing'}
                           />
                           {/* No hand-off: the agent choice failed to save, and this
                               setup gate hides the chat the hand-off would open. The
@@ -1451,7 +1453,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
           || (!!relockStatus.login_command && relockStatus.login_command !== BARE_LOGIN_COMMAND)}
       />,
     )
-    : <>{screen}</>)
+    : <SetupScreenUnlessOffline statusError={statusQuery.error}>{screen}</SetupScreenUnlessOffline>)
   const prerequisite = statusQuery.data
 
   // An older gateway has no prerequisite API and must retain its existing
@@ -1666,6 +1668,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         onRetryBackends={() => { void backendsQuery.refetch() }}
         onRecheck={() => kasRecheckMut.mutate(ACP_BACKEND_KAS)}
         rechecking={kasRecheckMut.isPending}
+        stillMissing={kasRecheckMut.isSuccess && kasProbe?.installed === 'missing'}
         recheckError={kasRecheckMut.isError
           ? setupMarkerErrorMessage(kasRecheckMut.error)
             ?? i18nT('components.kiroPrerequisiteGate.agent_recheck_failed', { name: acpBackendName({ id: ACP_BACKEND_KAS }) })

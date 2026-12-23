@@ -74,6 +74,7 @@ import { showsSubagentWork } from '../chat/sessionLane'
 import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 import { BotMessagingColumn } from './botMessaging/BotMessagingColumn'
 import { useOpenChannel } from './botMessaging/useBotMessaging'
+import { useMoveToBackgroundShortcut } from '../chat/backgroundTasks/moveAllToBackground'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -677,6 +678,10 @@ export function MembersPageThreadColumn({
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
+  // The thread answers the move-to-background chord on its dictation key's
+  // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
+  // composer has no stop key, so neither answers it there.
+  useMoveToBackgroundShortcut(activeSlot && threadView.chatUncovered && !sidePanel.panelSessionFocused ? activeSlot : null)
   const { patrol } = rosterSignals
   const { openMember, openArtifactInThread } = navigation
   const { closeTeamView, teamMembers } = teamView
@@ -1012,7 +1017,7 @@ export function MembersPageThreadColumn({
                      The agent name is the roster's `kiro_agent`, a value (it
                      may be the server's mask, or empty); never a file path,
                      since the file can live in more than one folder. */
-                  <div className="flex items-center gap-3 px-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
+                  <div className="flex items-center gap-3 pl-rail-offset-4 pr-rail-offset-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
                     <div className="min-w-0 flex-1">
                       <p>{active.kiro_agent ? t('pages.membersPage.agent_missing_notice', { agent: active.kiro_agent }) : t('pages.membersPage.agent_missing_notice_unnamed')}</p>
                       <p className="text-muted">

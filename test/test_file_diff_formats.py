@@ -926,6 +926,36 @@ def test_a_tar_member_edited_to_the_same_size_lists_differently(tmp_path):
     assert before.splitlines()[1] == after.splitlines()[1]  # the untouched member lists alike
 
 
+def _old_gnu_sparse(extents: list[tuple[int, bytes]], size: int) -> bytes:
+    """A tar of one old GNU sparse member, each extent's bytes stored for its offset."""
+    info = tarfile.TarInfo("disk.img")
+    info.type = tarfile.GNUTYPE_SPARSE
+    data = b"".join(chunk for _offset, chunk in extents)
+    info.size = len(data)
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    for index, (offset, chunk) in enumerate(extents):
+        header[386 + 24 * index : 410 + 24 * index] = b"%011o\0%011o\0" % (offset, len(chunk))
+    header[483:495] = b"%011o\0" % size  # the expanded size
+    header[148:156] = b" " * 8
+    header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header) + data + bytes(-len(data) % 512) + bytes(1024)
+
+
+def test_an_old_gnu_sparse_member_edited_in_place_lists_differently(tmp_path):
+    def listing(name: str, extents: list[tuple[int, bytes]]) -> str:
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(_old_gnu_sparse(extents, 16384))
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    first = listing("first", [(0, b"head"), (8192, b"tail")])
+    assert first.startswith("disk.img\t16384\t") and first.endswith("\tS 0644\n")
+    assert first == listing("again", [(0, b"head"), (8192, b"tail")])
+    assert first != listing("edited", [(0, b"head"), (8192, b"tall")])  # a stored byte
+    assert first != listing("moved", [(0, b"head"), (4096, b"tail")])  # an extent's offset
+
+
 def _tar_with(*members: tarfile.TarInfo) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -1205,3 +1235,127 @@ def test_attachment_rows_past_the_output_cap_stop_before_the_rest_are_built(tmp_
         formats_docs.write_notebook(src, sink, outputs=False)
     assert stop.value.reason == "too_large"
     assert 0 < len(built) < 100
+
+
+@pytest.mark.parametrize(
+    ("head", "kind"),
+    [
+        # A prolog longer than the old 1 KiB sniff window still reaches the root.
+        (b'<?xml version="1.0"?>\n<!-- ' + b"licence text " * 160 + b"-->\n<svg/>", "svg"),
+        # A UTF-16 SVG holds NUL bytes, so it stays binary (hex), byte order mark or
+        # not: the UTF-8 Text view would fold its byte 0D into a line break.
+        ('<?xml version="1.0" encoding="UTF-16"?>\n<svg/>'.encode("utf-16-le"), "binary"),
+        ('<?xml version="1.0" encoding="UTF-16"?>\n<svg/>'.encode("utf-16"), "binary"),
+        (b"\xfe\xff" + "<svg>".encode("utf-16-be"), "binary"),
+        # A head that cuts the root's start tag still names the root.
+        (b'<svg xmlns="http://www.w3.org/2000/svg" ' + b'data-x="1" ' * 1000, "svg"),
+        (b'<html xmlns="http://www.w3.org/1999/xhtml" ' + b'data-x="1" ' * 1000, "text"),
+        # Every parser error is "not an SVG": an encoding it cannot read, an entity
+        # that names another entity or an external file, a root name still cut.
+        (b'<?xml version="1.0" encoding="x-unknown-encoding"?>\n<svg/>', "text"),
+        (b'<!DOCTYPE svg [<!ENTITY a "x"><!ENTITY b "&a;&a;">]>\n<svg a="&b;"/>', "text"),
+        (b'<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/hostname">]>\n<svg a="&x;"/>', "text"),
+        (b"<svg", "text"),
+        (b"<svgz/>", "text"),
+    ],
+)
+def test_svg_detection_reads_the_prolog_with_a_parser(head, kind):
+    assert detect_kind("drawing", head) == kind
+
+
+def test_a_dense_plain_entity_fills_the_whole_head_and_is_expanded_one_level():
+    # A dense plain-entity head that fills the 8,192-byte window, root tag closed: it is
+    # still read as `svg`. (What the parser expands is measured in the spec, not here.)
+    head = b'<!DOCTYPE svg [<!ENTITY a "' + b"x" * 4075 + b'">]>\n<svg a="' + b"&a;" * 1358 + b'"/>'
+    assert len(head) == 8192
+    assert detect_kind("drawing", head) == "svg"
+
+
+def _pretty(tmp_path: Path, name: str, text: str) -> str:
+    src = tmp_path / f"{name}.json"
+    src.write_text(text, encoding="utf-8")
+    result, out = _norm("json", "pretty", src, tmp_path)
+    assert result.ok, result.reason
+    return out
+
+
+def test_pretty_writes_each_number_as_the_document_spells_it(tmp_path):
+    one = _pretty(tmp_path, "a", '{"v": [1.00000000000000001, 0, 1e5, 2.50]}')
+    assert one == '{\n  "v": [\n    1.00000000000000001,\n    0,\n    1e5,\n    2.50\n  ]\n}\n'
+    assert one != _pretty(tmp_path, "b", '{"v": [1.00000000000000002, 0, 1e5, 2.50]}')
+    assert one != _pretty(tmp_path, "c", '{"v": [1.00000000000000001, -0, 1e5, 2.50]}')
+    # JSON Lines records too, and the rest of the layout is json.dumps's own.
+    value = {"é": ["x\n", None, True, {}, [], 1.5, 10**30]}
+    assert _pretty(tmp_path, "d", json.dumps(value)) == (
+        json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    )
+    assert "0.10000000000000001" in _pretty(tmp_path, "e", '{"a": 1}\n[0.10000000000000001]\n')
+
+
+def test_pretty_writes_a_document_nested_as_deep_as_the_parser_reads(tmp_path):
+    out = _pretty(tmp_path, "deep", "[" * 900 + "-0" + "]" * 900)
+    assert out.count("[") == 900 and "-0" in out
+
+
+def test_a_notebook_json_payload_keeps_its_exact_numbers(tmp_path):
+    def outputs(number: str) -> str:
+        src = tmp_path / f"n{number}.ipynb"
+        src.write_text(
+            '{"nbformat": 4, "cells": [{"cell_type": "code", "source": "x", "outputs": '
+            '[{"output_type": "execute_result", "data": {"application/json": {"v": '
+            + number
+            + "}}}]}]}",
+            encoding="utf-8",
+        )
+        result, out = _norm("notebook", "cells_outputs", src, tmp_path)
+        assert result.ok
+        return out
+
+    assert outputs("0.100000000000000001") != outputs("0.100000000000000002")
+    assert outputs("0") != outputs("-0")
+
+
+def test_a_dotdot_component_is_kept_as_written_in_the_sort_key(tmp_path):
+    def listing(name: str, names: list[str]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for member in names:
+                info = tarfile.TarInfo(member)
+                body = member.encode()
+                info.size = len(body)
+                tf.addfile(info, io.BytesIO(body))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    # Where an extract writes `a/../item` depends on the tool, so a name with a `..` is
+    # its own path: it sorts by the parts as written, never as the path one tool resolves.
+    # Written as `a/../c` it sorts before `b/x`; resolved to `c` it would sort after it.
+    rows = listing("three", ["b/x", "a/../c"]).splitlines()
+    assert [row.split("\t")[0] for row in rows] == ["a/../c", "b/x"]
+
+
+def test_rewrapping_a_pdf_attachment_is_no_change(tmp_path):
+    def cell(mime: str, payload: str) -> dict:
+        return {"cell_type": "markdown", "source": "x", "attachments": {"f": {mime: payload}}}
+
+    data = base64.b64encode(bytes(range(200))).decode()
+    wrapped = "\n".join(data[i : i + 76] for i in range(0, len(data), 76))
+    for mime in ("application/pdf", "APPLICATION/PDF", "image/png"):
+        tag = mime.replace("/", "-")
+        assert _cells_of(tmp_path, f"a-{tag}", [cell(mime, data)]) == _cells_of(
+            tmp_path, f"b-{tag}", [cell(mime, wrapped)]
+        )
+    # A type that may be text still counts every space: audio and video too (an
+    # ``audio/x-mpegurl`` playlist is text), so re-wrapping one shows as a change.
+    for mime in ("application/xml", "audio/mpeg", "video/mp4"):
+        tag = mime.replace("/", "-")
+        assert _cells_of(tmp_path, f"c-{tag}", [cell(mime, data)]) != _cells_of(
+            tmp_path, f"d-{tag}", [cell(mime, wrapped)]
+        )
+    playlist = "#EXTM3U\n#EXTINF:1,Track one\nhttp://example.invalid/a.mp3\n"
+    assert _cells_of(tmp_path, "e", [cell("audio/x-mpegurl", playlist)]) != _cells_of(
+        tmp_path, "f", [cell("audio/x-mpegurl", playlist.replace("Track one", "Track  one"))]
+    )

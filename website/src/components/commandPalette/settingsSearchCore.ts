@@ -37,7 +37,7 @@ import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
 import { fuzzyMatch } from '../../utils/fuzzyMatch'
-import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
@@ -139,13 +139,10 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
   'developer.folder-conductor',
-  'developer.mark-out-of-date-dashboard-fields',
-  'developer.wake-bots-to-update-out-of-date-fields',
   'developer.agent-harness-for-worker-chats',
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',
   'developer.artifacts-via-crew-api',
-  'developer.worker-guidance-for-conductor-chats',
   'developer.session-environments',
   'developer.kiro-managed-environments',
 ])
@@ -243,6 +240,12 @@ export interface SettingsSearchGovernance {
    */
   remoteControlShown?: boolean
   /**
+   * Whether Settings > Chat > Sessions draws Default Approval Mode: the shared
+   * approval-mode gate (`useCanSetApprovalModes`). `false` withholds the entry,
+   * so a teammate is not sent to a row that is not drawn for them.
+   */
+  approvalModesShown?: boolean
+  /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
    * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
@@ -291,10 +294,6 @@ export function settingEntryOffered(
   if (entry.configKey === 'dashboard.auto_open_conductor_board') return crewModeEnabled()
   // Slack > Behavior draws Always use conductor mode wherever conductor mode is offered.
   if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
-  // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
-  if (entry.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake') {
-    return readPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
-  }
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
@@ -305,6 +304,7 @@ export function settingEntryOffered(
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
+  if (entry.configKey === 'dashboard.default_approval_mode') return governance.approvalModesShown !== false
   // Feature Previews draws Kiro Managed Environments where its sign-in values are set
   // or the stored switch is on (so it can be turned off); the LTS check above still wins.
   if (entry.id === MANAGED_ENV_PREVIEW_SETTING_ID) {

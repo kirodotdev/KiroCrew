@@ -1,7 +1,6 @@
 """``!jobs``: list and stop a native Slack thread's KAS background jobs from the thread.
 
-With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's session runs
-long calls as background jobs (``acp.kas_background_jobs``). Only the model could see
+A native Slack thread's session runs long calls as background jobs (``acp.kas_background_jobs``). Only the model could see
 or stop them there; this gives the people in the thread the same controls a dashboard
 chat has:
 

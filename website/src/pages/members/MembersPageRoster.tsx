@@ -723,7 +723,7 @@ export function MembersPageRosterColumn({
                 count reads as a dash until the retry refreshes the list — the SAME
                 dash a failed arrival read shows: one treatment of "count unknown",
                 not a dash in one case and a vanished line in the other. */}
-            <div className={`px-4 pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
+            <div className={`${rosterDrawerAvailable ? 'px-4' : 'pl-rail-offset-4 pr-rail-offset-4'} pb-2 ${ROW_STATUS_CLS} text-muted flex items-center justify-between gap-2`} data-testid="member-count">
               {/* "N of M" while any filter (not the search) narrows the list, so
                   the header never contradicts a 1-row or empty view below it.
                   With no roster to count (the read failed, or the post-create

@@ -123,7 +123,7 @@ install smokes check the INSTALLED tree: both `scripts/smoke-macos-install.sh` a
 `scripts/smoke-windows-install.ps1` refuse a tree that carries
 `backend-dist/kiro-cli/`, and the Electron shell exports no kiro-cli directory to
 the gateway (`website/electron/gateway-env.js`). A kiro-cli the user installed
-themselves is still found by the backend while the Kiro CLI harness exists.
+themselves is not used for chats.
 
 ### Bundled KAS engine — the `agent.kas_bundle` route with no download
 
@@ -652,8 +652,11 @@ same way). Key details:
 - **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
   launchers embed the build machine's absolute `python.exe` in their `#!` line,
   and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
-  `packaging/relocate_windows_scripts.py`, which replaces each one with
-  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  `packaging/relocate_windows_scripts.py`, which writes each one's script out as
+  `<name>-script.py` and rewrites `<name>.exe` with the same stub, a `#!` naming
+  `<launcher_dir>\..\python.exe`, and a bootstrap that runs that script with
+  the caller's arguments as a list. It writes no `.cmd`, which cmd.exe would
+  parse, splitting an argument at `&` and expanding `%NAME%` in it
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
@@ -1316,45 +1319,16 @@ failure worse than the transient one the gate prevents. Like `resolver_gate` it
 needs `node`, and logs a visible SKIP rather than failing when none is on PATH,
 so a `node`-less build environment still produces a bundle (unvalidated).
 
-The gateway-hosted dashboard then checks both prerequisites needed by the ACP
-provider:
-
-1. It discovers `kiro-cli` on the inherited
-   `PATH`, `~/.local/bin`, `~/.cargo/bin`, Homebrew locations, or the macOS
-   `Kiro CLI.app` bundle.
-2. It verifies the first candidate selected by the shared ACP resolver with
-   `kiro-cli --version`. A broken or untrusted higher-priority candidate blocks
-   readiness instead of approving a later binary that ACP would not launch.
-3. It verifies authentication with `kiro-cli whoami`.
-
-If either check fails, the shared React setup gate appears in both the desktop
-shell and browser dashboard. Kiro Crew performs neither setup step: the gate
-links out to <https://kiro.dev/cli/> to obtain the CLI, and names the commands
-the user runs to sign in — `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both
-tiers are shown because the browser portal the bare command opens offers a free
-Builder ID alongside organization SSO, so an SSO user who picks the wrong one
-authenticates successfully and only discovers the mismatch later as models
-missing from their account. The gate's only control is **Check again**, which
-re-probes the host; it opens the dashboard once `kiro-cli whoami` succeeds.
-An installed candidate that cannot start is shown as needing repair rather than
-as merely signed out; one that runs is directly usable for sign-in regardless of
-install source (toolbox, Homebrew, winget, the official installer, or a
-self-updated bundle) — trust is "the CLI runs, and it has a valid login", not
-where it was installed. A broken existing macOS app bundle or Linux user-local
-binary is repaired through the official interactive guide when the upstream
-installer requires terminal confirmation before replacing it. Installation and
-sign-in never start silently in the background. Setup subprocesses receive a
-minimal allowlisted environment rather than the desktop shell's credentials;
-version probes use the strict OS sandbox and hide every known Kiro identity
-store. `whoami` and device-login run for any runnable candidate; they use a
-standard sandbox with a temporary home containing only Kiro identity token
-files, so unrelated AWS, SSH, GitHub, Kubernetes, and Kiro Crew state remain
-unavailable, and POSIX auth still executes a private snapshot of the exact
-resolved bytes. Timed-out commands signal a POSIX process group only
-while its leader still anchors that identity; on Windows, exact retained process
-handles terminate observed descendants without trusting recycled PIDs. Cleanup
-finishes before the gateway permits a retry.
+The gateway-hosted dashboard then checks what the default KAS harness needs:
+Kiro Crew's own engine (the desktop app carries it) and Kiro Crew's own Kiro
+sign-in. On a first run, before setup is finished, a missing one opens the
+shared React first-run setup screens in both the desktop shell and the browser
+dashboard: they show the sign-in, or the reason the engine cannot start (the
+engine download or its error, the sandbox, the agent specs), and let another
+configured harness finish setup instead. Outside a locked LTS gateway, an install that finished setup opens the
+dashboard even when signed out; sign in again from the Kiro account settings. A
+locked LTS build shows only its organization sign-in at startup, with no other
+harness to pick; sign in there. kiro-cli is not needed and is not used.
 Hosting setup in the gateway provides one implementation and one UI for the
 desktop app, local browser, remote browser, Linux, and Windows.
 
@@ -1367,6 +1341,24 @@ main window to the crew, so that crew's own setup runs where its agents will
 only while the port's gateway is this app's own child; an adopted gateway is not
 the app's to stop. If the gateway does not stop, nothing is saved and the app
 keeps using it. The way back is the failure dialog's Start Local Gateway, below.
+
+### A slow gateway is not ended
+
+Two watchers can end a gateway whose event loop is silent: the gateway's own
+stall watchdog (`dashboard/loop_watchdog.py`, 25 s) and the app's liveness
+monitor (`gateway-liveness.js`, six missed probes, about a minute). Both follow
+one deadline, and the gateway sets it. While a silent loop still works
+(`dashboard/loop_progress.py`: its callbacks move on, or the running one gets
+little CPU), the watchdog moves its alarm, up to 145 s of silence, and writes
+the new deadline into the header of its crash-dump file. At six missed probes
+the app reads that header for the child it spawned
+(`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
+Only a probe that timed out waits: a refused connection or a 5xx does not. After
+thirty missed probes, about five minutes, the app restarts the gateway anyway.
+Without a readable deadline for that child the six probes decide alone. That is
+always so on a Windows source install: the app starts the virtual environment's
+`kirocrew.exe`, which runs the gateway as a child of its own, so the pid in the
+header is not the one the app knows.
 
 ### Restart gateway in Settings → About
 
@@ -1395,6 +1387,18 @@ renders draws no restart control of its own, so the card never shows two; on an
 adopted gateway that body keeps its own `POST /api/restart` control. This is the
 control `kirocrew restart` names when it refuses a gateway the app supervises.
 
+### When the app's own gateway dies
+
+A gateway this app spawned that crashes or exits with an error while the
+dashboard is open is started again at once, through the same respawn owner, and
+the main window reconnects without being raised (`restartsAtOnce` and
+`restartExitedGateway` in `gateway-supervisor.js`). The start still probes the
+port first, so a gateway that took it meanwhile is adopted, not doubled. A clean
+exit, `SIGTERM` or `SIGINT` is a stop somebody asked for, and a gateway that dies
+again within a minute of such a restart may keep dying: both are left to the
+liveness monitor's six missed probes. An exit during a quit, an update install,
+the switch to a remote crew or Settings' restart starts nothing here.
+
 ### The gateway-failure dialog
 
 When this launch ends with no usable gateway, the shell shows one dialog
@@ -1403,7 +1407,10 @@ the state). It always offers **Retry**, plus the actions the state allows. While
 the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
 120s"). A timeout on a gateway this app spawned and whose process is still
 running is titled "gateway is not answering" and points at the launch log;
-its Retry keeps that process and waits again. The actions:
+its Retry keeps that process and waits again. A gateway that answers `/api/live`
+and is gone before the dashboard loads does not leave a blank window: when the
+load fails, the splash returns and the wait runs again, which ends at once on
+this dialog when the gateway this app spawned has exited. The actions:
 
 - **Add Remote Crew** / **Edit Remote Crew** opens the remote-crew form
   (`runtime/gateway/remote-crew-prompt.js`) to save or correct the crew this
@@ -1495,6 +1502,11 @@ closes the popup and collapses the labels back to the hamburger. The menu surfac
 uses the dashboard theme because native Windows popups capture window input and
 cannot support hover switching; a narrow IPC bridge keeps command execution and
 standard Electron roles in the main process.
+File > Exit (Quit on Linux) carries `CommandOrControl+Q` itself
+(`app-menu.js`): Electron's `quit` role gives that chord on every platform but
+Windows, so Ctrl+Q quits on both and the titlebar menu shows it beside Exit. The
+key goes through Electron's native accelerator dispatch, not the `app-menu:*`
+IPC, and runs the same `quit` role as a click; macOS keeps the role's own Cmd+Q.
 The View submenu's **Toggle Focus Mode** flips focus mode from the native menu,
 which is the way out that stays visible once focus mode has hidden the
 dashboard's own top-bar toggle; it is a plain item (no check mark, no
@@ -1993,7 +2005,14 @@ clear the quarantine flag.
 
 ### The nested Ask app (`Contents/Applications/`)
 
-The macOS app carries a second, small app, Ask Kiro Crew, at
+**No build ships it now.** The owner decided on 2026-12-22 that Kiro Crew must not install
+a second app that the person was not told about. `website/electron/package.json` has no
+`beforePack` hook and no `mac.extraFiles` entry for it, and
+`website/electron/test/ask-app-packaging.test.js` fails when either comes back. Both
+signing lanes accept an app without `Contents/Applications`. The rest of this section
+describes the build as it was, for the day the app is offered with the person's consent.
+
+The macOS app carried a second, small app, Ask Kiro Crew, at
 `Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
 LTS), which shows the desktop agent's panel
 ([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).
@@ -2249,16 +2268,23 @@ container defers to its image.
 Settings → About shows one automatic-update switch, **Update overnight**
 (`overnight_update`), in the desktop app's window and in a browser. Where the
 app's own updater owns the install, the app reads the same key (and downloads
-nothing by itself until it has read it from the gateway it runs, or for two
-minutes after start when that gateway does not answer:
+nothing by itself until it has read it from the gateway on this computer that its
+main window shows, started by the app or not, or for two minutes after start when
+that gateway does not answer:
 `overnight.createPreferenceGate`; with nothing read and nothing cached it is
 off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
-local gateway the app did not start is never read back, so the value set in the
-window is the app's own (`overnight.savePreference`); a remote crew's switch
-never reaches the app. Where
+local gateway the app did not start is read with the session the main window
+signed in with (the local secret goes only to the app's own gateway), over that
+session's network stack, since the gateway pins a session to the loopback address
+it signed in from (`gateway-arm.js` `cookieFetchImpl`), and a save
+reads the switch back (`overnight.savePreference`); only while the gateway does
+not answer, or answers without the switch (an older gateway), is the value set
+in a window kept, and only from a window showing the main window's gateway. The
+switch of a remote crew (one recorded for its port) never reaches the app, and
+the overnight restart runs only for the gateway the app runs. Where
 `config.local.json` sets `overnight_update`, the switch says so (the note appears
 once a save, a refusal or a check reports the pin) and stays usable, since a
 click is how a removed override is noticed. The app's install-on-quit is owned by

@@ -1,7 +1,6 @@
 """The turn Kiro Agent (KAS) starts in a native Slack thread when a background job ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's KAS
-session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
+A native Slack thread's KAS session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
 starts with background jobs on. A long call then moves to a job, and when the job
 ends KAS starts a turn of its own on the session. A dashboard chat reads that turn
 on its slot (``dashboard.chat_turn.agent_started``); a native thread has no slot, so
@@ -142,8 +141,7 @@ def watch(
     """Read the turns *client*'s KAS session starts for its jobs in this thread.
 
     Registers nothing (False) unless *session_key* is a native thread's and the
-    session started with background jobs on, which the preview being off rules out;
-    nor when *skip* says the typed turn is a pinned answer (it posts for another
+    session started with background jobs on; nor when *skip* says the typed turn is a pinned answer (it posts for another
     conversation). A review-mode channel is watched too, so its wake is kept for the
     next message there (the runner posts nothing while review applies). Never raises.
     """
@@ -1233,24 +1231,44 @@ async def seal_stopped(turn: Any) -> None:
     """End a stopped wake's reply where it stands: no unsent text, no final reply.
 
     Stops the answer's background writes and closes a Slack stream it opened, so the
-    partial reply and its tool cards stop streaming. What the thread saw stays.
+    partial reply and its tool cards stop streaming. A reply posted without a stream
+    (Slack refused the stream) keeps the text the thread shows, without its cursor, or
+    goes when it shows only its placeholder; one whose last edit raised is left as it
+    stands. Its reasoning placeholder goes too. What the thread saw stays.
     """
     from kiro_crew.slack import handler as h
 
     answer = turn.answer
     await answer.abandon()
     ts = answer.stream_ts
-    if ts and ts != h._REVIEW_PLACEHOLDER_TS and answer.use_slack_stream:
-        from kiro_crew.slack.agent_sessions.fence import outside_turn
+    if ts == h._REVIEW_PLACEHOLDER_TS:
+        return
+    if answer.use_slack_stream:
+        if ts:
+            await _outside_fence(turn.slack.stop_stream(turn.channel, ts))
+        return
+    if ts and answer.shown:
+        await _outside_fence(h._safe_update(turn.slack, turn.channel, ts, answer.shown))
+    elif ts and answer.shown == "":
+        await _outside_fence(turn.slack.delete_message(turn.channel, ts))
+        answer.stream_ts = answer.shown = None
+    if answer.thinking_ts:
+        await _outside_fence(turn.slack.delete_message(turn.channel, answer.thinking_ts))
+        answer.thinking_ts = None
 
-        try:
-            # Content-free, so outside the turn's Stop fence: a native Stop that
-            # muted this turn without knowing its stream would drop it otherwise.
-            await asyncio.create_task(
-                turn.slack.stop_stream(turn.channel, ts), context=outside_turn()
-            )
-        except Exception:  # noqa: BLE001 -- Slack ends the stream on its own timeout
-            logger.debug("stopped wake stream not closed", exc_info=True)
+
+async def _outside_fence(write: Any) -> None:
+    """Run a stopped wake's write that shows nothing new, best-effort.
+
+    Outside the turn's Stop fence: a native Stop that muted this turn without knowing
+    its messages would drop it otherwise.
+    """
+    from kiro_crew.slack.agent_sessions.fence import outside_turn
+
+    try:
+        await asyncio.create_task(write, context=outside_turn())
+    except Exception:  # noqa: BLE001 -- the message stays as it stands
+        logger.debug("stopped wake reply not sealed", exc_info=True)
 
 
 def _owe_recovery(turn: Any, what: str) -> None:

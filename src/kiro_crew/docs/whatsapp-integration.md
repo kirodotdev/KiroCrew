@@ -186,7 +186,7 @@ Attachments follow the same answer: files are downloaded only for numbers that
 group admits.
 
 A turn from anyone other than you runs with no tools at all, and only the default
-`kiro-cli` backend and `kas` can run such a turn. On any other
+`kas` backend can run such a turn. On any other
 `agent.acp_backend`, every message from someone else is refused with "This
 account cannot answer you on its current setup. Ask its owner." The gateway warns
 about this at startup when your settings admit other people. It also warns when
@@ -244,7 +244,8 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   message instead.
 - **Tool approval arrives as a numbered question**: the agent does not use tappable
   buttons here, so it asks and you reply `1` (approve), `2` (deny) or
-  `3` (trust this session). No reply within five minutes denies. Only the linked
+  `3` (trust this session). A trusted session still asks about each cloud command
+  that cannot be undone. No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
 - **Photos, voice notes and documents you send are read** (a voice note is

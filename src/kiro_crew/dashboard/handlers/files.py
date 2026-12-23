@@ -66,6 +66,7 @@ from kiro_crew import (  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    fsync_dir,
     open_access_control_source,
     pinned_parent_replace_supported,
 )
@@ -83,13 +84,17 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    ALL_CHATS_CHOICES,
     DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    all_chats_choice,
+    all_chats_stored,
     link_pattern_url_ok,
 )
+from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
@@ -349,6 +354,9 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.file_diff import (  # noqa: F401 - owner: editor
+    disposition as _diff_disposition,
+)
 from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
 from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
     bytes_over_budget,
@@ -422,6 +430,7 @@ from kiro_crew.hooks import (  # noqa: F401
     safe_read_file_bytes,
     safe_read_prefix,
     unc_probe_allowed,
+    unc_root_refused,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io

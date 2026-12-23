@@ -1217,6 +1217,7 @@ Collecting diagnostics bundle (secrets are redacted)...
   ✅ bundle: <TMP>/diag.zip
      2 file(s) · 3 secret(s) redacted
      skipped (not found): gateway.log
+  ⚠️  Check the zip for chat text and personal details before you share it.
 
   Open a GitHub issue (then drag the zip in):
   https://example.invalid/issues/new
@@ -1293,6 +1294,7 @@ def test_bundle_mode_warns_about_a_login_the_scrub_left(host, capsys, monkeypatc
         "     0 file(s) · 0 secret(s) redacted\n"
         "  ⚠️  1 login occurrence(s) left in 1 file(s) (gateway.log):"
         " search the zip for your login before posting it.\n"
+        "  ⚠️  Check the zip for chat text and personal details before you share it.\n"
         "\n  Open a GitHub issue (then drag the zip in):\n"
     ) in out
 

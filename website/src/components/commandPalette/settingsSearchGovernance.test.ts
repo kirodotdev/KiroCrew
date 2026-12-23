@@ -29,7 +29,7 @@ import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
 import { sseStatus } from '../../store/dashboardSlice'
 import type { ResourceProvider } from './types'
-import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
 
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
@@ -89,6 +89,7 @@ const GOVERNED_IDS = new Set([
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
+  'chat.default-approval-mode',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -166,14 +167,8 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(entry, ON)).toBe(false)
   })
 
-  it('offers the stale-wake switch only while the stale-fields mark draws it', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake')
-    if (!entry) throw new Error('the stale-wake switch is missing from the registry')
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
-    expect(settingEntryOffered(entry, ON)).toBe(false)
-    setPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS, true)
-    expect(settingEntryOffered(entry, ON)).toBe(true)
-    localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
+  it('has no out-of-date fields switch: the mark and the wake are always on', () => {
+    expect(SETTINGS_REGISTRY.some(e => e.labelKey.startsWith('pages.developer.featurePreviewsTab.dashboard_stale'))).toBe(false)
   })
 
   it('the two governed answers do not leak into each other', () => {
@@ -247,6 +242,14 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: false })).toBe(false)
     expect(settingEntryOffered(card, { ...ON, remoteControlShown: true })).toBe(true)
     expect(settingEntryOffered(otherEntry(), { ...ON, remoteControlShown: false })).toBe(true)
+  })
+
+  it('offers Default Approval Mode only through the shared approval-mode gate', () => {
+    // The row is drawn by `useCanSetApprovalModes`; a teammate's hit would land on nothing.
+    const row = entryById('chat.default-approval-mode')
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: true })).toBe(true)
+    expect(settingEntryOffered(row, { ...ON, approvalModesShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, approvalModesShown: false })).toBe(true)
   })
 
   it('withholds Show cursor motion only once Computer Use is known not to draw it', () => {

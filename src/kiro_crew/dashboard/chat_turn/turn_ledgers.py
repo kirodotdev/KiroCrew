@@ -24,6 +24,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, turn_follows_chat_mode
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
@@ -287,6 +288,9 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
+    # A retry follows no mode when the turn it repeats followed none. Said either way:
+    # a crew's steer takes the owner mark off this entry, and its text is still the crew's.
+    _recovery_meta[OUTSIDE_TEXT_META_KEY] = not turn_follows_chat_mode(slot)
     if turn._sound_automation is not None:
         # A queue batch's explicit verdict and a peer's server mark survive a
         # retry. True keeps the peer quiet; False tells the drain not to fall

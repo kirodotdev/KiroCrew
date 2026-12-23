@@ -20,7 +20,7 @@ import pytest
 from platform_compat_helpers import _fake_windows_bins
 
 from kiro_crew import platform_compat as pc
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_platform_compat family does (see conftest.py).
@@ -153,6 +153,138 @@ class TestTaskkillErrorMapping:
             pc.kill_pid(99999, pc.SIGKILL)
         with pytest.raises(OSError):
             pc.kill_process_tree(99999, pc.SIGKILL)
+
+
+class TestKillProcessTreeSurvivors:
+    """``taskkill /T`` walks one snapshot; the drain from the held root ends what it missed."""
+
+    @staticmethod
+    def _fake_windows_root(monkeypatch, rc: int, drain) -> list[int]:
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        _fake_windows_bins(monkeypatch)
+        monkeypatch.setattr(
+            pc.subprocess,
+            "run",
+            lambda *_a, **_kw: types.SimpleNamespace(returncode=rc, stdout=b"", stderr=b""),
+        )
+        monkeypatch.setattr(pc, "_open_process_termination_handle", lambda pid, **_kw: 7)
+        monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda _h: (4242, 100, None))
+        monkeypatch.setattr(pc, "_drain_windows_process_tree", drain)
+        closed: list[int] = []
+        monkeypatch.setattr(pc, "close_process_handle", closed.append)
+        return closed
+
+    @pytest.mark.parametrize(("rc", "raised"), [(0, None), (128, ProcessLookupError)])
+    def test_the_tree_is_drained_from_the_root_held_across_taskkill(self, monkeypatch, rc, raised):
+        """Exit 0, and exit 128 (a root that already exited), both drain from the held root."""
+        drained: list[dict[int, int]] = []
+        closed = self._fake_windows_root(
+            monkeypatch, rc, lambda state, **_kw: drained.append(dict(state.handles)) or True
+        )
+        if raised is None:
+            assert pc.kill_process_tree(4242, pc.SIGKILL) is True
+        else:
+            with pytest.raises(raised):
+                pc.kill_process_tree(4242, pc.SIGKILL)
+        assert drained == [{4242: 7}]
+        assert closed == [7]
+
+    @pytest.mark.parametrize("root_running", [False, True], ids=["root_gone", "root_running"])
+    def test_a_survivor_is_named_once_the_drain_gives_up(self, monkeypatch, root_running):
+        """A walk error is retried; a drain that runs out of time names what it could not
+        confirm, the walk error before it and what still runs, as a ``TimeoutError`` while
+        the root still runs."""
+        deadlines: list[float | None] = []
+
+        def drain(state, *, deadline=None):
+            deadlines.append(deadline)
+            if len(deadlines) == 1:
+                raise OSError("Windows descendant ancestry incomplete")
+            state.handles[5151] = 9
+            raise pc.WindowsTreeDrainPending(root_pid=4242, pending=1)
+
+        closed = self._fake_windows_root(monkeypatch, 0, drain)
+        # Handle 9 is the child; handle 7, the root's, reads active only while it runs.
+        active = {7, 9} if root_running else {9}
+        monkeypatch.setattr(pc, "process_handle_active", lambda handle: handle in active)
+        # A slow worker still retries: the second walk ends the drain, not the bound.
+        monkeypatch.setattr(pc, "_WINDOWS_TREE_REAP_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
+        running = r"2 still running \[4242, 5151\]" if root_running else r"1 still running \[5151\]"
+        why = r"1 not confirmed gone after a walk failed: Windows descendant ancestry incomplete; "
+        with pytest.raises(OSError, match=why + running) as excinfo:
+            pc.kill_process_tree(4242, pc.SIGKILL)
+        # Exactly one class each: a root still running is a stop under way, not a refusal.
+        assert type(excinfo.value) is (TimeoutError if root_running else OSError)
+        # One stop has one bound: the retry gets the deadline the first walk had.
+        assert len(deadlines) == 2
+        assert deadlines[0] is not None and deadlines[1] == deadlines[0]
+        assert sorted(closed) == [7, 9]
+
+    def test_a_walk_that_fails_past_the_deadline_names_its_error(self, monkeypatch):
+        """A walk that fails once the deadline has passed is not retried; its error is the
+        reason the tree is unconfirmed."""
+        attempts: list[object] = []
+
+        def drain(state, **_kw):
+            attempts.append(state)
+            raise OSError("Windows descendant handles unavailable")
+
+        closed = self._fake_windows_root(monkeypatch, 0, drain)
+        monkeypatch.setattr(pc, "process_handle_active", lambda _handle: False)
+        # A zero bound puts the deadline at the moment the drain starts, so the first failed
+        # walk is already past it: the walk runs once and nothing sleeps.
+        monkeypatch.setattr(pc, "_WINDOWS_TREE_REAP_TIMEOUT_SECS", 0)
+        with pytest.raises(
+            OSError,
+            match=r"the walk failed: Windows descendant handles unavailable; 0 still running \[\]",
+        ):
+            pc.kill_process_tree(4242, pc.SIGKILL)
+        assert len(attempts) == 1
+        assert closed == [7]
+
+    @pytest.mark.skipif(not pc.IS_WINDOWS, reason="taskkill and process handles are Windows-only")
+    def test_a_root_that_already_exited_does_not_leave_its_child_running(
+        self, monkeypatch, tmp_path
+    ):
+        # A slow worker still drains the tree: the kill's walk, not the bound, ends the child.
+        monkeypatch.setattr(pc, "_WINDOWS_TREE_REAP_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
+        python = getattr(sys, "_base_executable", sys.executable)
+        pid_file = tmp_path / "child.pid"
+        # Teardown creates the stop file, so a child the test holds no handle for still exits.
+        stop_file = tmp_path / "stop"
+        child = (
+            "import os, time\n"
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "end = time.monotonic() + 300\n"
+            f"while not os.path.exists({str(stop_file)!r}) and time.monotonic() < end:\n"
+            "    time.sleep(0.1)\n"
+        )
+        root = subprocess.Popen(
+            [python, "-c", f"import subprocess; subprocess.Popen([{python!r}, '-c', {child!r}])"],
+            cwd=tmp_path,
+        )
+        handle: int | None = None
+        try:
+            # The Popen keeps the exited root's process object, so its pid is not reused.
+            root.wait(timeout=30)
+            child_pid = int(wait_until(lambda: pid_file.is_file() and pid_file.read_text()))
+            handle = pc._open_process_termination_handle(child_pid)
+            assert handle is not None
+            with pytest.raises(ProcessLookupError):
+                pc.kill_process_tree(root.pid, pc.SIGKILL)
+            # No stop file exists before teardown: the child outlives this wait's default
+            # bound, so only the kill ends it in time.
+            wait_until(lambda: not pc.process_handle_active(handle))
+        finally:
+            # A wait that timed out above must not leave the root or its child running.
+            stop_file.touch()
+            if root.poll() is None:
+                root.kill()
+                root.wait(timeout=30)
+            if handle is not None:
+                pc.terminate_process_handle(handle)
+                pc.close_process_handle(handle)
 
 
 class TestKillAsyncVariants:

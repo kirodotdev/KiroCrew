@@ -1432,6 +1432,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.default-approval-mode",
+    "label": "Default Approval Mode",
+    "labelKey": "settings.chat.defaultApprovalMode.label",
+    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
+  },
+  {
     "id": "chat.default-for-new-sessions",
     "params": {
       "sub": "sessions"
@@ -1782,6 +1795,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "agent.kas_auto_background"
   },
   {
     "id": "chat.new-session-folders",
@@ -2872,6 +2899,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.dynamic_dashboard_cards"
   },
   {
+    "id": "developer.automations-tab",
+    "label": "Automations tab",
+    "labelKey": "pages.developer.featurePreviewsTab.automations",
+    "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.bot-messaging",
     "label": "Bot messaging",
     "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",
@@ -2982,19 +3021,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kiro-agent-background-jobs",
-    "label": "Kiro Agent background jobs",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
-    "description": "Each job that ends starts a turn, which uses credits.",
-    "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
@@ -3049,19 +3075,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.let-installed-apps-chat-with-your-bots",
     "label": "Let installed Apps chat with your Bots",
     "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
-    "hint": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.mark-out-of-date-dashboard-fields",
-    "label": "Mark out-of-date Dashboard fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+    "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3086,7 +3100,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
-    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
+    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3108,47 +3122,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
-    "id": "developer.move-long-commands-to-the-background-automatically",
-    "label": "Move long commands to the background automatically",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "agent.kas_auto_background"
-  },
-  {
-    "id": "developer.pause-agent-work-until-your-usage-limit-resets",
-    "label": "Pause agent work until your usage limit resets",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
-    "hint": "When your plan's usage limit runs out and says when it resets, Kiro Crew's own sub-agents, scheduled jobs and background tasks wait for the reset instead of failing. You get one notice per limit.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.phone-widgets",
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
     "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.quick-worker-check-before-a-hard-choice",
-    "label": "Quick worker check before a hard choice",
-    "labelKey": "pages.developer.featurePreviewsTab.worker_grill",
-    "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3245,35 +3222,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.usage-limit-windows",
-    "label": "Usage limit windows",
-    "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
-    "hint": "When a Kiro usage limit names its window (5-hour, weekly or monthly), the error card says which one ran out and when it resets, and the usage pill and its popup show a bar for each window.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
     "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.wake-bots-to-update-out-of-date-fields",
-    "label": "Wake bots to update out-of-date fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_wake",
-    "description": "Uses model credits.",
-    "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3304,17 +3256,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
-  },
-  {
-    "id": "developer.worker-guidance-for-conductor-chats",
-    "label": "Worker guidance for conductor chats",
-    "labelKey": "pages.developer.featurePreviewsTab.conductor_worker_guidance",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3511,18 +3452,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    }
-  },
-  {
-    "id": "display.keep-the-roster-open-on-the-bots-page",
-    "label": "Keep the roster open on the Bots page",
-    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
-    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "dock"
     }
   },
   {

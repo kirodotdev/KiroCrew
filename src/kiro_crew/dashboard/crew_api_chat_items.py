@@ -13,10 +13,18 @@ requests. An id no listed chat has, an incognito or temporary chat's included, i
 What it answers: the list envelope of ``message`` items, oldest first with ``order=asc``
 and newest first with ``desc`` (the default), paged by ``after`` (an item id of
 this chat), ``limit`` (1 to 100, default 20) and ``order``, with the 400s of
-``GET /v1/conversations/{conversation_id}/items``. The rows are the transcript the
-dashboard's whole read gets for the chat: every chained file, the rows a size rotation
-archived included (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows not saved yet,
-without the rows behind a cron tab's display floor. A page is first read from the
+``GET /v1/conversations/{conversation_id}/items``. A page is then cut before the item,
+after its first, that would take its serialized items past the slot detail page's byte
+budget (``SLOT_DETAIL_PAGE_BYTE_BUDGET``), or at its end. ``after`` reads on after the
+first item with the id it names in the page's order, so when items follow the cut the
+page ends on an item whose id no item before it has: the last one up to the cut, else
+the first one past it, where the page passes the budget; a page none of whose items has
+such an id is not cut. A page cut short says ``has_more``, with ``last_id`` on its last
+item. The cut does not count ``crew_tool_data.FIELDS``.
+The rows are the transcript the dashboard's whole read gets for the chat: every
+chained file, the rows a size rotation archived included
+(``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows
+not saved yet, without the rows behind a cron tab's display floor. A page is first read from the
 newest rows alone (the dashboard's own bounded page, under the same derivation fence,
 cut at a turn opener), and from the whole transcript only when those rows cannot give
 the page the whole read gives (:func:`_window_items`): the newest page of a long chat
@@ -59,7 +67,12 @@ row's ``ts`` as the dashboard's chat rows carry it, copied unchanged (``null`` w
 row has none), so a reader can place the item among the rows it reads from ``/api``; a
 call's is the ``ts`` of the row that opened it. An ``mcp_call``'s ``crew.tool_call_id``
 is the call's ``meta.tool_call_id`` (``null`` when it names none), the key the
-dashboard gives a tool row's live state.
+dashboard gives a tool row's live state, redacted whatever the owner's setting. Beside
+it are the ``kind`` and the ``status`` word (``failed`` included, which the top-level
+fields do not tell) the engine gave the call, each ``null`` when it gave none and for a
+row saved before they were kept. A call that never ended keeps the last status the engine
+gave. The other ``crew_tool_data.FIELDS`` are always ``null`` here: no row keeps them, and
+only the live stream gives them.
 
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
@@ -69,6 +82,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 from typing import Any, Final
 
@@ -83,6 +97,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _bad, _Invalid
+from kiro_crew.dashboard.crew_tool_data import FIELDS, META_KEY, SAVED, saved_fields, shown_id
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -321,12 +336,14 @@ def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
         "arguments": _tool_text(meta.get("input"), owner) or "",
         "output": _tool_text(meta.get("output"), owner),
         "error": None,
-        # The opening row's: a later row of the call changes only arguments and output.
-        # Redacted like every other meta string the dashboard sends; the raw id still
-        # groups the call's rows in ``_items``.
+        # The opening row's: a later row of the call changes only arguments, output and
+        # what the engine said of it.
+        # The id is redacted whatever the owner's setting, as the stream and an approval
+        # give it; the raw id still groups the call's rows in ``_items``.
         "crew": {
             "ts": _ts(row, owner),
-            "tool_call_id": _redacted(_call_id(row), owner=owner) or None,
+            "tool_call_id": shown_id(_call_id(row)),
+            **saved_fields(meta.get(META_KEY)),
         },
     }
 
@@ -378,6 +395,8 @@ def _items(
                 # The same call again (its result landed): what the newer row holds wins.
                 newer = _tool_item(row, owner)
                 calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
+                said = {k: newer["crew"][k] for k in SAVED if newer["crew"][k]}
+                calls[call]["crew"].update(said)
                 continue
             else:
                 item = {"id": _id("mcp_", row), **_tool_item(row, owner)}
@@ -391,6 +410,43 @@ def _items(
         if message is not None:
             items.append({"id": _id("msg_", row), **message})
     return items
+
+
+def _within_budget(
+    items: list[dict[str, Any]], limit: int, newest_first: bool, after: str | None
+) -> dict[str, Any]:
+    """The page of *items* :func:`_page` gives, cut to the slot detail page's byte budget.
+
+    The cut falls before the item, after the first, that takes the page's serialized
+    items past the budget, else at the page's end. ``after`` reads on after the first item
+    with the id it names in page order, so when items follow the cut the page ends on an
+    item whose id no item before it has: the last one up to the cut, else the first one
+    past it, where the page passes the budget; a page none of whose items has such an id
+    is not cut. An item is counted without ``crew_tool_data.FIELDS``, so what the engine
+    said of a call never changes which items a page holds."""
+    from kiro_crew.dashboard.chat_handlers import SLOT_DETAIL_PAGE_BYTE_BUDGET
+
+    page = _page(items, limit, newest_first, after)
+    data = page["data"]
+    ids = [item["id"] for item in (items[::-1] if newest_first else items)]
+    seen = set(ids[: ids.index(after) + 1] if after is not None else [])
+    cut, used = len(data), 0
+    ends: list[int] = []
+    for index, item in enumerate(data):
+        if cut == len(data):
+            crew = {k: v for k, v in item["crew"].items() if k not in FIELDS}
+            used += len(json.dumps({**item, "crew": crew})) + 2
+            if index and used > SLOT_DETAIL_PAGE_BYTE_BUDGET:
+                cut = index
+        # A page that ends on this item reads on right after it.
+        if item["id"] not in seen:
+            ends.append(index + 1)
+        seen.add(item["id"])
+    if cut == len(data) and not page["has_more"]:
+        return page
+    kept = max([n for n in ends if n <= cut] or ends[:1] or [len(data)])
+    more = kept < len(data) or page["has_more"]
+    return {**page, "data": data[:kept], "last_id": data[kept - 1]["id"], "has_more": more}
 
 
 def _not_found(request: web.Request) -> web.Response:
@@ -449,7 +505,7 @@ async def _list_items(request: web.Request) -> web.Response:
         )
     logger.debug("Crew API chat items: chat=%s items=%d", named, len(items))
     try:
-        return web.json_response(_page(items, limit, newest_first, after))
+        return web.json_response(_within_budget(items, limit, newest_first, after))
     except _Invalid as invalid:
         return _bad(request, str(invalid))
 

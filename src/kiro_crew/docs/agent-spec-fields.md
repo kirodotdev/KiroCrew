@@ -819,10 +819,10 @@ Crew does not apply that rule, on purpose: the app bridge
 `file://` URI, and refusing the form would leave that agent without its prompt.
 On KAS the engine still refuses the file when it scans the agents directory,
 but Crew sends the text it read over the wire under the same name, and the
-session runs that definition. A saved Kiro CLI pick runs on KAS too; the removed
-Kiro CLI harness, whose launch pinned `--agent-engine v2` (an engine that reads
-an absolute prompt), is no longer reached. So such an agent runs in Crew, but fails to load in a v3 session kiro-cli starts from the
-file itself, such as `kiro-cli chat --agent <name>`. For a prompt that loads everywhere,
+session runs that definition. A Kiro CLI pick runs on KAS too.
+So such an agent runs in Crew, but fails to load when standalone kiro-cli
+reads the file itself, such as `kiro-cli chat --agent <name>`. For a prompt
+that loads everywhere,
 use a path relative to the agents directory that stays inside it.
 
 ### Tools and permissions
@@ -846,7 +846,7 @@ health; saving a tool edit refreshes it.
 
 | Field | Type | Effect |
 |---|---|---|
-| `tools` | list \| `"*"` | What is MOUNTED. `"*"` (the whole value or an entry) means every tool; `@server` mounts an MCP server whole; `@server/tool` mounts one action. Absent or malformed on the KAS path sends an empty allowlist and logs that the agent will run with no tool access (`_project_tools`) — it does not infer a default. A dashboard chat on such an agent says so once, when the file is your own agent the Custom agents tab can edit, and links to that agent's page, where **Allow every tool** or the tool list gives it tools (`dashboard/agent_no_tools_notice.py`); an explicit `[]` is told the same as an absent key. On the KAS path a kiro-cli built-in name is projected with its KAS family beside it (`fs_read` → `read_file`, `list_directory`; `grep` → `grep_search`; `glob` → `file_search`; `fs_write` → `str_replace`, `fs_append`; `web_search` → `remote_web_search`, the id KAS's remote tool wrapper serves web search under; `use_subagent` → `invoke_sub_agent`, the id KAS registers its sub-agent tool under; `execute_bash` → `control_bash_process`, `control_pwsh_process`, KAS's separate tool for starting, reading and stopping a long-running command; `KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME`), because KAS matches an entry against a tool's exact id and translates nothing — spelled only for kiro-cli, the entry mounts nothing there. A family stops at what the kiro-cli tool can do: `fs_write` cannot delete, so `delete_file` mounts only when a spec names it — while an `excludedTools` entry reaches everything governed under the name, so excluding `fs_write` also excludes `delete_file` (`expand_kiro_cli_tool_exclusions`). `@kirocrew-core` here is what grants Crew's own MCP server. On the KAS path a session the operator granted orchestrator memory also gets `memory` appended to this list (`acp/kas_memory.mount_memory_tool`) so the engine's own memory tool is mounted beside the memory index; `"*"` already covers it, an absent `tools` gains nothing, and the entry does NOT join `allowedTools`. KAS's native context and permission policy owns whether a memory retrieval asks approval. |
+| `tools` | list \| `"*"` | What is MOUNTED. `"*"` (the whole value or an entry) means every tool; `@server` mounts an MCP server whole; `@server/tool` mounts one action. Absent or malformed on the KAS path sends an empty allowlist and logs that the agent will run with no tool access (`_project_tools`) — it does not infer a default. A dashboard chat on such an agent says so once, when the file is your own agent the Custom agents tab can edit, and links to that agent's page, where **Allow every tool** or the tool list gives it tools (`dashboard/agent_no_tools_notice.py`); an explicit `[]` is told the same as an absent key. On the KAS path a kiro-cli built-in name is projected with its KAS family beside it (`fs_read` → `read_file`, `list_directory`; `grep` → `grep_search`; `glob` → `file_search`; `fs_write` → `str_replace`, `fs_append`; `web_search` → `remote_web_search`, the id KAS's remote tool wrapper serves web search under; `use_subagent` → `invoke_sub_agent`, the id KAS registers its sub-agent tool under; `execute_bash` → `control_bash_process`, `control_pwsh_process`, KAS's separate tool for starting, reading and stopping a long-running command; `KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME`; a list that admits the shell (`execute_bash`, `execute_pwsh` or the `shell` tag, by name or a glob such as `execute_*`) also names the job tools `job_list` and `job_cancel`, which KAS mounts only in a session with background jobs on), because KAS matches an entry against a tool's exact id and translates nothing — spelled only for kiro-cli, the entry mounts nothing there. A family stops at what the kiro-cli tool can do: `fs_write` cannot delete, so `delete_file` mounts only when a spec names it — while an `excludedTools` entry reaches everything governed under the name, so excluding `fs_write` also excludes `delete_file` (`expand_kiro_cli_tool_exclusions`). `@kirocrew-core` here is what grants Crew's own MCP server. On the KAS path a session the operator granted orchestrator memory also gets `memory` appended to this list (`acp/kas_memory.mount_memory_tool`) so the engine's own memory tool is mounted beside the memory index; `"*"` already covers it, an absent `tools` gains nothing, and the entry does NOT join `allowedTools`. KAS's native context and permission policy owns whether a memory retrieval asks approval. |
 | `allowedTools` | list | What is AUTO-APPROVED. Entries are globs, not names: `@srv`, `@srv/`, `@srv/*` all match the whole server (`_canonical_grant_pattern`). This is the ONE path that never reaches Crew's PreToolUse gate, so every writer filters it through the governance ceiling (`_apply_allowed_tools_ceiling`) and the KAS projection re-filters on read (`_ceiling_permitted`), because a file can predate the ceiling that now governs it. The file-tool built-ins `grep`, `glob`, `code`, `fs_read`, `fs_write` and `execute_bash` are withheld even on a host with no ceiling, because a grant here would skip the sensitive-path and denied-command checks. Crew's own gate approves the read-only `grep` and `glob` calls, and the tree-sitter lookups of `code`, without a prompt once those checks pass, when every path they name is absolute and holds no credential store. |
 | `excludedTools` | list | A RESTRICTION, subtracted after `tools`. On your own agent (one Crew did not write), an entry that withholds whole a server the spec itself declares mutes that server for the session and drops its `autoApprove` and `allowedTools` grants, on kiro-cli and KAS too (see Ownership and refresh). On a harness handed an `mcpServers` array (Claude Code, Codex and the others) an entry that withholds a server whole leaves it out of the array; a per-tool entry there does not narrow a server `tools` names, except one that reaches a tool of Kiro Crew's own servers, whose calls that server refuses itself (see Ownership and refresh). On the KAS path an entry of exactly `@*` (every MCP server, as kiro-cli and Crew read it) is projected as `@mcp` and `@powers`, KAS's tags for MCP and Powers tools, because KAS also matches an exclusion against tags and its built-ins carry `@builtin`, so a literal `@*` there would take the built-ins `tools` grants too (`kas_agents._kas_mcp_wildcard`); the built-ins the agent keeps are still only the ones `tools` names. `spec_grants_tool_search` reads it: a spec that grants `"*"` then excludes `tool_search` grants no loader. Mirrored onto the worker spec alongside the grants, so "superset of what the default grants" cannot quietly become "superset of what it permits". On `acp_backend: claude`, a Bot worker's native-tool entries (`shell`, `fs_write`, `@builtin/<tool>`, a tag such as `write`) become its session's `tools` allow-list of the claude built-ins for the native tools it keeps (`agent_sdk/claude_worker_tools.CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL`), so a claude built-in that table does not name is withheld from that worker too; any other native entry (`use_aws`, a bare `@builtin`, a glob) refuses the worker before spawn. On any other claude session, an entry `@builtin/<Name>` whose name is a plain name (letters, digits and `_`) starting with a capital letter (`@builtin/Workflow`; kiro-cli's names are lowercase) names a Claude Code built-in: it becomes a bare `permissions.deny` rule in the session's settings, so that built-in is off and the others stay (`@builtin/Web*` or `@builtin/Bash(...)` adds none); the default agent's entry also reaches Kiro Crew's worker, while a Bot's sessions do not read one. Other harnesses read it as an unknown built-in. |
 | `permissions` | object | KAS's own currency: `{"rules": [{"capability", "match", "effect"}]}`. Crew WRITES this derived from `allowedTools` (`derived_agent_permissions`) **only when the program that reads the spec accepts the field** (`auto_approve._spec_permissions_accepted`). That program is Crew's own installed engine, so the engine's version must pass: `installed_bundle().version` against `KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION` (0.66.33, below the pinned engine) through `kas_pin.engine_spec_permissions_supported`; an installed engine below the floor withholds, and with no engine installed yet the pinned version answers, since the first KAS spawn installs it. No harness runs kiro-cli any more, so an installed kiro-cli is not a reader and never withholds the block: the engine's version alone decides. The default spec's seed (`_seed_kas_permissions`) preserves an existing block before calling the shared gate (`_write_derived_permissions`), so a block already on disk is never removed by seeding; `kirocrew setup --agent-only --clean` repairs a default spec an older release already refuses. Generated conductor and worker writers use the same gate to replace an inherited value on an accepting release and remove it on an older or unknown one. Fork and publish (`_align_permissions` in `agent_capabilities.py`) route the TARGET block through the same `_write_derived_permissions`, so the published spec carries it only when the engine accepts it and has it removed otherwise; the review of the SOURCE block described below runs whatever the version. `kirocrew doctor` prints the verdict as the KAS block's `auto-approve:` row. A block in the file is not an input to DERIVATION, which reads `allowedTools` and nothing else — but on the wire it is a second input, merged by `merge_user_permissions`: parsed against KAS's own shape and refused whole when it does not fit (a `match` over `_MAX_PATTERNS_PER_RULE` patterns is sent as several rules with the same capability, effect and `exclude` instead, an `allow` whose `exclude` is over it is left out alone, and so is an `allow` whose `capability` is kiro-cli's AWS tool (`use_aws`, `useAws` or `aws`), which KAS does not have (an AWS call there is an `aws` shell command under the shell's own rules); a KAS session's start notice names each as `permissions.rules[<i>]` and the rest of the block still travels, while a `deny` or `ask` naming the AWS tool still refuses the block), `deny`/`ask` relayed unconditionally, `allow` relayed only where the same ceiling permits that capability and that resource, the shell and filesystem families never relayed as an `allow` (Crew's gate answers an unscoped one, and a `shell` allow's `match` globs, itself after its own checks: `docs/system-specs/modules/security.md` § KAS spec built-in grant; beside a scoped shell `deny` or `ask`, which honours its `exclude`, only a command that rule does not cover is answered, with or without a `preToolUse` hook on the shell, and the hook runs first), and an `allow` the `allowedTools` derivation could have emitted itself not relayed at all when the spec carries such a list — that list is the governed input and is re-derived every projection, so a block that has gone stale against it (including one the seeder wrote and preserved) cannot put a revoked grant back. Every decision, relay and withhold alike, is recorded in the security event log. Without that merge a pure-KAS agent — `permissions` authored, no `allowedTools` — reaches the backend with the field absent, and absent resolves every request to `ask`. On disk the block is left untouched and the backend reads it. One path does read it: fork and publish (`agent_capabilities.py`, `_align_permissions`) compares it against a fresh derivation and refuses with `alternate_permissions_require_review` when the two disagree, so a hand-edited block blocks forking that template. `src/kiro_crew/acp/kas_permissions.py` owns the translation, and refuses the shell and filesystem families outright: a tool-name allowlist carries no resource pattern, so the rule it would produce is unscoped. |
@@ -1095,7 +1095,8 @@ mapping, and only an unmapped custom agent's row also depends on the harness:
 default maps nothing. A Bot's conductor and worker take the `kirocrew` rows
 too, being default agents (`KIROCREW_DEFAULT_AGENT_NAMES`, which the set is built
 from), except that on kiro-cli an unmapped one gets the inherited skill trees. In
-every row the `skill_search` scope is the same set the skill directory lists.
+every row the `skill_search` scope is the same set the skill directory lists, plus,
+for a custom agent, the skills its own `permissions` allow by name (below).
 
 The inherited trees are what kiro-cli gives a custom agent by default:
 `~/.kiro/skills` and the workspace's `.kiro/skills`
@@ -1106,14 +1107,57 @@ keyed on the harness label a turn is built with: the backend carrying that label
 must have `SessionCapabilities.inherits_kiro_default_resources`, which only kiro-cli has.
 A chat or member session is built with its served harness's label, and KAS's is
 `kas`, not `acp`, so there an unmapped custom agent on KAS, Claude Code or any
-other harness gets no skill directory and an empty `skill_search` scope; map its
-skills with `skill://` entries to give it any. Webhook turns from
+other harness gets no skill directory. Its `skill_search` scope holds only the
+skills its `permissions` allow by name (below). Map its skills with `skill://`
+entries to give it any others. Webhook turns from
 `/api/hooks/agent` follow the same rule: their first turn is built with the
-served label too, so on KAS its skill directory and `skill_search` scope agree.
+served label too, so on KAS its skill directory and `skill_search` scope are the
+ones a KAS chat gets.
 
 On kiro-cli, a workspace that
 sets `chat.disableInheritingDefaultResources` gets none, and so does an agent that
 excludes or disables `skill_search`.
+
+A custom agent also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by name, through `skill_search` and
+a `$name` token (`agent_sdk.named_skill_allows.with_named_skill_allows`). Kiro
+cloud's replica is left out, because only KAS loads its skills and applies the
+organization's policy to them. A skill counts when a plain
+`{"capability": "skill", "effect": "allow", "match": [...]}` rule lists its name
+literally. A pattern entry, or a rule with any other key, names no skill. The KAS
+projection keeps each such skill for the same spec's own skill tool. On every
+harness, Crew's scope adds only the ones that pass the checks that follow, and none
+of the replica's. The named allows add nothing to the skill directory,
+which lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out. A skill whose name, or whose folder name
+in any case, the agent's scope already holds is left out too, so a mapped copy keeps
+its key and a `$` token of its folder name still loads it. The scope holds the skills
+that Crew's skill catalog serves for the agent's `skill://` entries. These come from
+every root of the catalog, such as Crew's own skills folder, a `skills.extra_paths`
+root or a trusted workspace's `.kiro/skills`, and from the folders below an entry's
+path before its first wildcard. An entry's wildcard matches across folders there,
+and the catalog does not look inside a folder whose name starts with `.` or is
+`node_modules`, `__pycache__` or `site-packages`. A skill with a companion
+(`living-ui` with `living-ui-blocks`) joins the scope with it or not at all. Both
+checks also apply to the companion, unless the agent's scope already holds that same
+file. A skill whose folder, or whose companion's folder, links to a folder outside its
+tree is left out, unless the link resolves inside Kiro Crew's installed package or
+the data home's `apps` folder, as Crew's skill catalog treats such a link when it
+walks a skills folder. A skill whose companion's folder or `SKILL.md` file is a link
+that leads to no skill file, such as a broken link, is left out too, and so is a skill
+whose companion file or folder Kiro Crew lacks permission to read. In a trusted
+workspace's `.kiro/skills`, a linked folder or file is left out wherever it points, as
+Crew's skill catalog leaves it out of a project's tree, and only the tree's top-level
+skills count. Kiro Crew reads each of their names only inside the workspace, as the
+catalog reads a project's skills. While the catalog is still listing the skills for
+the first time, or when the agent's scope holds more skill files than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), the agent takes no named skill, and a warning
+names the agent. When `~/.kiro/skills` or the workspace's tree holds more skills than
+one read covers, a skill past that bound is not added, and a warning names the agent.
+Only a custom
+agent, as `default_crew_servers.is_custom_agent` decides, takes them. Crew's own
+agents, a Bot's conductor and worker, an app's agent, an agent with saved or pending
+capability choices and one whose capability state Kiro Crew cannot read take none.
 
 Every other spec Kiro Crew generates for itself, except a Bot's conductor and worker
 (`is_kirocrew_default_agent`), is a `custom` row, so a generated agent
@@ -1488,13 +1532,9 @@ otherwise run its own code. Only the switch-off keys of the project spec's
 the user-level spec of the same name, or kept on a project-only spec whose other
 fields still apply (`acp/session_mcp.py`, `_project_mcp_trusted`).
 
-On the Kiro CLI backend, kiro-cli reads the project spec itself, so the same rule
-takes the form of a refusal: a session whose agent is a project spec that declares
-an MCP server or a hook does not start, and the chat names the file. To run that
-agent, copy its spec into your own agents folder (`~/.kiro/agents`) under a name the
-project does not use and choose that agent, or choose an agent Kiro Crew installs. A
-project spec whose `mcpServers` holds only switch-off keys, or that has no
-`mcpServers` and no `hooks`, still runs (`acp/project_agent_commands.py`).
+The Kiro CLI harness code still carries a refusal form of the same rule
+(`acp/project_agent_commands.py`), but no chat reaches it: a saved Kiro CLI pick
+runs on KAS, where the rule above applies.
 
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`

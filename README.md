@@ -49,10 +49,12 @@
 You choose how to run Kiro Crew: the desktop app with automatic updates, a
 one-line install on your machine or a remote host, the Docker image for
 always-on servers, or a build from source. The default agent runs on KAS,
-Kiro's agent engine, either on Kiro Crew's own bundled copy of the engine or
-through `kiro-cli`; `kirocrew doctor` names the route this host uses. First
-launch checks for `kiro-cli` and links to the official setup guide when it is
-missing.
+Kiro's agent engine, always on Kiro Crew's own bundled copy of the engine,
+never `kiro-cli`. By default it uses Kiro Crew's own Kiro sign-in: on the first
+dashboard launch, the Set up Kiro page walks through it (or run
+`kirocrew kas login`). A host that cannot finish a browser sign-in can use a
+Kiro API key instead; see
+[Agent backend: KAS](src/kiro_crew/docs/getting-started.md#agent-backend-kas).
 
 ### App downloads
 
@@ -337,8 +339,8 @@ would all describe the *same* copy and together narrow the group any one install
 blends into far more than any single field suggests.
 
 We report this as **Daily Active Crews** rather than "users": Kiro Crew has
-no account system of its own, and the Kiro sign-in that `kiro-cli` uses for
-model access is never read or sent. There is no way to resolve a copy to a
+no account system of its own, and the Kiro sign-in used for model access is
+never read or sent. There is no way to resolve a copy to a
 person, so one person running Kiro Crew on three machines counts as three
 Crews.
 
@@ -843,6 +845,7 @@ make this tool possible:
 <a href="https://github.com/fm0195" title="fm0195"><img src="https://github.com/fm0195.png?size=64" width="64" height="64" alt="fm0195" /></a>
 <a href="https://github.com/fo2rist" title="Dmitry Sitnikov"><img src="https://github.com/fo2rist.png?size=64" width="64" height="64" alt="Dmitry Sitnikov" /></a>
 <a href="https://github.com/forkercat" title="Junhao Wang"><img src="https://github.com/forkercat.png?size=64" width="64" height="64" alt="Junhao Wang" /></a>
+<a href="https://github.com/Fr33L4nc3r" title="Fr33L4nc3r"><img src="https://github.com/Fr33L4nc3r.png?size=64" width="64" height="64" alt="Fr33L4nc3r" /></a>
 <a href="https://github.com/FrancescoGalloR3" title="FrancescoGalloR3"><img src="https://github.com/FrancescoGalloR3.png?size=64" width="64" height="64" alt="FrancescoGalloR3" /></a>
 <a href="https://github.com/frankkuosh-bit" title="frankkuosh-bit"><img src="https://github.com/frankkuosh-bit.png?size=64" width="64" height="64" alt="frankkuosh-bit" /></a>
 <a href="https://github.com/Frxnesvo" title="Francesco Gallo"><img src="https://github.com/Frxnesvo.png?size=64" width="64" height="64" alt="Francesco Gallo" /></a>
@@ -1600,6 +1603,7 @@ make this tool possible:
 <a href="https://github.com/ShelbyZ" title="Shelby Hagman"><img src="https://github.com/ShelbyZ.png?size=64" width="64" height="64" alt="Shelby Hagman" /></a>
 <a href="https://github.com/shelomo" title="Shelomo Dobkin"><img src="https://github.com/shelomo.png?size=64" width="64" height="64" alt="Shelomo Dobkin" /></a>
 <a href="https://github.com/shelseyv" title="shelseyv"><img src="https://github.com/shelseyv.png?size=64" width="64" height="64" alt="shelseyv" /></a>
+<a href="https://github.com/shervinafshar" title="Shervin Afshar"><img src="https://github.com/shervinafshar.png?size=64" width="64" height="64" alt="Shervin Afshar" /></a>
 <a href="https://github.com/Shinogasa" title="Shinonome"><img src="https://github.com/Shinogasa.png?size=64" width="64" height="64" alt="Shinonome" /></a>
 <a href="https://github.com/Ship-Loop" title="Siddartha "><img src="https://github.com/Ship-Loop.png?size=64" width="64" height="64" alt="Siddartha " /></a>
 <a href="https://github.com/shishiv" title="Myke Matos"><img src="https://github.com/shishiv.png?size=64" width="64" height="64" alt="Myke Matos" /></a>

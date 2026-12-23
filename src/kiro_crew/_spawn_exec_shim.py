@@ -8,9 +8,11 @@ Spawned as::
 and replaces itself with ``argv`` via ``execv``, so the PID, process group,
 session, inherited fds, and exit status the caller observes are all the child's
 own -- this is a shim, not a supervisor: it never waits on the command, and the
-one process it may leave running (``--group-anchor-fd``) only holds the group's id.
-The interpreter is ``supervised_tree.supervisor_interpreter()``: on Linux the
-program the gateway runs, never a virtual environment's ``bin/python``.
+one process it may leave running (``--group-anchor-fd``) holds the group's id and
+kills the group if the caller dies without releasing it.
+The interpreter is ``supervised_tree.supervisor_interpreter_prefix()``: on Linux the
+program the gateway runs, never a virtual environment's ``bin/python``, and under a
+dynamic loader that loader with its library options.
 
 Why this exists
 ---------------
@@ -59,6 +61,13 @@ _NICE_FLAG = "--nice="
 _CHDIR_FD_FLAG = "--chdir-fd="
 _CTTY_FD_FLAG = "--ctty-fd="
 _GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
+# The anchor's reader. The caller writes lines on the anchor's pipe: a probe is an
+# empty line, which the loop skips, and the line ``release``, written once the run
+# sends no more signals, makes it leave quietly. End of file with no release line
+# means every holder of the write end is gone, the caller included (SIGKILL,
+# ``os._exit``, an OOM kill), so nothing will enforce the command's deadline: the
+# anchor then kills the process group it shares with the command, itself included.
+_GROUP_ANCHOR_SCRIPT = 'while IFS= read -r line; do [ "$line" = release ] && exit 0; done'
 # The three jobs ``Popen`` does in a forked child, done here instead when the
 # parent started this shim with ``posix_spawn`` (no fork, so no copy of the
 # gateway's memory): ``start_new_session``, ``cwd`` and ``close_fds``.
@@ -292,9 +301,19 @@ def _start_group_anchor(fd: int) -> None:
     stays keeps the kernel from handing that id to another group until the
     caller closes its end. It is forked twice, so it is no child of the
     command; it holds none of the command's descriptors or arguments, ignores
-    the signals a command sends its own group, and is ``cat`` reading the pipe.
+    the signals a command sends its own group, and is ``/bin/sh`` reading the
+    pipe line by line.
 
-    Best effort: when it cannot be forked, or ``/bin/cat`` cannot run, the
+    It also ties the group to the caller's life. The release line
+    (``release``) makes it exit and leave the group alone. End of
+    file without that line means the caller died abruptly, so it SIGKILLs the
+    group, itself included: a hook cannot outlive a dead gateway, which cannot
+    enforce its timeout. Only when this process leads its own group (a new
+    session or group was made for the command): the group of a command that
+    shares its caller's group is the caller's own, and is not this anchor's to
+    kill.
+
+    Best effort: when it cannot be forked, or ``/bin/sh`` cannot run, the
     command still runs, and the caller can tell because nothing reads the pipe.
     This process's copy of *fd* is closed either way, so the command never
     inherits it.
@@ -305,6 +324,9 @@ def _start_group_anchor(fd: int) -> None:
     if fork is None:  # pragma: no cover - POSIX-only flag, POSIX-only callers
         os.close(fd)
         return
+    script = _GROUP_ANCHOR_SCRIPT
+    if os.getpgrp() == os.getpid():
+        script += "; kill -9 0"
     try:
         child = fork()
     except OSError:
@@ -322,10 +344,10 @@ def _start_group_anchor(fd: int) -> None:
             # descriptor included.
             _close_inherited_fds()
             if fork() == 0:
-                # The reader is ``cat``: a copy of this process would carry the
-                # command's argv, which process sweeps match on. An ignored
-                # signal stays ignored across the exec.
-                os.execv("/bin/cat", ["cat"])
+                # The reader is a fixed ``sh`` script: a copy of this process
+                # would carry the command's argv, which process sweeps match on.
+                # An ignored signal stays ignored across the exec.
+                os.execv("/bin/sh", ["sh", "-c", script])
         finally:
             os._exit(0)
     if child > 0:

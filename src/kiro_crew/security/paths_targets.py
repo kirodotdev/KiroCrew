@@ -10,8 +10,9 @@ declared paths become concrete targets goes here.
 
 ``kiro_crew.security.paths`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the declarations
-in ``paths_lists``, the resolver in ``paths_resolver`` and the WSL Windows profiles in
-``paths_wsl_profiles``, all below it.
+in ``paths_lists``, the resolver in ``paths_resolver``, the WSL Windows profiles in
+``paths_wsl_profiles`` and each app-row listing's state in ``paths_app_rows``, all below
+it.
 """
 
 from __future__ import annotations
@@ -23,22 +24,23 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Generic, NamedTuple, TypeVar
+from typing import NamedTuple
 
 from kiro_crew import identity_stores
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
+from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     _leaf_segments,
@@ -48,9 +50,12 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _expanded_env_root,
     _expanded_spellings,
     _fold_windows_alias,
-    _realpath_or_none,
+    _keeps_short_name,
+    _lexical_root,
+    _realpaths_of_files_in_folders,
     _realpaths_or_none,
     _resolved_forms_bounded,
     _resolved_spellings_inline,
@@ -61,7 +66,13 @@ from .paths_resolver import (
     gate_expands_spelling,
     path_resolve_executor,
 )
-from .paths_wsl_profiles import _wsl_windows_profiles
+from .paths_wsl_profiles import (
+    _ANY_PROFILE,
+    _Anchors,
+    _Profiles,
+    _wsl_drive_targets,
+    _wsl_windows_profiles,
+)
 
 logger = logging.getLogger("kiro_crew.security.paths")
 
@@ -93,7 +104,7 @@ def caller_canonicalised(resolved: str) -> Iterator[None]:
     path for an open descriptor) on this thread, as the read floor's is before the open: a
     non-strict one can stop at a link loop with a link left in what it returns. Marking a
     spelling that was never resolved lets a link in it pass unfollowed. A relative string
-    is never honoured, because ``realpath`` does not return one.
+    is never honoured, as ``realpath`` does not return one, nor on WSL a short-named one.
     """
     token = _caller_canonical.set(resolved if os.path.isabs(resolved) else None)
     try:
@@ -125,17 +136,16 @@ def _candidate_forms(
     treatment, with the anchors still resolved by the calling gate.
     """
     spellings = _expanded_spellings(path_str)
-    # A caller_canonicalised spelling is canonical too, unless expanding ~ or a variable changed it.
-    if not pre_resolved:
+    if not pre_resolved:  # a marked spelling is canonical, unless expanded or WSL short-named
         pre_resolved = not gate_expands_spelling(path_str) and path_str == _caller_canonical.get()
+        pre_resolved = pre_resolved and not _keeps_short_name(path_str)
     candidates: set[str] = set()
     for raw in spellings:
-        # The caller's realpath stands in only for the spelling it resolved. An expansion of
-        # it ($VAR, ~) names another path, which can be a link into a protected one, so that
-        # spelling is resolved here, on the calling thread: a pre-resolved caller is off the
-        # event loop and submits nothing to the pool. A caller that must follow no link
-        # opts out and keeps the lexical match.
-        expanded_here = pre_resolved and raw != path_str and _resolve_expanded_inline.get()
+        # The caller's realpath stands in only for the spelling it resolved: an expansion ($VAR, ~)
+        # or a WSL short name is resolved again here, on the calling thread (off the event loop),
+        # unless the caller must follow no link, which keeps the lexical match.
+        again = raw != path_str or _keeps_short_name(raw)
+        expanded_here = pre_resolved and again and _resolve_expanded_inline.get()
         candidates |= _spelling_forms(
             raw, base_dir, pre_resolved=pre_resolved, resolve_inline=expanded_here
         )
@@ -167,9 +177,9 @@ def _spelling_forms(
     candidates: set[str] = set()
     for form in dict.fromkeys((expanded, unfolded)):
         if resolve_inline:
-            candidates |= _resolved_spellings_inline(form)
+            candidates |= _resolved_spellings_inline(form, long_names=True)
         elif not pre_resolved:
-            candidates |= _resolved_forms_bounded(form)
+            candidates |= _resolved_forms_bounded(form, long_names=True)
     candidates.update((os.path.normpath(expanded), expanded, os.path.normpath(unfolded), unfolded))
     if raw != expanded:
         candidates.update((os.path.normpath(raw), raw))
@@ -219,7 +229,8 @@ class _BuiltTargets(set[str]):
     roots themselves cannot either: ``_resolve_root_anchors`` canonicalises every
     root first, so the symlink has to sit BELOW the resolved root -- which is why
     relocating the exported config root alone does not trip it while a symlinked
-    ``goose`` directory under it does.
+    ``goose`` directory under it does. Nor can a WSL Windows profile that is a link: the
+    listing resolves it whenever it lists its drive, and a repointed one is seen then.
 
     The LEAF-BEARING override roots are ``KIROCREW_HOME``, ``KIRO_HOME``, and every
     variable in ``host_auth.home_override_env_vars()``. That table is the
@@ -243,8 +254,9 @@ class _BuiltTargets(set[str]):
     carried. A resolved path that comes back different came through a symlink at
     or below a resolved root, and THAT is the entry a repoint can move out from
     under a cached set. When nothing resolved differently there is no
-    resolution-derived entry to go stale, so the long adaptive expiry is safe;
-    when one did, the expiry is pinned to the floor. See
+    resolution-derived entry to go stale but the folder a WSL Windows profile link
+    resolves to, and repointing that link takes Windows administrator rights, so the long
+    adaptive expiry is safe; when one did, the expiry is pinned to the floor. See
     :func:`_home_targets_ttl`.
 
     The roots cannot trip it. Every root reaching the builder is already
@@ -356,11 +368,13 @@ def _home_dir_targets_uncached(
     """
     resolved = roots if roots is not None else _resolved_root_key()
     wanted: dict[str, str | None] = {}
-    # Both passes spell the same paths, so the second reads the first's joins.
+    # Both passes spell the same paths, so the second reads the first's joins, and anchor
+    # the same WSL listing.
     spelled: dict[tuple[str, str], str] = {}
-    _anchor_targets(home_dirs, resolved, wanted, spelled)
+    wsl: list[tuple[_Profiles, _Anchors, tuple[str, ...]]] = []
+    _anchor_targets(home_dirs, resolved, wanted, spelled, wsl)
     answers = dict(zip(wanted, _realpaths_or_none(list(wanted))))
-    return _anchor_targets(home_dirs, resolved, answers, spelled)
+    return _anchor_targets(home_dirs, resolved, answers, spelled, wsl)
 
 
 def _anchor_targets(
@@ -368,6 +382,7 @@ def _anchor_targets(
     resolved: _ResolvedRoots,
     resolved_paths: dict[str, str | None],
     spelled: dict[tuple[str, str], str] | None = None,
+    wsl: list[tuple[_Profiles, _Anchors, tuple[str, ...]]] | None = None,
 ) -> set[str]:
     """One pass of :func:`_home_dir_targets_uncached`, reading answers from *resolved_paths*.
 
@@ -377,9 +392,14 @@ def _anchor_targets(
     *spelled* holds each ``(root, entry)`` this BUILD has already joined into a path, so
     the same spelling is joined once across both passes. It is lexical only -- no answer
     from the filesystem is kept in it -- and it never outlives the build.
+
+    *wsl* holds this build's :func:`_wsl_windows_profiles` answer once a pass has taken it,
+    so a drive is listed (and waited for, at most) once per build; it never outlives the build.
     """
     if spelled is None:
         spelled = {}
+    if wsl is None:
+        wsl = []
     listed = frozenset(home_dirs)
 
     def _spelled_under(root: str, d: str) -> str:
@@ -464,10 +484,18 @@ def _anchor_targets(
         sensitive_targets |= {_anchor(logical_home, d) for d in home_dirs}
     # Each WSL Windows profile is one more home for the floor entries and the publish-artifact
     # parents (not a write-only row): each is anchored there and resolved, as under ``$HOME``.
-    anchored = _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS
-    for p in _wsl_windows_profiles():
-        for full in (_spelled_under(p, d) for d in anchored if d in listed):
-            sensitive_targets |= {full.casefold(), (resolve_target(full) or full).casefold()}
+    # A profile that is a link is resolved under the folder the listing resolved it to.
+    anchored = [d for d in _SENSITIVE_HOME_DIRS + _KEYSTONE_ARTIFACT_PARENTS if d in listed]
+    if anchored and not wsl:
+        wsl.append(_wsl_windows_profiles())
+    profiles, drives, fenced = wsl[0] if anchored else ((), (), ())
+    for p, real in profiles:
+        for d in anchored:
+            full, under = _spelled_under(p, d), _spelled_under(real, d)
+            sensitive_targets |= {full.casefold(), (resolve_target(under) or under).casefold()}
+    # Every other drive's, from the answer of its own listing job, and each fenced users folder.
+    drive_targets, drive_differed = _wsl_drive_targets(drives, fenced, anchored)
+    sensitive_targets |= drive_targets
     # When KIROCREW_HOME points to a non-default path, the keystone secrets
     # (token_signing.key, refresh_chains.json, .local_secret, sel_hmac.key,
     # security_policy.json etc.) live directly under it — NOT under either of
@@ -568,6 +596,9 @@ def _anchor_targets(
             _full_real = resolve_target(_full)
             if _full_real is not None:
                 sensitive_targets.add(_full_real.casefold())
+    for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if _file and _leaf in listed:  # already resolved, like every root
+            sensitive_targets.add(_file.casefold())
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -578,8 +609,9 @@ def _anchor_targets(
     # because ``_anchor`` and ``_anchor_both_separators`` build them without
     # resolving anything. Normalised on both sides so a separator or case
     # difference cannot read as a symlink; a false positive here is merely the
-    # short expiry, a false negative would be the stale window this bounds.
-    differed = any(
+    # short expiry, a false negative would be the stale window this bounds. Each other WSL
+    # drive's entries were resolved by its listing job, and its answer says the same.
+    differed = drive_differed or any(
         value is not None
         and value != key  # an answer spelled as it was asked cannot differ once normalised
         and os.path.normcase(os.path.normpath(value)) != os.path.normcase(os.path.normpath(key))
@@ -690,7 +722,8 @@ _HOME_TARGETS_TTL_SECS = 0.1
 # both repoint an ANCHOR and every anchor is part of the cache KEY: a repointed
 # ``$HOME`` or ``KIROCREW_HOME`` re-keys and misses the cache at any expiry,
 # which ``test_repointed_home_symlink_is_not_served_from_cache_at_the_longest_expiry``
-# pins at the maximum expiry as well as at the floor.
+# pins at the maximum expiry as well as at the floor. The WSL Windows profiles are the
+# anchor roots outside the key: the build lists them, and resolves a profile link, itself.
 #
 # Both inputs are NAMED constants, each pinned by a test, and each an OPERATOR
 # KNOB read once at import and fail-soft to its reviewed default:
@@ -818,11 +851,13 @@ def _home_targets_ttl(rebuild_secs: float, *, resolution_differed: bool = True) 
     floor, so that window stays at 0.1s and does not grow.  False means nothing
     resolved differently, so the set holds nothing a repoint can stale WITHOUT
     first creating a symlink at a protected entry or inside the crew home, which
-    is a write the write gate refuses; the adaptive expiry applies.  It defaults
+    is a write the write gate refuses, or changing a WSL Windows profile link,
+    which takes Windows administrator rights; the adaptive expiry applies.  It defaults
     to True so every caller that cannot prove otherwise gets the short expiry.
 
     A STALLED rebuild never reaches here -- it raises and no entry is written --
-    so a dead mount cannot inflate the expiry.  A zero or negative duration (a
+    so a dead mount cannot inflate the expiry; a set that fences a WSL users folder gets
+    the floor (its caller passes *resolution_differed*).  A zero or negative duration (a
     coarse clock, or a frozen one in tests) yields the floor, and so does a
     ratio of zero, which is how an operator pins one fixed 0.1s expiry at every
     load level.
@@ -878,10 +913,10 @@ def _home_targets_tier(home_dirs: list[str]) -> str:
 #: transitioned and must not re-log. Bounded by the number of gate lists, a handful of
 #: module constants, so it needs no eviction. A dict rather than a module global because
 #: it is written from inside a function.
-_home_targets_pin_state: dict[tuple[str, ...], bool] = {}
+_home_targets_pin_state: dict[tuple[str, ...], tuple[bool, bool]] = {}
 
 
-def _report_expiry_pin(home_dirs: list[str], pinned: bool) -> None:
+def _report_expiry_pin(home_dirs: list[str], pinned: bool, *, fenced: bool = False) -> None:
     """Say once per tier, on each transition, which expiry that build selects.
 
     Without this the availability half self-disables in silence. On an install
@@ -929,20 +964,25 @@ def _report_expiry_pin(home_dirs: list[str], pinned: bool) -> None:
     naming none of them cannot answer that -- the "cost-tracking expiry in force"
     half would read as the state of the whole gate while another tier is pinned to
     the floor, which is the opposite of the truth for whoever is tuning the knobs.
+    A set that holds a fenced WSL drive folder (*fenced*) is pinned too, and says so.
     """
-    key = tuple(home_dirs)
-    if _home_targets_pin_state.get(key) is pinned:
+    key, state = tuple(home_dirs), (pinned, fenced)
+    if _home_targets_pin_state.get(key) == state:
         return
-    _home_targets_pin_state[key] = pinned
+    _home_targets_pin_state[key] = state
     tier = _home_targets_tier(home_dirs)
-    if pinned:
+    if pinned or fenced:
+        why = "a protected path resolved through a symlink" if pinned else "a WSL drive is fenced"
+        if pinned and fenced:
+            why += " and a WSL drive is fenced"
         logger.info(
             "sensitive-path anchor cache (%s tier): expiry pinned to the %.1fs floor "
-            "because a protected path resolved through a symlink, so "
+            "because %s, so "
             "the cost-tracking expiry and both of its knobs do not apply to this tier "
             "while that holds",
             tier,
             _HOME_TARGETS_TTL_SECS,
+            why,
         )
     else:
         logger.info(
@@ -996,10 +1036,10 @@ class _ResolvedRoots(NamedTuple):
     # credential leaf: ``pod.runtime.build_pod_env`` sets it and
     # ``acp.client._apply_pod_home_remap`` makes it the literal ``HOME`` of a
     # pod-spawned kiro-cli child, so that child's whole credential store -- the
-    # runtime identity store ``pod.runtime._seed_pod_os_home`` snapshots in, and
-    # the MCP OAuth grants that child MINTS under ``.aws/sso/cache`` -- lives
-    # under this root. No host SSO cache contents are copied in; that staging was
-    # removed. It is therefore anchored by re-anchoring EVERY ``home_dirs`` entry
+    # MCP OAuth grants it MINTS under ``.aws/sso/cache`` -- lives under this root.
+    # Nothing from the host is copied in: neither the SSO cache nor, since kiro-cli
+    # left the chats, its identity store. It is therefore anchored by
+    # re-anchoring EVERY ``home_dirs`` entry
     # in ``_home_dir_targets_uncached``, rather than through
     # ``_OVERRIDE_ANCHORED_LEAVES``, which maps one leaf to the roots that move
     # it. Without it the relocated tree sits at a path no matcher
@@ -1007,6 +1047,9 @@ class _ResolvedRoots(NamedTuple):
     # at the pod-path spelling while the identical bytes at ``~/.aws`` are
     # refused.
     os_home: str | None
+    #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
+    #: when its loader's spelling walks to no folder or names one.
+    policy_files: tuple[str | None, ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1035,56 +1078,6 @@ _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
 )
 
 
-def _resolved_env_root(name: str) -> str | None:
-    """Resolve an environment home override, or ``None`` when it is unset.
-
-    Falls back to the unresolved absolute form on OSError/ValueError the same way
-    the builder does. No validity check: an unsafe override falls back to its
-    default inside the owning helper, and that default is already covered by the
-    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
-    and fail-safe.
-
-    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
-    POSIX path character, and the owning resolvers take the variable raw
-    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
-    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
-    anchor the target set on ``<root>`` while the process actually runs out of
-    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
-    outside the floor this set defines. Emptiness is the only test, so an unset
-    or empty override still resolves to ``None``.
-    """
-    expanded = _expanded_env_root(name)
-    if expanded is None:
-        return None
-    # One child round trip; the gate itself batches every root through
-    # _resolve_root_anchors instead, so go through _resolved_root_key from the
-    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
-    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
-    # resolved spelling is unchanged.
-    return _realpath_or_none(expanded) or _lexical_root(expanded)
-
-
-def _expanded_env_root(name: str) -> str | None:
-    """The ``~``-expanded value of an environment home override, or ``None``."""
-    raw = os.environ.get(name, "")
-    if not raw:
-        return None
-    return os.path.expanduser(raw)
-
-
-def _lexical_root(expanded: str) -> str:
-    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
-
-    Deliberately not ``os.path.abspath``: on Windows that calls
-    ``GetFullPathName``, which strips a trailing space or dot -- and the
-    verbatim contract above says the anchor must keep it, because the owning
-    resolvers run out of exactly the spelling the variable carries.
-    """
-    if not os.path.isabs(expanded):
-        expanded = os.path.join(os.getcwd(), expanded)
-    return os.path.normpath(expanded)
-
-
 #: The HOST's own override roots :func:`_resolve_root_anchors` resolves, in field
 #: order. Each relocates a whole tree this core owns or honours itself.
 #:
@@ -1108,13 +1101,20 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     round trip rather than seven.  Each failed root keeps its lexical form, exactly
     as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
     logical home's prefix: that is the mount every root ordinarily lives under,
-    and it is the one the crash dumps named.
+    and it is the one the crash dumps named.  A named policy file is a second request,
+    sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
+    # As each loader spells it. No answer is no target: a lexical fold of a ``..`` the
+    # kernel cannot walk would fence some other file.
+    values = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
+    files = [os.fspath(Path(value)) if value else None for value in values]
+    named = [path for path in files if path]
+    found = dict(zip(named, _realpaths_of_files_in_folders(named)))
 
     def _root(expanded: str | None) -> str | None:
         if expanded is None:
@@ -1126,6 +1126,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
+        policy_files=tuple(found[path] if path else None for path in files),
     )
 
 
@@ -1133,7 +1134,8 @@ def _resolved_root_key() -> _ResolvedRoots:
     """Return the roots the target set is anchored on.
 
     Mirrors how :func:`_home_dir_targets_uncached` derives its anchors, so the
-    cache key changes exactly when the anchors would. Falls back to the
+    cache key changes exactly when the anchors would, except for a WSL Windows profile:
+    the build lists those itself and resolves a profile link there. Falls back to the
     unresolved form on OSError/ValueError the same way the builder does.
 
     ``kiro_home`` is the resolved ``KIRO_HOME`` override (kiro-cli's own home
@@ -1160,10 +1162,10 @@ def _resolved_root_key() -> _ResolvedRoots:
     unset. It is an ALTERNATE ``$HOME``: ``pod.runtime.build_pod_env`` sets it
     and ``acp.client._apply_pod_home_remap`` makes it the literal ``HOME`` of a
     pod-spawned kiro-cli child, so kiro-cli's own ``$HOME``-derived credential
-    store — the runtime identity store ``pod.runtime._seed_pod_os_home`` mirrors
-    in, and the MCP OAuth grants that pod's own child MINTS under
+    store — the MCP OAuth grants that pod's own child MINTS under
     ``.aws/sso/cache`` — lives under this root rather than under the real home.
-    No host SSO cache contents are copied in; that staging was removed. Anchoring
+    Nothing from the host is copied in: neither the SSO cache nor, since kiro-cli
+    left the chats, its identity store. Anchoring
     it here is what fences the relocated tree, and it is the ONLY layer that can:
     the pod child's mount namespace must keep that tree readable AND writable
     because kiro-cli writes its grants there and no env lever relocates them. So
@@ -1235,7 +1237,10 @@ def _home_dir_targets(
     the roots are still resolved on every call and key the cache, so a repointed
     root still invalidates; what changes is only WHERE the ``realpath`` runs. A
     wedged mount blocks the calling thread here rather than raising a stall --
-    which is what the same thread's own ``os.walk`` on that mount does anyway.
+    which is what the same thread's own ``os.walk`` on that mount does anyway --
+    except each WSL users folder but ``/mnt/c/Users``: its own listing job lists it and resolves
+    the floor entries under it, its first listing waited for at most the rebuild budget, so the
+    build reads nothing there; a set that fences one is kept for the floor expiry only.
 
     *roots* is :func:`_decision_roots`'s answer, from a gate that looks up several
     lists for one decision; ``None`` resolves them here. Either way they were
@@ -1291,8 +1296,10 @@ def _cached_home_dir_targets(
     # double or any future builder that returns a plain ``set`` carries no
     # attribute and gets the floor rather than the long expiry.
     differed = bool(getattr(targets, "resolution_differed", True))
-    _report_expiry_pin(home_dirs, differed)
-    ttl = _home_targets_ttl(max(0.0, built_at - now), resolution_differed=differed)
+    # A set that holds a fence (an entry under _ANY_PROFILE) is kept for the floor expiry only.
+    fenced = any(_ANY_PROFILE in t for t in targets)
+    _report_expiry_pin(home_dirs, differed, fenced=fenced)
+    ttl = _home_targets_ttl(max(0.0, built_at - now), resolution_differed=differed or fenced)
     # Bound the dict: the key space is tiny (two constant home_dirs lists ×
     # roots), but a test or embedder that churns KIROCREW_HOME must not grow it
     # without limit.
@@ -1363,43 +1370,14 @@ _APP_ROWS_TTL_SECS = 1.0
 #: A listing's deadline: the anchor rebuild's budget, under its own name so a test can
 #: hold the listing without cutting the rebuild short too.
 _APP_ROWS_BUDGET_SECS = _PATH_RESOLVE_REBUILD_TIMEOUT_SECS
-#: The clock a listing's expiry is read from, patched by tests.
+#: How long a listing stays the one in flight. The next pooled check after that with no
+#: fresh listing to reuse abandons it (its thread stays held until it returns) and lists
+#: afresh, unless the listing abandoned before it still runs: so abandoning holds at most
+#: one more thread of each kind, which the pool has a spare worker for, and while no
+#: earlier abandoned listing still runs, a stuck listing refuses checks this long.
+_APP_ROWS_ABANDON_SECS = 4 * _APP_ROWS_BUDGET_SECS
+#: The clock a listing's expiry and age are read from, patched by tests.
 _app_rows_clock = time.monotonic
-#: What one kind of listing holds.
-_Listed = TypeVar("_Listed")
-
-
-class _AppRowsListing(Generic[_Listed]):
-    """One kind of app-declared tool-gate rows: how it is listed, and its last listing.
-
-    *lister* scans ``apps/`` and stats each manifest and record, so it runs on the
-    ``mc-pathres`` threads within :data:`_APP_ROWS_BUDGET_SECS` (or on the calling
-    thread, for a caller that is already on its own worker thread). *reuse_off_loop*
-    says whether a thread with no event loop reuses a fresh listing too, or takes its
-    own every time.
-    """
-
-    def __init__(self, name: str, lister: Callable[[], _Listed], *, reuse_off_loop: bool):
-        self.name = name
-        self.lister = lister
-        self.reuse_off_loop = reuse_off_loop
-        self.lock = threading.Lock()
-        #: ``(expiry, KIROCREW_HOME, declarations generation, rows)`` of the last listing.
-        self.cache: tuple[float, str, int, _Listed] | None = None
-        #: ``(KIROCREW_HOME, generation it started at, future, missed a deadline)`` of the
-        #: listing in flight.
-        self.pending: tuple[str, int, Future[_Listed], bool] | None = None
-
-    def last_listed(self) -> _Listed | None:
-        """The last listing, without listing (for a log label only)."""
-        cached = self.cache
-        return None if cached is None else cached[3]
-
-    def reset(self) -> None:
-        """Forget the last listing and any listing in flight (tests)."""
-        with self.lock:
-            self.cache = None
-            self.pending = None
 
 
 def _declarations_generation() -> int:
@@ -1429,9 +1407,14 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
     The listing reads the filesystem, so a caller takes it on the ``mc-pathres``
     threads and waits at most :data:`_APP_ROWS_BUDGET_SECS`. A listing that misses it
     raises :class:`PathResolutionStalled`, which every gate turns into a refusal, and
-    stays the one listing in flight for its data home and declarations generation:
-    later callers refuse at once rather than wait again or start another, so a wedged
-    listing holds one thread and costs one deadline, not one per call. *inline* lists
+    stays the one listing in flight for its data home and declarations generation: a
+    later pooled caller with no fresh listing to reuse refuses at once rather than wait
+    again or start another. A listing in
+    flight for :data:`_APP_ROWS_ABANDON_SECS` is abandoned with one warning, and the
+    next such caller lists afresh within its own deadline, unless the listing abandoned
+    before it still runs: so abandoning a wedged listing holds at most one more thread
+    of its kind, which the pool has a spare worker for, and costs at most one more
+    deadline, not one per call. *inline* lists
     on the calling thread instead, for :func:`is_sensitive_resolved_path`'s
     worker-thread caller, which must make no pool submission. A listing is reused for
     at most :data:`_APP_ROWS_TTL_SECS`, on the event loop always and elsewhere when
@@ -1446,6 +1429,7 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
     deadline = time.monotonic() + _APP_ROWS_BUDGET_SECS
     for _attempt in range(2):
         generation = _declarations_generation()
+        abandoned_after: float | None = None
         with listing.lock:
             cached = listing.cache if (listing.reuse_off_loop or _on_event_loop()) else None
             if (
@@ -1459,6 +1443,15 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
                 pending = None
             else:
                 pending = listing.pending
+                now = _app_rows_clock()
+                if (
+                    pending is not None
+                    and not pending[2].done()
+                    and now - pending[4] >= _APP_ROWS_ABANDON_SECS
+                    and (listing.abandoned is None or listing.abandoned.done())
+                ):
+                    listing.abandoned = pending[2]
+                    abandoned_after, pending = now - pending[4], None
                 if (
                     pending is None
                     or pending[0] != home
@@ -1468,8 +1461,14 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
                     future = path_resolve_executor().submit(
                         functools.partial(_list_for_home, listing.lister, home)
                     )
-                    pending = (home, generation, future, False)
+                    pending = (home, generation, future, False, now)
                     listing.pending = pending
+        if abandoned_after is not None:
+            logger.warning(
+                "the %s listing has not returned in %.0fs; abandoned it and listing again",
+                listing.name,
+                abandoned_after,
+            )
         if pending is None:
             rows = listing.lister()
         else:
@@ -1479,7 +1478,7 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
             except FuturesTimeoutError:
                 with listing.lock:
                     if listing.pending is pending:
-                        listing.pending = (*pending[:3], True)
+                        listing.pending = (*pending[:3], True, pending[4])
                 listed = home or str(Path.home())
                 raise PathResolutionStalled(
                     listed,

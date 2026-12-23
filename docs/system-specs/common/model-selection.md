@@ -1028,7 +1028,15 @@ its own once the cache refreshes with a list that carries it.
   Settings harness), and masked like `model` because a template file is agent-
   and package-writable. It reads Inherited only when `own_model` is
   empty. The row's `model` stays the crew pin alone, which the editor writes
-  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  back; a crew PUT reads no `own_model` key. Beside the rows, the reply
+  carries `default_model`, the model a session with no agent and no model
+  starts on (the `resolve_effective_model(cfg)` answer, on the Settings
+  harness), and `fallback_model` (`agent.fallback_model` as set). Each is
+  masked like `model`, and a hub's `crew_list` shows them per crew. The crew
+  sends `null` for one it cannot read or one over
+  `ADVERTISED_MODEL_ID_MAX_CHARS`, never a cut value, and the hub names it
+  unread.
+  The guide's `agents.model` target
   (the editor's model field) carries the "switch a bot over to auto" term, so
   "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
   Default Model. find_ui needs the content words both sides share to be 60% of
@@ -1331,7 +1339,11 @@ no kiro id to check against). A live catalog is still asked first and accepts th
 pin if it advertises it. So a registry row for a model kiro-cli advertises must
 carry that id in `providers.acp` (Fable 5.1's row carries `claude-fable-5.1`):
 a row without one makes every kiro or KAS pin of that model fail whenever no
-live session has advertised a list, after a gateway restart for example.
+live session has advertised a list, after a gateway restart for example. A row
+for a model kiro-cli does not list yet carries no `acp` id, so this refusal is
+what a kiro or KAS pin of it gets, while the Claude backend stores and sends it
+(`opus-5.6-1m` and `sonnet-5.6-1m` today). The id is added once
+`kiro-cli chat --list-models` lists the model.
 
 ## The one allowed concrete fallback
 

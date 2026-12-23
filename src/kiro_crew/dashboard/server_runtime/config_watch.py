@@ -361,22 +361,18 @@ def _register_config_watch(
             state.push_refresh("config")
 
     async def _stop_ended_installed_turns(change: ConfigChange) -> None:
-        # A preview write can withdraw an installed grant's access mid-turn.
-        if not change.touched("dashboard.feature_previews"):
+        # A preview write can withdraw an installed grant's access mid-turn, and a
+        # deleted Bot ends the background turns a grant runs with it.
+        if not change.touched("dashboard.feature_previews", "agents"):
             return
         from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
 
-        await stop_ended_grant_turns(state)
-
-    async def _sync_stale_wake(change: ConfigChange) -> None:
-        # The `dashboard_stale_wake` preview's one cron job exists only while the
-        # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
-        if not change.touched("dashboard.feature_previews"):
-            return
-        from kiro_crew.dashboard import stale_wake
-
-        # A failure propagates so the watcher retries the apply.
-        await stale_wake.sync_job(getattr(state, "crons", None))
+        # Off the watcher's cycle: turns stop one after another and can outlast the
+        # applier bound, whose cancel would leave the rest marked but never stopped.
+        task = asyncio.create_task(stop_ended_grant_turns(state), name="grant-turns-sweep")
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+        await asyncio.shield(task)
 
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
@@ -473,7 +469,9 @@ def _register_config_watch(
         await bot_chat_app_tools.on_execution_trust_change(state)
 
     async def _alarm_crewmate_harness_fallback(change: ConfigChange) -> None:
-        # A new Settings harness Crew bots cannot run on moves them onto KAS, and so
+        # A new Settings harness Crew bots cannot run on moves them onto KAS (where a
+        # policy denies KAS, onto the harness a Bot pin lands on, or the gate's own
+        # landing when no selectable harness carries a Bot), and so
         # does a cleared pin on a Crew bot whose worker tool limits that harness
         # cannot apply; the bell says so, from whichever writer changed it
         # (dashboard, CLI, $EDITOR).
@@ -490,6 +488,11 @@ def _register_config_watch(
         from kiro_crew.slack.handler import apply_voice_reply_change
 
         await apply_voice_reply_change(change)
+        # A tab reads auto-speak, its after-dictation switch and the speech rate
+        # once, when its socket opens; a change from the CLI, a hand edit or
+        # another tab reaches an open one only through this frame. Not sent when
+        # the apply deferred (it raised): nothing is in force yet.
+        state.push_refresh("voice")
 
     def _install_memory_index(change: ConfigChange) -> None:
         # Turning the index on, from any writer, installs usearch in the background.
@@ -534,13 +537,9 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
+            "agents",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
-        ),
-        live.subscribe(
-            "dashboard.feature_previews",
-            callback=_sync_stale_wake,
-            name="dashboard.stale_wake",
         ),
         live.subscribe(
             "dashboard.feature_previews",

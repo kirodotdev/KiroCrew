@@ -1,8 +1,9 @@
 """Pieces of a sub-agent run's turn (``run_turn._run_inner_impl``) that read no turn state.
 
 Kept beside the turn so its module stays under the line cap: the memory context a run
-publishes for its session before it starts, the servers its harness was handed, and
-the counter its prompt streams pass through. Each takes what it reads as arguments.
+publishes for its session before it starts, the servers its harness was handed, the
+counter its prompt streams pass through, and which events end the text a run holds.
+Each takes what it reads as arguments.
 """
 
 from __future__ import annotations
@@ -67,6 +68,17 @@ async def counted(events: Any, seen: list[int]) -> AsyncIterator[Any]:
         if not event.runtime_global:
             seen[0] += 1
         yield event
+
+
+def shows_something(event: Any) -> bool:
+    """Whether *event* is this session's own and shows on the card.
+
+    One that does not, a broadcast to every session or a tool call's own fields, ends
+    neither the thought nor the text the run's redactors hold.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_FACTS
+
+    return not event.runtime_global and event.kind != EVENT_TOOL_CALL_FACTS
 
 
 #: Longest part of a run's deadline kept for stopping its jobs and for its own report.

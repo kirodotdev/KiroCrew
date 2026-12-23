@@ -223,7 +223,7 @@ class TestBlockAdjudicationContract:
             assert 'sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md' in script, lane
         # The contract is staged alongside the review prompts but must NOT be
         # concatenated into the review prompt: GPT must not read its own judge.
-        for step in ("GPT 6.1 review (discovery pass)", "GPT 6.1 review (falsification pass)"):
+        for step in ("GPT 6.2 review (discovery pass)", "GPT 6.2 review (falsification pass)"):
             assert "gpt-block-adjudication" not in _step_script(
                 _workflow("codex-review.yml"), step
             ), step
@@ -276,7 +276,7 @@ class TestBlockAdjudicationContract:
             assert "steps.adj_input.outputs.fenced != '0'" in model_if, lane
             # Only the falsification pass's verdict can raise that flag, so a
             # discovery-pass candidate can never trigger a downgrade.
-            pass2 = _step_script(_workflow(lane), "GPT 6.1 review (falsification pass)")
+            pass2 = _step_script(_workflow(lane), "GPT 6.2 review (falsification pass)")
             assert 'if grep -Fq "[BLOCK-MERGE] $HEAD" codex-review-output.md; then' in pass2, lane
             assert 'echo "blocking=true"' in pass2, lane
 

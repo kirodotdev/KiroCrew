@@ -25,6 +25,7 @@ from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
     generate_refresh_token,
+    grace_clock_now,
     prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
@@ -484,6 +485,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     client_ip = _client_ip(request)
     now = time.time()
+    mono_now = grace_clock_now()
 
     # Per-IP rate limit. Defense-in-depth against an attacker pumping
     # rotations with a stolen refresh cookie.
@@ -602,7 +604,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # Reuse detection: if this jti is already consumed AND it is NOT
     # within the multi-tab grace window, treat as theft and revoke.
     if state.is_consumed(jti):
-        cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+        cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
         if not cached:
             # A duplicate that lands while this jti's own rotation is still being written
             # is the benign race, not reuse: the replacement is installed only once the
@@ -612,7 +614,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             pending = await asyncio.to_thread(
                 state.await_pending_rotation, chain_id, jti, client_ip
             )
-            cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+            cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
                 return web.json_response(

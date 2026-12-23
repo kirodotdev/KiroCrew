@@ -22,7 +22,8 @@ a second file.
 Layer one lives in owner modules beside this one, and this module is the import
 path of every name they define: ``paths_lists`` holds the declarations,
 ``paths_resolver`` the bounded resolver, ``paths_wsl_profiles`` the Windows profiles a
-WSL host mounts, and ``paths_targets`` the home-directory target sets built from them.
+WSL host mounts, ``paths_app_rows`` the state of each listing of the rows installed apps
+declare, and ``paths_targets`` the home-directory target sets built from them.
 The public path gates, their matchers, the scan-size ceiling and layer two stay here.
 A read through this module answers with the owner's object, and a write reaches every
 owner that binds the name (:mod:`kiro_crew._facade_mirror`).
@@ -138,6 +139,10 @@ def _path_in_home_dirs(
     :func:`_candidate_forms`'s answer for these arguments, and *roots*
     :func:`_decision_roots`'s, from a caller that matches one path against several
     lists (:func:`_matches_gate_rows`), so one decision resolves each once.
+
+    A candidate at a floor entry in a profile of a WSL users folder the target set fences
+    (its drive has no usable listing, :func:`paths_wsl_profiles._wsl_windows_profiles`), or
+    under one, is a stall, not a match (:func:`_raise_if_fenced`).
     """
     if not path_str:
         return False
@@ -148,6 +153,7 @@ def _path_in_home_dirs(
         # The anchors are bounded the same way (see _rebuild_targets_bounded):
         # a stall with no prior canonical resolution to serve refuses too.
         sensitive_targets = _home_dir_targets(home_dirs, inline=pre_resolved, roots=roots)
+        _raise_if_fenced(candidates, sensitive_targets)
         from kiro_crew.config.paths import scratch_root_override_path_hint
 
         scratch_override = scratch_root_override_path_hint()
@@ -188,6 +194,29 @@ def _path_in_home_dirs(
     # A target is the candidate or one of its ancestors: look those up rather than
     # scanning every target (:func:`_has_target_ancestor`).
     return any(_has_target_ancestor(cand.casefold(), sensitive_targets) for cand in candidates)
+
+
+def _raise_if_fenced(candidates: set[str], targets: set[str], *, parents: bool = False) -> None:
+    """Raise the stall of a fenced WSL users folder with a candidate in one of its profiles
+    whose spelling there (:func:`paths_wsl_profiles._wsl_fence_spellings`) is one of
+    *targets* or under one, or under *parents* sits directly in one. Any other candidate
+    under the folder is left to the caller's usual match.
+    """
+    fences = _wsl_fenced_folders()
+    for cand in candidates if fences else ():
+        for folder, spelled in _wsl_fence_spellings(cand.casefold(), fences):
+            if (
+                os.path.dirname(spelled) in targets
+                if parents
+                else _has_target_ancestor(spelled, targets)
+            ):
+                # Aliased: bare, these names are facade-mirror exports (_loggable_stall_prefix).
+                from .paths_resolver import StallCause as _StallCause
+                from .paths_resolver import StallStage as _StallStage
+                from .paths_resolver import _stall_prefix as _prefix
+
+                cause, stage = _StallCause.INLINE_TIMEOUT, _StallStage.TARGETS
+                raise PathResolutionStalled(folder, _prefix(folder), cause=cause, stage=stage)
 
 
 def _is_keystone_publish_artifact(
@@ -235,6 +264,8 @@ def _is_keystone_publish_artifact(
         )
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
+        artifacts = {c for c in candidates if c.casefold().endswith(_KEYSTONE_ARTIFACT_SUFFIXES)}
+        _raise_if_fenced(artifacts, artifact_parents, parents=True)
     except PathResolutionStalled:
         if strict:
             raise
@@ -397,12 +428,14 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
     that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
     so that spelling is resolved inline on the calling thread unless *follow_expansions*
     is false, which a caller that must follow no link passes (the match stays lexical).
+    On WSL so is a spelling with a Windows 8.3 short-shaped name, which ``realpath`` keeps
+    (``paths_targets._candidate_forms``).
     Its callers are bulk WALKs that pass only paths they resolved, readers that
     just canonicalised, and two callers that must not resolve (they follow no link and expand
     no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
     Why a separate entry point rather than "just call the pool anyway": the pool
-    is sized for the event loop (two workers by default --
+    is sized for the event loop (two workers by default, plus two for submitted calls --
     ``executors._MAX_PATH_RESOLVE_WORKERS`` -- so a wedged mount can pin at most
     that many threads), and it is FIFO. A walk over a thousand skill directories, each
     submitting a resolution the walk had already performed plus an anchor
@@ -415,7 +448,15 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
 
     A wedged mount therefore does not surface here as a refusal: it blocks the
     calling thread inside ``realpath``, exactly as that thread's own walk of the
-    same mount would. Nothing is admitted while it blocks.
+    same mount would. Nothing is admitted while it blocks. On WSL the mount table and the
+    fixed ``/mnt/c/Users`` are read on the calling thread too, so that folder blocks as
+    ``$HOME`` does (a table that cannot be read lists that folder alone), and each other
+    Windows drive is listed, its profiles' floor entries resolved, on a thread of its own
+    (:func:`paths_wsl_profiles._wsl_windows_profiles`). A drive is decided by its newest
+    listing that finished; while it has none, or that one failed for a reason other than a
+    missing users folder, this answers True for only a floor entry in any profile of its
+    users folder, the paths under one and the publish temp or lock beside one (at once while
+    a listing that missed the budget runs); every other path is decided as usual.
     """
     token = _resolve_expanded_inline.set(follow_expansions)
     try:
@@ -455,7 +496,8 @@ def is_sensitive_canonical_path(resolved: str) -> bool:
 def canonical_path_refusal(resolved: str) -> str | None:
     """:func:`is_sensitive_canonical_path` as reason-or-``None``: same gate per thread.
 
-    Only the on-loop (bounded) gate can stall, so only it can return the stall wording.
+    Only the on-loop (bounded) gate can return the stall wording: off the loop a stall (a
+    floor entry in a fenced WSL users folder) is refused with the match wording.
     """
     try:
         asyncio.get_running_loop()
@@ -670,7 +712,10 @@ def path_contains_sensitive(
     and any ``KIROCREW_HOME`` re-anchoring, plus the installed apps' declared
     credential masks) are matched against the directory's candidate forms by a
     set lookup of the directory among the targets' ancestors, so the check costs
-    the same whatever the size of the tree under *dir_str*. Shares :func:`_candidate_forms` and
+    the same whatever the size of the tree under *dir_str*; on WSL a folder in a profile of
+    a users folder the target set fences counts too when its spelling there
+    (``_wsl_fence_spellings``) holds a floor entry, as the forward gate refuses those
+    entries in every profile there. Shares :func:`_candidate_forms` and
     :func:`_home_dir_targets` with :func:`_path_in_home_dirs` so the
     symlink/casefold hardening cannot drift between the two directions.
 
@@ -697,19 +742,22 @@ def path_contains_sensitive(
         candidates = _candidate_forms(dir_str, base_dir, pre_resolved=pre_resolved)
     except PathResolutionStalled:
         return True  # fail closed: see _path_in_home_dirs
+    fences = _wsl_fenced_folders()
     for cand in candidates:
         # Normalize away a trailing separator so `/home/u/` and `/home/u`
         # produce the same prefix (a bare `/` or `C:\` root rstrips to ""/"C:",
         # whose prefix form still matches everything under it — correct: every
         # sensitive path is inside the filesystem root).
         cand_cf = cand.casefold().rstrip(os.sep)
+        # In a profile of a fenced WSL users folder, also as its targets spell it there.
+        spellings = [cand_cf, *(s for _, s in _wsl_fence_spellings(cand_cf, fences))]
         for targets in target_sets:
             # Equality (the dir IS the sensitive path) is is_sensitive_path's
             # job, but including it here fails safe for callers using only this
             # gate. A target lies under the directory exactly when the directory
             # is one of that target's ancestors (:func:`_target_ancestors`), so it
             # is looked up rather than every target scanned.
-            if cand_cf in targets or cand_cf in _target_ancestors(targets):
+            if any(s in targets or s in _target_ancestors(targets) for s in spellings):
                 return True
     return False
 
@@ -878,6 +926,10 @@ def _anchored_home_targets(
             root = adapter_roots.get(env)
             if root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # A named policy file is masked wherever its home leaf is, while its loader opens a file.
+    for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if path and leaf in kept and os.path.isfile(Path(os.environ.get(env, "").strip())):
+            targets.add(path)
     # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
     # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
     if resolved.kiro_home:
@@ -907,10 +959,10 @@ def write_protected_home_targets() -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 # Everything above is layer one, with the declarations, the bounded resolver and the
 # target sets it reads from the owners imported at this module's foot (``paths_lists``,
-# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_targets``), reading nothing in this
-# package but the shell reader one layer below. The gate below composes the tiers that
-# sit ABOVE this module -- the egress tier and the rules catalog -- each of which
-# load-imports layer one. That is
+# ``paths_resolver``, ``paths_wsl_profiles``, ``paths_app_rows``, ``paths_targets``),
+# reading nothing in this package but the shell reader one layer below. The gate below
+# composes the tiers that sit ABOVE this module -- the egress tier and the rules
+# catalog -- each of which load-imports layer one. That is
 # why the references to them are call-time imports inside the body that needs them
 # and never module-level: a module-level import of either would close a load-time
 # cycle, and the alternative, handing them in as parameters, would put the tier
@@ -1002,6 +1054,7 @@ def is_sensitive_bash_command(
 #   ``paths_lists`` -- the sensitive and write-protected declarations
 #   ``paths_resolver`` -- the bounded resolver and its stall accounting
 #   ``paths_wsl_profiles`` -- the Windows profiles a WSL host mounts
+#   ``paths_app_rows`` -- the state of one listing of the rows installed apps declare
 #   ``paths_targets`` -- the home-directory target sets and their cache, and the candidate
 #   spellings of a path the matchers compare (``_candidate_forms``)
 from kiro_crew import _facade_mirror  # noqa: E402
@@ -1014,6 +1067,7 @@ from .paths_lists import (  # noqa: E402
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1042,12 +1096,14 @@ from .paths_targets import (  # noqa: E402
     _ResolvedRoots,
     _target_ancestors,
 )
+from .paths_wsl_profiles import _wsl_fence_spellings, _wsl_fenced_folders  # noqa: E402
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.paths_lists",
     "kiro_crew.security.paths_resolver",
     "kiro_crew.security.paths_wsl_profiles",
+    "kiro_crew.security.paths_app_rows",
     "kiro_crew.security.paths_targets",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
@@ -1059,6 +1115,10 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.security.paths_app_rows import (  # noqa: F401
+        _AppRowsListing,
+        _Listed,
+    )
     from kiro_crew.security.paths_lists import (  # noqa: F401
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
@@ -1076,10 +1136,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NATIVE_ALLOW_STORE_LEAVES,
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
+        _ADMIN_SHARE_RE,
+        _ASCII_LOWER,
         _CHILD_FAULT_WARN_STREAK,
         _DOT_DOT_SEGMENT_RE,
         _FS_BLOCKING_SYSCALLS,
         _FS_BLOCKING_SYSCALLS_BY_ARCH,
+        _LOOPBACK_V4_TEXT_RE,
         _ON_WINDOWS,
         _PATH_RESOLVE_COOLDOWN_MAX_SECS,
         _PATH_RESOLVE_COOLDOWN_SECS,
@@ -1092,14 +1155,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_CAP_SECS,
         _PATH_RESOLVE_WAIT_FLOOR_SECS,
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
+        _UNC_DEVICE_PREFIX_RE,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
         _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
-        _WIN_LOOPBACK_ADMIN_SHARE_RE,
         StallCause,
         StallStage,
         _absolutized,
+        _child_batch,
         _child_blocked_in_filesystem,
         _child_budget,
         _child_fallback_warned,
@@ -1107,6 +1171,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_warned,
         _child_request,
         _climbs_past_drive,
+        _expanded_env_root,
         _expanded_spellings,
         _extend_cooldown,
         _fold_loopback_admin_share,
@@ -1115,22 +1180,30 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _keeps_short_name,
+        _lexical_root,
         _load_arm_budget_spent,
+        _local_admin_share,
         _mark_stalled,
         _outside_bounded_call,
+        _own_share_hosts,
         _path_resolve_load_probes,
         _path_resolve_thread_waits,
         _pool_down_to_last_child,
         _realpath_inline,
         _realpath_or_none,
+        _realpaths_of_files_in_folders,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _share_host_key,
+        _short_names_open,
         _spelling_joins,
         _stall_prefix,
         _tool_expandvars,
@@ -1142,6 +1215,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ADAPTER_ROOT_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
+        _APP_ROWS_ABANDON_SECS,
         _APP_ROWS_BUDGET_SECS,
         _APP_ROWS_TTL_SECS,
         _HOME_TARGETS_TTL_COST_RATIO,
@@ -1159,38 +1233,45 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _anchor_targets,
         _app_rows_clock,
         _AppMaskRows,
-        _AppRowsListing,
         _BuiltTargets,
         _cached_home_dir_targets,
         _caller_canonical,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
-        _Listed,
         _listed_rows,
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,
     )
     from kiro_crew.security.paths_wsl_profiles import (  # noqa: F401
+        _ANY_PROFILE,
+        _MOUNTINFO,
         _WSL_LISTING_LOCK,
         _WSL_WINDOWS_USERS,
+        _anchored_under,
+        _Anchors,
+        _Answer,
+        _answered,
+        _folded,
+        _Profiles,
         _profiles_under,
+        _started,
+        _wsl_drive_targets,
+        _wsl_fences,
         _wsl_listing,
+        _wsl_users_folders,
         _wsl_windows_profiles,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
@@ -1212,6 +1293,8 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         MEMORY_STORES_DIR_NAME,
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
+        OP_LONG_NAME_SPELLINGS,
+        OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
         SubprocessPoolTimeout,

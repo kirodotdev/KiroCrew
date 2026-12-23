@@ -198,6 +198,22 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"
         ),
+        "acp/tool_call_facts.py": (
+            "_full_bytes: the size of a tool's output the Crew API gives is that of the text "
+            "redacted in full, so it does not change with the setting; the text is not kept"
+        ),
+        "dashboard/crew_tool_data.py": (
+            "scan: a tool call's input, edits, paths, kind and id, an approval's options and a "
+            "turn's stop reason, which the Crew API gives, are kept and served redacted in full "
+            "whatever the setting; the dashboard gets none of them"
+        ),
+        "dashboard/crew_api_chat_stream.py": (
+            "_full_scan: a tool's text the live record of a POST /v1/responses turn keeps "
+            "for the Crew API's answer, which is redacted whatever the setting, is redacted "
+            "before the record cuts it, and a text the chat's frame already cut keeps none of "
+            "what a stream redactor would hold back at the cut; the dashboard's own view is "
+            "unchanged"
+        ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "
             "reply an app's agent turn hands back, a pooled turn's tool title and a pull "

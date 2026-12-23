@@ -195,6 +195,12 @@ class Snapshot:
                 return kind
         return None
 
+    def is_page(self, tab: str, label: str) -> bool:
+        """True when *label* names a page of the tab ("Chat > Model" for the `models`
+        page), which is not a control and has no registry row of its own."""
+        pages = {s.replace("-", " ").rstrip("s") for s in self.settings_subs(tab)}
+        return norm(label).rstrip("s") in pages
+
     def settings_subs(self, tab: str) -> set[str]:
         return {(e.get("params") or {}).get("sub") for e in self.registry if e["tab"] == tab} - {
             None
@@ -300,9 +306,7 @@ def _check_path(snap: Snapshot, segs: tuple[str, ...]) -> str | None:
             return f"Settings tab {segs[1]!r} does not exist"
         labels = segs[2:]
         owners = snap.registry_tabs(segs[-1]) if labels else set()
-        # A page of the tab ("Chat > Model" for the `models` page) is not a control.
-        page = {s.replace("-", " ").rstrip("s") for s in snap.settings_subs(tab)}
-        if owners and tab not in owners and norm(segs[-1]).rstrip("s") not in page:
+        if owners and tab not in owners and not snap.is_page(tab, segs[-1]):
             where = ", ".join(sorted(snap.tab_labels.get(t, t) for t in owners))
             return f"{segs[-1]!r} is not under Settings > {segs[1]}; it is under Settings > {where}"
         if owners:
@@ -456,7 +460,18 @@ def check_ref(snap: Snapshot, ref: Ref, corpus: str | None) -> str | None:
 # "Thinking...", carry no button and never spell a chord; card tips (curated) are
 # action-first and may carry a route button. See each file's `_comment`.
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_CARD_FIELDS = {"id", "feature", "title", "body", "why", "doc", "doc_link", "cta_prompt", "action"}
+_CARD_FIELDS = {
+    "id",
+    "feature",
+    "title",
+    "body",
+    "why",
+    "doc",
+    "doc_link",
+    "cta_prompt",
+    "action",
+    "source",
+}
 _THINKING_FIELDS = {"id", "body", "requires", "source", "shortcut"}
 _CHORD_TEXT = re.compile(r"[⌘⌥⇧⌃]|\b(?:Ctrl|Alt|Shift|Cmd|Option)\s*\+")
 
@@ -469,6 +484,14 @@ def check_card_rules(tip: dict) -> list[str]:
     for name in ("title", "body"):
         if not str(tip.get(name) or "").strip():
             out.append(f"{name} must not be empty")
+    if "source" in tip and not str(tip["source"]).startswith("https://"):
+        out.append("'source' must be an https URL")
+    sys.path.insert(0, str(ROOT / "src"))
+    from kiro_crew.tips import _TIP_FIELD_LIMITS
+
+    for name, limit in _TIP_FIELD_LIMITS.items():  # the loader cuts an over-long field silently
+        if len(str(tip.get(name) or "")) > limit:
+            out.append(f"{name} is over {limit} characters and the loader would cut it")
     if tip.get("doc"):
         out.append("'doc' is the dismissal identity; a learn-more link goes in 'doc_link'")
     if extra := set(tip) - _CARD_FIELDS:

@@ -9,6 +9,8 @@ busy chat from costing more than its own turns:
 
 A hold with no running turn (a closed or paused session, a live grant) still waits
 the grown value out, and a Stop press is answered on the short timer throughout.
+The auto events shim (an MCP event's wake) and Bot messaging's routed queue keep
+the same two waits.
 
 Time is the loop's own clock, stepped by ``loop_clock_helpers.FakeClock``: no test
 here waits real seconds.
@@ -30,8 +32,19 @@ import pytest
 from chat_runner_coverage_helpers import _complete, _quiet_sel, _runner_state, _slot
 from loop_clock_helpers import FakeClock, fake_clock
 
-from kiro_crew.channel_host import boot, deliver, host, settings, shim
+from kiro_crew.channel_host import (
+    auto_boot,
+    boot,
+    bot_messaging,
+    bot_messaging_boot,
+    deliver,
+    host,
+    routing,
+    settings,
+    shim,
+)
 from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.dashboard.resource_wakes import slot_key_for
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 #: One step of the fake clock. A binary fraction, so stepped times add up exactly
@@ -345,6 +358,80 @@ class TestHeldBehindATurn:
         assert not turn.done()
 
 
+async def _no_session(crew_bot: str, channel: str) -> str | None:
+    return None
+
+
+def _routed_queue(tmp_path: Path, turn: Any) -> tuple[routing.Delivery, list[float]]:
+    """Bot messaging's queue as ``ChannelHost`` builds it, holding one message for
+    ``dashboard:s`` that the session refuses every time; and the loop time of each try."""
+    routes = routing.Routes(tmp_path / "routes.json", _no_session, lambda slug: slug)
+    h = host.ChannelHost(
+        [], tmp_path, _take_all, lambda env: {}, routed={"chat": routes}, turn=turn
+    )
+    delivery = h.deliveries["chat"]
+    loop = asyncio.get_running_loop()
+    tries: list[float] = []
+
+    async def refuse(bot: str, session_key: str, event: dict[str, Any]) -> bool:
+        tries.append(loop.time())
+        return False
+
+    # Past ``ChannelHost._deliver_for``'s server checks: no server runs here.
+    delivery.deliver = refuse
+    delivery.queues["dashboard:s"] = [{"bot": "momo", "event": _event(1), "queued_at": 0.0}]
+    return delivery, tries
+
+
+async def _tries_over(delivery: routing.Delivery, tries: list[float], *steps: Any) -> list[float]:
+    """Start the queue's delivery on the fake clock, run *steps* (seconds to pass, or
+    a callable to call), stop it, and give each try's time from the start."""
+    with fake_clock() as clock:
+        began = asyncio.get_running_loop().time()
+        delivery.wake("dashboard:s")
+        # The first try runs now, before the clock moves.
+        await asyncio.sleep(0)
+        try:
+            for step in steps:
+                if callable(step):
+                    step()
+                else:
+                    await _pass(clock, step)
+        finally:
+            await delivery.stop()
+    return [t - began for t in tries]
+
+
+class TestRoutedQueue:
+    @pytest.mark.asyncio
+    async def test_a_message_held_behind_a_running_turn_is_tried_when_that_turn_ends(
+        self, tmp_path: Path
+    ) -> None:
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        delivery, tries = _routed_queue(
+            tmp_path, lambda key: turn if key == "dashboard:s" and not turn.done() else None
+        )
+        # Less than one short timer after the turn's end: only that end can have
+        # ended the wait.
+        times = await _tries_over(
+            delivery, tries, 10, lambda: turn.set_result(None), routing.RETRY_FIRST_SECS / 2
+        )
+        # On the timer while the turn ran, then at its end (10 s), not at 15.5 s.
+        assert times == pytest.approx([0, 0.5, 1.5, 3.5, 7.5, 10], abs=routing.RETRY_FIRST_SECS / 2)
+
+    @pytest.mark.asyncio
+    async def test_a_hold_with_no_running_turn_still_backs_off_to_the_cap(
+        self, tmp_path: Path
+    ) -> None:
+        delivery, tries = _routed_queue(tmp_path, lambda key: None)
+        times = await _tries_over(delivery, tries, 100)
+        # The gaps between tries double from 0.5 s to the 30 s cap. The slack is for
+        # the fake clock, which can run a try a step or two after its timer.
+        gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+        assert times[0] == 0
+        assert gaps == pytest.approx([0.5, 1, 2, 4, 8, 16, 30, 30], abs=4 * _STEP)
+
+
 def _spec() -> settings.ServerSpec:
     spec = settings.parse_server(
         "chat",
@@ -377,6 +464,55 @@ class TestHostWiring:
     async def test_a_host_given_no_turns_wakes_no_shim_early(self, tmp_path: Path) -> None:
         h = host.ChannelHost([_spec()], tmp_path, _take_all, lambda env: {})
         assert h._shim(h.servers[0], "momo", "dashboard:s").turn() is None
+
+    @pytest.mark.asyncio
+    async def test_an_auto_events_shim_asks_for_the_turn_of_the_session_it_wakes(
+        self, tmp_path: Path
+    ) -> None:
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        slot = SimpleNamespace(task=turn, turn_running=True)
+        key = slot_key_for("dashboard:bot")
+        orch = SimpleNamespace(
+            dashboard_state=SimpleNamespace(get_slot=lambda k: slot if k == key else None)
+        )
+        supervisor = auto_boot.AutoEvents(orch, {}, [], tmp_path)
+        s = supervisor._shim(
+            "dashboard:bot", "gh", {"command": sys.executable}, auto_boot.Subscription("e", {})
+        )
+        # What its held event waits on beside the timer (``EventsShim._wait_held``).
+        assert s.turn() is turn
+        slot.turn_running = False
+        assert s.turn() is None
+
+    @pytest.mark.asyncio
+    async def test_bot_messaging_hands_its_host_the_turn_of_each_session(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        slot = SimpleNamespace(task=turn, turn_running=True)
+        key = slot_key_for("dashboard:s")
+        state = SimpleNamespace(get_slot=lambda k: slot if k == key else None)
+        captured: dict[str, Any] = {}
+
+        class FakeHost:
+            def __init__(self, *a: Any, **k: Any) -> None:
+                captured.update(k)
+
+            def server(self, name: str) -> None:
+                return None
+
+            async def run(self) -> None:
+                return None
+
+        monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
+        monkeypatch.setattr(bot_messaging, "server_python", lambda *a: sys.executable)
+        monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {})
+        chat = bot_messaging.BotMessaging(tmp_path / "bm", bot_messaging.Install())
+        orch = SimpleNamespace(_cfg=KiroCrewConfig(), dashboard_state=state)
+        await bot_messaging_boot._run_bot_messaging(orch, lambda name: True, chat)
+        # Its routed queues wait on it (``routing.Delivery``).
+        turn_of = captured.get("turn")
+        assert turn_of is not None and turn_of("dashboard:s") is turn
 
 
 @contextlib.asynccontextmanager

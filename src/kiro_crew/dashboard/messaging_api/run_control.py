@@ -400,9 +400,20 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
         )
     agent_id = request.match_info["agent_id"]
     from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard.handlers._shared import _run_of_key
+    from kiro_crew.messaging import owner_grants
 
     # Read before the handler awaits anything, as the spawn route reads it.
     keeps_following = deny_override.steer_keeps_following(request, state)
+    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
+    followup_follows = deny_override.asked_work_follows(
+        request,
+        state,
+        run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
+    )
+    withheld = owner_grants.dispatch_withheld(
+        state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
+    )
     try:
         body = await request.json()
     except Exception:
@@ -421,8 +432,37 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             {"error": "mode must be 'interrupt' or 'follow_up'", "code": "invalid_mode"},
             status=400,
         )
+    run = state.subagents.get(agent_id) if withheld else None
+    if run is not None and not run.done:
+        # The run, and every follow-up and run under it, loses the owner's grants. A
+        # seeded run's state.json takes the mark before the live run does, so a steer
+        # accepted below is one a restart's resume keeps marked; a mark not saved
+        # delivers nothing. A run not seeded yet (a start waiting on approval) is marked
+        # live only: the session record that makes it resumable is written with the mark.
+        # A finished run is skipped: the steer below refuses it, and its record may be
+        # gone, which would turn that refusal into a retry.
+        unseeded = getattr(run, "_folder_seeded", False) is not True
+        try:
+            saved = unseeded or await state.subagents._write_state_off_loop(
+                run, "owner grants", owner_grants_withheld=True
+            )
+        except Exception:  # noqa: BLE001 - refused below as retryable
+            logger.warning("owner-grants mark of %s could not be saved", agent_id, exc_info=True)
+            saved = False
+        if not saved:
+            return web.json_response(
+                {
+                    "error": "the run's record could not be saved, so nothing was delivered; "
+                    "retry shortly",
+                    "code": "owner_grants_unsaved",
+                },
+                status=503,
+                headers={"Retry-After": "5"},
+            )
+        owner_grants.withhold_run(run)
     if mode == "follow_up":
-        ok, detail = await state.subagents.follow_up_run(agent_id, message)
+        with deny_override.spawn_mode(state, followup_follows):
+            ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
         if not keeps_following:
             deny_override.stop_following_chat_mode(state, agent_id)
@@ -793,9 +833,14 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     terminal card stays for history); a failed follow-up is sent again as a
     follow-up of the conversation it ran in. Batch identity is NOT carried over:
     the retry is a standalone spawn, so a wave's digest accounting (already
-    completed) is never reopened.
+    completed) is never reopened. The replacement follows its chat's mode when the
+    failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
+    from kiro_crew.dashboard import deny_override
+
     state: DashboardState = request.app["state"]
+    # Read before the handler awaits anything, as the spawn route reads it.
+    keeps_following = deny_override.steer_keeps_following(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     agent_id = request.match_info["agent_id"]
@@ -869,7 +914,9 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
-        return await _retry_failed_run(state, agent_id, old, admission=child_admission)
+        follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
+        with deny_override.spawn_mode(state, follows):
+            return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A
         # landed start was settled with its id, and a spawn that raised with

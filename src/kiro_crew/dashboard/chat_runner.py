@@ -123,9 +123,10 @@ from kiro_crew.context import (
 )
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.cron_turn_agents import report_turn_note
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
+from kiro_crew.dashboard import chat_tool_data
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
-from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
@@ -209,6 +210,7 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.host_refusals import _fold_host_refusals
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_identity_reader,
     _kas_step_mode_reader,
@@ -322,6 +324,7 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _slash_command_backend,
     _turn_compact_command,
     _turn_slash_gate,
+    compact_command_stop_wait,
 )
 from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
     _has_user_queued_followup,
@@ -342,7 +345,6 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
-    _fold_host_refusals,
     _on_permission_request,
     _operator_confirms_call,
     _persistable_session_policy,
@@ -569,6 +571,7 @@ from kiro_crew.providers.base import (
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
     LLMEvent,
@@ -1125,6 +1128,10 @@ async def _run_chat(
     # Stamped by ``api_chat``, carried through a recovery requeue by the entry's
     # ``cardOrigin`` meta, and read by nothing else.
     _card_origin: bool = False,
+    # The person typed this turn's message in the dashboard composer (``api_chat``'s
+    # ``_from_composer``), carried through the queue by the entry's composer-send
+    # mark. A restored or recovered turn does not carry it.
+    _from_composer: bool = False,
     # The prompt is already in the linked channel conversation (``channel_prompt``):
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
@@ -1153,6 +1160,14 @@ async def _run_chat(
     # ``session_send``. ``None`` lets the structural actor decide; a queue drain
     # passes True or False because its per-entry all() outranks the batch actor.
     _sound_automation: bool | None = None,
+    # The caller slot key the gateway resolved for a peer's live ``session_send``
+    # that starts this turn now (``session_deliver._deliver_peer``). In memory only:
+    # a queued, recovered or restored turn never carries it. Read once at the turn's
+    # start (``background_tasks.creator_vouches``).
+    _live_sender_key: str = "",
+    # The owner's crew did not write the text: the turn takes no chat mode
+    # (``deny_override.opener_is_outside``).
+    _outside_text: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1208,12 +1223,15 @@ async def _run_chat(
         _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
         _card_origin=_card_origin or _app_wrote,
+        _from_composer=_from_composer and not _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _goal_checkin=_goal_checkin,
         _slack_voice=_slack_voice,
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
+        _live_sender_key=_live_sender_key,
+        _outside_text=_outside_text,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,
@@ -1486,6 +1504,13 @@ async def _run_chat(
                 elif _tcid_first_source[_tcid_key] != _tcid_digest:
                     _tcid_collapsed.add(_tcid_key)
 
+            if event.kind == EVENT_TOOL_CALL_FACTS:
+                # It shows nothing, so it ends no phase: a flush here would send the
+                # start of a credential the redactors below still hold.
+                await chat_tool_data.note(turn, event)
+                chat_tool_data.stamp(turn, event)
+                continue
+
             # Leaving the thinking phase → flush any withheld thinking tail so a
             # credential split across thinking chunks can't cross the wire raw.
             if event.kind != EVENT_THINKING_CHUNK:
@@ -1504,6 +1529,9 @@ async def _run_chat(
                     event.kind,
                 )
 
+            if event.tool_call_id or event.kind == EVENT_COMPLETE:
+                await chat_tool_data.note(turn, event)
+
             if event.kind == EVENT_TEXT_CHUNK:
                 # An adapter notice rides a text chunk; it becomes a notice row.
                 if not _on_harness_notice(turn, event):
@@ -1514,10 +1542,13 @@ async def _run_chat(
                 await _settle_echo_hold(turn)
                 await _release_held_text(turn, before_tool=True)
                 await _on_tool_call(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_CALL_UPDATE:
                 await _on_tool_call_update(turn, event)
+                chat_tool_data.stamp(turn, event)
             elif event.kind == EVENT_TOOL_RESULT:
                 await _on_tool_result(turn, event)
+                chat_tool_data.stamp(turn, event)
                 # A tool call just finished: the next model step is the boundary a
                 # held peer steer is injected at. A task, not an await: this loop is
                 # also the reader of the steer's acknowledgement.
@@ -1831,7 +1862,7 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
 
     try:
         session_id, backend = _bg.provider_session(client)
-        # The session's own start decided it, not the preview's value now.
+        # The session's own start decided it, not the config now.
         if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
             return
         turn._kas_wake = True

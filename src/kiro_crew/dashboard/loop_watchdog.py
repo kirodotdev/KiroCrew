@@ -31,9 +31,9 @@ things turn the silence that follows a wedge into an actionable artifact:
    schedules it on the absolute mach timebase, which does not advance during
    sleep.  So a laptop resume does not fire a deadline armed before the
    sleep; the heartbeat, on the same monotonic clock, missed no beat either.
-   Desktop launches use a 25s exit budget inside Electron's independent
-   liveness window (about a minute); managed services have no Electron
-   probe, use a wider budget, and receive the soft dump first.
+   Desktop launches use a 25s exit budget inside Electron's liveness window
+   (about a minute, longer while the loop still works); managed services have
+   no Electron probe, use a wider budget, and receive the soft dump first.
 
    faulthandler's own ``dump_traceback_later`` timer cannot be that decider
    on every platform: it waits on an interpreter lock whose deadline clock is
@@ -91,9 +91,17 @@ count from ``/proc/self/task/<tid>/stat``; while it keeps rising, the poll
 re-arms the alarm, for at most :data:`PAGING_GRACE_MAX_SECS` beyond the exit
 budget, and says so once at WARNING.  A thread blocked in a syscall or
 holding the GIL in a C call takes no major faults, so those still exit on
-the normal budget.  A desktop budget (below ``stall_after``) defers
-nothing: the desktop app's own liveness probe ends a silent gateway about
-a minute in regardless.
+the normal budget.  A desktop budget (below ``stall_after``) has the rule
+below instead.
+
+**A slow desktop loop is not a wedge.**  A desktop computer that runs many
+agents can leave the gateway so little CPU that the loop misses its heartbeat
+for a minute while it works.  So for a gateway the desktop app hosts, each poll
+of a silence asks :mod:`kiro_crew.dashboard.loop_progress` whether the loop
+moves on, and moves the exact alarm while it does, up to
+:data:`~kiro_crew.dashboard.loop_progress.PROGRESS_GRACE_MAX_SECS` past the
+budget.  The desktop app reads that deadline from the dump file's header and
+does not end the gateway before it.
 
 **A paused process is not a wedge.**  When the whole host stops running user
 processes (heavy memory reclaim, a frozen VM, ``SIGSTOP``) the monotonic clock
@@ -108,8 +116,8 @@ the kernel alarm one budget later than that, capped at the paging grace, as a
 backstop for a daemon thread that never runs again.  A host pause shorter than
 the backstop leaves the gateway running; a loop thread holding the GIL in a
 long C call starves the daemon thread too, so it ends at the backstop.  A
-desktop budget keeps the exact alarm: a later backstop would let the desktop
-app's liveness kill land before the stack dump.
+desktop budget keeps the exact alarm, so a loop that starves the daemon thread
+too still ends on the budget.
 
 **A host-wide memory stall is a pause too, whatever the budget.**  A swapless
 host running out of memory stops running user processes for a minute or more
@@ -123,8 +131,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run,
 as on a managed budget.  A loop that wedges while the daemon thread runs still
 exits on the budget; one that holds the GIL in a C call meanwhile exits at the
 backstop.  Off for a gateway the desktop app hosts (``KIROCREW_DESKTOP_GATEWAY``):
-its liveness probe ends a silent gateway about a minute in regardless, so a later
-alarm there only loses the stack dump.
+its liveness probe waits for about five minutes at most, and for about one where it
+cannot read the deadline, so a later alarm there can lose the stack dump.
 
 **Through a memory stall the watchdog exits only once the guard has nothing left
 to stop.**  The memory guard runs on the loop, so it cannot act while the loop is
@@ -168,6 +176,7 @@ from kiro_crew.dashboard.crash_dump_store import (
     LOOP_THREAD_HEADER,
     record_alarm_due,
 )
+from kiro_crew.dashboard.loop_progress import PROGRESS_GRACE_MAX_SECS, LoopProgress
 from kiro_crew.dashboard.stall_enrichment import collect_stall_enrichment, describe_loop_thread
 from kiro_crew.dashboard.watchdog_reasons import (
     WHY_NOTHING_LEFT,
@@ -260,6 +269,15 @@ def host_memory_stalled() -> bool:
 #: past the seconds its bounded callers wait (tool policy 5s, MCP mount 30s),
 #: so a queue that deep has already failed them many times over.
 EXECUTOR_STALL_SECS: float = 300.0
+
+#: A no-op queued this long means calls wait for a default executor worker, so
+#: pages, new chats and turns wait too: every worker is busy, or the host is slow
+#: to start another. The WARNING then names the calls that hold the workers, which
+#: nothing else records unless the wait reaches :data:`EXECUTOR_STALL_SECS`.
+EXECUTOR_BUSY_SECS: float = 5.0
+#: At most one such WARNING in this time: once per short burst, and again while
+#: a long one lasts, because the calls holding the workers can change.
+EXECUTOR_BUSY_LOG_EVERY_SECS: float = 60.0
 
 #: The WARNING a paging deferral logs, once per silence, in two forms selected
 #: by the grace cap -- already how the macOS watchdog is distinguished without a
@@ -582,6 +600,9 @@ class LoopStallWatchdog:
             :data:`PAGING_GRACE_MAX_SECS` at construction; macOS passes the
             shorter :data:`PAGING_GRACE_MAX_SECS_MACOS` because its page-in
             signal is process-wide rather than per-thread.
+        progress: Decides how long a silent desktop loop still has, injectable
+            for tests. Built when ``desktop_hosted`` with a budget below
+            ``stall_after``.
         log: Logger, injectable for tests.
     """
 
@@ -615,6 +636,7 @@ class LoopStallWatchdog:
         wall: Callable[[], float] = time.time,
         host_stalled: Callable[[], bool] | None = None,
         desktop_hosted: bool = False,
+        progress: LoopProgress | None = None,
         tree_hold: "TreeHold | None" = None,
         reasons: Callable[[dict[str, typing.Any]], object] | None = None,
     ) -> None:
@@ -722,6 +744,12 @@ class LoopStallWatchdog:
         # generation whose silence has already logged its paging deferral.
         self._fault_baseline: tuple[int, int] | None = None
         self._paging_logged_generation: int | None = None
+        # Desktop budget only: tells a slow loop from a stuck one (loop_progress).
+        self._progress = progress
+        if progress is None and desktop_hosted and exit_after is not None:
+            if not self._decides_exit:
+                self._progress = LoopProgress(exit_after)
+        self._progress_logged_generation: int | None = None
         # Serialises alarm changes and the final exit decision with beat/stop.
         self._alarm_lock = threading.Lock()
         # Where the dump file ended before the loop thread's stack was written
@@ -749,6 +777,7 @@ class LoopStallWatchdog:
         # daemon thread reads the flag to skip the paging deferral.
         self._executor_probe: asyncio.Future[None] | None = None
         self._executor_probe_at = 0.0
+        self._executor_busy_log_at: float | None = None
         self._executor_stalled = False
 
     def beat(self) -> None:
@@ -791,6 +820,7 @@ class LoopStallWatchdog:
         probe = self._executor_probe
         if probe is not None and not probe.done():
             waited = self._now() - self._executor_probe_at
+            self._note_executor_busy(loop, waited)
             if waited < EXECUTOR_STALL_SECS:
                 return True
             if not self._executor_stalled:
@@ -809,6 +839,27 @@ class LoopStallWatchdog:
         self._executor_probe_at = self._now()
         self._executor_probe = loop.run_in_executor(None, _executor_noop)
         return True
+
+    def _note_executor_busy(self, loop: asyncio.AbstractEventLoop, waited: float) -> None:
+        """Log what holds the default executor once a probe waited :data:`EXECUTOR_BUSY_SECS`."""
+        now = self._now()
+        if waited < EXECUTOR_BUSY_SECS or (
+            self._executor_busy_log_at is not None
+            and now - self._executor_busy_log_at < EXECUTOR_BUSY_LOG_EVERY_SECS
+        ):
+            return
+        describe = getattr(getattr(loop, "_default_executor", None), "describe_running", None)
+        if describe is None:
+            return  # an executor Kiro Crew did not build
+        self._executor_busy_log_at = now
+        try:
+            self._log.warning(
+                "default executor busy: a call has waited %.0fs for a worker; %s",
+                waited,
+                describe(),
+            )
+        except Exception:  # noqa: BLE001 - a record must never stop the heartbeat
+            self._log.debug("default executor holders not read", exc_info=True)
 
     def _rearm_alarm(self, seconds: float, *, unless_beat_since: int | None = None) -> bool:
         """Cancel the pending alarm and arm a fresh one ``seconds`` from now.
@@ -928,6 +979,7 @@ class LoopStallWatchdog:
         self._note_own_pause(mono, silence, generation)
         self._note_sustained_lag()
         self._defer_exit_while_paging(silence)
+        self._defer_exit_while_progressing(silence, generation)
         self._hold_while_host_stalls(silence, generation)
         self._decide_exit(silence, generation)
         if silence >= self._enrich_after and not self._enriched:
@@ -1100,9 +1152,8 @@ class LoopStallWatchdog:
         silence.
 
         Nothing is deferred when ``exit_after`` is below ``stall_after``: that
-        is the desktop budget, where the desktop app's own liveness probe
-        ends a silent gateway about a minute in anyway, so a deferral would
-        only trade the alarm's stack dump for that kill.  Nor while the beat is
+        is the desktop budget, which :meth:`_defer_exit_while_progressing`
+        covers.  Nor while the beat is
         withheld for a wedged default executor: the loop thread is running
         then, so its faults say nothing about the silence.
         """
@@ -1145,6 +1196,40 @@ class LoopStallWatchdog:
                 silence,
                 major_faults - baseline[1],
                 exit_after + self._paging_grace_max,
+            )
+
+    def _defer_exit_while_progressing(self, silence: float, generation: int) -> None:
+        """Move a desktop gateway's alarm while its silent loop still works.
+
+        :class:`~kiro_crew.dashboard.loop_progress.LoopProgress` says how long
+        the loop still has. The deadline goes into the dump file's header at
+        once: the desktop app reads it there and leaves the gateway alone until
+        it has passed. Not while the beat is withheld for a wedged default
+        executor: the loop runs then, so its callbacks say nothing about the
+        silence.
+        """
+        progress, thread_id = self._progress, self._loop_thread_id
+        if progress is None or thread_id is None or not self._later_active:
+            return
+        if self._executor_stalled:
+            return
+        now = self._now()
+        left = progress.seconds_left(now, silence, generation, thread_id)
+        due = self._alarm_due_at
+        if left is None or left <= 0 or due is None or now + left <= due + 0.5:
+            return
+        if not self._rearm_alarm(left, unless_beat_since=generation):
+            return
+        self._record_alarm_due(now)
+        budget = self._exit_after or 0.0
+        if silence >= budget and self._progress_logged_generation != generation:
+            self._progress_logged_generation = generation
+            self._log.warning(
+                "event loop silent %.1fs but still working (its callbacks move on, or "
+                "the running one gets little CPU): the host is slow, so the stall exit "
+                "waits, for at most %.0fs of silence",
+                silence,
+                budget + PROGRESS_GRACE_MAX_SECS,
             )
 
     def _hold_while_host_stalls(self, silence: float, generation: int) -> None:

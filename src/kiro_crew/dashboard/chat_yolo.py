@@ -12,10 +12,12 @@ asks where it applies:
   (``yolo_max_seconds``, ``until_shutdown`` governance) as the gateway grant.
 
 A per-chat grant reaches the chat's own turns, its sub-agents' calls and its
-background turns (a loop, a nudge, a sub-agent completion): every turn that
-follows the chat's mode (``deny_override.turn_follows_chat_mode``). It never
-reaches a cron, app, channel-linked or teammate slot (``slot_is_owners``), and a
-turn a messaging channel opened or steered keeps asking.
+background turns (a loop, a nudge, a sub-agent completion, a cron delivery): every
+turn that follows the chat's mode (``deny_override.turn_follows_chat_mode``), in any
+person's chat (``deny_override.slot_takes_chat_mode``: a conductor's, a worker's, a
+Bot's and one mirrored to Slack included). It never reaches a cron's own session or an
+app's or channel-bound slot, and a turn a messaging channel opened or steered keeps
+asking.
 
 The state (per-chat available, and each live grant with its wall-clock expiry)
 is kept across every exit the user did not choose in the signed
@@ -35,7 +37,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
-from kiro_crew import kept_grants
+from kiro_crew import kept_grants, platform_compat
 from kiro_crew.safety_override import add_policy_deny_listener
 
 logger = logging.getLogger(__name__)
@@ -57,9 +59,10 @@ class ChatGrant:
     """One chat's YOLO. *expires_at* is a wall-clock time, 0 for until shutdown.
 
     The wall-clock times are what the kept record carries. While the process
-    runs, time is read from the monotonic clock instead (:func:`_now_for`), as
-    the gateway grant reads it: *mono_at* is ``time.monotonic()`` at
-    *activated_at*, so a wall clock moved back never extends a grant.
+    runs, time is read from the deadline clock instead (:func:`_now_for`), as
+    the gateway grant reads it: *mono_at* is ``platform_compat.deadline_now()``
+    at *activated_at*, so a wall clock moved back never extends a grant and a
+    host suspend still counts toward it.
     """
 
     session: str
@@ -338,8 +341,8 @@ def _deadline(grant: ChatGrant) -> float:
 
 
 def _now_for(grant: ChatGrant) -> float:
-    """The wall-clock time now, as *grant*'s monotonic clock counts it."""
-    return grant.activated_at + (time.monotonic() - grant.mono_at)
+    """The wall-clock time now, as *grant*'s deadline clock counts it."""
+    return grant.activated_at + (platform_compat.deadline_now() - grant.mono_at)
 
 
 def _live_grant(session: str) -> ChatGrant | None:
@@ -459,7 +462,7 @@ def arm(
             # policy's cap counted from when it was first turned on (``_deadline``).
             start, mono, now = held.activated_at, held.mono_at, _now_for(held)
         else:
-            start, mono = now, time.monotonic()
+            start, mono = now, platform_compat.deadline_now()
         grant = ChatGrant(session, slot, start, 0.0 if until_shutdown else now + ttl, mono, pick)
 
     def _publish() -> None:
@@ -1067,9 +1070,10 @@ def _restore_and_arm() -> int:
             if available or rows:
                 _audit("yolo_scope:chat", "denied", "kept_after_restart, reason:policy")
             return 0
-        # One wall-clock and monotonic pair for the whole restore, so time an
-        # earlier row's audit takes counts toward every later row's expiry.
-        now, mono_now = time.time(), time.monotonic()
+        # One deadline-clock and wall-clock pair for the whole restore, so time an
+        # earlier row's audit takes counts toward every later row's expiry. The deadline
+        # clock first: a suspend between the two reads only shortens what comes back.
+        mono_now, now = platform_compat.deadline_now(), time.time()
         kept_rows: list[ChatGrant] = []
         for row in rows if available else []:
             kept = _restored(row, now, mono_now)
