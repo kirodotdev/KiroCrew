@@ -107,6 +107,21 @@ async def test_a_card_pick_that_took_effect_leaves_no_provisional_share(
 
 
 @pytest.mark.asyncio
+async def test_a_creator_back_after_a_card_reads_does_not_put_the_worker_on_trust(tmp_path) -> None:
+    """The card is answered; the worker's turn has not taken the answer yet."""
+    state, worker, _fut = _chat_with_a_card(tmp_path)
+    lead = _ChatSlot(key="lead")
+    worker._created_by, worker._posture_inherited = "lead", True
+    kept = chat_trust_restart.HeldMode("lead", "trust", effective_session_key(lead), keep=True)
+    state._chat_trust_held = (kept,)
+    assert await _press(state, "trust_reads") == 200
+    state._slots["lead"] = lead
+    with patch.object(session_tree_projection, "creator_of", lambda _key: "lead"):
+        chat_trust_restart.give_back(state, lead)
+    assert lead._trust is True and worker._trust is False
+
+
+@pytest.mark.asyncio
 async def test_an_all_chats_press_in_flight_yields_to_a_card_pick(tmp_path) -> None:
     state, slot, _fut = _chat_with_a_card(tmp_path)
     key = mode_scope._session_of(slot)

@@ -796,6 +796,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
+    if card_pick is not None:
+        # The turn sets Reads next; its creator, coming back now, no longer decides here.
+        owner._posture_inherited = False
     if card_pick is not None and card_owner_set:
         from kiro_crew.dashboard import mode_scope
 

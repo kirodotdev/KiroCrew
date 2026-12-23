@@ -938,15 +938,26 @@ async def _reach_late(state: DashboardState) -> int:
     for slot in late:
         if slot not in reached:
             chat_trust_restart.give_back(state, slot, unpressed=True)
+    # One by one: a pick in one chat, or a save refused for it, holds up no other.
+    return sum([await _reach_one(state, mode, chat) for chat in plan])
+
+
+async def _reach_one(state: DashboardState, mode: str, chat: tuple[Any, int]) -> int:
+    from kiro_crew.dashboard import chat_trust_restart
+
+    plan = [chat]
     saved = plan_pick(state, plan)
     try:
         keeps = await _keeps(state, mode, plan)
-        if not await save_widening(state, keeps, mode, owner_set=True, pick=saved, own_pick=False):
+        took = await save_widening(state, keeps, mode, owner_set=True, pick=saved, own_pick=False)
+        if not took:
+            if not saved.is_newest():
+                return 0  # a pick made in the chat meanwhile decides its mode
             logger.warning("All chats could not save the mode of a chat that came back late")
-            return 0
         applied = await apply_all_chats(
             state,
-            mode,
+            # Not saved: on Normal it asks, and never keeps the mode the press replaced.
+            mode if took else "normal",
             saved=saved,
             plan=plan,
             saved_keys={slot.key for slot in keeps},
@@ -954,8 +965,7 @@ async def _reach_late(state: DashboardState) -> int:
         )
     finally:
         saved.release()
-    for slot in reached:
-        chat_trust_restart.late_chat_reached(state, slot)
+    chat_trust_restart.late_chat_reached(state, chat[0])
     return applied
 
 

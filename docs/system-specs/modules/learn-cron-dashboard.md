@@ -3387,6 +3387,7 @@ The owners, lowest layer first:
   and still-owed tab first. Each chat gets its kept approval mode in the
   loop step that builds it (`chat_trust_restart.give_back`), so a chat it shows is
   already in that mode; one with no kept mode, or one the record cannot vouch for, asks.
+  A chat reopened by hand before the record is read asks until it is.
   A mode picked meanwhile is never raised by an older kept one. An All chats press
   reaches each chat that comes back later too, in place of its kept mode
   (`mode_scope.reach_late_chats`). A chat whose mode somebody picked since the

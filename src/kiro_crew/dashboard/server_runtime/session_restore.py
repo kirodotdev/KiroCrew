@@ -38,7 +38,8 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
     counter first, past the tabs still owed too, so clients never see slots under a
     counter that could still re-mint a colliding index. Each chat gets its kept
     approval mode in the step that builds it (``chat_trust_restart.give_back``), so a
-    listed chat is already in it.
+    chat is in it when it is first listed. One reopened by hand before the record is
+    read asks until then.
 
     Slot lists are labelled partial while this runs (see
     ``DashboardState.begin_slot_list_rebuild``). The channel conversations belong

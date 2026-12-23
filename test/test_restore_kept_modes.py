@@ -279,6 +279,47 @@ async def test_a_press_the_disk_refuses_leaves_a_late_chat_its_kept_mode(
 
 
 @pytest.mark.asyncio
+async def test_a_chat_back_during_the_press_asks_when_its_new_mode_cannot_be_saved(
+    boot, press, monkeypatch
+) -> None:
+    async with boot({LATE: "trust"}) as run:
+
+        async def _back_meanwhile(*_a, **_k) -> bool:
+            await chat_persistence.rehydrate_slot_from_history_async(run.state, LATE)
+            assert _mode(run.state, LATE) == "trust"
+            monkeypatch.setattr(chat_trust_restart, "propose", lambda *_a, **_k: None)
+            return True
+
+        monkeypatch.setattr(mode_scope, "_write_default", _back_meanwhile)
+        await press(run.state, "trust_reads")
+        assert _mode(run.state, LATE) == "normal"
+        await run.finish()
+        assert _mode(run.state, LATE) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_a_pick_in_one_late_chat_does_not_keep_the_press_from_another(
+    boot, press, monkeypatch
+) -> None:
+    async with boot({}) as run:
+        await press(run.state, "trust_reads")
+        await chat_persistence.rehydrate_slot_from_history_async(run.state, LATE)
+        other = run.state.get_or_create_slot("chat-3-other")
+        chat_trust_restart.give_back(run.state, other)
+        real = chat_trust_restart.propose
+
+        def _picked_meanwhile(state, slots, *args, **kwargs):
+            if other in slots:
+                mode_scope.begin_pick(state, other, own=True)
+            return real(state, slots, *args, **kwargs)
+
+        monkeypatch.setattr(chat_trust_restart, "propose", _picked_meanwhile)
+        await mode_scope.reach_late_chats(run.state)
+        assert _mode(run.state, LATE) == "trust_reads"
+        assert _mode(run.state, "chat-3-other") == "normal"
+
+
+@pytest.mark.asyncio
 async def test_a_chat_all_chats_leaves_alone_keeps_its_own_mode(boot, press, monkeypatch) -> None:
     """A crewmate's chat: its Profile decides, so a press reaches it neither now nor late."""
     crewmates = {EARLY: "normal", LATE: "normal"}
