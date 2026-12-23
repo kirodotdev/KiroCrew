@@ -516,6 +516,7 @@ class AcpSessionProvider(LLMProvider):
     kas_client_origin_notice = _handle_str("kas_client_origin_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
+    shell_refused_notice = _handle_str("shell_refused_notice")
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -1031,9 +1032,9 @@ class AcpSessionProvider(LLMProvider):
         """
         return await self._guarded(self._handle.steer(message, origin=origin), own_write_only=True)
 
-    def forget_refused_steer(self) -> None:
-        """Tell the handle that the last message queued for a refused steer is gone."""
-        self._handle.forget_refused_steer()
+    def forget_refused_steer(self, *texts: str) -> None:
+        """Tell the handle that a message queued for a refused steer is gone."""
+        self._handle.forget_refused_steer(*texts)
 
     @property
     def last_steer_monotonic(self) -> float:

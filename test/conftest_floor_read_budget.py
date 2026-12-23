@@ -68,8 +68,10 @@ KNOWN_OVER_BUDGET_SITES: dict[str, str] = {
     "eventlog/log.py <genexpr>": (
         f"no bound: iter_events streams a member log whole, it has no savepoint; {_GAP}"
     ),
-    "crew_log/emit_crew.py _newest_dispatch_for": (
-        f"no bound: walks the whole unit on every crew report that names an item; {_GAP}"
+    "crew_log/emit_crew.py _walk_dispatches": (
+        "allowed: the first report for a crew after a start or a cut walks the unit to "
+        "seed the dispatch index; later reports resume at its ResumePoint, except a miss "
+        f"on an index past its item cap, which walks the unit again; {_GAP}"
     ),
     "crew_log/read.py _tapped": (
         "no bound: _listed_row walks a unit with any skipped line whole on every "

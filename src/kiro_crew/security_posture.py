@@ -1095,7 +1095,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/server.py composes).
         "dashboard/server_runtime/owner_notices.py",
         "dashboard/server_runtime/workflow_startup.py",
-        "dashboard/handlers/sessions.py",
         "dashboard/handlers/sessions_parts/history_reads.py",
         # Search all chats: the same redacted titles and excerpts on the same
         # dashboard history surface as history_reads.py.
@@ -1108,6 +1107,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "history_vectors_search.py",
         "dashboard/handlers/sessions_parts/summaries.py",
         "dashboard/handlers/sessions_parts/tool_policy.py",
+        "dashboard/handlers/sessions_parts/usage_refresh.py",
         "dashboard/handlers/sessions_parts/usage_scrape.py",
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,

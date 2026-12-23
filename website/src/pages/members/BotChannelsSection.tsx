@@ -16,7 +16,7 @@ import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
-import { fmtNumber } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { RestartGatewayButton } from '../settings/AboutPanelUpdateFlow'
 import { parseAddInput } from '../settings/slackMemberInput'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
@@ -50,7 +50,7 @@ const CHANNEL_FORMS: Record<string, { label: (t: TFn) => string; tokens: TokenFo
   },
 }
 
-/** How often the group asks again while a connection waits for a restart. */
+/** How often the group asks the host again which connections run. */
 const RESTART_POLL_MS = 15_000
 
 /** Whether the entry references a stored token for field *id* (`has_<id>`). */
@@ -86,17 +86,60 @@ function saveErrorText(e: unknown, t: TFn): string {
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
   if (code.endsWith('allow_conversations')) return t('pages.membersPage.bot_channels_err_conversations')
   if (code.endsWith('owner_id')) return t('pages.membersPage.bot_channels_err_owner')
+  if (code === 'shared_conversation' || code === 'shared_no_list') {
+    const { bot, channel } = sharedClaim(e)
+    if (code === 'shared_no_list') {
+      return bot
+        ? t('pages.membersPage.bot_channels_err_shared_no_list', { bot })
+        : t('pages.membersPage.bot_channels_err_shared_no_list_unnamed')
+    }
+    return bot && channel
+      ? t('pages.membersPage.bot_channels_err_shared_conversation', { bot, channel })
+      : t('pages.membersPage.bot_channels_err_shared_conversation_unnamed')
+  }
   return t('pages.membersPage.bot_channels_err_generic')
+}
+
+/** The other Bot and the channel a shared-connection refusal names; '' when the
+ *  body names none. */
+function sharedClaim(e: unknown): { bot: string; channel: string } {
+  try {
+    const body = JSON.parse(e instanceof ApiError ? e.body : '') as { refused_bot?: unknown; refused_conversation?: unknown }
+    return {
+      bot: typeof body.refused_bot === 'string' ? body.refused_bot : '',
+      channel: typeof body.refused_conversation === 'string' ? body.refused_conversation : '',
+    }
+  } catch {
+    return { bot: '', channel: '' }
+  }
 }
 
 /** *live*: a channel host runs, so a saved entry it does not run yet is one
  *  connection restart away, not a restart of the whole product. */
 function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: boolean): string {
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
+  // Bots on one Slack app share its connection. Two that would both take one
+  // channel are not started: a save fixes that, a restart does not.
+  if (c.refused === 'shared_conversation') {
+    return c.refused_second
+      ? t('pages.membersPage.bot_channels_status_refused_conversation_pair', { bot: c.refused_bot, second: c.refused_second, channel: c.refused_conversation })
+      : t('pages.membersPage.bot_channels_status_refused_conversation', { bot: c.refused_bot, channel: c.refused_conversation })
+  }
+  if (c.refused === 'shared_no_list') {
+    return c.refused_second
+      ? t('pages.membersPage.bot_channels_status_refused_no_list_pair', { bot: c.refused_bot, second: c.refused_second })
+      : t('pages.membersPage.bot_channels_status_refused_no_list', { bot: c.refused_bot })
+  }
   if (!c.managed || !c.valid) return t('pages.membersPage.bot_channels_status_hand')
   if (needsTokens(c, slackRelay)) return t('pages.membersPage.bot_channels_status_needs_tokens')
   if (c.restart_needed && live) return t('pages.membersPage.bot_channels_status_apply')
   if (c.restart_needed) return t('pages.membersPage.bot_channels_status_restart')
+  if (c.shared_with?.length) {
+    const bots = fmtList(c.shared_with)
+    return c.direct_messages
+      ? t('pages.membersPage.bot_channels_status_shared', { bots })
+      : t('pages.membersPage.bot_channels_status_shared_no_dm', { bots })
+  }
   return t('pages.membersPage.bot_channels_status_connected')
 }
 
@@ -127,10 +170,10 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
     queryFn: () => api.botChannels(slug, member),
     enabled: on && !!slug && !!member,
     retry: false,
-    // A connection waiting for a restart turns Connected when the host publishes
-    // its key file, which no event announces: ask again while one waits.
+    // Server liveness changes without an event, so poll while the host can run a connection.
     refetchInterval: (query) =>
-      query.state.data?.connections.some((c) => waitsForRestart(c, query.state.data?.slack_transport === 'relay'))
+      query.state.data?.connections.some((c) =>
+        c.valid && !c.denied && !c.refused && !needsTokens(c, query.state.data?.slack_transport === 'relay'))
         ? RESTART_POLL_MS
         : false,
   })
@@ -166,7 +209,9 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
   // A denied row keeps its button: the denial is the host's last read, and a
   // restart reads the policy again (409 while it still denies). A row that
   // needs tokens has none: the host does not start it, so no restart connects it.
-  const restartable = live ? connections.filter((c) => c.valid && !needsTokens(c, slackRelay)) : []
+  const restartable = live
+    ? connections.filter((c) => c.valid && !c.refused && !needsTokens(c, slackRelay))
+    : []
   return (
     <section className="flex flex-col gap-1.5" data-testid="bot-channels">
       <PanelSectionHeader label={t('pages.membersPage.bot_channels_title')} className="px-1" />
@@ -187,6 +232,9 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
                 icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
                 label={label}
                 sub={statusLine(c, slackRelay, t, live)}
+                // A shared or refused connection's line names Bots and a channel:
+                // it wraps so none of it is cut off.
+                wrap
                 onClick={() => setEditing({ kind: c.channel_type, connection: c })}
                 testId={`bot-channel-${c.channel_type}`}
               />
