@@ -647,3 +647,41 @@ def test_the_task_s_model_is_resolved_off_the_gateway_loop(monkeypatch):
     monkeypatch.setattr(session_handle_model_selection, "apply_configured_model", apply)
     asyncio.run(pb._apply_background_model(object(), "kirocrew-lite", _Config()))
     assert applied == ["pin"] and read_on != [threading.get_ident()]
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_no_task_joins_a_chats_process_while_the_manager_is_closing(monkeypatch, closing):
+    """``get_bg_session`` refuses then, and a join must not go around it."""
+    from kiro_crew.agent_sdk import person_background
+    from kiro_crew.llm_helpers_parts import background_turns as bt
+
+    joined = object()
+    opened = AsyncMock(return_value=joined)
+    monkeypatch.setattr(person_background, "open_person_background", opened)
+    sessions = SimpleNamespace(_closing=closing, _cfg="cfg")
+
+    got = asyncio.run(
+        bt._open_person_background(OWNER, StartPriority.BACKGROUND, ACP_BACKEND_KAS, sessions)
+    )
+
+    assert got is (None if closing else joined)
+    assert opened.await_count == (0 if closing else 1)
+    if not closing:
+        assert opened.await_args.kwargs["config"] == "cfg"
+
+
+def test_a_one_liner_is_refused_while_the_manager_is_closing(monkeypatch):
+    from kiro_crew.agent_sdk import person_background
+    from kiro_crew.llm_helpers_parts import background_turns as bt
+    from kiro_crew.session import SessionClosingError
+
+    opened = AsyncMock()
+    monkeypatch.setattr(person_background, "open_person_background", opened)
+    sessions = SimpleNamespace(
+        _closing=True, get_bg_session=AsyncMock(side_effect=SessionClosingError("closing"))
+    )
+    with pytest.raises(SessionClosingError):
+        asyncio.run(
+            bt.run_bg_oneliner(sessions, "name it", crew_log_session_key=OWNER, memory_gate=False)
+        )
+    opened.assert_not_awaited()

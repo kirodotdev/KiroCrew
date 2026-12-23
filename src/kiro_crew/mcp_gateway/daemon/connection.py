@@ -928,6 +928,10 @@ async def _handle_connection(
                     # Attach BEFORE replying ``ready`` so the stub can never
                     # forward a frame before its inbox exists.
                     try:
+                        if runtime_fabric_on():
+                            from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                            await connection_fabric.name_caller(backend, stub_uuid, conn.caller)
                         inbox = await backend.attach_stub(stub_uuid, agent=stub_agent)
                     finally:
                         # Once attached, refcount>0 keeps the backend from
@@ -1010,6 +1014,10 @@ async def _handle_connection(
                     await _refuse_lazy_spawn(exc, writer, caller=caller, pool_key=pool_key)
                     return
                 try:
+                    if runtime_fabric_on():
+                        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                        await connection_fabric.name_caller(backend, stub_uuid, conn.caller)
                     inbox = await backend.attach_stub(stub_uuid, agent=stub_agent)
                 finally:
                     _release_reservation()

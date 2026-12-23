@@ -706,7 +706,7 @@ async def test_a_server_to_client_request_reaches_the_chat_and_its_reply_reaches
                 resp = await finished(call, "the call's response")
                 async with resp:
                     body = await resp.json()
-        assert body["result"]["reply"] == reply
+        assert body["result"]["reply"] == dict(reply, id="srv-1")  # under its own id
     finally:
         await http_front.stop()
 

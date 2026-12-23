@@ -16,7 +16,13 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
+from kiro_crew.mcp_gateway import (
+    backend_record,
+    http_front,
+    http_front_carry,
+    http_listener,
+    per_chat_copy,
+)
 from kiro_crew.mcp_gateway.http_front_stop import leaves_to_next_daemon  # noqa: F401
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.sandbox import (
@@ -71,6 +77,7 @@ async def start_front(
         if handed is None:
             log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
+            await http_front_carry.open_ended(http_front_carry.ended_path(socket_path))
             await http_front.start(handle, handed, _shared_backend_up, _retreated)
     except Exception:
         log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)

@@ -991,7 +991,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below.
+  same cache and are described with `needs_auth` below. With the Runtime Fabric
+  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
+  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
+  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
+  remote server that keeps a session keeps one per chat").
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results
@@ -2101,7 +2105,7 @@ MCP Management; that choice is stored as an override and survives later
 ### With the Runtime Fabric off
 
 Kiro Crew's own servers are stubbed by default, served over the loopback HTTP front
-on KAS, and a person's stdio servers are scoped per session and launched lazily only
+on KAS, and a person's servers are scoped per session, the stdio ones launched lazily, only
 with the Runtime Fabric feature preview on (`edition_locks.runtime_fabric_on`, frozen at
 gateway start). With it off each is main's:
 
@@ -2201,7 +2205,8 @@ gateway start). With it off each is main's:
   verdict and close under one deadline); one whose reply stays lost is listed under
   `write_unknown`, never `write_failed`, since the item may be closed.
   A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
-  follow end inside the caller's wait. An item cut short by earlier ones stays in
+  follow end inside the caller's wait. A check that took `CANCEL_CHECK_SECS` (0.5 s) or
+  more is settled in the next step, so a cancel that came while it ran writes nothing. An item cut short by earlier ones stays in
   `not_evaluated` with nothing written; one that had the whole call is an `error`.
   The items already judged are taken in a new order each call, after the ones with no
   verdict, so a repeated call that runs out of time reaches each of them.
@@ -2671,7 +2676,10 @@ error saying it may or may not have executed. Stubs for retained targets reconne
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
-(`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
+(`StubSession.target_withdrawn`), not that the gateway stopped responding. With the
+runtime fabric on, a server the rewrite took out only because it asked for its
+client's roots keeps its target for those stubs
+([mcp-shareability](../system-specs/modules/mcp-shareability.md)). Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
 reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response
@@ -3210,6 +3218,9 @@ server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, 
 the backend), and KAS's first `initialize` of that server takes it: the grant goes
 out before `session/new` and KAS asks for its servers only after that answers, so
 a backend that was not running starts during `session/new` instead of after it.
+The backend is told which chat the connection speaks for before it attaches
+(`connection_fabric.name_caller`), so a `roots/list` sent before that `initialize` is
+answered as for any local chat.
 A re-grant after a gatewayd restart opens nothing ahead: the engine connected its
 servers before the restart and may never initialize one again, so each session opens
 at the engine's own `initialize` instead.
@@ -3268,14 +3279,23 @@ restart goes on; it logs one warning (`handshakes not carried`) when an answer c
 could not be read or used, and only a debug line when no daemon answered at all or the
 daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
 answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given and whether it asked for a resource subscription
-(`http_front_carry.SESSIONS_FIELD`). As a stdio stub does on its reconnect
-(`stub_link._replay_initialize`, `stub_bridge.StubSession.has_live_subscriptions`), the
-new daemon resumes no session that asked for one, and none whose server now answers its
-handshake differently: the request meets the `404` and the engine opens the server again.
-So does a third-party session the gateway had not heard of. Known limit: a subscription
-asked for after the last pong before a crash is not known, so that session is resumed
-without its updates. Left over: when nothing was carried, until an engine process sends
+client was given (`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+one whose server now answers its handshake differently, as a stdio stub does not on its
+reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
+heard of: the request meets the `404` and the engine opens the server again.
+The rule for what a session carries across a restart: what lets a later daemon rebuild it
+may reach the gateway late, because missing it costs one `404`; what forbids a rebuild is
+written down before it takes effect. A session its client deleted, and one that asks for a
+resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
+same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
+`http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
+when that write fails the DELETE is answered `500` and the subscribe with an error, unsent.
+The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
+resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
+those of grants that are gone. A live chat that still loses one to that bound is marked
+whole in its place, so its engine opens each of its servers again after a restart and
+subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
+Left over: when nothing was carried, until an engine process sends
 the restarted daemon one `initialize` (a new chat, a session load, or the first such
 reset), each of its sessions' first request per server still meets the `404` once.
 Every shared server's session belongs to its grant from the start of its open until a
@@ -3284,7 +3304,20 @@ request keeps it or it closes (`_Grant.opening`), whoever waits for it: the firs
 So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
 lock and the gate place its handler waited in are freed for another chat's stub of that
 server. The same holds for a frame taken off a session's queue: before the front waits
-for anything, a new frame is queued and each dropped server request's refusal is written.
+for anything, a new frame is queued and each dropped server request's refusal is written,
+and an event a dropped stream took and never wrote goes back to the head of the queue.
+A request of a session is its grant's from its arrival until it is sent (`_Grant.arriving`,
+keyed by server, session and request id; a handshake names no session, and every server's
+is numbered 0 on the one grant, so none is held there): a cancel,
+or a session's hard stop, that comes while it waits for its session's rebuild or verdict
+withdraws it, so no stop reaches the server ahead of its call. A shared server's request
+is handed to the client under an id of the session's own, which names that run of the
+server (`http_front_events.OpenAsks`): when the server is lost the client is told its
+questions are void, and a late answer to one never reaches the server that replaced it. A
+close answers every question still open, read by the client or not, and the daemon hands a
+server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`).
+A daemon stop closes a request that waits for its verdict unanswered, as every other
+(`test_mcp_http_front_ownership.py`).
 Responses return on the POST that asked; notifications
 and server requests go out on the session's GET event stream. `server/discover` is
 answered `-32601` so KAS initializes. KAS 0.66.117 keeps an http element's headers

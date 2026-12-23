@@ -17,7 +17,8 @@ conversation carries ``SMOKE-TOOL[<command>]``, the request offers a shell tool,
 no tool result has come back since that prompt, the reply is ONE call of that shell
 tool running ``<command>``. ``SMOKE-MCP[<tool>]`` (``permission_probe.py``) instead gets
 ONE call of ``<tool>`` with no arguments, whether the request lists it or defers it
-behind a tool search. Every other request gets the text reply, so the probe's
+behind a tool search; a request that lists one tool ending in ``<tool>``
+(``note__note_ok``, ``shared_sessions.py``) gets that one. Every other request gets the text reply, so the probe's
 "Say hi." turn and a harness's side requests (titles, summaries) are unchanged.
 """
 
@@ -105,6 +106,23 @@ def _shell_tool(body: dict) -> tuple[str, dict] | None:
     return None
 
 
+def _listed(body: dict, tool: str) -> tuple[str, str | None]:
+    """The listed name ending in *tool*, and the namespace codex lists it under.
+
+    *tool* itself with no namespace when the request lists none, or more than one."""
+    found = []
+    for entry in body.get("tools") or []:
+        if not isinstance(entry, dict):
+            continue
+        nested = entry.get("tools")
+        for item in nested if isinstance(nested, list) else [entry]:
+            fn = item.get("function") if isinstance(item, dict) else None
+            name = (fn if isinstance(fn, dict) else item).get("name")
+            if isinstance(name, str) and name.endswith(tool):
+                found.append((name, entry.get("name") if isinstance(nested, list) else None))
+    return found[0] if len(found) == 1 else (tool, None)
+
+
 def _shell_args(schema: dict, command: str) -> dict:
     """Arguments for a shell tool from its own schema: ``command`` as the type the
     schema names (codex's is an argv), ``cmd`` where that is the field, and a
@@ -137,7 +155,7 @@ def scripted_call(body: dict) -> tuple[str, dict] | None:
             if tool is None:
                 return None
             if mcp:
-                return mcp, {}
+                return _listed(body, mcp)[0], {}
             return tool[0], _shell_args(tool[1], command)
     return None
 
@@ -200,7 +218,7 @@ class _Handler(BaseHTTPRequestHandler):
             n = len(LOG)
         path = self.path.split("?")[0]
         if path.endswith("/responses"):
-            return self._responses(n, call)
+            return self._responses(n, call, _listed(body, call[0])[1] if call else None)
         if path.endswith("/messages"):
             return self._anthropic(n, body, call)
         return self._chat(n, body, call)
@@ -216,7 +234,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {text}\n\n".encode())
         self.wfile.flush()
 
-    def _responses(self, n: int, call: tuple[str, dict] | None = None):
+    def _responses(
+        self, n: int, call: tuple[str, dict] | None = None, namespace: str | None = None
+    ):
         usage = {
             "input_tokens": 100,
             "input_tokens_details": None,
@@ -238,6 +258,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "name": call[0],
                 "arguments": json.dumps(call[1]),
                 "status": "completed",
+                **({"namespace": namespace} if namespace else {}),
             }
         self._sse(
             [

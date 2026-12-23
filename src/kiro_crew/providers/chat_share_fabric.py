@@ -26,7 +26,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import fabric_session_verdict, runtime_ownership, turn_timing
+from kiro_crew import (
+    fabric_session_verdict,
+    runtime_ownership,
+    runtime_recovery_fabric,
+    turn_timing,
+)
 from kiro_crew.acp import chat_runtime_sharing_fabric, engine_native_leave
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_preview_on
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
@@ -43,6 +48,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+from kiro_crew.claims_fabric import SHARED_ENGINE_DIED
 from kiro_crew.fabric_session_verdict import SESSION_ENGINE_NATIVE, SessionFacts, Tri
 from kiro_crew.providers import chat_share as main
 from kiro_crew.providers.chat_share import _PLACEMENT_ATTEMPTS, _UNIQUE_GENERATION_PREFIXES
@@ -244,6 +250,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         runtime = await self._place(spawn)
         turn_timing.lap("place", "_place")
         try:
+            await self._open_mounted_scratch(recorded_scratch, runtime)
+            turn_timing.lap("place", "_open_mounted_scratch")
             return await self._keep_unmounted_scratch(recorded_scratch, runtime, spawn)
         except BaseException:
             # The lease is already held (``_accept``) and the caller's release
@@ -267,12 +275,17 @@ class ChatSharePlacement(main.ChatSharePlacement):
             # The Bot's own file, merged in per session, decides this worker's tool
             # surface, and no key field observes it.
             return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
+        if runtime_recovery_fabric.starts_alone(self.session_key):
+            return await self._place_alone(
+                spawn, "two shared processes in a row ended under this session's turns"
+            )
+        spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await table.acquire(
                 self.key,
                 self.session_key,
-                _in_instance_slice(spawn),
+                spawn_shared,
                 cap=self.cap,
                 clock=self._clock,
             )
@@ -391,6 +404,35 @@ class ChatSharePlacement(main.ChatSharePlacement):
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
         )
 
+    def _closed_below_the_floor(
+        self, spawn: Callable[[], Awaitable[AcpRuntime]]
+    ) -> Callable[[], Awaitable[AcpRuntime]]:
+        """*spawn*, with an engine below its harness's recorded floor closed to joins.
+
+        The release is in the handshake, so it is read once the process answered and
+        before the table publishes it: this session keeps the engine and nobody joins it.
+        The next starts are refused before they spawn (``below_floor_reason``).
+        """
+
+        async def found() -> AcpRuntime:
+            runtime = await spawn()
+            backend = self._provider._client.backend
+            version = chat_runtime_sharing_fabric.chat_sharing_version_of(runtime)
+            refusal = chat_runtime_sharing_fabric.version_refusal(backend, version)
+            if refusal:
+                runtime.chat_joinable = False
+                logger.warning(
+                    "chat-runtime-sharing ineligible reason=%s backend=%s version=%s session=%s",
+                    refusal,
+                    backend,
+                    sanitize_sink_text(version, 40) or "unknown",
+                    self.session_key,
+                )
+                main.record_refused(refusal, backend=backend)
+            return runtime
+
+        return found
+
     async def _spec_needs_own_process_now(self) -> bool:
         """Re-read the spec-decided admission after the acquisition (fails closed).
 
@@ -480,9 +522,12 @@ class ChatSharePlacement(main.ChatSharePlacement):
         cancellation landing in the eviction still returns the lease (the release
         is in a ``finally``) and is re-raised after it, so the process never leaks.
         A joiner whose MCP init *failure* means the engine went bad closes it to
-        joins first (:func:`_close_poisoned`).
+        joins first (:func:`_close_poisoned`). A *failure* on a process that is dead
+        is marked :data:`SHARED_ENGINE_DIED`: the claim starts again on another one.
         """
         _close_poisoned(runtime, self.joined, failure)
+        if failure is not None and not runtime.is_alive():
+            setattr(failure, SHARED_ENGINE_DIED, True)
         try:
             if session_id:
                 try:
@@ -523,6 +568,16 @@ class ChatSharePlacement(main.ChatSharePlacement):
                 await _settle_release(placed.lease), "chat runtime sharing: join cancelled"
             )
             raise
+
+    async def _open_mounted_scratch(self, recorded: Path | None, runtime: AcpRuntime) -> None:
+        """A joiner whose recorded directory is the process's own: with no folder of its
+        own there, its files are in it, so it stays on it."""
+        live = getattr(runtime, "work_scratch_dir", None)
+        if self.joined and isinstance(recorded, Path) and recorded == live:
+            from kiro_crew.session_scratch_fabric import open_folder
+
+            backend = self._provider._client.backend
+            await asyncio.to_thread(open_folder, self.session_key, live, backend, recorded=True)
 
     async def _keep_unmounted_scratch(
         self,

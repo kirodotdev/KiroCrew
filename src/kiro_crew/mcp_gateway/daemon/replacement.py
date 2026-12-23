@@ -408,6 +408,10 @@ async def _respawn_backend_for_stub_unrecorded(
                 # and legitimately, so tearing it down would punish every
                 # future session for this one's frozen view.
                 _refuse_replacement(stub_uuid, pool_key, captured_key, drift)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+            await connection_fabric.name_caller(new_backend, stub_uuid, caller)
         new_inbox = await new_backend.attach_stub(stub_uuid, agent=old_agent)
         if replay_uris and conn is not None:
             # Rekey race: a ``claim`` frame can retarget this connection's

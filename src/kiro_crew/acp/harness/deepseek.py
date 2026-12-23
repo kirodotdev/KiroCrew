@@ -1140,6 +1140,13 @@ class DeepseekHarness(MembershipHarness):
 
     permission_state_issue_ends_process = True
 
+    #: The dsh release this process was spawned from, read off disk by the launch.
+    _installed_version = ""
+
+    def chat_sharing_version(self, handshake_version: str) -> str:
+        """The installed release: dsh-acp's handshake reports 0.0.1 on every one."""
+        return self._installed_version
+
     # ── Seam 1: spawn ──
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
@@ -1151,6 +1158,7 @@ class DeepseekHarness(MembershipHarness):
         """
         from kiro_crew.acp.agent_env import agent_env_overlay
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.edition_locks import runtime_fabric_on
 
         agent_env = (
             dict(ctx.agent_env)
@@ -1175,6 +1183,8 @@ class DeepseekHarness(MembershipHarness):
             if isinstance(exc, AcpToolGateUnroutable):
                 raise
             raise AcpRuntimeError(str(exc)) from exc
+        if runtime_fabric_on():
+            self._installed_version = probe.harness_installed_version
         # The pinned mode and the read-back's nonce reach the child the way
         # ``DeepseekLaunch.apply_spawn_env`` puts them on a per-session child.
         child_env: dict[str, str] = {}

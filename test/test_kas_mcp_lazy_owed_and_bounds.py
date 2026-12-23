@@ -453,3 +453,24 @@ def test_a_line_there_is_no_room_for_is_refused_and_a_reply_behind_it_passes(mon
     assert replies == [reply]
     refused = _errors(out)
     assert refused and refused == list(range(9 - len(refused), 9))
+
+
+# -- the file --
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a privilege there")
+@pytest.mark.parametrize("hard", [False, True])
+def test_a_link_where_the_record_is_written_is_replaced_not_written_through(tmp_path, hard):
+    other = tmp_path / "notes.md"
+    other.write_text("mine")
+    folder = tmp_path / "cache"
+    folder.mkdir()
+    at = folder / f"k.json.{os.getpid()}.tmp"
+    if hard:
+        at.hardlink_to(other)
+    else:
+        at.symlink_to(other)
+    lazy._DiskCache(str(folder), "k").save({"lists": {}})
+    assert other.read_text() == "mine"
+    assert json.loads((folder / "k.json").read_text()) == {"lists": {}}
+    assert [p.name for p in folder.iterdir()] == ["k.json"]

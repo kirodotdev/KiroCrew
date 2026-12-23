@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -14,6 +16,38 @@ logger = logging.getLogger(__name__)
 # a warning) rather than stalling the aggregate search. Module-level so tests
 # can patch it instead of waiting out the production budget.
 _SEARCH_TIMEOUT_SECS = 10.0
+
+# 12 hex is 48 bits inside one user's own skills directory, and the label keeps
+# the key recognisable on disk. 32 + 1 + 12 = 45 characters, comfortably inside
+# the handler's 64-character budget, so the key is never truncated.
+_KEY_DIGEST_CHARS = 12
+_KEY_LABEL_CHARS = 32
+
+# The provenance file inside an installed skill's folder: its JSON object is what
+# ``is_install_of`` judges.
+# Dot-prefixed to match the loader's other sidecar (``.builtin-skill-provenance``)
+# and so it never reads as part of the skill's own content.
+INSTALL_RECORD = ".skill-import-source.json"
+
+
+def digest_install_key(label: str, identity: str) -> str:
+    """An ``install_slug`` value: ``<label>-<12 hex of sha256(identity)>``.
+
+    The label is cosmetic only -- the digest carries the uniqueness -- so it is
+    reduced to the characters ``_slugify`` keeps verbatim. That makes the handler's
+    slugify a no-op on the finished key, so it can neither shorten nor alter it.
+
+    The edges are stripped of ``.``, ``_`` and ``-`` as well, because the finished
+    key has to START with an alphanumeric to satisfy the install handler's
+    ``_SAFE_SLUG_RE``. A repository called ``.github`` would otherwise produce
+    ``.github-<digest>``, which that gate refuses -- a 400 on a skill that is
+    perfectly importable. When nothing survives, the key is the digest alone,
+    which is hex and therefore always starts with an alphanumeric.
+    """
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:_KEY_DIGEST_CHARS]
+    lowered = re.sub(r"[^a-z0-9._-]+", "-", label.strip().lower())
+    label = lowered.strip("-._")[:_KEY_LABEL_CHARS].strip("-._")
+    return f"{label}-{digest}" if label else digest
 
 
 def provider_available(provider: SkillProvider) -> bool:
@@ -194,15 +228,16 @@ class SkillProvider(Protocol):
 
     # ---- optional methods ------------------------------------------------
     #
-    # Neither is part of the structural check: the discover handler probes for
-    # them with ``getattr``/``hasattr``, so a provider that omits both is a
-    # complete provider. They are documented here because a provider author
+    # No optional method is part of the structural check: the discover handler
+    # probes for them with ``getattr``/``hasattr``, so a provider that omits all of
+    # them is a complete provider. They are documented here because a provider author
     # cannot otherwise discover that they exist.
     #
     # ``fetch_skill_bundle(skill_id) -> list[tuple[str, str]] | None``
     #     Every file of the skill as ``(relative_path, content)``, not just the
     #     instruction file. Preferred by both preview and install when present;
-    #     ``fetch_skill_content`` is the single-file fallback. May raise
+    #     ``fetch_skill_content`` is the single-file fallback, except that an
+    #     install from a provider with ``is_install_of`` has none. May raise
     #     ``SkillProviderError`` exactly as ``fetch_skill_content`` may.
     #
     # ``install_slug(skill_id) -> str``
@@ -213,6 +248,15 @@ class SkillProvider(Protocol):
     #     install overwrites the other skill. The returned value is still
     #     slugified and still validated as a single safe path segment, so this
     #     names a key, it does not widen what a key may be.
+    #
+    # ``is_install_of(record: dict, skill_id: str) -> bool``
+    #     Whether *record*, the JSON object read from an installed folder's
+    #     ``INSTALL_RECORD``, names the skill *skill_id* addresses. When a provider
+    #     has it, an overwrite install replaces an existing folder only when it
+    #     answers True for that folder's record; a missing, unreadable or
+    #     unrecognised record, or a raising check, gets the same 409 ``exists`` as
+    #     an install without overwrite. Without it, an overwrite replaces whatever
+    #     folder is there.
 
 
 class ProviderRegistry:

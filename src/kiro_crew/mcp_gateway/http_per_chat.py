@@ -53,6 +53,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
     RESOURCE_URI_MAX_LEN,
 )
 from kiro_crew.mcp_gateway.http_front_events import (
+    ID_IN_FLIGHT,
     EventQueue,
     ask_refusal,
     asks_changed,
@@ -85,7 +86,7 @@ _MAX_RETRY_DELAY_SECS = 60.0
 #: How long a start waits in all for the server's answers to what it asks for itself.
 _START_ANSWER_SECS = 4.0
 #: The longest each list that start left unanswered is waited for after it, behind the
-#: chat's calls (:meth:`PerChatCopy._recheck_late`).
+#: chat's calls (:meth:`PerChatCopy._restore`).
 _LATE_ANSWER_SECS = 60.0
 _SUBSCRIBE, _UNSUBSCRIBE = "resources/subscribe", "resources/unsubscribe"
 _INTERNAL_ERROR = -32603
@@ -123,9 +124,25 @@ def release(key: str, grant_digest: str) -> None:
     copy = _COPIES.get(key)
     if copy is not None:
         copy.close()
+        opener = _opener(copy)
+        if opener:  # kept for this copy past its own end (:func:`openers`)
+            from kiro_crew.mcp_gateway import identity_fabric
+
+            identity_fabric.release_session("", [opener])
 
 
-#: The capabilities whose ``list_changed`` gatewayd announces itself (:meth:`PerChatCopy._recheck_lists`).
+def _opener(copy: "PerChatCopy") -> str:
+    """The key of the session *copy*'s connection carries its calls as, or ``""``."""
+    caller = getattr(getattr(copy.virtual, "grant", None), "caller", None)
+    return str(getattr(caller, "session_key", "") or "")
+
+
+def openers() -> set[str]:
+    """:func:`_opener` of every copy that runs."""
+    return {_opener(copy) for copy in _COPIES.values() if copy.running}
+
+
+#: The capabilities whose ``list_changed`` gatewayd announces itself (:meth:`PerChatCopy._restore`).
 _ANNOUNCED_KINDS = ("tools", "prompts", "resources")
 
 
@@ -133,7 +150,7 @@ def announced_handshake(result: Any) -> Any:
     """The ``initialize`` answer the engine gets: ``listChanged`` on what gatewayd announces.
 
     gatewayd sends ``list_changed`` when a chat's copy answers differently than the
-    record it was answered from (:meth:`PerChatCopy._recheck_lists`), and KAS acts on
+    record it was answered from (:meth:`PerChatCopy._restore`), and KAS acts on
     one only when the handshake says ``listChanged`` for that kind (``@kiro/agent``
     0.66.117, ``_setupListChangedHandlers``). So each of ``tools``, ``prompts`` and
     ``resources`` the server declared says ``listChanged: true`` in the answer sent
@@ -222,6 +239,18 @@ def _uri(msg: dict[str, Any]) -> Optional[str]:
     return uri if isinstance(uri, str) and 0 < len(uri) <= RESOURCE_URI_MAX_LEN else None
 
 
+def _calls_named(msg: dict[str, Any]) -> dict[str, str]:
+    """``_meta`` key -> the request id under it, for each way *msg* names a request."""
+    from kiro_crew.mcp_gateway.backend_routing import _SUBSCRIPTION_ID_META_KEY
+
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if not isinstance(meta, dict):
+        return {}
+    keys = (_SUBSCRIPTION_ID_META_KEY, "relatedRequestId")
+    return {key: str(meta[key]) for key in keys if meta.get(key) is not None}
+
+
 def _key(req_id: Any) -> str:
     return json.dumps(req_id, sort_keys=True)
 
@@ -266,6 +295,9 @@ class PerChatCopy:
         #: Lists this chat was answered, from the record or by a copy since ended, with
         #: the digest of the answer it was given: asked again after a start.
         self.given_lists: dict[tuple[str, str], str] = {}
+        #: The methods of answers past what ``given_lists`` keeps: nothing compares those
+        #: after a start, so each kind is announced as changed (:meth:`_restore`).
+        self.unkept_lists: set[str] = set()
         self._start_lock = asyncio.Lock()
         self._failures = 0
         self._retry_at = 0.0
@@ -414,10 +446,16 @@ class PerChatCopy:
                 # The relay of a connection that ended by itself waits for a frame
                 # that cannot come.
                 self._pump.cancel()
-            self._subscribers.clear()  # made on the connection that ended
             self._new_server("the MCP server started again")
             self._pump = asyncio.ensure_future(self._relay(virtual))
-        await self._recheck_lists(ask_by or time.monotonic() + _START_ANSWER_SECS)
+            if self._late is not None:
+                self._late.cancel()
+            if not (self.given_lists or self.unkept_lists or self._subscribers):
+                return None  # nothing to bring back: the call goes first, as it came first
+            # The copy's own task: a call that hangs up while it waits below ends no recheck.
+            self._late = asyncio.ensure_future(self._restore(virtual))
+        left = (ask_by or time.monotonic() + _START_ANSWER_SECS) - time.monotonic()
+        await asyncio.wait({self._late}, timeout=max(0.0, left))
         return None
 
     def _abandon(self, virtual: Any) -> str:
@@ -438,31 +476,38 @@ class PerChatCopy:
         except asyncio.TimeoutError:
             return None
 
-    async def _recheck_lists(self, ask_by: float) -> None:
-        """Ask the copy every list this chat was answered before the copy started.
+    async def _restore(self, virtual: Any) -> None:
+        """Bring a copy just started to what this chat was told and asked for before.
 
-        An answer that differs from the one this chat was given is announced to this
-        copy's own sessions only: another chat's copy answers for itself. The chat's
-        call waits for this until *ask_by* at most; the lists not answered by then are
-        asked again behind it (:meth:`_recheck_late`).
+        Every list it was answered is asked again: one that differs is announced to this
+        copy's own sessions only, since another chat's copy answers for itself. Then each
+        resource its sessions subscribed to on the connection before is subscribed again;
+        one the server now refuses keeps no holder, one it does not answer in time keeps its
+        holders. Each request has its own bound. The
+        chat's call that started the copy waits for this a while and then goes ahead.
         """
-        virtual, asked = self.virtual, sorted(self.given_lists)
-        for n, key in enumerate(asked):
-            if self.closed or virtual is None or virtual.closed:
-                return
-            if not await self._recheck_list(virtual, key, ask_by):
-                if self._late is not None:
-                    self._late.cancel()
-                self._late = asyncio.ensure_future(self._recheck_late(virtual, asked[n:]))
-                return
-
-    async def _recheck_late(self, virtual: Any, keys: list[tuple[str, str]]) -> None:
-        """Ask *virtual* each list of *keys*, each under its own bound; no call waits for it."""
-        for key in keys:
+        for key in sorted(self.given_lists):
             if self.closed or virtual.closed or self.virtual is not virtual:
                 return
             if not await self._recheck_list(virtual, key, time.monotonic() + _LATE_ANSWER_SECS):
                 logger.info("http_per_chat: %r did not answer %s after its start", self.server, key)
+        while self.unkept_lists and not self.closed:
+            changed = _LIST_CHANGED[self.unkept_lists.pop()]
+            await self.broadcast({"jsonrpc": "2.0", "method": changed})
+        for uri in list(self._subscribers):
+            if self.closed or virtual.closed or self.virtual is not virtual:
+                return
+            again = {"jsonrpc": "2.0", "id": self._next_id(), **_subscription(_SUBSCRIBE, uri)}
+            try:
+                by = time.monotonic() + _LATE_ANSWER_SECS
+                reply = await self._asked_at_start(virtual, again, by)
+            except ConnectionError:
+                return  # the server ended: the next start subscribes again
+            if reply is None:  # no refusal: the server may still take it, so it keeps its holders
+                logger.info("http_per_chat: %r did not answer a subscription", self.server)
+            elif "result" not in reply:
+                logger.info("http_per_chat: %r takes a subscription no more", self.server)
+                self._subscribers.pop(uri, None)
 
     async def _recheck_list(self, virtual: Any, key: tuple[str, str], ask_by: float) -> bool:
         """Ask *virtual* the list *key* and announce a change; False when *ask_by* passed first.
@@ -541,10 +586,15 @@ class PerChatCopy:
             if msg.get("method") == "notifications/progress":
                 await self._progress(msg)
                 continue
-            if msg.get("method") == "notifications/resources/updated":
+            named = self._names_a_call(msg)
+            if named is not None:
+                await _deliver(*named)
+            elif _calls_named(msg) and msg.get("method") not in _LIST_CHANGED.values():
+                logger.debug("http_per_chat: %r told of a call that ended", self.server)
+            elif msg.get("method") == "notifications/resources/updated":
                 await self._resource_updated(msg)
-                continue
-            await self.broadcast(msg)
+            else:
+                await self.broadcast(msg)
 
     def _answered(self, reply: dict[str, Any]) -> None:
         """An answer no request of the copy's waits for: the daemon's, or one its server owed.
@@ -582,10 +632,21 @@ class PerChatCopy:
             session, own = to
             await _deliver(session, dict(msg, params=dict(params, progressToken=own)))
 
+    def _names_a_call(
+        self, msg: dict[str, Any]
+    ) -> Optional[tuple["PerChatSession", dict[str, Any]]]:
+        """The session whose call or listen the notification *msg* names, and *msg* naming it
+        by that session's own id. ``None`` when it names none in flight here."""
+        for meta_key, inner in _calls_named(msg).items():
+            for session in self.sessions.values():
+                if inner in session.outstanding:
+                    meta = {**msg["params"]["_meta"], meta_key: session.outstanding[inner]}
+                    return session, dict(msg, params=dict(msg["params"], _meta=meta))
+        return None
+
     async def _resource_updated(self, msg: dict[str, Any]) -> None:
-        """An update to the sessions subscribed to its URI, or to all when none is kept."""
-        held = self._subscribers.get(_uri(msg) or "")
-        for session in list(held if held is not None else self.sessions.values()):
+        """An update that names no listen, to the sessions subscribed to its URI alone."""
+        for session in list(self._subscribers.get(_uri(msg) or "", ())):
             await _deliver(session, msg)
 
     def _shared_subscription(self, session: "PerChatSession", msg: dict[str, Any]) -> bool:
@@ -742,6 +803,10 @@ class PerChatCopy:
         The call is the session's from here on, so a cancel or a close while the copy
         starts finds it (:attr:`PerChatSession.unsent`) and it is never sent.
         """
+        own = _key(msg.get("id"))
+        if any(_key(v) == own for k, v in session.outstanding.items() if k not in self._left):
+            # As on a shared server (``http_front``): a call sent twice would run twice.
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         inner = self._next_id()
         session.outstanding[inner] = msg.get("id")
         session.unsent.add(inner)
@@ -884,13 +949,16 @@ class PerChatCopy:
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
     def _note_given(self, method: str, params_json: str, digest: str) -> None:
-        """Keep which answer this chat has to a list; one under params too long is not."""
+        """Keep which answer this chat has to a list, or that it has one not kept."""
         if len(params_json) > per_chat_record.MAX_LIST_KEY_BYTES:
+            self.unkept_lists.add(method)
             return
         self.given_lists.pop((method, params_json), None)
         self.given_lists[(method, params_json)] = digest
         while len(self.given_lists) > _MAX_GIVEN_LISTS:
-            del self.given_lists[next(iter(self.given_lists))]
+            oldest = next(iter(self.given_lists))
+            del self.given_lists[oldest]
+            self.unkept_lists.add(oldest[0])
 
     async def send_to_copy(self, msg: dict[str, Any]) -> None:
         """A notification of the chat's, for the copy's server."""

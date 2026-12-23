@@ -92,15 +92,49 @@ def _serves(key: str, item_id: str, worker: str) -> bool:
     return bound is not None and bound == (lk(key), item_id)
 
 
+async def close_unused(state: DashboardState, key: str, worker: str) -> None:
+    """Close *worker*, the session a start opened and did not bind, while it serves no
+    item: one the conductor bound meanwhile is that item's. Raises as ``close_target``."""
+    from kiro_crew.dashboard import session_control as sc
+
+    async with worker_act(worker):
+        if await asyncio.to_thread(serves_none, worker):
+            await sc.close_target(state, caller_session_key=key, target=worker)
+
+
+async def tell_unsent(
+    state: DashboardState, key: str, item_id: str, worker: str, text: str, record: Any
+) -> bool:
+    """File a seed's failure through *record* (``record_setup_failure``) while *worker*
+    still serves *item_id*, since *record* reports on whatever item it serves. Whether
+    nothing is left to tell."""
+    async with worker_act(worker):
+        try:
+            if not await asyncio.to_thread(_serves, key, item_id, worker):
+                return True
+        except (WorkLedgerError, OSError):
+            return False
+        return bool(await record(state, worker, text))
+
+
 async def send_seed(
-    state: DashboardState, key: str, item_id: str, worker: str, message: str, fence: bool | None
+    state: DashboardState,
+    key: str,
+    item_id: str,
+    worker: str,
+    message: str,
+    fence: bool | None,
+    *,
+    again: bool = False,
 ) -> bool:
     """Send *item_id*'s seed to *worker* while it still serves that open item.
 
     ``False``, with nothing sent, once the item closed or the worker took another one:
-    the seed would tell it to do work its ``work_brief`` does not name.
+    the seed would tell it to do work its ``work_brief`` does not name. *again*: a seed
+    sent after a restart, which a worker that has had a message since does not need.
     """
     from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard import work_dispatch_batch as batch
 
     async with worker_act(worker):
         item = await asyncio.to_thread(
@@ -109,6 +143,8 @@ async def send_seed(
         if item is None or item.is_terminal:
             return False
         if not await asyncio.to_thread(_serves, key, item_id, worker):
+            return False
+        if again and not batch._unseeded_slot(state, session_ledger.ledger_key(worker)):
             return False
         await sc.send_to_target(
             state, caller_session_key=key, target=worker, message=message, caller_fenced=fence

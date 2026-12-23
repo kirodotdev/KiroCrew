@@ -130,7 +130,7 @@ def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
     """The idle seconds after which the sweep ends *session*'s resident copy.
 
     Never longer than *limit* (the idle timeout already in force), and shorter only for
-    a session served by KAS (positive identity, harness-parity). Whether the session can
+    a session of a harness in ``ACP_BACKENDS_IDLE_HIBERNATION``. Whether the session can
     be brought back is the caller's question (``session_hibernate.limit_for``). With the
     runtime fabric off no session hibernates: every one keeps *limit*.
 
@@ -143,7 +143,10 @@ def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
     if limit <= 0 or not runtime_fabric_on():
         return limit
     provider = getattr(session, "provider", None)
-    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS only
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_IDLE_HIBERNATION
+
+    client = getattr(provider, "_client", None)
+    if getattr(client, "backend", None) not in ACP_BACKENDS_IDLE_HIBERNATION:
         return limit
     subagent = key.startswith("subagent:")
     app = getattr(provider, "owning_app", "")
@@ -151,7 +154,7 @@ def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
     automated = getattr(session, "last_turn_automated", False) is True and not app_owned
     if not automated and not subagent:
         return min(limit, PERSON_HIBERNATE_AFTER_SECS)
-    if getattr(getattr(provider, "_client", None), "_shared_runtime", False) is True:
+    if getattr(client, "_shared_runtime", False) is True:
         return min(limit, SHARED_HIBERNATE_AFTER_SECS)
     after = AUTOMATED_HIBERNATE_AFTER_SECS if automated else HIBERNATE_AFTER_SECS
     return min(limit, after)

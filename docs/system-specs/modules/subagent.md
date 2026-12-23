@@ -665,7 +665,9 @@ floor line compare the rounded figure it returns, so they all decide alike; a
 reading within 0.005 GB of the bar counts as the figure it rounds to.
 Below that a spawn waits in the queue (`low_memory`), durable or not; a capacity
 verdict never fails it, but the wait is bounded by `agent.subagent_queue_max_wait_secs`
-(§ Durable task queue, "A memory deferral has a max wait"). The governance, cwd and memory-identity checks that run
+(§ Durable task queue, "A memory deferral has a max wait"). With the runtime fabric on the
+agent budget's line is that wait and `agent_budget.hold` applies the same bound to it; a claim
+its account's throttle or learned cap holds is not waiting for memory, so it waits on. The governance, cwd and memory-identity checks that run
 earlier in the same gate are refusals and stay refusals. A non-durable
 `low_memory` wait (an incognito or temporary start, or any start with no store)
 lives only in the in-memory window, so a gateway restart drops it like any other
@@ -6803,7 +6805,7 @@ Decision + lifecycle:
   pooled and may place it on any process of the pool, the chat's own included
   ([workflows](workflows.md)). The engine dedupes user MCP servers
   across sessions by config and resolved cwd. On a process several chats share,
-  each session's user stdio servers carry a scope (`acp/kas_mcp_session_scope.py`),
+  each session's user servers, stdio and remote, carry a scope (`acp/kas_mcp_session_scope.py`),
   and a child placed on its parent's process takes its root chat's scope
   (`share_parent_scope`, called before its `session/new`), so in the same folder it
   joins its parent chat's servers as on main and never another chat's. Pinned by
@@ -6922,11 +6924,22 @@ The mechanism is one extra window plus one env value, applied at three seams:
   is of the chat's key, so a resume that is handed its recorded directory finds the
   folder again. A chat recorded on a directory it has no folder in (it worked there with
   the fabric off) keeps the directory itself, so its files stay where it left them:
-  `open_folder(recorded=True)`, asked by its own process's launch, puts a plain file at the
+  `open_folder(recorded=True)`, asked by its own process's launch or its join of one on
+  that directory, puts a plain file at the
   folder's name, and every later start reads that. A session that stays on the directory is
   sent it by name too, since the process's own environment holds the folder of the chat that
   started it (the ownership check below still hands back no directory two chats'
-  trees recorded). A folder that cannot be made (a link at its name, a window that
+  trees recorded). A chat placed on a process that does not mount the directory it was
+  recorded in brings its files with it, before its first command (`_bring_files`): its own
+  `chat-<digest>` folder is renamed into the new window, and a directory its session tree
+  had alone (the fabric was off) gives its entries, less `.owner`, the engine log and the
+  AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
+  none of its chats, does not empty their folders. The resume says which directory it was
+  (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
+  several chats recorded go to nobody. The moves follow no link. A chat that started a
+  sub-agent since the gateway started leaves its folder, which a child on its own process
+  may still use. An absolute path into the old directory, written down before the move, no
+  longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
   is gone) leaves the session on the window. Limits: only the Kiro engine takes a
   value per session, so chats sharing a process of another harness still share one
   folder; and that engine does not hand the value to a command its separate process

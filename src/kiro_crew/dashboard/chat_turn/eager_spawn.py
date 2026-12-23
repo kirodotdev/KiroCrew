@@ -21,7 +21,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.requested_start_agent import requested_start_agent
-from kiro_crew.runtime_ownership import is_shared_chat_runtime
+from kiro_crew.runtime_ownership import rides_with_others
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -1498,8 +1498,8 @@ async def _spawn_admitted_prefetch(
     # AGAIN here rather than reusing the admission value: the host
     # may have tightened while the handshake ran, and a cap read
     # before the spawn cannot see that.
-    if runtime_fabric_on() and is_shared_chat_runtime(_provider) and not (allow_resume and resumed):
-        return  # on, a session on a shared process takes no place below; the idle sweep reaps it
+    if runtime_fabric_on() and rides_with_others(_provider) and not (allow_resume and resumed):
+        return  # on, a session that costs no process takes no place below; the idle sweep reaps it
     allowance = await asyncio.to_thread(_prewarm_allowance)
     await _cap_armed_prefetches(sessions, session_key, cap=allowance)
     if allowance <= 0:

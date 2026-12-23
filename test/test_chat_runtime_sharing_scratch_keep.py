@@ -24,6 +24,7 @@ from test_chat_runtime_sharing_cleanup import _PlacedRuntime
 
 import kiro_crew.providers.chat_share as share_mod
 from kiro_crew import agent_scratch as sc
+from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.runtime_ownership import RuntimeOwnership
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -186,3 +187,34 @@ def test_an_unowned_recorded_tree_founds_the_session_its_own_process(fresh_table
     assert placed is own and worker.joined is False
     assert spawn.calls == [lead_rt, own]
     assert fresh_table.leases_on_runtime(lead_rt) == 1
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")  # a folder per chat is the fabric's
+@pytest.mark.parametrize("had_folder", [False, True])
+def test_a_joiner_recorded_on_the_shared_tree_keeps_where_its_files_are(
+    fresh_table, trees, had_folder
+):
+    """Two chats shared one directory before each got a folder in it. The first is resumed on
+    that directory and the second joins it there: its files are in the directory itself, so it
+    gets no empty folder. One that had a folder there keeps the folder."""
+    from kiro_crew import session_scratch_fabric as scratch
+
+    lead_tree, _old_tree, _alive = trees
+    key = "dashboard:chat-worker-1"
+    folder = scratch.open_folder(key, lead_tree, ACP_BACKEND_KAS) if had_folder else None
+    lead_rt = _PlacedRuntime(pid=2002)
+    lead_rt.work_scratch_dir = lead_tree
+    spawn = spawner(lead_rt)
+
+    async def scenario():
+        for chat in ("dashboard:chat-lead-1", key):
+            provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
+            provider._shared_scratch = lead_tree
+            placement = make_placement(provider=provider, session_key=chat)
+            placement._read_confirmation = confirming(_OK)
+            assert await placement.place(spawn, lead_tree) is lead_rt
+        return placement
+
+    assert asyncio.run(scenario()).joined is True
+    # What its session's start asks for next.
+    assert scratch.open_folder(key, lead_tree, ACP_BACKEND_KAS) == folder

@@ -92,8 +92,8 @@ def test_the_line_is_a_forecast_and_not_a_grant():
     }
     assert budget_report.forecast_line(forecast) == (
         "Forecast, not a grant (reading 12 s old): the agent budget has room for about 597 more "
-        "lean starts now; about 403 will wait and run in turn; none is lost; heavier starts fit "
-        "fewer; the sub-agent count limit and start pacing are separate and may queue some "
+        "lean starts now; about 403 will wait and run in turn; do not start them again "
+        "(one that cannot start reports it); heavier starts fit fewer; the sub-agent count limit and start pacing are separate and may queue some "
         "starts."
     )
     fits = dict(forecast, asked=40, wait=0)
@@ -230,7 +230,10 @@ def test_a_batch_dispatch_always_asks_for_its_own_forecast():
     out = run_work_dispatch_batch({"title": "t", "items": [{}, {}, {}, {}]}, ctx)
     assert sent[0]["forecast_n"] == 4
     assert out.count("Forecast, not a grant") == 1
-    assert "about 2 will wait and run in turn; none is lost; heavier" in out
+    assert (
+        "about 2 will wait and run in turn; do not start them again (one that cannot start reports it); heavier"
+        in out
+    )
     run_work_dispatch_batch({"retry_unbound": True}, ctx)
     assert "forecast_n" not in sent[1]
 
@@ -411,7 +414,8 @@ async def test_under_a_learned_cap_no_number_is_foreseen(resumer):
     assert report["lean_room"] is None
     assert line == (
         "Forecast, not a grant (reading 0 s old): a learned rate limit for the account is on, "
-        "so how many start at once is not foreseen; none is lost; the sub-agent count limit and "
+        "so how many start at once is not foreseen; those that wait run in turn; do "
+        "not start them again (one that cannot start reports it); the sub-agent count limit and "
         "start pacing are separate and may queue some starts."
     )
 

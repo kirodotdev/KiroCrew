@@ -144,6 +144,23 @@ def test_each_declaration_keeps_its_recorded_wire_schema() -> None:
     assert sorted(_SCHEMA_DIGESTS.keys() - declared.keys()) == [], "a recorded type is gone"
 
 
+def test_session_spawned_is_mains_declaration_plus_one_optional_field() -> None:
+    """``withdrawn`` is the one key the runtime fabric adds to a persisted declaration.
+
+    Its writer runs with the switch on only (``fabric_session_create.take_back_edge``),
+    and the declaration stands in both states: a gateway switched off still holds the
+    entries an earlier run wrote. Without the field the declaration is main's.
+    """
+    spec = entry_types.ENTRY_TYPES["session"]["session/spawned"]
+    added = [field for field in spec.fields if field.name == "withdrawn"]
+    assert [(f.json_type, f.required, f.enum) for f in added] == [
+        (entry_types.JSON_BOOL, False, ())
+    ]
+    rest = tuple(field for field in spec.fields if field.name != "withdrawn")
+    mains = dataclasses.replace(spec, fields=rest)
+    assert _schema_digest(mains) == "7386772d486639f42c99e15c5e0b2a48"
+
+
 def _documented_types(kind: str) -> list[str]:
     path, heading = _DOCUMENTED[kind]
     return heading.findall(path.read_text(encoding="utf-8"))

@@ -398,3 +398,59 @@ def test_a_fail_that_was_not_written_is_answered_with_the_count_before_it(tmp_pa
         render=lambda doc: json.dumps(doc),
     )
     assert json.loads(drive_deferred(call))["not_settled"][0]["fails"] == 0
+
+
+# -- a cancel while a check runs --
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_what_a_slow_check_found_is_written_only_in_the_next_step(tmp_path, cancelled):
+    """The dispatcher acts on a cancel between steps, and steps a cancelled call no more."""
+    now = [0.0]
+    wrote: list[str] = []
+
+    def _evaluate(entry):
+        now[0] += 3.0  # a ``gh`` check
+        return {"id": entry["id"], "verdict": "pass", "evidence": "ok"}
+
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=1),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=_evaluate,
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        close_workers=True,
+        record=lambda body: wrote.append(body["action"]) or {"ok": True},
+        render=lambda doc: json.dumps(doc),
+        clock=lambda: now[0],
+    )
+    assert call.step() is None and wrote == []
+    if cancelled:
+        return
+    answer = json.loads(drive_deferred(call))
+    assert wrote == ["verdict", "close"] and answer["settled"] == {"accepted": 1}
+
+
+def test_the_last_check_a_call_had_time_for_is_still_settled(tmp_path):
+    now = [0.0]
+    wrote: list[str] = []
+
+    def _evaluate(entry):
+        now[0] += mcp_work_eval.CALL_BUDGET_SECS
+        return {"id": entry["id"], "verdict": "pass", "evidence": "ok"}
+
+    call = mcp_work_eval.LedgerEval(
+        _settle_board(tmp_path, n=2),
+        None,
+        screen=lambda entry: (entry, None),
+        evaluate_one=_evaluate,
+        finish=lambda doc, whole: json.dumps(doc),
+        settle=True,
+        record=lambda body: wrote.append(body["item_id"]) or {"ok": True},
+        render=lambda doc: json.dumps(doc),
+        clock=lambda: now[0],
+    )
+    answer = json.loads(drive_deferred(call))
+    assert set(wrote) == {"it_00000000"} and answer["settled"] == {"accepted": 1}
+    assert answer["not_evaluated"] == ["it_00000001"]

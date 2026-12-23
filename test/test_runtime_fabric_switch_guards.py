@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -697,18 +698,31 @@ def test_guard3s_cleanup_keeps_another_worktrees_entry(tmp_path: Path) -> None:
     repo = _small_checkout(tmp_path / "repo")
     other = tmp_path / "volume" / "other"
     _git(repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
-    other.parent.rename(tmp_path / "unmounted")
+    rename_with_retry(other.parent, tmp_path / "unmounted")
     with g._g3.private_tree(repo) as tree:
         pass
-    (tmp_path / "unmounted").rename(other.parent)
+    rename_with_retry(tmp_path / "unmounted", other.parent)
     assert _git(other, "status", "--porcelain") == ""
     assert not tree.exists()
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 2
 
 
-def test_guard3s_checkout_is_removed_when_git_times_out(tmp_path: Path, monkeypatch) -> None:
-    """``git worktree remove`` that hangs once leaves no files and no entry behind."""
+@pytest.mark.parametrize("linked", [False, True], ids=["real_temp", "linked_temp"])
+def test_guard3s_checkout_is_removed_when_git_times_out(
+    tmp_path: Path, monkeypatch, linked: bool
+) -> None:
+    """``git worktree remove`` that hangs once leaves no files and no entry behind, also
+    where the temp dir is a link (``/tmp`` on macOS): git knows the entry by its real path."""
     repo = _small_checkout(tmp_path / "repo")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    if linked:
+        temp = tmp_path / "link"
+        try:
+            temp.symlink_to(tmp_path / "temp", target_is_directory=True)
+        except OSError:
+            pytest.skip("this host cannot create a symlink")
+    monkeypatch.setattr(g._g3.tempfile, "tempdir", str(temp))
     subprocess = g._g3.subprocess
     real, hung = subprocess.run, []
 

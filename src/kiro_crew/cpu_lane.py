@@ -64,10 +64,38 @@ _PERSON_WAITS: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+#: The most one piece of background work (a session open, a turn: whatever one
+#: :func:`set_priority` marks, its child tasks included) is held in all. A start makes
+#: 30 to 70 held calls one after another, and with dozens of people sending there is
+#: always somebody's window open: each call then waited its full 2 s, and with 64 busy
+#: chats a cron's session took 180 s to open against 40 s on main.
+THREAD_HOLD_TOTAL_SECS = 5.0
+
+
+class _HoldBudget:
+    """How long one piece of background work may still be held, over both gates."""
+
+    __slots__ = ("left",)
+
+    def __init__(self) -> None:
+        self.left = THREAD_HOLD_TOTAL_SECS
+
+
+_HOLD_BUDGET: contextvars.ContextVar[_HoldBudget | None] = contextvars.ContextVar(
+    "kirocrew_cpu_lane_hold_budget", default=None
+)
+
+
+def _hold_spent() -> bool:
+    budget = _HOLD_BUDGET.get()
+    return budget is not None and budget.left <= 0
+
+
 def _never_held() -> bool:
     """Whether neither gate here holds the running task's calls: a person's own work, a
-    start for a person about to type or that a person already waits for, or a holder of
-    something a person's claim also takes.
+    start for a person about to type or that a person already waits for, a holder of
+    something a person's claim also takes, or work already held
+    :data:`THREAD_HOLD_TOTAL_SECS` in all.
 
     A held call waits :data:`THREAD_HOLD_MAX_SECS` for that person's turn to pass, and a
     session start makes about thirty in a row: a message sent two seconds into its
@@ -78,6 +106,7 @@ def _never_held() -> bool:
         or PERSON_PLACEMENT.get()
         or _PERSON_WAITS.get()
         or _UNHELD.get()
+        or _hold_spent()
     )
 
 
@@ -143,6 +172,7 @@ def set_priority(priority: StartPriority) -> None:
     """Mark the running task's work as *priority* for the rest of the task."""
     PRIORITY.set(priority)
     _MARKED.set(True)
+    _HOLD_BUDGET.set(_HoldBudget())
 
 
 def outliving_task(coro: Coroutine[Any, Any, _T]) -> "asyncio.Task[_T]":
@@ -275,8 +305,9 @@ class _BackgroundGate:
         """
         if _never_held() or not _person_first():
             return False  # lifted (the runtime fabric off): granted at once, nothing counted
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + THREAD_HOLD_MAX_SECS
+        loop, budget = asyncio.get_running_loop(), _HOLD_BUDGET.get()
+        began = loop.time()
+        deadline = began + THREAD_HOLD_MAX_SECS
         while not self._admits():
             left = deadline - loop.time()
             if left <= 0:
@@ -288,6 +319,8 @@ class _BackgroundGate:
             finally:
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
+        if budget is not None:
+            budget.left -= loop.time() - began
         self.running += 1
         return True
 
@@ -337,7 +370,7 @@ class ThreadGate:
         self._lock = threading.Lock()
         self.people = 0
         self.running = 0
-        self._held: Deque[tuple[float, Callable[[], bool]]] = deque()
+        self._held: Deque[tuple[float, Callable[[], bool], _HoldBudget | None]] = deque()
         self._timer: threading.Timer | asyncio.TimerHandle | None = None
         self._timer_due = 0.0
 
@@ -365,7 +398,7 @@ class ThreadGate:
         """
         with self._lock:
             if self.people > 0 and (self.running >= BACKGROUND_WIDTH_UNDER_PERSON or self._held):
-                self._held.append((time.monotonic(), start))
+                self._held.append((time.monotonic(), start, _HOLD_BUDGET.get()))
                 self._arm_locked()
                 return
             self.running += 1
@@ -388,7 +421,7 @@ class ThreadGate:
         with self._lock:
             held, self._held = list(self._held), deque()
             self.running += len(held)
-        for _at, start in held:
+        for _at, start, _budget in held:
             self._start(start)
 
     def _arm_locked(self) -> None:
@@ -419,14 +452,17 @@ class ThreadGate:
             with self._lock:
                 if not self._held:
                     return
-                at, start = self._held[0]
+                at, start, budget = self._held[0]
+                waited = time.monotonic() - at
                 if (
                     self.people > 0
                     and self.running >= BACKGROUND_WIDTH_UNDER_PERSON
-                    and time.monotonic() - at < THREAD_HOLD_MAX_SECS
+                    and waited < THREAD_HOLD_MAX_SECS
                 ):
                     return
                 self._held.popleft()
+                if budget is not None:
+                    budget.left -= waited
                 self.running += 1
             self._start(start)
 

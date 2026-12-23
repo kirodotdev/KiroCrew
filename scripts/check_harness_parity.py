@@ -534,6 +534,16 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_HTTP_CREW_MCP": "standard ACP: an http mcpServers element (mcpCapabilities.http)",
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": "Crew-side: which chats Crew places on one AcpRuntime process",
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": "routing-only: AcpRuntime only for a shared dashboard chat",
+    "ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION": (
+        "standard ACP: the session/new mcpServers array is that session's own"
+    ),
+    "ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS": (
+        "Crew-side: which sessions Crew places on one AcpRuntime process"
+    ),
+    "ACP_BACKENDS_SCOPED_LAZY_MCP": "Crew-side: how Crew names and starts a session's MCP servers",
+    "ACP_BACKENDS_IDLE_HIBERNATION": "Crew-side: when Crew closes an idle session",
+    "ACP_BACKENDS_WARM_SPARE": "Crew-side: whether Crew keeps an emptied process",
+    "ACP_BACKENDS_BOT_SHARED_RUNTIME": "Crew-side: which sessions Crew places on one process",
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",

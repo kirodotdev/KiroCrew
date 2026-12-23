@@ -179,6 +179,19 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   The gateway start's pass widens the set it hands the wrapping sites (not the
   fingerprint) with the folder users and the session-label opt-ins, named by
   their routed spelling ("Auto-share at gateway start", below).
+  With the runtime fabric on, a server that the roots rule takes out of the set
+  keeps its target in the daemon and its env sidecar
+  (`rewriter_fabric.AttachedTargets`). No overlay names its stub, so a new session
+  starts its own copy as before. An engine session opened earlier still holds the
+  stub, re-attaches after the broker restart and gets a private backend when the
+  launch has a retreat code; its held calls are sent there once. With the switch off
+  the daemon has no target for that stub, and its call fails with "stopped being
+  shared". A server that another rule keeps per chat (the edition's list, a folder
+  user, a session-label opt-in) keeps no target. A pass with such a server never
+  comes from the cache, since the target can be read from no overlay. A kept target
+  does not count as shared: the memory reading (`GET /api/mcp-gateway/footprint`) takes
+  a server as shared for new chats only when an overlay names its stub
+  (`rewriter_fabric.mounted_stems`), so it offers no reload that could not help.
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
@@ -284,6 +297,13 @@ the one per-caller hook on the forward path):
   stub attaches, so the chat's folder is seeded first
   (`seed_caller_folder`, from `daemon/replacement.py`) and a roots request
   during the replayed handshake is answered, not declined.
+  With the runtime fabric on, a local chat is also named to the backend before its
+  stub attaches (`connection_fabric.name_caller`, on first attach and on a respawn).
+  A front session opened ahead sends its first frame about 0.5 s after it attaches.
+  Unnamed for that time it counted as not local, so a server that asked for its
+  roots then was refused, recorded `unroutable_server_request` and was withdrawn
+  from sharing. A chat that is not local, or has no session yet, is still named by
+  its first frame.
 - **Protocol 2026-07-28** has no handshake and no `roots/list`, so a server
   given no folder can never receive one there (server-filesystem 2.4.1 refuses
   every call). The gateway answers a stub's `server/discover` on a third-party

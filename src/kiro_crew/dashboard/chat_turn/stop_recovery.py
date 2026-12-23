@@ -22,6 +22,7 @@ from kiro_crew.dashboard.state import (
     TOOL_STALL_RECOVERY_PREFIX,
     build_tool_stall_recovery_prompt,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, SESSION_RECOVERY_MAX_ATTEMPTS, default_ladder
 from kiro_crew.timed_out_call import is_silence_timeout
 
@@ -469,13 +470,18 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 payload=_requeue_payload,
                 provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
             )
-            _emit_error(
-                turn,
-                f"⟳ Connection lost{_rc_suffix} — retrying...",
-                will_retry=True,
-                notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING,
-                **_rc_args,
-            )
+            if runtime_fabric_on() and not _own_fault:
+                from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+                runtime_recovery_fabric.append_retry_row(slot, client, exit_code=_rc)
+            else:
+                _emit_error(
+                    turn,
+                    f"⟳ Connection lost{_rc_suffix} — retrying...",
+                    will_retry=True,
+                    notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING,
+                    **_rc_args,
+                )
         elif _death_attempts >= SESSION_RECOVERY_MAX_ATTEMPTS:
             if _own_fault:
                 _emit_error(

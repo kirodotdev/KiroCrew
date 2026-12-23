@@ -110,7 +110,7 @@ LANE_INFRA_PREFIXES = (
     "scripts/ci_runtime_fabric_on",
 )
 
-RED = ("failed", "error")
+RED = ("failed", "error", "teardown")
 
 
 @dataclass(frozen=True)
@@ -331,7 +331,12 @@ def compare(
             "the report holds no files.txt: the files the run was given are unknown"
         )
     not_run, skip_runs = census(outcomes, files or [], ALL_SKIP if all_skip is None else all_skip)
-    explained = {n for n in held if outcomes.get(n) != "error" or n.split("::", 1)[0] in SETUP_REDS}
+    explained = {
+        n
+        for n in held
+        if outcomes.get(n) == "failed"
+        or (outcomes.get(n) == "error" and n.split("::", 1)[0] in SETUP_REDS)
+    }
     guarded = [n for n in reds if never_ledger(n.split("::", 1)[0])]
     return Verdict(
         unexplained=[n for n in reds if n not in explained and n not in guarded],
@@ -342,7 +347,7 @@ def compare(
         reds=len(reds),
         ledgered=len(held),
         ran=sum(outcome in ("passed", "failed") for outcome in outcomes.values()),
-        errored=sum(outcome == "error" for outcome in outcomes.values()),
+        errored=sum(outcome in ("error", "teardown") for outcome in outcomes.values()),
         skipped=sum(outcome == "skipped" for outcome in outcomes.values()),
         not_run=not_run,
         skip_runs=skip_runs,

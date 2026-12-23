@@ -276,8 +276,8 @@ def test_node_id_drops_only_the_xdist_group(nodeid, expected):
 
 
 #: A lane of its own rootdir, run under xdist as the workflow runs the real one: one test
-#: that passes, a module that fails to import, one that skips as a whole and one whose
-#: every test skips. Its conftest stands in for the rootdir floor the plugin builds on.
+#: that passes, a module that fails to import, one that skips as a whole, one whose
+#: setup and teardown fail and one whose every test skips. Its conftest stands in for the rootdir floor the plugin builds on.
 MINI_LANE = {
     "pytest.ini": "[pytest]\n",
     "conftest.py": (
@@ -287,6 +287,12 @@ MINI_LANE = {
     "test_ok.py": "def test_ok():\n    pass\n",
     "test_broken.py": 'raise ImportError("planted: this module fails to import")\n',
     "test_whole_skip.py": 'import pytest\n\npytest.skip("planted", allow_module_level=True)\n',
+    "test_phases.py": (
+        "import pytest\n\n\n@pytest.fixture\ndef bad_setup():\n    assert 0\n\n\n"
+        "@pytest.fixture\ndef bad_teardown():\n    yield\n    assert 0\n\n\n"
+        "def test_setup(bad_setup):\n    pass\n\n\n"
+        "def test_teardown(bad_teardown):\n    pass\n"
+    ),
     "test_every_skip.py": (
         'import pytest\n\n\n@pytest.mark.skip(reason="planted")\ndef test_skipped():\n' "    pass\n"
     ),
@@ -331,6 +337,8 @@ def test_a_lane_file_that_runs_no_test_fails_the_comparison(tmp_path):
         "test_whole_skip.py": "skipped",
         "test_every_skip.py::test_skipped": "skipped",
         "test_ok.py::test_ok": "passed",
+        "test_phases.py::test_setup": "error",
+        "test_phases.py::test_teardown": "teardown",
     }, tail
     verdict = lane.compare(report, [], proc.returncode)
     assert verdict.not_run == [
@@ -338,5 +346,9 @@ def test_a_lane_file_that_runs_no_test_fails_the_comparison(tmp_path):
         "test_every_skip.py (1 skipped, none ran)",
         "test_whole_skip.py (it skipped as a whole)",
     ]
-    assert verdict.unexplained == ["test_broken.py"]
+    assert verdict.unexplained == [
+        "test_broken.py",
+        "test_phases.py::test_setup",
+        "test_phases.py::test_teardown",
+    ]
     assert verdict.probe_errors == [] and verdict.failed

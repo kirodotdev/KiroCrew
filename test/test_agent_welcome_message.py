@@ -39,6 +39,7 @@ from kiro_crew.agent_discovery import (
     list_agents,
     spec_welcome_message,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 
 _HINT = "Drop a URL and I will turn it into slides."
@@ -1127,7 +1128,9 @@ class TestTheWelcomePageShowsTheGreeting:
 class TestWelcomeReadsTheParsedSnapshot:
     """The user-level greeting comes off the directory's parsed snapshot."""
 
-    def test_a_repeat_reads_no_spec_and_equals_a_fresh_walk(self, fake_home, monkeypatch) -> None:
+    def test_a_repeat_reads_only_the_chosen_spec_and_equals_a_fresh_walk(
+        self, fake_home, monkeypatch
+    ) -> None:
         from kiro_crew import agent_discovery
         from kiro_crew.agent_discovery_parts import spec_reads
 
@@ -1154,7 +1157,21 @@ class TestWelcomeReadsTheParsedSnapshot:
         # Through the facade: its mirror reaches every owner holding the name.
         monkeypatch.setattr(agent_discovery, "_read_agent_spec", counted)
         assert agent_welcome_message("helper", agents_dir=d) == _HINT
-        assert reads == []
+        assert reads == [str(d / "helper.json")]
+
+    def test_a_spec_replaced_under_the_same_time_greets_with_its_new_text(self, fake_home) -> None:
+        """A package install may keep one fixed modification time for every version."""
+        d = _agents_dir(fake_home)
+        spec = d / "helper.json"
+        spec.write_text(json.dumps({"name": "helper", "welcomeMessage": _HINT}))
+        clear_list_agents_cache()
+        assert agent_welcome_message("helper", agents_dir=d) == _HINT
+        st = spec.stat()
+        incoming = d / "incoming.tmp"
+        incoming.write_text(json.dumps({"name": "helper", "welcomeMessage": "changed"}))
+        os.utime(incoming, ns=(st.st_atime_ns, st.st_mtime_ns))
+        replace_with_retry(incoming, spec)
+        assert agent_welcome_message("helper", agents_dir=d) == "changed"
 
     def test_an_edit_is_read_again(self, fake_home) -> None:
         d = _agents_dir(fake_home)
