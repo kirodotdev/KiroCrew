@@ -32,6 +32,7 @@ from typing import Any
 
 from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
+from kiro_crew.apps.manifest_agent_tools import DEFAULT_RESULT_CHARS
 from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _DOMAIN,
     _core_tool_names,
@@ -40,6 +41,7 @@ from kiro_crew.mcp_tools.catalog.app_tools import (  # noqa: F401
     _universe,
     advertised,
     app_enabled_state,
+    held_names,
     schemas,
 )
 from kiro_crew.platform import redact_via_context as redact
@@ -135,6 +137,28 @@ def _text_answer(name: str, resp: dict[str, Any], *, credential_passthrough: boo
     return f"Error: {name} returned no result: {redact(json.dumps(resp, default=str))}"
 
 
+def _not_declared(name: str, args: dict[str, Any]) -> str:
+    """The answer for *name* when no app tool this server lists has it.
+
+    A name that waits for the owner's approval (an update added or changed it) is sent
+    to the gateway, which knows the calling session and says so only to a session no
+    other app owns. Every other answer is the one a name no app declares gets, except
+    when the owner approved the tool meanwhile: the gateway then ran it, and its answer
+    is relayed, redacted and cut at the default cap, so the agent does not run it again.
+    """
+    if name in held_names():
+        resp = mcp_core._post(_CALL_PATH, {"tool": name, "arguments": args})
+        code = resp.get("code") if isinstance(resp, dict) else None
+        if code == "awaiting_approval":
+            return f"Error: {redact(str(resp.get('error', '')))}"
+        if code != "unknown_tool":
+            text = redact(_answer_text(resp))
+            return text[:DEFAULT_RESULT_CHARS]
+    if name in HANDLERS:
+        return f"Error: no installed app declares the tool {name!r}."
+    return f"Unknown tool: {name}"
+
+
 def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     """Forward one call of an app's declared tool to the gateway, which hands it to the app.
 
@@ -152,7 +176,7 @@ def app_agent_tool(name: str, args: dict[str, Any]) -> str:
     """
     tool = declared(name)
     if tool is None:
-        return f"Error: no installed app declares the tool {name!r}."
+        return _not_declared(name, args)
     body = {"tool": name, "arguments": args}
     if tool.decl.strict_session:
         # The key the gate returned is the key on the wire: re-resolving at the post
@@ -179,13 +203,13 @@ class _DeclaredHandlers(Mapping[str, Any]):
     """``HANDLERS`` for a tool set read from manifests: every name ``schemas()`` lists maps to one handler.
 
     A tool whose app is not installed has the handler too, which answers with an error
-    and posts nothing. An approved third-party tool is answered by the same handler but
+    and posts nothing; so does a held one, which the gateway answers. An approved third-party tool is answered by the same handler but
     not iterated: its name is not known until the gateway lists it, and the names a
     scoped agent's deny universe reads stay the shipped ones.
     """
 
     def __getitem__(self, name: str) -> Any:
-        if name not in self and declared(name) is None:
+        if name not in self and declared(name) is None and name not in held_names():
             raise KeyError(name)
         return app_agent_tool
 

@@ -760,20 +760,53 @@ def _approved_only(tools: Iterable[DeclaredTool]) -> list[DeclaredTool]:
 def third_party_tools() -> tuple[DeclaredTool, ...]:
     """The tools of the installed third-party apps that the owner approved, enabled or not.
 
+    The declarations come from :func:`_listable_third_party_tools`; this keeps the ones
+    the owner approved.
+    """
+    return tuple(_approved_only(_listable_third_party_tools()))
+
+
+def held_tools() -> tuple[DeclaredTool, ...]:
+    """The tools of installed third-party apps that wait for the owner's approval.
+
+    A tool that would list once approved (:func:`_listable_third_party_tools`) whose
+    current entry the app's approved set does not hold, and that the app's page offers
+    for approval (:meth:`ToolApproval.offers`): what an update that adds or changes a
+    tool leaves. A tool the owner turned off is not waiting, and an app whose turned-off
+    list cannot be read offers none. Gateway only, as :func:`third_party_tools` is.
+    """
+    from kiro_crew.apps.agent_tool_grants import tool_entry
+
+    listable = _listable_third_party_tools()
+    approved = {(t.app, t.name) for t in _approved_only(listable)}
+    rest = [t for t in listable if (t.app, t.name) not in approved]
+    held: list[DeclaredTool] = []
+    for app in sorted({t.app for t in rest}):
+        approval = tool_approval(app, None, live=True)
+        held.extend(
+            t for t in rest if t.app == app and approval.offers(tool_entry(t.route, t.decl))
+        )
+    return tuple(held)
+
+
+def _listable_third_party_tools() -> tuple[DeclaredTool, ...]:
+    """The tools of the installed third-party apps that list once approved.
+
     A third-party app is an installed app that is not first party, not adopted and
     not under a shipped manifest's name, or a pinned app whose record is not the
     built-in's (:func:`_pinned_record_kind`); an adopted one's tools equal to its
     ceiling are left out, as they list with no grant. Its block is read from its data-home
-    ``app.json``, and a tool is kept only when the app's approved ``agentTools`` set
-    holds the tool's current entry (``apps/agent_tool_grants.py``), so a new or changed
-    declaration lists nothing until the owner approves it. A name a first-party app
-    declares, installed or shipped, stays the first-party app's (a shipped name is
-    the same app's own for its released record), and a name two third-party apps
-    declare is neither's.
+    ``app.json``. A tool lists only when the app's approved ``agentTools`` set holds
+    the tool's current entry (``apps/agent_tool_grants.py``), so a new or changed
+    declaration lists nothing until the owner approves it: :func:`third_party_tools`
+    keeps those, :func:`held_tools` the rest. A name a first-party app declares,
+    installed or shipped, stays the first-party app's (a shipped name is the same
+    app's own for its released record), and a name two third-party apps declare is
+    neither's.
 
-    The approved set lives in a store the session sandbox masks, so this reader
-    answers in the gateway only; inside a sandbox it finds no approval and lists
-    nothing (``mcp_tools/catalog/app_tools.py`` asks the gateway instead).
+    The approved set lives in a store the session sandbox masks, so both readers
+    answer in the gateway only; inside a sandbox they find no approval
+    (``mcp_tools/catalog/app_tools.py`` asks the gateway instead).
     """
     global _third_party_cache
     from kiro_crew.apps.manager import apps_dir
@@ -813,7 +846,7 @@ def third_party_tools() -> tuple[DeclaredTool, ...]:
         cached = tuple(replace(t, third_party=True) for t in found)
         with _cache_lock:
             _third_party_cache = (key, cached)
-    return tuple(_approved_only(cached))
+    return cached
 
 
 def tool_row(tool: DeclaredTool) -> dict[str, Any]:
