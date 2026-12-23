@@ -868,7 +868,7 @@ class ChannelHost:
             # ``routing.core`` (part ``channel_host``): after the ready gate, the
             # branches above. A refusal or no route holds the event (False), never
             # ``DROPPED``, which would ack it.
-            evt = channel_handlers.channel_event(event)
+            evt = channel_handlers.channel_event(event, session_key)
             mode = routing_core.mode(channel_handlers.SOURCE)
             if mode == "on":
                 outcome = await router.dispatch(evt, trigger="events_poll")

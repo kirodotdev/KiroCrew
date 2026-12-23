@@ -1,34 +1,44 @@
-"""The Event Router: resolve an event to one binding and await its handler.
+"""The Event Router: resolve an event to its bindings and await their handlers.
 
 The router owns no source and no handler. It is built at boot with a source's
-:class:`~kiro_crew.event_core.registry.BindingRegistry`, the recorder to write attempts to, and the runtime port handlers receive.
+:class:`~kiro_crew.event_core.registry.BindingRegistry`, the recorder to write attempts to,
+the runtime port handlers receive, and a dispatch policy (``ports.DispatchPolicy``).
 
-:meth:`EventRouter.dispatch` resolves the first matching binding, then awaits
-``handler.handle(event, runtime)`` in the caller's own task and returns its
-:class:`Outcome`. A refusal (no binding, or the handler's own) ends the attempt: no later binding
-is tried, because a later one could run the work under another account.
+:meth:`EventRouter.dispatch` hands the policy the matching bindings, in order, and
+a ``run`` that awaits one binding's ``handler.handle(event, runtime)`` in the
+caller's own task; the policy's :class:`Outcome` is the dispatch's. The default
+policy, :class:`~kiro_crew.event_core.policies.FirstMatch`, runs the first match
+only, and a refusal (no binding, or the handler's own) ends the attempt: no later
+binding is tried, because a later one could run the work under another account.
+First match is the current default policy, not a system constraint: a fan-out
+policy (one event, many handlers) can be added later with no interface change.
 Cancellation propagates unchanged, so the caller keeps owning it.
 
 Each dispatch records one :class:`Attempt` with the outcome stages it reached:
 ``triggered``, ``routed`` (a binding was selected), ``accepted`` (its handler
-took the event) and ``completed`` (the handler accepted and returned).
+took the event) and ``completed`` (the dispatch's outcome is accepted). The
+attempt carries a bounded copy of the event and resource ids
+(:func:`diagnostic_id`); the event handed to the handler is the event itself.
 
 :meth:`EventRouter.shadow_resolve` and :meth:`EventRouter.shadow_settle` are the
 shadow mode: the source's own path acts, the router only says which binding it
-would have picked. Neither raises and both are timed.
+would have picked. The reading is the first match whatever the policy (today's
+sources take one branch per event). Neither raises and both are timed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from kiro_crew.event_core.envelope import Event
 from kiro_crew.event_core.outcome import Outcome
-from kiro_crew.event_core.ports import OutcomeRecorder, RuntimePort
+from kiro_crew.event_core.policies import FirstMatch
+from kiro_crew.event_core.ports import DispatchPolicy, OutcomeRecorder, RuntimePort
 from kiro_crew.event_core.recorder import FanoutRecorder, LogRecorder, MemoryRecorder
 from kiro_crew.event_core.registry import Binding, BindingRegistry
 
@@ -46,6 +56,21 @@ OUTCOME_UNROUTED = "unrouted"
 #: ``Outcome.reason`` when no binding matched.
 NO_ROUTE = "no_route"
 
+#: The longest id an attempt or shadow reading keeps; a server may send any length.
+DIAGNOSTIC_ID_MAX = 200
+
+
+def diagnostic_id(value: str) -> str:
+    """*value* cut at :data:`DIAGNOSTIC_ID_MAX` characters for records and logs.
+
+    A longer id keeps its first :data:`DIAGNOSTIC_ID_MAX` characters followed by
+    ``...(+N)``, N the characters cut.
+    Only the diagnostic copy is cut; the event keeps its id for delivery and dedup.
+    """
+    if len(value) <= DIAGNOSTIC_ID_MAX:
+        return value
+    return f"{value[:DIAGNOSTIC_ID_MAX]}...(+{len(value) - DIAGNOSTIC_ID_MAX})"
+
 
 @dataclass
 class Attempt:
@@ -58,6 +83,7 @@ class Attempt:
     binding: str = ""
     outcome: str = ""
     detail: str = ""
+    resource_id: str = ""
 
 
 @dataclass
@@ -103,6 +129,7 @@ class EventRouter:
         recorder: OutcomeRecorder | None = None,
         runtime: RuntimePort | None = None,
         clock: Callable[[], float] = time.monotonic,
+        policy: DispatchPolicy | None = None,
     ) -> None:
         self.registry = registry
         self.source = registry.source
@@ -112,10 +139,12 @@ class EventRouter:
         )
         self._runtime: RuntimePort = runtime if runtime is not None else NullRuntime()
         self._clock = clock
+        self._policy: DispatchPolicy = policy if policy is not None else FirstMatch()
         self.shadow_stats = ShadowStats()
 
     def resolve(self, event: Event) -> Binding | None:
-        """The binding :meth:`dispatch` would pick; runs nothing."""
+        """The first matching binding (what :meth:`dispatch` runs under
+        ``FirstMatch``); runs nothing."""
         return self.registry.resolve(event)
 
     def attempts(self) -> list[Attempt]:
@@ -123,27 +152,43 @@ class EventRouter:
         return self.memory.attempts()
 
     async def dispatch(self, event: Event, *, trigger: str = "") -> Outcome:
-        """Route *event* and return the selected handler's :class:`Outcome`."""
-        attempt = Attempt(source=self.source, event_id=event.id, trigger=trigger)
+        """Route *event* through the policy and return its :class:`Outcome`."""
+        attempt = Attempt(
+            source=self.source,
+            event_id=diagnostic_id(event.id),
+            trigger=trigger,
+            resource_id=diagnostic_id(event.resource_id),
+        )
         self._stage(attempt, "triggered")
         try:
-            binding = self.registry.resolve(event)
+            first = self.registry.resolve(event)
         except Exception as exc:
             return self._end(attempt, OUTCOME_FAILED, Outcome.failed(exc))
-        if binding is None:
+        if first is None:
             return self._end(attempt, OUTCOME_UNROUTED, Outcome.refused(NO_ROUTE))
-        attempt.binding = binding.name
-        self._stage(attempt, "routed")
-        # shortcut: an in-process handler accepts by being called; a handler moved
-        # out of process must report its own acceptance before this stage means more.
-        self._stage(attempt, "accepted")
+
+        async def run(binding: Binding) -> Outcome:
+            attempt.binding = (
+                f"{attempt.binding},{binding.name}" if attempt.binding else binding.name
+            )
+            attempt.stages.setdefault("routed", self._clock())
+            # shortcut: an in-process handler accepts by being called; a handler moved
+            # out of process must report its own acceptance before this stage means more.
+            attempt.stages.setdefault("accepted", self._clock())
+            try:
+                return await binding.handler.handle(event, self._runtime)
+            except Exception as exc:
+                # A handler should return Outcome.failed; one that raises is wrapped.
+                return Outcome.failed(exc)
+
         try:
-            outcome = await binding.handler.handle(event, self._runtime)
+            matches = itertools.chain((first,), self._after(event, first))
+            outcome = await self._policy.dispatch(matches, run)
         except asyncio.CancelledError:
             self._end(attempt, OUTCOME_CANCELLED, None)
             raise
         except Exception as exc:
-            # A handler should return Outcome.failed; one that raises is wrapped.
+            # A predicate asked past the first match, or the policy itself, raised.
             outcome = Outcome.failed(exc)
         if outcome.is_accepted:
             self._stage(attempt, "completed")
@@ -151,6 +196,14 @@ class EventRouter:
         if outcome.is_refused:
             return self._end(attempt, OUTCOME_REFUSED, outcome)
         return self._end(attempt, OUTCOME_FAILED, outcome)
+
+    def _after(self, event: Event, first: Binding) -> Iterator[Binding]:
+        """The matches after *first*, read only when a policy asks past it."""
+        rest = self.registry.iter_matching(event)
+        for binding in rest:
+            if binding is first:
+                break
+        yield from rest
 
     def shadow_resolve(self, event: Event) -> ShadowReading:
         """What :meth:`dispatch` would do with *event*, short of running a handler.
@@ -171,7 +224,7 @@ class EventRouter:
             self.shadow_stats.total_ns += spent
             self.shadow_stats.max_ns = max(self.shadow_stats.max_ns, spent)
         self.shadow_stats.resolved += 1
-        return ShadowReading(event_id=event.id, picked=picked)
+        return ShadowReading(event_id=diagnostic_id(event.id), picked=picked)
 
     def shadow_settle(self, reading: ShadowReading, taken: str) -> bool:
         """Whether *reading* agrees with the branch the source's own path *taken*.

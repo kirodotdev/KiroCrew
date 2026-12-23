@@ -59,7 +59,7 @@ async def test_every_event_is_a_versioned_envelope_of_its_source(source) -> None
     for evt in events:
         assert isinstance(evt, Event)
         assert (evt.version, evt.source) == (EVENT_VERSION, source.SOURCE)
-        assert evt.id and evt.kind
+        assert evt.id and evt.kind and evt.resource_id
 
 
 @pytest.mark.asyncio

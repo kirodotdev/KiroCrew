@@ -62,7 +62,8 @@ DEFAULT_MAX_NAP_SECS = 60.0
 
 
 class DueFanout:
-    """A ``DueSink`` that hands each due event to the receiver of its schedule id.
+    """A ``DueSink`` that hands each due event to the receiver of its schedule id
+    (``Event.resource_id``).
 
     A receiver runs on the clock's task and must not block: it starts its own task
     for the work.
@@ -78,9 +79,9 @@ class DueFanout:
         self._receivers.pop(schedule_id, None)
 
     def __call__(self, event: Event) -> None:
-        receiver = self._receivers.get(event.id)
+        receiver = self._receivers.get(event.resource_id)
         if receiver is None:
-            logger.debug("Deadline clock: %s came due with no receiver", event.id)
+            logger.debug("Deadline clock: %s came due with no receiver", event.resource_id)
             return
         receiver(event)
 

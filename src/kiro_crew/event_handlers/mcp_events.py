@@ -30,9 +30,14 @@ EVENT = "event"
 Run = Callable[[Any], Awaitable[Any]]
 
 
-def mcp_event(record: dict[str, Any]) -> Event:
-    """The envelope of one server event record the shim is about to deliver."""
-    return event(SOURCE, KIND_EVENT, str(record.get("eventId") or "-"), {EVENT: record})
+def mcp_event(record: dict[str, Any], server: str = "") -> Event:
+    """The envelope of one record from *server* the shim is about to deliver.
+
+    ``id`` is the server's own ``eventId``; ``resource_id`` is *server*.
+    """
+    return event(
+        SOURCE, KIND_EVENT, str(record.get("eventId") or "-"), {EVENT: record}, resource_id=server
+    )
 
 
 def mcp_events_registry(*, wake: Run) -> BindingRegistry:
@@ -51,4 +56,4 @@ def mcp_events_registry(*, wake: Run) -> BindingRegistry:
 def build_for_conformance(make_run: Callable[[str], Run]) -> tuple[BindingRegistry, list[Event]]:
     """This source's registry over *make_run*'s handlers, and one event per binding."""
     registry = mcp_events_registry(wake=make_run(BINDING_SESSION_WAKE))
-    return registry, [mcp_event({"eventId": "ev-1", "name": "e", "data": {}})]
+    return registry, [mcp_event({"eventId": "ev-1", "name": "e", "data": {}}, "server-1")]

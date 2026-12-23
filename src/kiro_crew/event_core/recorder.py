@@ -35,10 +35,11 @@ class LogRecorder:
 
     def record(self, attempt: Any) -> None:
         logger.info(
-            "%s router: %s %s via %s -> %s %s",
+            "%s router: %s %s (%s) via %s -> %s %s",
             getattr(attempt, "source", "?"),
             getattr(attempt, "trigger", "") or "event",
             getattr(attempt, "event_id", ""),
+            getattr(attempt, "resource_id", "") or "-",
             getattr(attempt, "binding", "") or "-",
             getattr(attempt, "outcome", ""),
             getattr(attempt, "detail", ""),

@@ -16,11 +16,12 @@ dashboard, session or Bot type. A new kind of cron job is one more
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.event_core.adapters import CallableHandler
-from kiro_crew.event_core.envelope import Event, event
+from kiro_crew.event_core.envelope import Event, event, occurrence_id
 from kiro_crew.event_core.registry import Binding, BindingRegistry
 
 SOURCE = "cron"
@@ -39,8 +40,23 @@ Run = Callable[[Any], Awaitable[Any]]
 
 
 def cron_event(job: Any, trigger: str = "") -> Event:
-    """The envelope of one claimed run of *job* (``trigger``: manual or scheduled)."""
-    return event(SOURCE, KIND_RUN, str(getattr(job, "id", "")), {JOB: job, "trigger": trigger})
+    """The envelope of one claimed run of *job* (``trigger``: manual or scheduled).
+
+    ``resource_id`` is the job id; ``id`` is :func:`occurrence_id` of the job id
+    and the time this run was wrapped.
+    """
+    # shortcut: the run is named by the time it was wrapped, not its claim; use
+    # the claim's own stamp once a reader de-duplicates cron runs by id.
+    job_id = str(getattr(job, "id", ""))
+    now = time.time()
+    return event(
+        SOURCE,
+        KIND_RUN,
+        occurrence_id(job_id, now),
+        {JOB: job, "trigger": trigger},
+        occurred_at=now,
+        resource_id=job_id,
+    )
 
 
 def job_of(evt: Event) -> Any:
