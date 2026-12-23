@@ -573,6 +573,16 @@ async fn chat_api_and_decode_errors_are_not_stream_closed() {
 }
 
 #[tokio::test]
+async fn a_chat_stream_reads_crew_message_ids_as_a_list() {
+    let created = ",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"agent\",\"output\":[],\"metadata\":{\"chat\":\"chat_1\",\"turn\":\"3\"},\"crew\":{\"message_ids\":[\"msg_a\",\"msg_b\"]}}";
+    let fake = fake(vec![sse(&event("response.created", 0, created))]).await;
+    let mut events = fake.crew().stream_chat("chat_1", None, None).await.unwrap();
+    let first = events.next().await.unwrap().unwrap();
+    let crew = first.response.unwrap().crew.unwrap();
+    assert_eq!(crew.message_ids, Some(vec!["msg_a".into(), "msg_b".into()]));
+}
+
+#[tokio::test]
 async fn a_chat_stream_cut_off_before_the_turn_ends_says_where_to_resume() {
     let created = ",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"agent\",\"output\":[]}";
     let frames = [
@@ -675,6 +685,32 @@ async fn create_chat_sends_the_key_and_no_body_and_reads_the_201() {
     );
     assert_eq!(seen.header("idempotency-key"), Some("key-1"));
     assert_eq!(seen.body, "");
+}
+
+#[tokio::test]
+async fn create_chat_message_sends_the_text_and_the_key_and_reads_the_202() {
+    let answer = serde_json::json!({"id": "msg_1", "object": "chat.message", "chat": "chat_1", "status": "queued", "response_id": null});
+    let fake = fake(vec![json("202 Accepted", answer)]).await;
+    let request: types::ChatMessageRequest =
+        serde_json::from_value(serde_json::json!({"text": "hello"})).unwrap();
+    let params = api::CreateChatMessageParams {
+        idempotency_key: Some("key-1".to_owned()),
+        ..Default::default()
+    };
+    let message = api::create_chat_message(&fake.crew(), "chat_1", &request, &params)
+        .await
+        .unwrap();
+    assert_eq!(
+        (message.status.as_str(), message.response_id),
+        ("queued", None)
+    );
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/chats/chat_1/messages")
+    );
+    assert_eq!(seen.header("idempotency-key"), Some("key-1"));
+    assert_eq!(seen.body, r#"{"text":"hello"}"#);
 }
 
 #[tokio::test]

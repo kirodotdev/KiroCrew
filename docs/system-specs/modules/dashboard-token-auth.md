@@ -1028,6 +1028,11 @@ caller's identity and `request.remote`, so a caller the Kiro relay named is stil
 remote one there.
 `PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.update`, with the same two checks and no scope in its row.
+
+`POST /v1/crew/chats/{chat_id}/messages` (`crew_api_chat_send`) has the same two checks
+under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
+handler on a clone of the request that keeps the caller's identity and `request.remote`,
+so a caller the Kiro relay named is still a remote one there.
 `GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
 calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
 verified credential, and answers a first-party session `404 not_found`.
