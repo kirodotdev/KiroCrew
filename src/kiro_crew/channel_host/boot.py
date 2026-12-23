@@ -746,6 +746,68 @@ async def _start_channel_host(
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
+    #: Pays ``owed`` once the servers it waits for listen (``settle``), while any is owed.
+    settling: asyncio.Task[None] | None = None
+
+    def waiting(failed: Collection[str] = ()) -> set[str]:
+        """The Bots with a server that does not listen now, or is in *failed*: a
+        reload owed to one of them waits for that server."""
+        return {
+            b.crew_bot
+            for name, s in running.items()
+            if name in failed or not listens(name)
+            for b in s.bots
+        }
+
+    async def pay(sessions: dict[str, str], failed: Collection[str] = ()) -> None:
+        """Reload the open chat of each Bot owed one whose servers all listen. Called
+        under ``applying``. Asked again after each reload: a server may come up
+        while one runs."""
+        while due := sorted(owed - waiting(failed)):
+            owed.discard(due[0])
+            if due[0] in sessions:
+                await _reload_chat(orch, sessions[due[0]])
+
+    async def up(name: str, server: Any) -> None:
+        """Wait until *server*, the host's server *name*, listens."""
+        while not listens(name):
+            if server.ready.is_set():
+                # Marked ready with a child that has exited: its loop clears that soon.
+                await asyncio.sleep(0.1)
+            else:
+                await server.ready.wait()
+
+    async def settle() -> None:
+        """Pay each reload still owed once the servers it waits for listen: one that
+        comes back by its own retry (after a chat app outage, say) starts with no apply."""
+        while True:
+            async with applying:
+                await pay(
+                    {b.crew_bot: b.session for s in running.values() for b in s.bots if b.crew_bot}
+                )
+                down = {
+                    name: server
+                    for name, s in running.items()
+                    if any(b.crew_bot in owed for b in s.bots)
+                    and (server := host.server(name)) is not None
+                    and not listens(name)
+                }
+            if not down:
+                return
+            ups = [asyncio.ensure_future(up(name, server)) for name, server in down.items()]
+            try:
+                await asyncio.wait(ups, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiter in ups:
+                    waiter.cancel()
+
+    def resettle() -> None:
+        """Start :func:`settle` over on what is owed now. Called under ``applying``,
+        so the one it replaces is not in the middle of a payment."""
+        nonlocal settling
+        if settling is not None:
+            settling.cancel()
+        settling = loop.create_task(settle(), name="channel-host-reloads") if owed else None
 
     async def apply(restart: Collection[str]) -> list[str]:
         from kiro_crew.config.loader import KiroCrewConfig
@@ -838,9 +900,6 @@ async def _start_channel_host(
             # given another command or environment (a new token can change the
             # tools), and only once those servers listen. A removed facade's tool
             # names stay in the kept conversation and fail when called.
-            # shortcut: a chat owed a reload for a server that is still down gets it
-            # at the next apply, not when that server comes up by itself; upgrade to a
-            # reload from the server's own start if that shows up.
             sessions = {
                 b.crew_bot: b.session
                 for s in (*old.values(), *wanted.values())
@@ -855,15 +914,11 @@ async def _start_channel_host(
                 if after and (name in restart or launch):
                     owed.update(b.crew_bot for b in after.bots if b.crew_bot)
             owed.update(b for b in {*granted, *host_grants} if granted.get(b) != host_grants.get(b))
-            # Every server that does not listen, one this apply did not touch included.
-            down.update(
-                n for n in wanted if (s := host.server(n)) is not None and not s.ready.is_set()
-            )
-            waiting = {b.crew_bot for name in down if name in wanted for b in wanted[name].bots}
-            for bot in sorted(owed - waiting):
-                owed.discard(bot)
-                if bot in sessions:
-                    await _reload_chat(orch, sessions[bot])
+            # Paid now for each Bot whose servers all listen, one this apply did not
+            # touch included; the rest by ``settle``, when the server they wait for
+            # comes up.
+            await pay(sessions, down)
+            resettle()
             logger.info("channel host: applied the saved entries to %s", changed or "no server")
             return changed
 
@@ -887,9 +942,10 @@ async def _start_channel_host(
                 _apply = None
             if _listens is listens:
                 _listens = None
-            if regroup is not None:
-                regroup.cancel()
-                await asyncio.gather(regroup, return_exceptions=True)
+            for task in (regroup, settling):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             # Nothing left to stop before an exec once the host has ended.
             unregister = getattr(orch, "_channel_host_unregister", None)
             if unregister is not None:

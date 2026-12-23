@@ -78,8 +78,9 @@ async def _running_host(
     """Start the host on *servers* with a stand-in ChannelHost.
 
     Yields ``deliver`` (the host's delivery callback), ``applied`` (each
-    ``apply_server`` call), ``turns`` (the ``trusted`` of each delivered turn) and
-    ``save`` (writes what ``KiroCrewConfig.load`` answers next).
+    ``apply_server`` call), ``turns`` (the ``trusted`` of each delivered turn),
+    ``save`` (writes what ``KiroCrewConfig.load`` answers next) and ``up`` (a down
+    server comes up by its own retry, with no apply).
     """
     captured: list[Any] = []
     applied: list[tuple[str, Any]] = []
@@ -111,7 +112,11 @@ async def _running_host(
                     await policy["listening"](name)
                 return name not in down
 
-            ready = SimpleNamespace(is_set=lambda: name not in down)
+            async def wait() -> None:
+                if name in down:
+                    await came_up.setdefault(name, asyncio.Event()).wait()
+
+            ready = SimpleNamespace(is_set=lambda: name not in down, wait=wait)
             proc = SimpleNamespace(returncode=1 if name in exited else None)
             return SimpleNamespace(starts=0, listening=listening, ready=ready, proc=proc)
 
@@ -119,6 +124,12 @@ async def _running_host(
     down: set[str] = set()
     exited: set[str] = set()
     denied: set[str] = set()
+    #: Set per server name when a test's ``up`` brings it back.
+    came_up: dict[str, asyncio.Event] = {}
+
+    def up(name: str) -> None:
+        down.discard(name)
+        came_up.setdefault(name, asyncio.Event()).set()
 
     async def delivered(*args: Any, trusted: bool = False, **kwargs: Any) -> bool:
         turns.append(trusted)
@@ -159,6 +170,7 @@ async def _running_host(
             listened=listened,
             policy=policy,
             save=lambda new: saved.update(cfg=_cfg(new)),
+            up=up,
         )
     finally:
         release.set()
@@ -483,11 +495,9 @@ class TestApplyConfig:
             assert order == ["message slack-momo", "reload dashboard:chat-Momo"]
 
     @pytest.mark.asyncio
-    async def test_issue_56763_a_server_that_comes_back_by_itself_reloads_no_chat_until_an_apply(
+    async def test_issue_56763_a_server_that_comes_back_by_itself_reloads_its_bot_s_chat(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        # Pins the known limit the ``shortcut:`` comment in ``boot.apply`` names:
-        # a fix for that limit changes this test with it.
         reloaded: list[str] = []
 
         async def reload(orch: Any, session_key: str) -> None:
@@ -498,13 +508,82 @@ class TestApplyConfig:
             h.down.add("slack-momo")
             h.save({"slack-momo": _entry([OWNER])})
             await boot.apply_config()
-            # The server's own retry brings it up: nothing reloads the chat then.
-            h.down.clear()
-            await asyncio.sleep(0)
             assert reloaded == []
-            # The next apply, of anything, pays the reload it owes.
+            # The server's own retry brings it up, with no apply.
+            h.up("slack-momo")
+            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+            # Paid once: the next apply owes that chat nothing.
             await boot.apply_config()
             assert reloaded == ["dashboard:chat-Momo"]
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_reload_waits_for_every_server_of_its_bot(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        reloaded: list[str] = []
+
+        async def reload(orch: Any, session_key: str) -> None:
+            reloaded.append(session_key)
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-two", "slack-three"})
+            h.save({"slack-two": _entry([OWNER]), "slack-three": _entry([OWNER])})
+            await boot.apply_config()
+            # One of the two comes up: the reload still waits for the other, and an
+            # apply of nothing pays nothing.
+            h.up("slack-two")
+            assert await boot.apply_config() == [] and reloaded == []
+            h.up("slack-three")
+            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_server_that_comes_up_during_another_chat_s_reload_is_paid_too(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        reloaded: list[str] = []
+        began, may_end = asyncio.Event(), asyncio.Event()
+
+        async def reload(orch: Any, session_key: str) -> None:
+            began.set()
+            await may_end.wait()
+            reloaded.append(session_key)
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        scout = _entry([OWNER])
+        scout["bots"]["momo"]["bot"] = "Scout"
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            h.down.update({"slack-momo", "slack-scout"})
+            h.save({"slack-momo": _entry([OWNER]), "slack-scout": scout})
+            await boot.apply_config()
+            h.up("slack-momo")
+            await began.wait()
+            # Scout's server comes up while Momo's chat reloads.
+            h.up("slack-scout")
+            may_end.set()
+            await async_wait_until(
+                lambda: reloaded == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
+            )
+
+    @pytest.mark.asyncio
+    async def test_issue_56763_a_server_marked_ready_whose_child_exited_is_waited_for(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        reloaded: list[str] = []
+
+        async def reload(orch: Any, session_key: str) -> None:
+            reloaded.append(session_key)
+
+        monkeypatch.setattr(boot, "_reload_chat", reload)
+        async with _running_host(monkeypatch, tmp_path, {}) as h:
+            # The child exits right after it listened: the server still reads ready,
+            # and does not listen. Its Bot's reload waits for the start after.
+            h.exited.add("slack-momo")
+            h.save({"slack-momo": _entry([OWNER])})
+            await boot.apply_config()
+            assert reloaded == []
+            h.exited.clear()
+            await async_wait_until(lambda: reloaded == ["dashboard:chat-Momo"])
 
     @pytest.mark.asyncio
     async def test_a_removed_entry_stops_and_its_messages_are_held(
