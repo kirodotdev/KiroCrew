@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import re
@@ -184,6 +185,22 @@ def _reject(reason: str, code: str) -> web.Response:
 
 class _DiskFull(Exception):
     """Writing more of the arrival would leave its volume with too little free space."""
+
+
+#: Errnos a write raises when the volume, a disk quota or a file-size limit has
+#: no room for it. The headroom check cannot see a quota or a size limit, and a
+#: volume whose free space cannot be read is not gated, so the write itself is
+#: what fails; it is the same condition the headroom answers.
+_DISK_FULL_ERRNOS = frozenset(
+    e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None), errno.EFBIG) if e is not None
+)
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    """True for the headroom stop and for a write the disk had no room for."""
+    if isinstance(exc, _DiskFull):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _DISK_FULL_ERRNOS
 
 
 #: How many request bodies may be streaming to disk at once. Each holds a
@@ -391,6 +408,8 @@ def _gunzip_file(src: Path, dst: Path) -> int:
 
     Raises:
         _DiskFull: when the volume is down to its headroom.
+        OSError: when the write fails, such as a full disk or quota
+            (:func:`_is_disk_full`).
         zlib.error: if *src* is not a well-formed, single-member gzip stream.
     """
     dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -775,9 +794,9 @@ async def _read_bundle_body(
         try:
             with upload_slot:
                 is_gzip, _total = await _stream_request_to_file(request, raw_path)
-        except _DiskFull:
-            return None, _disk_full_response()
-        except Exception:
+        except Exception as exc:
+            if _is_disk_full(exc):
+                return None, _disk_full_response()
             # A client that hung up mid-upload, a malformed transfer-encoding.
             # Nothing durable was created beyond the temp cleaned up below.
             return None, _reject("could not read the request body", "transfer_body_unreadable")
@@ -816,9 +835,9 @@ async def _read_bundle_body(
                 return None, _disk_full_response()
             try:
                 await asyncio.to_thread(_gunzip_file, raw_path, dec_path)
-            except _DiskFull:
-                return None, _disk_full_response()
-            except Exception:
+            except Exception as exc:
+                if _is_disk_full(exc):
+                    return None, _disk_full_response()
                 # Corrupt or truncated gzip. A DISTINCT code from bad JSON: the
                 # sender needs to know its file did not survive the trip, not go
                 # looking for a syntax error in a document it never wrote by hand.

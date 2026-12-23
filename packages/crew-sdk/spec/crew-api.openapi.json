@@ -1643,6 +1643,13 @@
         ],
         "type": "object"
       },
+      "ApprovalCallTruncated": {
+        "description": "Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ApprovalDecisionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1692,6 +1699,53 @@
           "has_more"
         ],
         "type": "object"
+      },
+      "ApprovalOption": {
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "allow_once, allow_always, reject_once or reject_always. Open set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "The engine's text for the option, redacted. Null when it gave none, or for its size.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ApprovalOptions": {
+        "description": "Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.",
+        "items": {
+          "$ref": "#/components/schemas/ApprovalOption"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "ApprovalOptionsTruncated": {
+        "description": "Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "ApprovalState": {
         "description": "Only these four values are used. When a turn is cancelled, the approval it was waiting on becomes expired with reason turn_cancelled.",
@@ -2312,6 +2366,10 @@
               "background": {
                 "type": "boolean"
               },
+              "chat_create": {
+                "description": "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).",
+                "type": "boolean"
+              },
               "client_tools": {
                 "type": "boolean"
               },
@@ -2329,6 +2387,10 @@
                 "type": "boolean"
               },
               "mid_turn_question": {
+                "type": "boolean"
+              },
+              "tool_call_details": {
+                "description": "Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.",
                 "type": "boolean"
               },
               "webhooks": {
@@ -3436,6 +3498,7 @@
           "grant_request_already_resolved",
           "resync_required",
           "payload_too_large",
+          "unsupported_media_type",
           "capability_unavailable",
           "entitlement_not_requested",
           "entitlement_not_held",
@@ -5148,6 +5211,9 @@
             "description": "Summary.",
             "type": "string"
           },
+          "crew": {
+            "$ref": "#/components/schemas/McpApprovalRequestItemCrew"
+          },
           "id": {
             "pattern": "^apr_",
             "type": "string"
@@ -5168,6 +5234,28 @@
           "server_label",
           "name"
         ],
+        "type": "object"
+      },
+      "McpApprovalRequestItemCrew": {
+        "description": "Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.",
+        "properties": {
+          "options": {
+            "$ref": "#/components/schemas/ApprovalOptions"
+          },
+          "options_truncated": {
+            "$ref": "#/components/schemas/ApprovalOptionsTruncated"
+          },
+          "tool_call_id": {
+            "description": "The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id_truncated": {
+            "$ref": "#/components/schemas/ApprovalCallTruncated"
+          }
+        },
         "type": "object"
       },
       "McpApprovalResponseInput": {
@@ -5244,10 +5332,95 @@
         "type": "object"
       },
       "McpCallItemCrew": {
-        "description": "Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.",
+        "description": "Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.",
         "properties": {
+          "diffs": {
+            "description": "Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.",
+            "items": {
+              "$ref": "#/components/schemas/ToolCallDiff"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "diffs_truncated": {
+            "description": "Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "input": {
+            "additionalProperties": true,
+            "description": "Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with \"[REDACTED: redaction unavailable]\" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "input_truncated": {
+            "description": "Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in \"…\", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locations": {
+            "description": "Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.",
+            "items": {
+              "$ref": "#/components/schemas/ToolCallLocation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "locations_truncated": {
+            "description": "Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "output_bytes": {
+            "description": "Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output_truncated": {
+            "description": "Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed",
+              "failed",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tool_call_id": {
-            "description": "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.",
+            "description": "Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes.",
             "type": [
               "string",
               "null"
@@ -5675,6 +5848,9 @@
             "description": "When the gateway gave the id.",
             "type": "integer"
           },
+          "crew": {
+            "$ref": "#/components/schemas/OwnerApprovalCrew"
+          },
           "decided_at": {
             "type": [
               "integer",
@@ -5743,6 +5919,42 @@
           "conversation",
           "state",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "OwnerApprovalCrew": {
+        "description": "Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.",
+        "properties": {
+          "chat": {
+            "description": "The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "$ref": "#/components/schemas/ApprovalOptions"
+          },
+          "options_truncated": {
+            "$ref": "#/components/schemas/ApprovalOptionsTruncated"
+          },
+          "tool_call_id": {
+            "description": "The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id_truncated": {
+            "$ref": "#/components/schemas/ApprovalCallTruncated"
+          }
+        },
+        "required": [
+          "tool_call_id",
+          "tool_call_id_truncated",
+          "options",
+          "options_truncated",
+          "chat"
         ],
         "type": "object"
       },
@@ -6757,6 +6969,13 @@
                 "description": "How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "stop_reason": {
+                "description": "Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "type": "object"
@@ -7117,6 +7336,57 @@
           }
         ]
       },
+      "ToolCallDiff": {
+        "description": "Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.",
+        "properties": {
+          "new_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_text": {
+            "description": "Null beside a `new_text` for a file the edit makes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "old_text",
+          "new_text"
+        ],
+        "type": "object"
+      },
+      "ToolCallLocation": {
+        "description": "Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.",
+        "properties": {
+          "line": {
+            "description": "The line as the engine counts it.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line"
+        ],
+        "type": "object"
+      },
       "UpdateArtifactRequest": {
         "description": "Changing content creates a new version.",
         "minProperties": 1,
@@ -7441,7 +7711,7 @@
     }
   },
   "info": {
-    "description": "The 92 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 93 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -11402,6 +11672,439 @@
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"
+      },
+      "post": {
+        "description": "Amendment, 2026-12-23, proposed: Creates an empty chat in the user's own dashboard, so another client of the owner's own, such as an editor or a terminal, can open one. For the machine owner only; no scope reaches it yet. When the gateway cannot tell that a request comes from the machine owner, so that GET /v1/crew/chats would leave the chat out, the answer is 403 owner_only and nothing is made. For example, with dashboard.tailscale.trust_identity on, the gateway does not currently recognize the owner on a request Tailscale names as the owner's own login. A request made on the gateway's own computer, directly to its loopback address, works. While Shared Crew is on, a create is 422 capability_unavailable and makes nothing; the owner can open a chat in the dashboard. When Shared Crew is turned on later, an empty chat made here before stays in the dashboard's chat list, but GET /v1/crew/chats can leave it out, and its id is then 404 until Shared Crew is off again. (1) The chat is made as the dashboard makes one: it shows in the owner's chat list, and its id works at once on every route that takes a chat id. It holds no message and starts no turn. The default folder, approval mode, memory mode, Crew Mode, previous chat's working directory and default color the owner set for new chats are not applied. The chat starts on Normal, the strictest approval mode. It is a persistent chat, whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks neither the chat's key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503 instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back, a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not stop the create. (4) With an Idempotency-Key, a retry gets the chat the first request made only within 24 hours of that request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes another. So can a create that ends in 404, 409 session_rebound or 5xx after the chat was made. A request without a key is never matched to an earlier one.",
+        "operationId": "createChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSummary"
+                }
+              }
+            },
+            "description": "The chat was created. The answer is its row in GET /v1/crew/chats.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "The body is not empty and not {}, or the Idempotency-Key is not valid.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "The body is not empty and not {}, or the Idempotency-Key is not valid.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, for a body that is not empty and not {}, or an Idempotency-Key that is not valid. A caller that comes through a relay or a private network can get another code from it. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "origin_not_allowed": {
+                    "summary": "The Host or Origin header is not allowed.",
+                    "value": {
+                      "error": {
+                        "code": "origin_not_allowed",
+                        "message": "The Host or Origin header is not allowed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller; or an owner credential on a request the gateway cannot tell comes from the machine owner, so that the chat list would leave the chat out. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_found": {
+                    "summary": "The chat closed as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "The chat closed as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "slot_not_found": {
+                    "summary": "The chat closed as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "slot_not_found",
+                        "message": "The chat closed as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, or slot_not_found when the dashboard's create saw it first. The chat was closed before the answer.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "agent_choice_unavailable": {
+                    "summary": "The default agent is not available.",
+                    "value": {
+                      "error": {
+                        "code": "agent_choice_unavailable",
+                        "message": "The default agent is not available.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "idempotency_key_in_use": {
+                    "summary": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_in_use",
+                        "message": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "session_rebound": {
+                    "summary": "The chat was replaced as it was created.",
+                    "value": {
+                      "error": {
+                        "code": "session_rebound",
+                        "message": "The chat was replaced as it was created.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: idempotency_key_in_use, the first request with this key still runs. agent_choice_unavailable, the default agent cannot be used now. session_rebound, the chat was replaced as it was created. No chat is open from this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_content_encoding": {
+                    "summary": "The body is compressed.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_content_encoding",
+                        "message": "The body is compressed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  },
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of a body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "capability_unavailable": {
+                    "summary": "Shared Crew is on.",
+                    "value": {
+                      "error": {
+                        "code": "capability_unavailable",
+                        "message": "Shared Crew is on.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "capability_error"
+                      }
+                    }
+                  },
+                  "idempotency_key_reused": {
+                    "summary": "The same Idempotency-Key was sent with a different request.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_reused",
+                        "message": "The same Idempotency-Key was sent with a different request.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "422: capability_unavailable, Shared Crew is on; open the chat in the dashboard. idempotency_key_reused, this caller sent the same Idempotency-Key to another route. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "rate_limited": {
+                    "summary": "Too many Idempotency-Key results are kept for this caller.",
+                    "value": {
+                      "error": {
+                        "code": "rate_limited",
+                        "message": "Too many Idempotency-Key results are kept for this caller.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "rate_limit_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Create an empty chat in the owner's dashboard",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
       }
     },
     "/v1/crew/chats/{chat_id}/items": {
@@ -11628,7 +12331,7 @@
                 ]
               }
             },
-            "description": "The running turn as SSE, from its first event (or after starting_after), live until the turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's output.",
+            "description": "The running turn as SSE, from its first event (or after starting_after), live until the turn ends. The stream closes after the terminal event. An item whose text the turn withdraws (a model fallback after a refusal, a clear, an agent switch) ends incomplete and is left out of the Response's output. Amendment, 2026-12-23, proposed - each mcp_call and mcp_approval_request item carries in crew what the engine said of the call or the approval, and the terminal event's Response says in crew.stop_reason why the engine ended the turn.",
             "headers": {
               "Crew-API-Version": {
                 "$ref": "#/components/headers/Crew-API-Version"

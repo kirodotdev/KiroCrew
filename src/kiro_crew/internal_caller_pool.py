@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
-#: Workers for the check; log mode in ``token_auth_sessionless`` runs at most this many.
+#: Workers for the session-less caller check; a call past this many waits its turn.
 MAX_INTERNAL_CALLER_WORKERS = 2
 
 #: Workers for the socket peer checks: short ``/proc`` reads and an HMAC, one per call.

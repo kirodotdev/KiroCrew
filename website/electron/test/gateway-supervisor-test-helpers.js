@@ -177,6 +177,8 @@ function harness(overrides = {}) {
     onStaleBundleRespawn: overrides.onStaleBundleRespawn,
     onOwnedGatewayChange: overrides.onOwnedGatewayChange,
     onOwnGatewayServing: overrides.onOwnGatewayServing,
+    readInternalSecret: overrides.readInternalSecret,
+    fetchFn: overrides.fetchFn,
     fsMod,
     osMod: { homedir: () => "/virtual/home" },
     pathMod: path.posix,

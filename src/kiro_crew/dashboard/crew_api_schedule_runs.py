@@ -702,7 +702,7 @@ async def _grant_refusal_now(
         else ""
     )
     if stop == local_authorization.STOP_WRITTEN:
-        # This process wrote a pause or revoke since that check: the record tells which.
+        # A pause or revoke was written or read since that check: the record tells which.
         refused = await _refusal_now(slot, job, grant, parsed)
     if stop and refused is None:
         # A stop still being written, or a written one the record reads active again:
@@ -744,12 +744,15 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
     """Run *job*, a schedule of this API, once; its summary. Sets the job's outcome.
 
     A run whose turn did not complete is ``last_status`` ``error`` and counts one
-    failure (``CronJob.record_failure``) unless a person stopped it; a run refused for
-    its grant is a policy denial (``fire_time_denied``) and counts none, and one whose
-    access is still changing never started and is retried; a skipped one leaves the
-    last run's outcome as it was (``run_skipped``). A run the cron service cancels
-    keeps a ``failed`` Response under its id, is the schedule's last run with status
-    ``error``, and re-raises the cancel."""
+    failure (``CronJob.record_failure``) unless a person stopped it or it was refused
+    before its turn was dispatched (``run_never_started``), though a recurring
+    schedule's refusal other than a busy 409 or 429 or a 500 or 503, which a retry may
+    clear, still counts one, as for a deleted conversation, so its auto-pause limit
+    stops it; a run refused for its grant is a policy denial (``fire_time_denied``) and
+    counts none, and one whose access is still changing never started and is retried; a
+    skipped one leaves the last run's outcome as it was (``run_skipped``). A run the
+    cron service cancels keeps a ``failed`` Response under its id, is the schedule's
+    last run with status ``error``, and re-raises the cancel."""
     claim = cron_svc._claims.get(job.id) if cron_svc is not None else None
     runs = runs_of(state)
     # Only the manual run that ``POST .../run`` claimed takes its promise: a scheduled
@@ -778,6 +781,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             parsed = parse_request({"model": job.agent_id, "input": job.message})
         except Refusal as refusal:
             job.run_never_started = False
+            remove_if_ended(state, job)
             # Changed elsewhere into a message no turn takes: the id still reads why.
             unparsed = ParsedRequest(model=job.agent_id, prompt="")
             kept = await _keep_refused(
@@ -827,16 +831,17 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             return await skipped()
         except _Denied as denied:
             job.run_never_started = False
+            if isinstance(denied, _Ended):
+                # A grant ended by any path (revoke, the app's own revoke, expiry, an
+                # uninstall) leaves its schedules here: each is removed at its next run.
+                # Before the saves below, which a deadline can cut.
+                _remove_after_run(state, runs, job.id)
             reason = str(denied)
             await _audit(job, response_id, "-", None, reason)
             kept = await _keep_refused(
                 runs, answering, items, caller, reason, readable=readable_run(job)
             )
             set_outcome(job, response_id if kept else "", ok=False)
-            if isinstance(denied, _Ended):
-                # A grant ended by any path (revoke, the app's own revoke, expiry, an
-                # uninstall) leaves its schedules here: each is removed at its next run.
-                _remove_after_run(state, runs, job.id)
             job.last_status = "error"
             job.last_error = reason
             job.fire_time_denied = True
@@ -844,10 +849,18 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
         denied_late = never_started = False
         refusal_message: str | None = None
         try:
-            final, kept, never_started = await _admitted(
-                job,
-                lambda: _turn(state, runs, job, answering, parsed, items, grant, caller, cron_svc),
-            )
+            try:
+                final, kept, never_started = await _admitted(
+                    job,
+                    lambda: _turn(
+                        state, runs, job, answering, parsed, items, grant, caller, cron_svc
+                    ),
+                )
+            except BaseException:
+                # Every stop before the turn answers leaves here, before any save a
+                # deadline could cut: an ended grant's schedule still goes.
+                remove_if_ended(state, job)
+                raise
         except _Skip:
             # Its Bot was paused while the run waited for admission: the fire-time skip.
             from kiro_crew import bot_pause
@@ -870,10 +883,22 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             if refusal.code == GRANT_PAUSED_LATE:
                 return await skipped(late=True)
             denied_late = refusal.code in (GRANT_CHANGED, POLICY_DENIED)
-            # A turn still running in its conversation, no free session, or access
-            # still changing: nothing ran.
-            never_started = refusal.status in (409, 429)
+            # Refused while ``run_never_started`` is still set, so before ``_turn``
+            # dispatched the turn: nothing ran, and it counts no failure, bar a recurring
+            # schedule's refusal other than a busy 409 or 429 (a turn still running in the
+            # conversation, the app's access still changing, no free session, or fair
+            # admission) or a 500 or 503, which a retry may clear. That one counts as a
+            # failed run, as for a deleted conversation, so its auto-pause limit stops it.
+            before_dispatch = job.run_never_started and not denied_late
+            never_started = before_dispatch and (
+                job.schedule.kind == "at" or refusal.status in (409, 429, 500, 503)
+            )
             job.run_never_started = never_started
+            # A busy one-shot stays due and is retried. Any other refusal that counted no
+            # failure parks a one-shot rather than retry it on every timer pass, and tells
+            # its owner (``cron_fire``): most never clear (a deleted conversation, a prompt
+            # too large), and a 500 or 503 is parked as well, though it may be transient.
+            job.refusal_cannot_clear = never_started and refusal.status not in (409, 429)
             refusal_message = refusal.message
             final = answering.response("failed", error=refusal_message)
             kept = False
@@ -886,6 +911,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             final["status"] != "completed"
             and never_started
             and not denied_late
+            and not job.refusal_cannot_clear
             and job.schedule.kind == "at"
             and (claim is None or claim.trigger != "manual")
         )
@@ -1007,5 +1033,31 @@ def _remove_after_run(state: Any, runs: ScheduleRuns, job_id: str) -> None:
             logger.warning("Crew API schedule %s not removed: %s", job_id, type(exc).__name__)
 
     task = asyncio.get_running_loop().create_task(remove())
+    runs._tasks.add(task)
+    task.add_done_callback(runs._tasks.discard)
+
+
+def remove_if_ended(state: Any, job: Any) -> None:
+    """Remove *job* once its run ends when its grant has ended (:class:`_Ended`), as its
+    grant judgement in :func:`fire` does, after any other stop: any exit of the cron
+    callback's Crew API branch before ``fire`` (a stop's return, an error, a deadline),
+    a message no turn takes, and anything that stops the run after that judgement before
+    its turn answers. A stopped one-shot would park or retry instead. The grant is read
+    in a task of its own, which the run's deadline cannot cancel. Loop only."""
+    runs = runs_of(state)
+    grant_id = grant_of_tag(job.created_by)
+    if runs is None or grant_id is None:
+        return
+    model, job_id = job.agent_id, job.id
+
+    async def judge() -> None:
+        try:
+            await asyncio.to_thread(_judge_grant, grant_id, model)
+        except _Ended:
+            _remove_after_run(state, runs, job_id)
+        except Exception:  # noqa: BLE001 - _Skip, _Denied and an unreadable record alike
+            return
+
+    task = asyncio.get_running_loop().create_task(judge())
     runs._tasks.add(task)
     task.add_done_callback(runs._tasks.discard)

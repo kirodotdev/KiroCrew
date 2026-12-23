@@ -723,6 +723,11 @@ class VectorMemoryStore:
         # connection swaps, which keeps two connections' tokens apart (see count_cache).
         self._count_cache: dict[str, tuple[object, object]] = {}
         self._count_cache_ignored = 0
+        # Rows a lesson tier change wrote, which only the fact-row token leaves out.
+        self._fact_rows_ignored = 0
+        # The single-flight fills running now, by entry name (see count_cache).
+        self._count_cache_fills: dict[str, _count_cache._Fill] = {}
+        self._count_cache_fill_guard = threading.Lock()
         self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the

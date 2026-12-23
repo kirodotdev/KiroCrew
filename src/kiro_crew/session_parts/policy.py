@@ -344,7 +344,8 @@ _BG_BLIND_RECYCLE_PROMPTS = 40  # unconditional backstop: recycle after 40 promp
 # does not bump the agents-dir mtime.
 _AGENT_MODEL_CACHE_TTL = 30.0
 
-# Persistent session keys — never expired by idle cleanup
+# Persistent session keys: no RSS recycle, and no idle expiry except ``_bg`` where
+# it starts on first use (``session_parts.sweeps._idle_kept_keys``)
 _PERSISTENT_KEYS = frozenset({BACKGROUND_KEY, HEARTBEAT_KEY})
 
 

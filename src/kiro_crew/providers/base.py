@@ -27,6 +27,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )
@@ -250,6 +251,17 @@ class LLMProvider(ABC):
         copy of every steering document.
         """
         return False
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        """The user's own memory files this live session's harness loaded at its start.
+
+        Each is named as ``steering_plan.claude_user_memory_stamps`` names it, with the
+        file's state at that time. Positive evidence only, like
+        :attr:`loads_project_memory`: empty is "not known", and Crew then keeps its own
+        copy of every one.
+        """
+        return frozenset()
 
     @property
     def local_memory_held(self) -> bool | None:

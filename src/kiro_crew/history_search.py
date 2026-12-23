@@ -22,7 +22,7 @@ import math
 import os
 import sys as _sys
 import time as _time
-from collections.abc import Callable, Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -59,7 +59,9 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _unreadable_session_files_lock,
     _unreadable_session_files_warned,
     _warn_unreadable_session_file,
+    installed_snippet,
     listing_row,
+    same_chat,
 )
 from kiro_crew.history_search_memo import (  # noqa: F401 - facade re-exports
     _DIGEST_HEX_CHARS,
@@ -167,7 +169,13 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
 from kiro_crew.search_folder_scope import FolderScope
-from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
+from kiro_crew.search_shown_text import (
+    WITHHELD,
+    on_shown_title,
+    rules_added,
+    shown_text,
+    shown_title_folded,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -241,6 +249,10 @@ def configured_search_scan_window() -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return DEFAULT_SEARCH_SCAN_WINDOW
+
+
+#: ``search_sessions(snippets=...)`` for a caller that builds the excerpts of the rows it keeps.
+EXCERPT_LATER = "later"
 
 
 class SearchRows(list[dict]):
@@ -693,7 +705,7 @@ class SessionCatalogProjection:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
@@ -704,6 +716,7 @@ class SessionCatalogProjection:
         ``snippets=False`` skips the per-row excerpt read for a caller that
         builds its own excerpts for the rows it keeps; a row the meaning leg found
         still carries its chunk, which the caller has no offsets to rebuild.
+        :data:`EXCERPT_LATER` skips it too, and marks each row that has one.
         ``by_meaning=False`` keeps
         the keyword ranking for a caller that lists where the query's own words
         occur, so the meaning leg (:mod:`kiro_crew.history_vectors_search`) never
@@ -720,6 +733,8 @@ class SessionCatalogProjection:
         that starts after a write never returns rows computed before it.
         """
         restricted = keys is not None or meaning_accept is not None or folders is not None
+        # An excerpt under added rules is made for its own request: they can change.
+        restricted = restricted or rules_added()
         if restricted or not query or limit <= 0:
             # A filtered call never shares a flight: its slot key would have to
             # carry the filter, and a callable filter cannot be compared.
@@ -777,7 +792,7 @@ class SessionCatalogProjection:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
@@ -992,7 +1007,7 @@ class SessionCatalogProjection:
         gate: "_MemoGate",
         title_filter: Callable[[str], bool] | None = None,
         *,
-        snippets: bool = True,
+        snippets: bool | str = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
@@ -1240,7 +1255,7 @@ class SessionCatalogProjection:
 
     def _result_rows(
         self,
-        picked: list[tuple[dict, bool]],
+        picked: Sequence[tuple[dict, bool | str]],
         keys: Container[str] | None,
         query: str,
         *,
@@ -1261,6 +1276,7 @@ class SessionCatalogProjection:
         out: list[dict] = []
         for meta, needs_snippet in picked:
             entry = routed.get(meta["key"]) if routed is not None else None
+            ranked = meta
             if keys is not None:
                 # Scoring-time folds may race ownership and affect ranking/inclusion
                 # only; the lock-held re-judge keeps foreign rows/snippets out of output.
@@ -1290,7 +1306,12 @@ class SessionCatalogProjection:
                 if snippet is None:
                     continue
             else:
-                snippet = self._log._content_snippet(meta["key"], query) if needs_snippet else ""
+                read = needs_snippet and needs_snippet != EXCERPT_LATER
+                snippet = self._log._content_snippet(meta["key"], query) if read else ""
+            if needs_snippet == EXCERPT_LATER:
+                snippet = WITHHELD
+            elif snippet and rules_added() and not same_chat(self._log, ranked):
+                snippet = WITHHELD
             if entry is None:
                 out.append({**meta, "snippet": snippet} if snippet else meta)
                 continue
@@ -1685,9 +1706,9 @@ class SessionCatalogProjection:
         return (sum(len(t) for t in texts), fold_texts(texts))
 
     def _iter_message_texts(
-        self, key: str, *, roles: AbstractSet[str] | None = None
+        self, key: str, *, roles: AbstractSet[str] | None = None, raw: bool = False
     ) -> Iterator[str]:
-        """Yield each message's non-empty string ``content`` from *key*'s files, redacted.
+        """Yield each message's non-empty string ``content`` in *key*'s files, redacted unless *raw*.
 
         One definition of "what counts as searchable text in a session file",
         shared by the fold and the snippet so their skip rules cannot drift apart
@@ -1715,7 +1736,7 @@ class SessionCatalogProjection:
         archived: set[str | bytes] = set()
         for identity, text in iter_rotated_texts(self._log._dir, key, roles=roles):
             archived.add(identity)
-            yield shown_text(text)
+            yield text if raw else shown_text(text)
         path = self._log._path(key)
         with open(path, "rb") as handle:
             for line in bounded_records(handle, path, label="history_search"):
@@ -1740,7 +1761,7 @@ class SessionCatalogProjection:
                         continue
                     # Search folds, indexes, ranks and excerpts the redacted
                     # text the results show, never the text before it.
-                    yield shown_text(content)
+                    yield content if raw else shown_text(content)
 
     #: Characters of context kept before / after a snippet's match.
     _SNIPPET_LEAD = 40
@@ -1862,6 +1883,8 @@ class SessionCatalogProjection:
             return ""
         memo = self._snippet_memo
         index = self._index
+        if rules_added():
+            return installed_snippet(self._log, key, tiers)
         if memo is None or index is None or not index.available:
             return self._build_snippet(key, tiers)
         try:

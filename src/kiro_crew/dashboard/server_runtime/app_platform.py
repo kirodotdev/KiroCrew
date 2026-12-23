@@ -229,8 +229,8 @@ def _kick_interrupted_update_sweep(state: DashboardState) -> None:
     bind. Nothing waits on it; each app is swept under its lifecycle lock.
 
     Then, with every tree back in place, the installed Apps' Crew API grants get what
-    an uninstall or a disable could not write (``crew_api_grant.reconcile_after_listen``,
-    which only revokes or pauses), and the apps an older build installed get the
+    an uninstall, a disable or an update could not write
+    (``crew_api_grant.reconcile_after_listen``, which only takes access away), and the apps an older build installed get the
     copy of their UI scripts the UI route serves (``protected_app_ui``), once per
     data home; a script read before this finishes takes the same copy itself.
     """

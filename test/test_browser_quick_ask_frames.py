@@ -609,7 +609,7 @@ class FakeFrames:
             return {"ok": True, "focused": True}
         return None
 
-    async def focused(self) -> dict[str, Any] | None:
+    async def focused(self, _url_allowed: Any) -> dict[str, Any] | None:
         return self._focused
 
     async def count(self, _method: str) -> int:
@@ -783,6 +783,10 @@ class _FocusRelay:
         return {}
 
 
+async def _allowed(_url: str) -> bool:
+    return True
+
+
 async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lies() -> None:
     reg = fr.FrameRegistry()
     reg.parent = "TOP"
@@ -795,9 +799,9 @@ async def test_the_focused_frame_is_named_by_the_browser_not_by_a_frame_that_lie
             }
         )
     ops_ = fr.FrameOps(_FocusRelay("F2"), "TOP", reg, "walker")
-    assert (await ops_.focused() or {}).get("asked") is True
+    assert (await ops_.focused(_allowed) or {}).get("asked") is True
     unknown = fr.FrameOps(_FocusRelay("F9"), "TOP", reg, "walker")
-    assert await unknown.focused() is None
+    assert await unknown.focused(_allowed) is None
 
 
 async def test_a_frame_outline_is_clamped_and_its_url_loses_query_and_fragment(

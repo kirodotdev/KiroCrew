@@ -169,6 +169,7 @@ def _build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
@@ -203,4 +204,5 @@ def _build_v2_essentials(
         loads_project_memory=loads_project_memory,
         own_library=own_library,
         own_worker=own_worker,
+        user_memory_loaded=user_memory_loaded,
     )
