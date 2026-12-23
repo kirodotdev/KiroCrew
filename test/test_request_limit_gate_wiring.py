@@ -703,9 +703,10 @@ async def test_two_turns_that_kiro_throttles_keep_the_conversation(gate, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_turn(
+async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_still_re_sends(
     gate, tmp_path, monkeypatch
 ):
+    """The wait bounds only the ladder's choice to re-send: a later cool-down does not undo it."""
     from test_chat_requeue_resolved_stop import _state
 
     from kiro_crew.dashboard import chat_runner
@@ -721,8 +722,8 @@ async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_
         gate.cool_until = gate.test_clock.t + 600.0
 
     sent = await _throttled_once(state, slot, during_backoff=_another_throttle)
-    assert sent == ["hello"]
-    assert _ends_on_the_throttle_card(slot)
+    assert sent == ["hello", "hello"]
+    assert not _ends_on_the_throttle_card(slot)
 
 
 @pytest.mark.asyncio

@@ -933,8 +933,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
     _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
-    # With the request limit gate active, the re-send of a per-user throttle never
-    # waits past the turn's wait: at that point the gate's own hold has ended.
+    # With the request limit gate active, the backoff before a per-user re-send never
+    # runs past the turn's wait. A re-send it chose then waits at the gate.
     _paced = request_limit_gate.paces(exc)
     if _paced:
         _delay = min(_delay, request_limit_gate.recovery_left(slot._transient_ladder_started))
@@ -1001,20 +1001,6 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             )
         with retry_wait(slot, _delay):
             await _recovery_delay(_delay)
-        # Read the gate again after the backoff: an operator who turned it off
-        # during the wait gets the re-send of main, not the gate's throttle row.
-        if (
-            _paced
-            and request_limit_gate.paces(exc)
-            and not (_should_suppress_requeue(slot) or _stop_pressed(turn))
-            and not request_limit_gate.recovery_open(
-                exc, slot._transient_ladder_started, delay=request_limit_gate.cool_remaining()
-            )
-        ):
-            # A throttle during the backoff moved the gate's hold past the turn's
-            # wait: the turn ends on the throttle row with Resume, as a spent ladder does.
-            await _on_acp_error_card(turn, exc)
-            return
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):

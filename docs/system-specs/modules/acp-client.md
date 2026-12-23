@@ -5893,10 +5893,11 @@ The rules below apply while it is on.
   as the ladder's own Stop arm does. For a turn Kiro throttled before its first token,
   `agent.request_limit_wait_secs` (900 s) from the ladder's first retry is the whole
   budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
-  ladder re-sends only when the rest of the cool-down ends inside that wait, waits only
-  that rest, and, while the gate is still on, reads the cool-down again before the
-  re-send. When the cool-down ends past the wait, the turn ends on the throttle row with
-  Resume. That row does not count toward the poisoned-conversation streak
+  ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
+  only that rest. When the cool-down ends past the wait, the turn ends on the throttle
+  row with Resume. The wait bounds only that choice: a re-send it made waits at the gate,
+  so a cool-down that another throttle extends during the backoff delays it but does not
+  end the turn. The throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
