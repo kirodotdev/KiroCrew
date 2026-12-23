@@ -85,8 +85,6 @@ def _failing_once(real: Any, code: int, *, strict_only: bool = False) -> Any:
 @pytest.mark.parametrize("fails", ["the item under its lock", "the dirty marker"])
 def test_a_report_the_host_had_no_room_for_is_filed_later(_recorded, monkeypatch, fails) -> None:
     """The shortage that failed the start failed the report too, so its conductor waited."""
-    from kiro_crew import work_ledger_writes
-
     item_id = _bound_item()
     if fails == "the dirty marker":
         real_text = Path.read_text
@@ -98,21 +96,24 @@ def test_a_report_the_host_had_no_room_for_is_filed_later(_recorded, monkeypatch
 
         monkeypatch.setattr(Path, "read_text", read_text)
     else:
-        real = work_ledger_writes.read_work_item
+        real = wl.read_work_item
 
         def read_item(*args: Any, strict: bool = False) -> Any:
             if strict:
-                return failing(*args, strict=True)
+                # The first strict read finds the item; the next is the one under its lock.
+                strict_reads.append(1)
+                return (real if len(strict_reads) == 1 else failing)(*args, strict=True)
             return real(*args) if failed_once() else None  # as an unreadable file reads
 
         failing = _failing_once(real, errno.EIO, strict_only=True)
         looks: list[int] = []
+        strict_reads: list[int] = []
 
         def failed_once() -> bool:
             looks.append(1)
             return len(looks) > 1
 
-        monkeypatch.setattr(work_ledger_writes, "read_work_item", read_item)
+        monkeypatch.setattr(wl, "read_work_item", read_item)
     monkeypatch.setattr(sfr, "_RETRY_WAITS", (0.0,))
     assert asyncio.run(sfr.record_setup_failure(SimpleNamespace(), WORKER, ERROR)) == item_id
     assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
@@ -336,10 +337,9 @@ def test_a_report_the_crew_log_did_not_take_is_filed_once_it_does(_recorded, mon
 
 def test_a_report_newer_than_the_failure_is_kept(_recorded, monkeypatch) -> None:
     """Also one of the same second: the stamps are whole seconds."""
-    from kiro_crew import work_ledger_writes
     from kiro_crew.dashboard.handlers import work_ledger as wlh
 
-    monkeypatch.setattr(work_ledger_writes, "_now_iso", lambda: "2026-12-23T10:00:10+00:00")
+    monkeypatch.setattr(wl, "_now_iso", lambda: "2026-12-23T10:00:10+00:00")
     item_id = _bound_item()
     wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="before")
 
