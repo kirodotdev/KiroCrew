@@ -295,7 +295,7 @@ class Launch:
 
 
 def _refuse_if_lookups_denied():
-    """Refuse, naming the cause, when this process cannot look up a path.
+    """Refuse, naming the way out, when this process cannot look up a path.
 
     A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
     tool the gateway was started under) reads each path argument from the caller's
@@ -305,9 +305,9 @@ def _refuse_if_lookups_denied():
 
     Two calls are made because a supervisor may trap one syscall and not the other.
     ``os.stat("/")`` needs only search permission, so a host where ``/`` is mode 0711 is
-    not refused. ``open`` is the call a denying supervisor was seen to reject, so
-    ``/proc/self/status`` (world-readable, no pin involved) is opened too. A host
-    without ``/proc`` skips that open.
+    not refused. ``/proc/self/status`` is world-readable and no protected name, so
+    opening it pins nothing. Only a denial (EACCES, EPERM) refuses: any other error, a
+    host without ``/proc`` included, is left to the launcher's own later checks.
     """
     path = "/"
     try:
@@ -315,14 +315,15 @@ def _refuse_if_lookups_denied():
         path = "/proc/self/status"
         os.close(os.open(path, os.O_RDONLY))
     except OSError as exc:
-        if path != "/" and isinstance(exc, FileNotFoundError):
+        if not isinstance(exc, PermissionError):
             return
         sys.exit(
-            f"sandbox: BLOCKED -- a path lookup of {path} failed once this launcher is "
-            f"non-dumpable: {exc.strerror} (errno {exc.errno}). Most likely a seccomp "
-            "supervisor outside Kiro Crew is filtering this process tree and cannot read "
-            "the call's path (check Seccomp in /proc/<gateway pid>/status). Start the "
-            "gateway from a shell that supervisor does not watch."
+            "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's "
+            "sandbox, for example an agent's terminal. Stop Kiro Crew and start it again "
+            "from a plain terminal, outside that tool. Details: once this launcher is "
+            f"non-dumpable, a path lookup of {path} is denied: {exc.strerror} (errno "
+            f"{exc.errno}). A seccomp supervisor outside Kiro Crew does that; check "
+            "Seccomp in /proc/<gateway pid>/status."
         )
 
 

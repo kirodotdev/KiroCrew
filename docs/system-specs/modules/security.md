@@ -4341,6 +4341,10 @@ outside it first, does not say that retrying cannot fix it, and keeps
 `agent.sandbox off` as the fallback only: a container's own seccomp profile reads the
 same value, and there a restart does not help. For the same reason nothing warns about
 it at start-up, which would flag every such container install.
+The launcher's own line names that cause too: right after it turns non-dumpable it looks
+up `/` and opens `/proc/self/status`, and a denied call ends it with a `sandbox: BLOCKED`
+line that says to start Kiro Crew from a plain terminal outside the other tool, before a
+mask pin can fail and name the home directory instead.
 
 Classification deliberately stops there. **There is no automatic fallback to an
 unconfined spawn** — that would turn a broken host into a silently unsandboxed agent,

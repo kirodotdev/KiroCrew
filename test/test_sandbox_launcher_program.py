@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import sandbox_launcher, sandbox_launcher_program, sandbox_plan
+from kiro_crew.sandbox_unavailable import launcher_refusal
 from kiro_crew.testing.module_table import load_private_copy
 
 try:
@@ -1214,10 +1215,10 @@ def _denying(target: str, code: int, real):  # noqa: ANN001, ANN202
     "nondumpable, call, target, code",
     [
         (True, "stat", "/", errno.EACCES),
-        (True, "stat", "/", errno.EIO),
+        (True, "stat", "/", errno.EPERM),
         (False, "stat", "/", errno.EACCES),
         (True, "open", _PROBE_FILE, errno.EACCES),
-        (True, "open", _PROBE_FILE, errno.EIO),
+        (True, "open", _PROBE_FILE, errno.EPERM),
         (False, "open", _PROBE_FILE, errno.EACCES),
     ],
 )
@@ -1236,19 +1237,30 @@ def test_lookups_denied_once_nondumpable_refuse_with_the_cause(
     message, libc = _enter_with_patched_os(tmp_path, monkeypatch, nondumpable, patches)
     if nondumpable:
         assert message is not None
-        assert message.startswith(f"sandbox: BLOCKED -- a path lookup of {target} failed")
+        # The way out comes first: a line that only names seccomp helps nobody restart.
+        assert message.startswith(
+            "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's sandbox"
+        )
+        assert "start it again from a plain terminal, outside that tool" in message
+        assert f"a path lookup of {target} is denied" in message
         assert f"errno {code}" in message
-        assert "most likely a seccomp supervisor" in message.lower()
+        assert "seccomp supervisor" in message
+        # The other tool's sandbox is the cause, so turning ours off is never the advice.
+        assert "agent.sandbox" not in message
+        assert launcher_refusal(message) == ("no_backend", message, "")
         assert libc.unshared == [program._CLONE_NEWUSER]
     else:
         assert message is None
         assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
 
 
-def test_a_host_without_proc_is_not_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("code", [errno.ENOENT, errno.EMFILE, errno.EIO])
+def test_a_lookup_that_fails_without_a_denial_is_not_blamed_on_another_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
-    patches = {"open": _denying(_PROBE_FILE, errno.ENOENT, os.open)}
+    # A host without /proc, a full descriptor table, a disk error: a restart elsewhere
+    # fixes none of these, so the launcher goes on to its own checks.
+    patches = {"open": _denying(_PROBE_FILE, code, os.open)}
     message, libc = _enter_with_patched_os(tmp_path, monkeypatch, True, patches)
     assert message is None
     assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
