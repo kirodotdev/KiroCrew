@@ -33,6 +33,8 @@ from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_ke
 from kiro_crew.dashboard.slot_persistence.message_entries import _attach_variants
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
+    _rebase_rehydrated_refresh_mark,
+    _rehydrate_slot_title,
     _restore_source_links_off,
 )
 from kiro_crew.dashboard.state import (
@@ -1566,6 +1568,22 @@ def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, An
     if line:
         seed_tab_marks(state, slot, line)
         seed_project_line(state, slot, dict(line))
+
+
+def seed_reopened_cron_chat(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
+    """Give a script cron's new tab of its closed chat what that chat's saved *line* holds.
+
+    Both routes a script cron reaches a closed chat through call this once the creator
+    fence has loaded and authorized *line*: the create route (``ctx.open_session``) and
+    the send route (``ctx.send_to_session``). The saved title comes back as a titled
+    name, so the automatic titler leaves it and a rename the person made stays; the
+    tab's marks and project directory come back through :func:`seed_minted_cron_tab`.
+    """
+    title = line.get("title")
+    if isinstance(title, str) and title:
+        _rehydrate_slot_title(slot, title, titled=True, metadata=line)
+        _rebase_rehydrated_refresh_mark(slot)
+    seed_minted_cron_tab(state, slot, line)
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:

@@ -531,10 +531,16 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             {"error": "the remote turn relay is retired", "code": "remote_relay_retired"},
             status=410,
         )
+    # The closed chat's saved line, which the creator fence read and authorized: a send
+    # that mints a tab for that chat reopens it on the line's model, effort and title.
+    cron_reopen_line: dict[str, Any] = {}
     if cron_creator:
-        refusal, _, _ = await cron_creator_admission(request, state, slot_name, cron_creator)
+        refusal, persisted, cron_reopen_line = await cron_creator_admission(
+            request, state, slot_name, cron_creator
+        )
         if refusal is not None:
             return refusal
+        cron_reopen_line = cron_reopen_line if persisted else {}
 
     if request_app and _requested_key:
         denied = await _app_slot_acquisition_recheck(
@@ -550,6 +556,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     created_in_send = slot_name is None or _normalize_slot_key(slot_name) not in state._slots
     if created_in_send and slot_name and slot_name.reuse_only:  # its chat closed meanwhile
         return chat_names.refuse("chat_send", request_app)
+    cron_reopen_line = cron_reopen_line if created_in_send else {}
     if created_in_send and not message:
         # Refused before the mint, so an empty send leaves no new chat behind.
         return message_required_error()
@@ -594,6 +601,18 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # window after the mint, as session_control.create_session does for an
         # agent cron's child. Never re-stamped on an existing slot a cron names.
         slot._created_by = cron_creator_stamp(state, cron_creator)
+        if cron_reopen_line:
+            from kiro_crew.dashboard.cron_inject import seed_reopened_cron_chat
+            from kiro_crew.dashboard.slot_persistence.metadata_values import (
+                _restore_model_fields,
+            )
+            from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+            # The line's model and effort, as every reopen from a saved line takes
+            # them, unless a live tab on the conversation holds a chosen model unit.
+            if not live_model_outranks_disk(state, slot):
+                _restore_model_fields(slot, cron_reopen_line, cfg=None)
+            seed_reopened_cron_chat(state, slot, cron_reopen_line)
 
     # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
     # sessionApproval grant (verdict already read) sends one turn, a response option click too, into
