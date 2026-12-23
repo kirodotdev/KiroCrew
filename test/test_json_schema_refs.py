@@ -326,6 +326,7 @@ _BOTH = pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
         pytest.param({"oneOf": [{}, {}]}, 1, "", id="nested-two"),
         pytest.param(_ADMIN, _LONG, "safely evaluated", id="value-too-long-for-a-pattern"),
         pytest.param({"pattern": "("}, "a", "safely evaluated", id="invalid-pattern"),
+        pytest.param({"pattern": "a{99999999999}"}, "a", "safely", id="repeat-too-large"),
         pytest.param({"anyOf": [_ADMIN, {"type": "null"}]}, _LONG, "safely", id="in-anyOf"),
         pytest.param({"oneOf": [_ADMIN, {"type": "null"}]}, _LONG, "safely", id="in-oneOf"),
         pytest.param(_one(_props("p")), {"a": {"q": 1}}, "unknown field", id="key-nobody-lists"),
@@ -353,6 +354,47 @@ def test_only_a_value_the_schema_forbids_is_a_miss(keyword, branch, value, says)
         says = says or "matches none"
     with pytest.raises(ValidationError, match=says):
         validate_mcp_tool_arguments({"a": value}, schema)
+
+
+_DRAFT_7 = {"$schema": "http://json-schema.org/draft-07/schema#"}
+_S = {"definitions": {"s": {"type": "string"}}}
+
+
+@pytest.mark.parametrize(
+    "beside", [{"minLength": 3}, {"properties": {}}, {"anyOf": [{}]}, {"oneOf": [{}]}]
+)
+@pytest.mark.parametrize(
+    "draft",
+    ["http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft-04/schema"],
+)
+def test_an_old_draft_with_a_rule_beside_a_ref_makes_the_schema_unusable(draft, beside):
+    sub = {"$ref": "#/definitions/s", **beside}
+    for schema in (_one(sub, **_S), _one({"oneOf": [{"type": "string"}, sub]}, **_S)):
+        with pytest.raises(jsa.SchemaUnusable, match="its draft ignores"):
+            validate_mcp_tool_arguments({"a": "ab"}, {"$schema": draft, **schema})
+
+
+def test_an_old_draft_with_only_notes_beside_a_ref_is_checked():
+    sub = {"$ref": "#/definitions/s", "description": "d", "default": "x", "x-note": 1}
+    schema = {**_DRAFT_7, "$ref": "#/definitions/t", **_S}
+    schema["definitions"] = {**_S["definitions"], "t": _one(sub)}
+    validate_mcp_tool_arguments({"a": "ab"}, schema)
+    with pytest.raises(ValidationError, match="expected string"):
+        validate_mcp_tool_arguments({"a": 1}, schema)
+
+
+def test_a_newer_draft_applies_the_rule_beside_a_ref():
+    newer = {"$schema": "https://json-schema.org/draft/2020-12/schema"}
+    schema = _one({"$ref": "#/definitions/s", "minLength": 3}, **_S, **newer)
+    validate_mcp_tool_arguments({"a": "abc"}, schema)
+    with pytest.raises(ValidationError, match="minLength"):
+        validate_mcp_tool_arguments({"a": "ab"}, schema)
+
+
+@pytest.mark.parametrize("source", ["raise MemoryError", "import json,re,sys\nsys.exit(1)", "("])
+def test_a_pattern_child_that_fails_gives_no_verdict(monkeypatch, source):
+    monkeypatch.setattr(jsa, "_PATTERN_CHILD_SRC", source)
+    assert jsa._bounded_pattern_search("a", "b") is None
 
 
 @_BOTH

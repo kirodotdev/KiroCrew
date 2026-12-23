@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -40,14 +41,12 @@ _PATTERN_TIMEOUT_SECS = 2.0
 #: catastrophic backtrack — the abandoned worker would starve the whole
 #: process. A subprocess is the only stdlib mechanism that both bounds the
 #: wall clock AND kills the runaway CPU (``subprocess.run`` kills the child on
-#: timeout). Exit codes: 0 = matched, 1 = no match, 3 = invalid pattern.
+#: timeout). Exit codes: 0 = matched, 4 = no match. Any other is no verdict; 1 is
+#: what Python itself exits with when the child fails.
 _PATTERN_CHILD_SRC = (
     "import json,re,sys\n"
     "d=json.load(sys.stdin)\n"
-    "try:\n"
-    "    sys.exit(0 if re.search(d['p'], d['v']) else 1)\n"
-    "except re.error:\n"
-    "    sys.exit(3)\n"
+    "sys.exit(0 if re.search(d['p'], d['v']) else 4)\n"
 )
 
 
@@ -89,9 +88,9 @@ def _bounded_pattern_search(
         return None
     if proc.returncode == 0:
         return True
-    if proc.returncode == 1:
+    if proc.returncode == 4:
         return False
-    return None  # invalid pattern (or unexpected child failure) — fail closed
+    return None  # invalid pattern (or any other child failure) — fail closed
 
 
 _JSON_SCHEMA_TYPES: dict[str, type | tuple[type, ...]] = {
@@ -207,6 +206,8 @@ _NAMED_SCHEMA_KEYWORDS = frozenset(
 )
 #: Keywords that hold values, not subschemas.
 _SAMPLE_KEYWORDS = frozenset({"enum", "const", "default", "examples"})
+#: ``$schema`` of a draft in which a ``$ref`` hides every rule beside it: Draft 7 and older.
+_LONE_REF_DRAFT = re.compile(r"https?://json-schema\.org/draft-0[0-7]/")
 # RFC 6901: what splits a ``$ref`` into keys. Not a file path, so the same on every OS.
 _JSON_POINTER_SEPARATOR = "/"
 
@@ -347,6 +348,21 @@ def _local_ref(ref: Any, walk: _Walk, path: str) -> Any:
     return node
 
 
+def _refuse_rule_beside_old_ref(schema: dict, walk: _Walk, path: str) -> None:
+    """Refuse a rule beside a ``$ref`` when the draft the schema declares ignores it.
+
+    This check applies such a rule, so ``oneOf`` could count one match where there are two.
+    """
+    draft = walk.root.get("$schema") if isinstance(walk.root, dict) else None
+    if not isinstance(draft, str) or not _LONE_REF_DRAFT.match(draft):
+        return
+    notes = _ANNOTATION_SCHEMA_KEYWORDS | {"$ref", "$defs", "definitions"}
+    if any(key not in notes and not key.startswith("x-") for key in schema):
+        raise SchemaUnusable(
+            path, "schema has a rule beside a `$ref`, which its draft ignores; failing closed"
+        )
+
+
 def _rewrite_whole(holder: Any, key: Any, walk: _Walk) -> None:
     """Note the ``int`` the schema promised the tool, for the member just checked."""
     if walk.whole:
@@ -366,6 +382,7 @@ def _check_composed(
     keys: set[str] = set()
     closed = False
     if "$ref" in schema:
+        _refuse_rule_beside_old_ref(schema, walk, path)
         target = _local_ref(schema["$ref"], walk, path)
         metered, walk.metered = walk.metered, True
         try:
