@@ -1,7 +1,7 @@
 /**
  * Settings > Developer > Feature previews > ACP runtime sharing: one switch per
  * harness whose chats may share an agent process, shown only while that preview
- * (or Runtime Fabric) is on (`FeaturePreviewsSection.tsx` mounts it under the preview's own switch).
+ * is on or the gateway runs with Runtime Fabric on (`FeaturePreviewsSection.tsx` mounts it under the preview's own switch).
  *
  * Server-side: each switch PATCHes `agent.chat_runtime_sharing_harnesses.<name>`
  * and reads back through the shared `['kirocrewConfig']` query. The gateway reads

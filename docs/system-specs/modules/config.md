@@ -4251,7 +4251,10 @@ When the two disagree, the schema wins.
 `edition_locks.preview_on`, and frozen into the process environment as
 `KIROCREW_RUNTIME_FABRIC` (`"1"` on, `"0"` off). Every reader asks
 `edition_locks.runtime_fabric_on()`, which reads only that variable, so a live config
-edit moves nothing until a restart, and every child the gateway starts (the MCP
+edit moves nothing until a restart (`GET /api/status` carries `runtime_fabric_at_start: true`
+while it is on and no such key while it is off, so Settings > Developer > Feature previews
+shows the ACP runtime sharing switch and the per-harness switches by the frozen value and
+only the Runtime Fabric switch by the saved one), and every child the gateway starts (the MCP
 gateway daemon, a stub, an engine) inherits the gateway's answer instead of reading
 the config. A command no gateway started and that was not given the variable (a
 `kirocrew` command from a person's terminal) reads the stored switch once at start,

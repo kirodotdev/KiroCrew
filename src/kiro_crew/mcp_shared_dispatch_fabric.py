@@ -120,6 +120,8 @@ class LoopFabric:
         self.pending_wait_max_secs = pending_wait_max_secs
         #: ``id(request)`` -> when it was buffered (for the wait bound) and its wire bytes.
         self.pending_since: dict[int, tuple[float, int]] = {}
+        #: ``id(request)`` -> its place in the queue, read once (``_take_next_call``).
+        self.pending_ranks: dict[int, int] = {}
         self.pending_total = 0
         self.deferred = deferred  # parked table. shortcut: _cap sums it; keep a total if slow
         self.step_pool: RankedStepPool | None = None
@@ -210,6 +212,7 @@ class LoopFabric:
         self.pending_total += self.pending_since[id(req)][1]
 
     def forget_pending(self, req: Any) -> float | None:
+        self.pending_ranks.pop(id(req), None)
         since, size = self.pending_since.pop(id(req), (None, 0))
         self.pending_total -= size
         return since
@@ -224,7 +227,7 @@ class LoopFabric:
     ) -> "dict[str, Any] | None":
         """The buffered call to run next (a person's, then a conductor's, then any, oldest
         first), or ``None`` when it waited past the server's bound and was answered busy."""
-        req = _take_next_call(pending, req_caller)
+        req = _take_next_call(pending, req_caller, self.pending_ranks)
         since = self.forget_pending(req)
         waited = time.monotonic() - since if since is not None else 0.0
         # Waits as long as its caller does (a cancel drops it), unless the server

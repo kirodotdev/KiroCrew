@@ -8913,7 +8913,11 @@ judge them there.
 **A person's call goes first.** The loop's queue of calls that arrived while the
 worker was busy is taken oldest first within three classes: a caller block saying
 `origin: "person"` first, then `origin: "conductor"`, then the rest
-(`mcp_caller.ORIGINS`, `CallerContext.origin`, `_take_next_call`). One backend serves every session of the
+(`mcp_caller.ORIGINS`, `CallerContext.origin`, `_take_next_call`). Each queued call's
+caller block is parsed once and its rank kept until the call leaves the queue
+(`LoopFabric.pending_ranks`). The rank cannot change while it waits: the origin is in the
+frame and nothing edits a queued frame, a Stop only cancels the call, and a caller whose
+origin changes carries the new one on the calls it sends afterwards. One backend serves every session of the
 gateway, and in the 1000-worker run a person's `kirocrew-core` call waited behind
 every queued worker call. gatewayd sets the origin, never the caller: from a stub's
 Register `start_priority: fg` (`session_servers.attach_stub_start_priority`, kept

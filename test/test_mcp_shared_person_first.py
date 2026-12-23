@@ -10,6 +10,8 @@ on; with it off the queue runs calls in arrival order, as on main.
 
 from __future__ import annotations
 
+import collections
+
 import pytest
 from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _framing_undetected,
@@ -157,3 +159,42 @@ def test_the_shared_queues_hold_a_fleet_of_conductors() -> None:
 
     assert FABRIC_PENDING_CALLS_MAX >= 16 * 4000
     assert FABRIC_DEFERRED_PARKED_MAX >= 4 * 4000
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_each_queued_call_is_ranked_once_and_the_order_holds() -> None:
+    """Draining N calls reads N caller blocks, not one per call still waiting at each
+    dequeue, and a call that leaves takes its rank with it, so no later call at the same
+    address reads it."""
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
+
+    fabric = LoopFabric(
+        "t", step_workers=None, pending_wait_max_secs=None, offload_calls=False, deferred={}
+    )
+    origins = {150: "conductor", 170: "person", 180: "conductor", 190: "person"}
+    pending: collections.deque = collections.deque()
+    reads: list[int] = []
+
+    def req_caller(params: dict) -> CallerContext | None:
+        reads.append(1)
+        return CallerContext.from_meta(params["_meta"])
+
+    def queue(req_id: int, origin: str) -> None:
+        pending.append(_call(req_id, f"dashboard:{req_id}", origin))
+        fabric.note_pending(pending[-1])
+
+    def take() -> int:
+        req = fabric.take_next(pending, req_caller, set(), lambda *_: None, lambda _: "")
+        assert req is not None
+        return req["id"]
+
+    for req_id in range(200):
+        queue(req_id, origins.get(req_id, ""))
+    order = [take() for _ in range(5)]
+    queue(200, "person")  # one that arrives while the others wait still goes first
+    order += [take() for _ in range(len(pending))]
+
+    workers = [i for i in range(200) if i not in origins]
+    assert order == [170, 190, 150, 180, workers[0], 200, *workers[1:]]
+    assert len(reads) == 201
+    assert fabric.pending_ranks == {} and fabric.pending_since == {}

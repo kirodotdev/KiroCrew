@@ -4,8 +4,8 @@ Each test pins main's answer with the fabric off (no ``KIROCREW_RUNTIME_FABRIC``
 environment, as every test runs by default) and the candidate's with it on (the
 ``runtime_fabric_on`` fixture), for: quiet workers, the consolidation lanes, the
 ``slot_diff.2`` flag, the sliced slot-list pass, the learned-cap line of
-``resource_status``, the listen backlog, the tab-index warm and the default executor's
-thread gate.
+``resource_status``, the listen backlog, the tab-index warm, the default executor's
+thread gate and the start value on ``/api/status``.
 """
 
 from __future__ import annotations
@@ -527,3 +527,19 @@ def test_the_peer_check_runs_on_mains_own_pool_either_way(monkeypatch, fabric) -
         assert got._max_workers == internal_caller_pool.MAX_PEER_IDENTITY_WORKERS
     finally:
         got.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_status_names_the_frozen_switch_only_while_it_is_on(
+    monkeypatch, tmp_path, fabric
+) -> None:
+    """The Feature previews page shows chat sharing by this value, not by the saved
+    switch, which here says the opposite. Off, the payload has no key main's lacks."""
+    from test_handlers_system_meminfo_unavailable import _status_body
+
+    from kiro_crew import edition_locks
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    monkeypatch.setattr(edition_locks, "preview_on", lambda *_: not fabric)
+    body = asyncio.run(_status_body(monkeypatch, tmp_path, {}))
+    assert body.get("runtime_fabric_at_start", "absent") == (True if fabric else "absent")
