@@ -120,6 +120,7 @@ def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) ->
     from kiro_crew import crew_mode
     from kiro_crew.config.loader import overlay_pins, resolve_agent_tier_model
     from kiro_crew.config.sections_agent_fields import normalize_agent_model
+    from kiro_crew.dashboard.chat_runner import _slot_backend_allocation_kwargs
     from kiro_crew.decisions import gate
     from kiro_crew.decisions.points import model_route
 
@@ -132,7 +133,11 @@ def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) ->
     agents = [(slot.agent, agent_kind)]
     if getattr(cfg.dashboard, "new_chat_crew_mode", False) is True:
         agents.append((crew_mode.crew_mode_agent(cfg), "template"))
-    if any(resolve_agent_tier_model(cfg, name, selection_kind=kind) for name, kind in agents):
+    backend = _slot_backend_allocation_kwargs(slot).get("backend_override")
+    if any(
+        resolve_agent_tier_model(cfg, name, selection_kind=kind, backend=backend)
+        for name, kind in agents
+    ):
         return False
     try:
         return gate.is_enabled(model_route.POINT, session_key=effective_session_key(slot))

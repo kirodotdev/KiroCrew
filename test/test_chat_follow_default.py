@@ -233,6 +233,75 @@ class TestCountAndConfirm:
         assert _head(open_line)["model"] == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+    async def test_a_backend_override_checks_its_templates_model_pin(
+        self, tmp_path, monkeypatch, closed
+    ):
+        from kiro_crew import model_registry
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        template = "slot-template"
+        pin = "slot-model"
+        cfg = _load_config(
+            tmp_path,
+            {
+                "agent": {
+                    "acp_backend": ACP_BACKEND_KAS,
+                    "model": "auto",
+                    "model_jev_route": True,
+                    "provider": "acp",
+                },
+                "templates": {template: {"model": pin}},
+            },
+        )
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._materialized_kiro_agent",
+            lambda name, project_dir=None: template if name == template else "",
+        )
+        monkeypatch.setattr(
+            KiroCrewConfig,
+            "load",
+            classmethod(lambda cls, *args, **kwargs: cfg),
+        )
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {
+                capabilities_for(ACP_BACKEND_KAS).model_id_namespace: ["gateway-model"],
+                capabilities_for(ACP_BACKEND_CODEX).model_id_namespace: [pin],
+            },
+        )
+        name = "chat-backend-override"
+        path = _line(
+            tmp_path,
+            name,
+            origin="user",
+            model=OLD,
+            agent=template,
+            agent_kind="template",
+            backend=ACP_BACKEND_CODEX,
+        )
+        state = _make_state(tmp_path)
+        slot = None
+        if not closed:
+            slot = _open_chat(
+                state,
+                name,
+                OLD,
+                agent=template,
+                agent_kind="template",
+                backend=ACP_BACKEND_CODEX,
+            )
+
+        async with TestClient(TestServer(_app(state))) as client:
+            shown = await _count(client)
+            assert shown["count"] == 1
+            assert await _confirm(client, shown["digest"]) == {"ok": True, "changed": 1}
+
+        assert (slot.model if slot is not None else _head(path)["model"]) == ""
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("with_messages", [False, True], ids=["empty-window", "full-window"])
     async def test_an_open_chats_clear_is_saved_before_the_confirm_returns(
         self, tmp_path, with_messages

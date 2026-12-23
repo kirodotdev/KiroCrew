@@ -322,6 +322,47 @@ def test_the_predicate_refuses_a_bot_chat_and_a_chat_with_a_model(keystone, monk
     assert _default_routes_new_chat(cfg, slot(model="model-a"), "template") is False
 
 
+def test_a_backend_override_checks_its_templates_model_pin(keystone, monkeypatch):
+    from kiro_crew import model_registry
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    template = "slot-template"
+    pin = "slot-model"
+    cfg = chat_handlers.KiroCrewConfig()
+    cfg.agent.acp_backend = ACP_BACKEND_KAS
+    cfg.agent.model = "auto"
+    cfg.agent.model_jev_route = True
+    cfg.templates = {template: SimpleNamespace(model=pin)}
+    monkeypatch.setattr(
+        "kiro_crew.config.loader._materialized_kiro_agent",
+        lambda name, project_dir=None: template if name == template else "",
+    )
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {
+            capabilities_for(ACP_BACKEND_KAS).model_id_namespace: ["gateway-model"],
+            capabilities_for(ACP_BACKEND_CODEX).model_id_namespace: [pin],
+        },
+    )
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_k: False)
+    monkeypatch.setattr(chat_handlers, "effective_session_key", lambda s: s.key)
+    slot = SimpleNamespace(
+        key="chat-backend-override",
+        model="",
+        mode="",
+        memory_mode="persistent",
+        agent=template,
+        backend=ACP_BACKEND_CODEX,
+    )
+
+    assert chat_handlers._default_routes_new_chat(cfg, slot, "template") is False
+
+    slot.backend = ""
+    assert chat_handlers._default_routes_new_chat(cfg, slot, "template") is True
+
+
 async def _follow_default(
     state: Any,
     routed_default: bool,
