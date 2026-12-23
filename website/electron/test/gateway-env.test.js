@@ -62,13 +62,10 @@ test("the gateway UTF-8 contract is explicit and stable", () => {
   });
 });
 
-test("packaged bundles consume shipped bytecode; macOS also forbids writing it", () => {
-  const cache = String.raw`C:\Users\test\.kiro\crew\cache\pycache`;
-  const posixCache = "/Users/test/.kiro/crew/cache/pycache";
-
+test("every start keeps bytecode beside its sources; packaged macOS also forbids writing it", () => {
   // Windows: adjacent caches, writes allowed (Authenticode seals no resource
   // tree, and modules outside the traced closure benefit from caching).
-  assert.deepStrictEqual(gatewayBytecodeEnvironment("win32", cache, true), {
+  assert.deepStrictEqual(gatewayBytecodeEnvironment("win32", true), {
     PYTHONPYCACHEPREFIX: "",
   });
 
@@ -76,23 +73,23 @@ test("packaged bundles consume shipped bytecode; macOS also forbids writing it",
   // Contents/, so a single post-signing .pyc makes Gatekeeper call the app
   // "damaged". Redirecting instead would also prevent that, but a set prefix
   // makes CPython ignore the shipped closure and recompile it per version.
-  assert.deepStrictEqual(gatewayBytecodeEnvironment("darwin", posixCache, true), {
+  assert.deepStrictEqual(gatewayBytecodeEnvironment("darwin", true), {
     PYTHONPYCACHEPREFIX: "",
     PYTHONDONTWRITEBYTECODE: "1",
   });
 
-  // Unpackaged: a dev tree ships no precompiled closure, so redirect.
-  assert.deepStrictEqual(gatewayBytecodeEnvironment("win32", cache, false), {
-    PYTHONPYCACHEPREFIX: cache,
-  });
-  assert.deepStrictEqual(gatewayBytecodeEnvironment("darwin", posixCache, false), {
-    PYTHONPYCACHEPREFIX: posixCache,
+  // Linux: the whole tree ships compiled beside its sources. A prefix would
+  // make CPython read bytecode from under it instead, outside the install.
+  assert.deepStrictEqual(gatewayBytecodeEnvironment("linux", true), {
+    PYTHONPYCACHEPREFIX: "",
   });
 
-  // Linux: may be read-only, but has no signature to protect, so redirect.
-  assert.deepStrictEqual(gatewayBytecodeEnvironment("linux", posixCache, true), {
-    PYTHONPYCACHEPREFIX: posixCache,
-  });
+  // Unpackaged: bytecode stays beside the sources, as with `kirocrew gateway`.
+  for (const platform of ["win32", "darwin", "linux"]) {
+    assert.deepStrictEqual(gatewayBytecodeEnvironment(platform, false), {
+      PYTHONPYCACHEPREFIX: "",
+    });
+  }
 });
 
 test("the macOS lock is a write ban, not a redirect", () => {
@@ -100,7 +97,7 @@ test("the macOS lock is a write ban, not a redirect", () => {
   // bytecode outside the bundle but also make CPython ignore the shipped
   // checked-hash caches, so every version's first launch recompiles the tree. The packaged macOS answer must therefore be exactly
   // "adjacent caches, no writes".
-  const env = gatewayBytecodeEnvironment("darwin", "/some/cache", true);
+  const env = gatewayBytecodeEnvironment("darwin", true);
   assert.equal(env.PYTHONDONTWRITEBYTECODE, "1");
   assert.equal(
     env.PYTHONPYCACHEPREFIX,

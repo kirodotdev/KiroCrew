@@ -134,6 +134,7 @@ permission deferral).
 | `acp/plan_checklist.py` | not a member owner: on a backend in `ACP_BACKENDS_PLAN_CHECKLIST` (claude, codex), the `plan` update read as a read-only checklist (see *Claude's checklist, notices and mode changes*) |
 | `acp/compaction_summary.py` | not a member owner: on a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude), a native compaction's summary, the `completed` event's title (see *Native adapter compaction lifecycle*) |
 | `acp/raw_sdk_tasks.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), Claude Code's `_claude/sdkMessage` task and retry messages, which `_read_message` reads into `AcpClient._raw_sdk` (`take`) and returns to no caller, so they move no activity clock or deadline; only a dashboard chat turn draws what they made, Workflow cards through `acp/raw_sdk_workflow_cards.py` (see claude-code-provider, *Claude Code's background tasks, Workflow agents and retries*) |
+| `acp/workflow_steer.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), whether a person's message can reach Claude while a Workflow's agents work, for `AcpClient` and `AcpSessionHandle` alike: which open calls are Claude's own, and when an agent-started turn ends for a waiting message or a Stop (see claude-code-provider, *A message sent while a Workflow's agents work*) |
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
@@ -4937,7 +4938,9 @@ stdout while no request waits. Design record:
   unset under `-1`, so `steer()` returns False while the turn reads and the
   caller queues the text as the next prompt. The dashboard's busy send button
   defaults to Steer, and a Steer-mode send falls back to its queue on that
-  False, so a message typed during the turn runs after it.
+  False, so a message typed during the turn runs after it. On claude, a turn that
+  shows only a Workflow's agents' calls then ends for that message
+  (`workflow_steer.may_end`).
 - **A prompt queues behind the turn.** `stream_unsolicited()` holds
   `_agent_turn_gate` while it reads, and keeps it until `_prompt_loop` has
   released `_turn_lock`, since `_dispatch_events` leaves that loop to the

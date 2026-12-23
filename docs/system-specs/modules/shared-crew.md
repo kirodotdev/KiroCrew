@@ -886,10 +886,14 @@ gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on 
 confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
 turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
 job wake. A teammate's Trust or YOLO pick in a session is owner-set
-(`slot_approval._teammate_outside_session`), the All chats pill admits a teammate,
-and `/api/auth/me`'s `owner_gate_ok` tells the picker to offer a teammate the pills and
-the per-chat YOLO row outside a Bot's chat. Outside a session a teammate's message
-opens a turn that does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The trust-default tip stays the owner's:
+(`slot_approval._teammate_outside_session`), the All chats route admits a teammate
+from a session and reaches only their sessions (`mode_scope.all_chats_plan`'s
+`sessions_only`), and `/api/auth/me`'s `owner_gate_ok` tells the chat menu to offer a
+teammate the chat's own YOLO row in a session. The "Change default mode" link and
+Settings' Default Approval Mode row stay behind `useCanSetApprovalModes`, the owner's:
+that write names no chat. Outside a session a teammate's message opens a turn that
+does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). The
+trust-default tip stays the owner's:
 its promise is about the viewer's own new chats, and only the owner's take the
 default (`chat_default_mode`). The YOLO
 scope, the narrower "Always allow" tiers and the YOLO acknowledgement stay the
