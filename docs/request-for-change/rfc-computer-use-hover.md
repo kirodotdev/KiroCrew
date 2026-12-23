@@ -208,13 +208,21 @@ Phase 0 runs first. Phase 1a builds on it and can ship alone. Every later phase 
   always empty. The spec's list of disclosed takes ("a model-named `global` click or drag"),
   the accepted RFC's list of routes that take the pointer, and the `post_mouse_global`
   docstring are updated to name the hover, and so are the `_POINTER_LANE` and
-  `POINTER_LANE_WAIT_SECS` comments in `service.py` and the `hid_witness` docstring. While
+  `POINTER_LANE_WAIT_SECS` comments in `service.py` and the `hid_witness` docstring.
+  `docs/system-specs/modules/computer-use.md` states the section 7 rule: an `mcp` grant of
+  `@kirocrew-computer` covers the hover from the release it ships in, popup screenshots
+  included, and a grant that names only other Computer Use tools does not. The Phase 1a PR
+  takes nothing away, so its `## Backwards compatibility` section carries the one
+  `Removes nothing:` line that `docs/system-specs/common/take-away-changes.md` asks for.
+  That line gives the
+  section 7 rule as its reason. While
   no `targeted` route ships, the tool description tells the model to name `global`. Exit
   assertions:
   - The schema lists `computer_hover`, and an unnamed `move_method` on macOS is refused with
     a refusal that names `global`.
   - `computer_hover` is in `MUTATING_TOOLS`, its `_CU_ACTION_CLASSES` row is `mutate` and
-    `pointer`, and an `@pointer` deny refuses it.
+    `pointer`, and the read-only auto-approve does not approve it. An `mcp` deny of
+    `@kirocrew-computer/computer_hover` refuses it.
   - The fake in `testing/fake_computer_use.py` records no button event for any hover, and no
     call without a named `global` reaches the move-only post.
   - A `global` hover writes the pointer audit row, posts inside `hid_witness`, and is refused
@@ -299,10 +307,16 @@ behaviors do change.
   sets `serializes_real_pointer`. They wait behind each other and behind hovers, and can get
   `ERR_POINTER_LANE_BUSY` as they already can on macOS and Windows.
 
-A policy that allow-lists computer tools by name does not cover the hover until the operator
-adds it. One that allow-lists `@observe` never covers it, since it is classed `mutate`. One
-that allow-lists `@mutate` or `@pointer` covers it as soon as it ships, popup screenshots
-included.
+Governance has no matcher for a Computer Use action class.
+`docs/system-specs/modules/governance.md` says "There is no bundle-id or
+computer-use-action matcher". The same spec says `hooks` reads the `_CU_ACTION_CLASSES`
+labels for the read-only auto-approve, "the one live consumer". So the only thing the
+hover's `mutate` and `pointer` row decides is that the read-only auto-approve skips it.
+Beside the on/off row for Computer Use as a whole, a policy reaches the hover only through
+the `mcp` scope, where "a `@server` grant covers `@server/tool`". An `mcp` grant of
+`@kirocrew-computer` covers the hover as soon as it ships, popup screenshots included. A
+grant that names only other Computer Use tools, such as `@kirocrew-computer/computer_click`,
+does not cover it until the operator adds `@kirocrew-computer/computer_hover`.
 
 ## 8. Security considerations
 
@@ -312,8 +326,10 @@ The tool reuses the controls that already guard a pointer gesture. It adds no ne
   desktop agent's hold reads in `tools._run`. Its row in `_CU_ACTION_CLASSES`
   (`platform/governance_parts/tool_calls.py`) is `mutate` and `pointer`. Only tools classed
   `observe` are pre-approved (`_cu_read_only_auto_approve` in
-  `hook_runtime/tool_identity.py`), so a hover takes the normal approval path. A policy that
-  denies `@pointer` removes it along with click and drag.
+  `hook_runtime/tool_identity.py`), so a hover takes the normal approval path. An `mcp` deny
+  of `@kirocrew-computer` refuses it along with every other Computer Use tool, and a deny of
+  `@kirocrew-computer/computer_hover` refuses it alone. No policy can deny it by class
+  (section 7).
 - **The named move.** `global` must be named, as the comment on `POINTER_MOVING_METHODS`
   requires. `gate.require_pointer_move` asks for no second opt-in today, and this RFC keeps
   that.
