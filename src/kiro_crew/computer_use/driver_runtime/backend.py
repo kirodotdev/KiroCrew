@@ -421,13 +421,10 @@ class CuaBackend(ComputerUseBackend):
                 if failed
                 else ERR_NOT_INSTALLED
             )
-        info = self._session()
-        if not info.supported:
+        refusal = self._session_refused()
+        if refusal is not None:
             # Never report an empty desktop where the session cannot be seen at all.
-            reason = info.limitations[0] if info.limitations else info.detail
-            raise ComputerUseError(
-                REFUSAL_UNSUPPORTED.format(platform=self.platform_id, reason=reason)
-            )
+            raise ComputerUseError(refusal)
         sup.ensure()
         self._check_tools(sup)
         if tool in self._missing_tools:
@@ -474,6 +471,25 @@ class CuaBackend(ComputerUseBackend):
             )
 
     # ── status ──
+
+    def session_refusal(self) -> "str | None":
+        """Why the driver cannot reach this session's desktop: the read :meth:`_call` makes."""
+        try:
+            return self._session_refused()
+        except Exception:  # noqa: BLE001 -- a session that cannot be read refuses in the call
+            logger.debug("computer-use driver session read failed", exc_info=True)
+            return None
+
+    def _session_refused(self) -> "str | None":
+        info = self._session()
+        if info.supported:
+            return None
+        reason = info.limitations[0] if info.limitations else info.detail
+        return REFUSAL_UNSUPPORTED.format(platform=self.platform_id, reason=reason)
+
+    def session_refusal_for_call(self) -> "str | None":
+        """``None``: each call refuses for itself, after it checked the install."""
+        return None
 
     def status(self) -> BackendStatus:
         """Supported wherever a pinned driver exists for this host.

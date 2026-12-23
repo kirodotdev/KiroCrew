@@ -14,7 +14,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_canonical_path, is_sensitive_path
 
 #: Pseudo-filesystems whose contents are process/kernel state, not documents.
 #: ``/proc/<pid>/environ`` is the sharp edge: the gateway's own environment.
@@ -120,7 +120,7 @@ def _is_sensitive(resolved: str) -> bool:
     return (is_sensitive_canonical_path if canonical else is_sensitive_path)(resolved)
 
 
-def is_unsafe_prompt_path(path: Path) -> bool:
+def is_unsafe_prompt_path(path: Path, handed: Path | None = None) -> bool:
     """True if the RESOLVED *path* must not be read and inlined into a KAS prompt.
 
     *path* must already be resolved (``Path.resolve``), so a symlink is judged by
@@ -130,10 +130,16 @@ def is_unsafe_prompt_path(path: Path) -> bool:
     :data:`_GH_CONFIG_ENV`, and the data-home receipt key and session-token
     mappings.
 
-    The first check is :func:`_is_sensitive`.
+    The first check is :func:`_is_sensitive`. *handed* is the spelling the spec named
+    before *path* was resolved, judged as written too (``security.as_written_refusal``):
+    a store under a profile folder held in its written spelling is named only there.
     """
     if _is_sensitive(str(path)):
         return True
+    if handed is not None:
+        spelled = os.path.abspath(handed)
+        if as_written_refusal(str(path), pre_resolved=True, handed=spelled) is not None:
+            return True
     folded = path.as_posix().casefold()
     roots = [Path(r) for r in _PSEUDO_FS_ROOTS]
     roots += [Path.home() / rel for rel in _PROMPT_ONLY_HOME_SECRETS]

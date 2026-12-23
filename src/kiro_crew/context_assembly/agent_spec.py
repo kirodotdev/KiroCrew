@@ -1072,8 +1072,8 @@ def _read_agent_prompt_file(
     try:
         source = expand_prompt_ref(ref)
         if source.is_absolute() and not _is_checkout_spec(spec_path, project):
-            source = source.resolve()
-            if is_unsafe_prompt_path(source):
+            handed, source = source, source.resolve()
+            if is_unsafe_prompt_path(source, handed):
                 return _unread(source, "not an allowed location")
             text = ctx.safe_read_file(str(source))
         else:
@@ -1083,7 +1083,7 @@ def _read_agent_prompt_file(
             if resolved_source is None:
                 return _unread(ref, "outside the agent's folder")
             source, root = resolved_source
-            if is_unsafe_prompt_path(source.resolve()):
+            if is_unsafe_prompt_path(source.resolve(), source):
                 return _unread(source, "not an allowed location")
             prompt_bytes = ctx.safe_read_file_bytes_nolink(
                 _share_as_drive(str(source)), within_root=str(root)
