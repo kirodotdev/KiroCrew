@@ -64,6 +64,7 @@ REASON_CONSENT_PENDING = "consent_pending"
 REASON_STALLED = "stalled"
 REASON_BUSY = "busy"
 REASON_DISABLED = "disabled"
+REASON_NOT_ALLOWED = "not_allowed"
 REASON_LIVE_OFF = "live_off"
 REASON_UNSUPPORTED = "unsupported"
 REASON_NO_DESKTOP_SESSION = "no_desktop_session"
@@ -95,17 +96,24 @@ END_REASONS = frozenset(
         REASON_STALLED,
         REASON_BUSY,
         REASON_DISABLED,
+        REASON_NOT_ALLOWED,
         REASON_LIVE_OFF,
         REASON_UNSUPPORTED,
     }
 )
-#: A running stream is told one of these, paused, while another session's tick holds the
-#: one thread: its own window is not the slow one. Never a frame's reason (a frame that
-#: names one reads as the window's), and the stream keeps running.
-WAIT_REASONS = frozenset({REASON_ANOTHER_WINDOW})
 #: Every reason the stream may name. The card renders each from its catalog, and a
-#: reason outside this set is never sent.
-LIVE_REASONS = PAUSE_REASONS | END_REASONS | WAIT_REASONS
+#: reason outside this set is never sent. A running stream is told ``another_window``,
+#: paused, while another session's tick holds the one thread: its own window is not the
+#: slow one. It is never a frame's reason (a frame that names it reads as the window's),
+#: and the stream keeps running.
+LIVE_REASONS = PAUSE_REASONS | END_REASONS | {REASON_ANOTHER_WINDOW}
+
+#: What keeps every frame of a session from leaving whatever window it drives. The source
+#: asks for it between the session's calls and tells it to a watching card with no stream
+#: (:data:`Blocked`); a tick that meets one first pauses its stream instead.
+BLOCK_REASONS = frozenset({REASON_NO_DESKTOP_SESSION, REASON_OBSERVATION_WITHHELD})
+#: The ends that say a switch, or a policy over it, keeps the view off.
+_OFF_REASONS = frozenset({REASON_DISABLED, REASON_NOT_ALLOWED, REASON_LIVE_OFF})
 
 #: What a backend's ``live_frame`` answers, as its refusal text, when a model call holds
 #: what the tick needs (the Linux driver's one shared accessibility connection). Not a
@@ -156,9 +164,10 @@ MAX_LIVE_STREAMS = 3
 #: Sessions the registry remembers, the oldest one that is not driving first, and as
 #: many windows a model capture returned an image of, the oldest first.
 MAX_TRACKED_SESSIONS = 64
-#: A tick that answers one of these ends the stream until the session's next dispatch:
-#: Computer Use turned off under it, or a backend that cannot stream after all.
-_TICK_END_REASONS = frozenset({REASON_DISABLED, REASON_UNSUPPORTED})
+#: A tick that answers one of these ends the stream: Computer Use turned off under it, or a
+#: backend that cannot stream after all. The session's next dispatch may start one again,
+#: and, for Computer Use, so may a panel's post that passes with it back on.
+_TICK_END_REASONS = frozenset({REASON_DISABLED, REASON_NOT_ALLOWED, REASON_UNSUPPORTED})
 
 
 @dataclass(frozen=True)
@@ -236,6 +245,8 @@ class DrivingView:
     #: The session key the last dispatch named, before the registry folded it: the
     #: key the model's own screenshot was governed by.
     scope_key: str
+    #: Whether the transport attested that key for the last dispatch.
+    attested: bool
 
     def driving(self, now: float) -> bool:
         """True while a dispatch runs, or the last one returned under LIVE_IDLE_STOP_SECS ago."""
@@ -255,6 +266,7 @@ class _Driving:
     agent: str = ""
     scope_app: str = ""
     scope_key: str = ""
+    attested: bool = True
 
 
 class DrivingRegistry:
@@ -290,8 +302,20 @@ class DrivingRegistry:
         with self._lock:
             self._fold = fold
 
-    def dispatch_started(self, session_key: str, *, agent: str = "", scope_app: str = "") -> None:
-        """A dispatch for *session_key* began; a new dispatch also reopens its turn."""
+    def dispatch_started(
+        self,
+        session_key: str,
+        *,
+        agent: str = "",
+        scope_app: str = "",
+        attested: bool = True,
+        withheld: bool = False,
+    ) -> None:
+        """A dispatch for *session_key* began; a new dispatch also reopens its turn.
+
+        One whose screenshots are *withheld* leaves no window to stream, an earlier one
+        included, until a later call publishes one.
+        """
         if not session_key:
             return
         with self._lock:
@@ -300,6 +324,9 @@ class DrivingRegistry:
             entry.started_at = self._clock()
             entry.turn_open = True
             entry.agent, entry.scope_app, entry.scope_key = agent, scope_app, session_key
+            entry.attested = attested
+            if withheld:
+                entry.target = None
         self._notify()
 
     def dispatch_ended(self, session_key: str) -> None:
@@ -412,6 +439,8 @@ class LiveFacts:
     consent_ready: bool
     #: The backend has its own ``live_frame``; one that keeps the seam's never streams.
     backend_streams: bool
+    #: Computer Use is off and its switch cannot turn it on: a policy or this edition.
+    computer_use_locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -426,6 +455,8 @@ class Tick:
     scope_app: str = ""
     #: The key the frame is governed by: the one the session's dispatch named.
     scope_key: str = ""
+    #: Whether the transport attested that key for it.
+    attested: bool = True
 
 
 @dataclass(frozen=True)
@@ -510,6 +541,10 @@ class _Report:
     reason: str
 
 
+#: One of :data:`BLOCK_REASONS` for a session, or ``""``. A read that captures nothing.
+Blocked = Callable[[DrivingView], str]
+
+
 class LiveSource:
     """The start, stop, rate and flow rules of the streams a gateway runs.
 
@@ -533,8 +568,12 @@ class LiveSource:
         registry: DrivingRegistry,
         clock: Callable[[], float] = time.monotonic,
         new_stream_id: Callable[[], str] = lambda: secrets.token_hex(6),
+        blocked: Blocked = lambda _view: "",
     ) -> None:
         self._sink = sink
+        self._blocked = blocked
+        #: session key -> when it was last asked, and what keeps its frames back.
+        self._blocks: dict[str, tuple[float, str]] = {}
         self._facts_reader = facts
         self._registry = registry
         self._clock = clock
@@ -568,6 +607,8 @@ class LiveSource:
         that joins is told the session's current state, and the next frame that passes the
         floors reaches it even when the window has not changed. A beat while a tick has
         been held past LIVE_SLOW_CALL_SECS tells the watching panels so (:meth:`held_check`).
+        The route lets a visible post through only while Computer Use and the live view are
+        on, so an end that named either as off is over.
         """
         try:
             with self._lock:
@@ -579,6 +620,7 @@ class LiveSource:
                 if visible:
                     if watch is None:
                         watch = self._watch[session_key] = _Watch(since=now, changed_at=now)
+                    self._forget_switch_off(session_key)
                     if client not in watch.beats:
                         watch.changed_at = now
                         self._retell(session_key)
@@ -594,7 +636,7 @@ class LiveSource:
                         self._watch.pop(session_key, None)
                         if stream is not None:
                             self._end(stream, REASON_NOT_WATCHED, now)
-                        self._reported.pop(session_key, None)
+                        self._forget_report(session_key)
             self.woken.set()
         except Exception:
             logger.debug("live visibility could not be recorded", exc_info=True)
@@ -654,6 +696,11 @@ class LiveSource:
             # Read outside the lock: the facts touch files, and the routes take the lock
             # on the event loop. The reader bounds how often it reads them again.
             facts = self._facts_reader()
+            if facts.computer_use_enabled and facts.live_enabled:
+                self._read_blocks()
+            else:
+                # Off is the reason, so no desktop is looked for; asked again once on.
+                self._blocks = {k: (float("-inf"), v[1]) for k, v in self._blocks.items()}
             with self._lock:
                 result = self._step(self._clock(), facts)
         except Exception:
@@ -692,6 +739,31 @@ class LiveSource:
         except Exception:
             logger.debug("live stream could not be closed", exc_info=True)
         self._flush()
+
+    def _read_blocks(self) -> None:
+        """Ask what keeps each watched session's frames back, outside the lock.
+
+        Asked once the session acts in its turn, also when that call is refused or reaches
+        no window, and again each LIVE_RECHECK_SECS, so a card hears it with no stream and
+        hears when it is over. "No desktop session" counts only once no call runs: that
+        call may be what starts the desktop.
+        """
+        with self._lock:
+            keys = list(self._watch)
+            self._blocks = {k: v for k, v in self._blocks.items() if k in self._watch}
+        for key in keys:
+            view = self._registry.view(key)
+            asked_at, before = self._blocks.get(key, (float("-inf"), ""))
+            if view is None or not view.turn_open:
+                self._blocks.pop(key, None)
+            elif (
+                max(view.started_at, view.ended_at) > asked_at
+                or self._clock() - asked_at >= LIVE_RECHECK_SECS
+            ):
+                reason = self._blocked(view)
+                if view.in_flight and reason == REASON_NO_DESKTOP_SESSION:
+                    reason = before
+                self._blocks[key] = (self._clock(), reason if reason in BLOCK_REASONS else "")
 
     # ── rules, called under the lock ──
 
@@ -756,6 +828,7 @@ class LiveSource:
             agent=view.agent,
             scope_app=view.scope_app,
             scope_key=view.scope_key or stream.session_key,
+            attested=view.attested,
         )
 
     def _tick_done(self, tick: Tick, frame: LiveFrame, elapsed: float, now: float) -> None:
@@ -827,13 +900,16 @@ class LiveSource:
 
     def _stop_reason(self, session_key: str, now: float, facts: LiveFacts) -> str:
         if not facts.computer_use_enabled:
-            return REASON_DISABLED
+            return REASON_NOT_ALLOWED if facts.computer_use_locked else REASON_DISABLED
         if not facts.live_enabled:
             return REASON_LIVE_OFF
-        if not facts.backend_streams:
+        _at, block = self._blocks.get(session_key, (0.0, ""))
+        if not facts.backend_streams and block != REASON_NO_DESKTOP_SESSION:
             return REASON_UNSUPPORTED
         if not self._is_watched(session_key, now):
             return REASON_NOT_WATCHED
+        if block:
+            return block
         view = self._registry.view(session_key)
         if view is None or not view.driving(now):
             return REASON_NOT_DRIVING
@@ -867,7 +943,7 @@ class LiveSource:
         for session_key in list(self._watch):
             if not self._is_watched(session_key, now):
                 del self._watch[session_key]
-                self._reported.pop(session_key, None)
+                self._forget_report(session_key)
         for session_key in list(self._sticky):
             if self._registry.view(session_key) is None:
                 del self._sticky[session_key]
@@ -875,7 +951,11 @@ class LiveSource:
             if session_key in self._streams:
                 continue
             view = self._registry.view(session_key)
-            if view is None or not view.driving(now):
+            if view is None or not (view.driving(now) or self._blocks.get(session_key, (0, ""))[1]):
+                last = self._reported.get(session_key)
+                if last is not None and last.reason in BLOCK_REASONS:
+                    # What kept its frames back is over, and it drives nothing now.
+                    self._report(session_key, "", STATE_ENDED, REASON_NOT_DRIVING)
                 continue
             reason = self._start_block(session_key, now, facts)
             if reason:
@@ -973,6 +1053,30 @@ class LiveSource:
         self._reported[session_key] = report
         self._outbox.append(lambda: self._sink.state(session_key, stream, state, reason))
 
+    def _forget_switch_off(self, session_key: str) -> None:
+        """Drop an end that says a switch is off: this visible post passed both switches.
+
+        The switches it passed on are no older than any tick that found one off, since such
+        a tick outdates what was cached (``computer_use_live_hub``).
+        """
+        sticky = self._sticky.get(session_key)
+        if sticky is not None and sticky.reason in _OFF_REASONS:
+            del self._sticky[session_key]
+        last = self._reported.get(session_key)
+        if last is not None and last.reason in _OFF_REASONS:
+            del self._reported[session_key]
+
+    def _forget_report(self, session_key: str) -> None:
+        """Nobody watches *session_key* any more: what it was last told is dropped.
+
+        What kept its frames back is taken back first, as the end of a stream is told: the
+        page keeps a state across a card's leaving, and may come back after it is over.
+        """
+        last = self._reported.get(session_key)
+        if last is not None and last.reason in BLOCK_REASONS:
+            self._report(session_key, last.stream, STATE_ENDED, REASON_NOT_WATCHED)
+        self._reported.pop(session_key, None)
+
     def _retell(self, session_key: str) -> None:
         """Send *session_key*'s last state again, for a panel that just joined."""
         last = self._reported.get(session_key)
@@ -1023,6 +1127,7 @@ def publish_target(snap: Snapshot, req: SnapshotRequest) -> None:
 
 
 __all__ = [
+    "BLOCK_REASONS",
     "END_REASONS",
     "LIVE_ACK_TIMEOUT_SECS",
     "LIVE_HEARTBEAT_SECS",
@@ -1041,7 +1146,6 @@ __all__ = [
     "STATE_LIVE",
     "STATE_PAUSED",
     "TICK_YIELDED",
-    "WAIT_REASONS",
     "DrivingRegistry",
     "DrivingView",
     "LiveFacts",

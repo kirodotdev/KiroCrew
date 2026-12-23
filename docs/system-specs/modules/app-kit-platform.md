@@ -13185,7 +13185,10 @@ once, in the gateway, and sent fully qualified, because the backend starts in an
 working directory and maybe on another drive: the checkout and each home through
 `provider_check_settings.qualify_path` (joined to the gateway's working directory, so a relative
 path keeps that directory and a Windows drive-less `\x` that drive, an absolute or UNC
-path kept, nothing normalized; a drive-relative `D:x` through `abspath`), and the workspace
+path kept, nothing normalized; a drive-relative `D:x` through `abspath`; on Windows
+`APPDATA` and `LOCALAPPDATA` as the gateway's file floor holds them,
+`paths_resolver._qualified_env_root`: no `~` expanded, then normalized, and, where expanding
+a `~` moves `APPDATA`, its expanded root as `KIROCREW_ADAPTER_ROOT_APPDATA` for goose's rows), and the workspace
 root the gateway checks against, `workspace_root()` exactly as `agent_writable_roots` calls
 it (so a saved root that cannot be created is replaced by the default there as here), sent
 even when no variable names it, since that reader takes a relative or drive-less value as
@@ -17313,7 +17316,11 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   or none, the choice is a file stat that runs off the loop, so a pointer poll starts no
   `systemctl` for it. `systemctl --user cat` still decides whether the manager knows that
   unit. Before the restart the cutover restages the unit's `make-live.conf` drop-in, so
-  `WorkingDirectory` and `ExecStart` name the target. The drop-in's `PATH` is the target's
+  `WorkingDirectory` and `ExecStart` name the target. systemd does not unquote
+  `WorkingDirectory`, so it is written bare, as `service install` writes it, with only `%`
+  doubled; a target path with a control character, a leading or trailing space or a
+  trailing backslash cannot be written that way, and the cutover refuses it with
+  `unsafe_path`. The drop-in's `PATH` is the target's
   venv `bin`, then the gateway's own `PATH` (the unit's entries, because the cutover runs
   in the gateway the unit started), then `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and
   `/bin`. Each entry is kept once, in its first place. An inherited entry that is not

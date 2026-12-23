@@ -106,9 +106,10 @@ def scopes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     opened: list[str] = []
     real = cu_api.frame_scope
 
-    def recording(*, session_key: str, agent: str = "", app: str = "") -> Any:
-        opened.append(session_key)
-        return real(session_key=session_key, agent=agent, app=app)
+    def recording(*, session_key: str, withheld: bool = False, **scope: Any) -> Any:
+        if not withheld:  # a withheld call publishes no scope
+            opened.append(session_key)
+        return real(session_key=session_key, withheld=withheld, **scope)
 
     monkeypatch.setattr(cu_api, "frame_scope", recording)
     return opened

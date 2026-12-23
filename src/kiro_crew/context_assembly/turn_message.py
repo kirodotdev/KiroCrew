@@ -276,6 +276,8 @@ def build_message(
     # (set in the resume branch below): what that conversation acknowledged then is
     # adopted, so unchanged member essentials and send-once lines are not re-sent.
     _held_resume = False
+    # Whether it may lack a steering file that nothing loads now.
+    _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -283,6 +285,7 @@ def build_message(
         RUNTIME_SLOT,
         EssentialDelivery,
     )
+    from kiro_crew.steering_plan import stamped_paths
 
     # Before any blocking step: a build its cancelled turn left running on the
     # worker must not read after the session's next turn has.
@@ -340,6 +343,10 @@ def build_message(
     # Whether this session's harness loads the project's memory files: the steering
     # load then leaves out an AGENTS.md they import. No provider, no evidence.
     loads_project_memory = False
+    # The user's own memory files it loaded; a provider with no such record has none.
+    user_memory_loaded: frozenset[str] = getattr(
+        context_provider, "user_memory_loaded", frozenset()
+    )
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
         loads_project_memory = bool(context_provider.loads_project_memory)
@@ -478,6 +485,7 @@ def build_message(
             dispatch_mounted=member_dispatch_mounted,
             briefing_out=_briefing,
             loads_project_memory=loads_project_memory,
+            user_memory_loaded=user_memory_loaded,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -565,6 +573,14 @@ def build_message(
             and context_provider is not None
             and getattr(context_provider, "reports_compaction", False) is True
         )
+        # A resumed Claude Code is a new process, which reads the user's own memory files
+        # again. A file the history went without because the last one loaded it, and this
+        # one does not, is in neither place: the steering is re-sent. So it is when the
+        # record is gone (a gateway restart), once.
+        if _held_resume and delivery is not None and ctx.is_claude_code(provider_type):
+            delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+            delivery.resume_loading(stamped_paths(user_memory_loaded))
+            _resend_steering = delivery.steering_owed and not minimal_context
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -662,6 +678,7 @@ def build_message(
                 served_model=served_model,
                 native_documents=native_documents,
                 loads_project_memory=loads_project_memory,
+                user_memory_loaded=user_memory_loaded,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -737,11 +754,17 @@ def build_message(
                     "them) is not repeated, except what this message carries "
                     "again. The critical rules and date/identity follow"
                     + (
-                        "; the owner's preferences, standing lessons and steering "
-                        "are still in the stored history, and still apply.]\n"
-                        if _held_resume
-                        else ", and the owner's preferences, standing lessons and steering, "
-                        "when there are any, are re-sent after them.]\n"
+                        "; the owner's preferences and standing lessons are still in the "
+                        "stored history, and still apply, and the steering is re-sent "
+                        "after them.]\n"
+                        if _resend_steering
+                        else (
+                            "; the owner's preferences, standing lessons and steering "
+                            "are still in the stored history, and still apply.]\n"
+                            if _held_resume
+                            else ", and the owner's preferences, standing lessons and steering, "
+                            "when there are any, are re-sent after them.]\n"
+                        )
                     )
                     + _resume_rules
                     + session_ctx
@@ -916,6 +939,26 @@ def build_message(
         )
         if _lang:
             parts.append(_lang)
+
+    # A resume's re-sent steering, on each turn until one lands with it. No harness loads
+    # the folder's own documents, so the history has those.
+    if delivery is not None and not (is_new_session or needs_reinjection or minimal_context):
+        _resend_steering = delivery.steering_owed
+    if _resend_steering:
+        parts.extend(
+            _turn.steering_parts(
+                agent=agent,
+                project=project,
+                context_groups=context_groups,
+                model_window=model_window,
+                steering_dirs=(),
+                essentials=_essentials,
+                provider_type=provider_type,
+                context_provider=context_provider,
+                native_launch_sources=native_launch_sources,
+                steering_off=steering_off,
+            )
+        )
 
     # A full session start re-sends none of the session-start parts below, yet a
     # context rebuild (a context-cap trim) starts one under the same session key,
@@ -1437,6 +1480,13 @@ def build_message(
         # in, so a held resume of that session takes them over instead of
         # re-sending what its restored history holds.
         delivery.name_conversation(session_key, getattr(context_provider, "session_id", ""))
+        if (
+            ctx.is_claude_code(provider_type)
+            and not minimal_context
+            and (needs_reinjection or _resend_steering or (is_new_session and not _held_resume))
+        ):
+            # This message carries the steering but for what Claude Code loads.
+            delivery.note_left_out(stamped_paths(user_memory_loaded), _folded_prefix)
         if _held_resume:
             delivery.adopt_retained(context_provider.context_incarnation)
     if delivery is not None and _essentials and context_provider is not None:

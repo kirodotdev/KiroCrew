@@ -660,6 +660,7 @@ def steering_parts(
         steering_off=steering_off,
         loads_project_memory=context_provider is not None
         and bool(context_provider.loads_project_memory),
+        user_memory_loaded=getattr(context_provider, "user_memory_loaded", frozenset()),
         # A provider with no record (one that predates it) leaves the folder to decide.
         local_memory_held=getattr(context_provider, "local_memory_held", None),
     )

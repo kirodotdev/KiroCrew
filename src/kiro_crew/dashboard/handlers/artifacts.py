@@ -340,6 +340,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import gate_expands_spelling  # noqa: F401
     from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
