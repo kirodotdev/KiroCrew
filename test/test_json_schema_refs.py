@@ -304,15 +304,44 @@ def _nest(levels: int) -> dict:
         pytest.param({"anyOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-anyOf"),
         pytest.param({"oneOf": [_ADMIN, {"type": "null"}]}, _LONG, id="inside-oneOf"),
         pytest.param(_one(_props("p")), {"a": {"q": 1}}, id="key-nobody-lists"),
-        pytest.param(_DEEP, _nest(jsa._MCP_ARGS_MAX_DEPTH + 1), id="too-deep"),
-        pytest.param({"type": "string"}, "x" * (jsa._MCP_ARGS_MAX_STRING + 1), id="too-long"),
     ],
 )
 def test_one_of_does_not_count_a_branch_it_cannot_decide_as_a_miss(unsure, value):
-    schema = _one({"oneOf": [unsure, {}]}, **_DEEP_DEFS)
     with pytest.raises(ValidationError) as caught:
-        validate_mcp_tool_arguments({"a": value}, schema)
+        validate_mcp_tool_arguments({"a": value}, _one({"oneOf": [unsure, {}]}))
     assert not isinstance(caught.value, jsa.SchemaUnusable)
+
+
+@pytest.mark.parametrize(
+    "branch, value, says",
+    [
+        pytest.param(_DEEP, _nest(jsa._MCP_ARGS_MAX_DEPTH + 1), "nesting depth", id="deep"),
+        pytest.param({}, "x" * (jsa._MCP_ARGS_MAX_STRING + 1), "max length", id="long"),
+    ],
+)
+def test_a_branch_that_takes_anything_does_not_lift_the_size_caps(branch, value, says):
+    schema = _one({"oneOf": [branch, {"type": ["object", "string"]}]}, **_DEEP_DEFS)
+    with pytest.raises(ValidationError, match=says):
+        validate_mcp_tool_arguments({"a": value}, schema)
+
+
+@pytest.mark.parametrize(
+    "branch, value",
+    [
+        pytest.param({"type": "object"}, {f"k{i}": 0 for i in range(3200)}, id="members"),
+        pytest.param({"uniqueItems": True}, ["x" * 3200], id="compared"),
+        pytest.param({"type": "string", "pattern": "^x"}, "x", id="pattern-child"),
+    ],
+)
+def test_a_step_that_grows_with_the_value_costs_more_steps(monkeypatch, branch, value):
+    monkeypatch.setattr(jsa, "_bounded_pattern_search", lambda p, v: True)
+    schema = _one({"anyOf": [branch, {"type": "null"}]})
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 90)
+    with pytest.raises(jsa.SchemaUnusable, match="too many steps"):
+        validate_mcp_tool_arguments({"a": value}, schema)
+    validate_mcp_tool_arguments({"a": value}, _one(branch))
+    monkeypatch.setattr(jsa, "_MCP_ARGS_MAX_STEPS", 210)
+    validate_mcp_tool_arguments({"a": value}, schema)
 
 
 def test_any_of_takes_a_value_another_branch_accepts_beside_an_undecided_one():

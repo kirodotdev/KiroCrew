@@ -181,9 +181,13 @@ _ANNOTATION_SCHEMA_KEYWORDS = frozenset(
 #: What :func:`validate_mcp_tool_arguments` applies itself before the subset above. Kept out
 #: of that set, which other callers use to refuse a schema before any value exists.
 _APPLIED_SCHEMA_KEYWORDS = frozenset({"$defs", "definitions", "$ref", "anyOf", "oneOf"})
-#: Most subschemas one call may visit past a ``$ref`` or an alternative, where a small schema
-#: can name itself many times over.
+#: Most steps one call may take past a ``$ref`` or an alternative, where a small schema can name
+#: itself many times over. A subschema visit is one step, plus the work that grows with the value.
 _MCP_ARGS_MAX_STEPS = 100_000
+#: How many members, or characters that ``uniqueItems`` compares, take as long as one step.
+_MCP_ARGS_STEP_SIZE = 32
+#: What one pattern child costs: at most 500 of them past a ``$ref`` or an alternative.
+_MCP_ARGS_PATTERN_STEPS = 200
 #: Most ``$ref`` and alternatives followed in a row for one value; past it is a loop.
 _MCP_ARGS_MAX_HOPS = 16
 #: Keywords that hold subschemas by name, so a key in there is no keyword.
@@ -216,6 +220,11 @@ class _Walk:
         self.whole = False
         #: Each pattern's verdict on a string, so alternatives start no second child for it.
         self.matched: dict[tuple[str, str], bool | None] = {}
+
+    def spend(self, steps: int, path: str) -> None:
+        self.left -= steps
+        if self.left < 0:
+            raise SchemaUnusable(path, "takes too many steps to check")
 
     def doubt(self, error: ValidationError) -> None:
         """Refuse for a reason that does not show the value breaks the schema.
@@ -449,7 +458,8 @@ def validate_mcp_tool_arguments(
     * ``$ref`` is followed inside the schema only (``#/...``); a remote one, a
       dangling one and a loop reject the call.
     * A key counts as declared when the object's own schema, its ``$ref`` or an
-      ``anyOf``/``oneOf`` schema that accepts the object lists it.
+      ``anyOf``/``oneOf`` schema that accepts the object lists it. Two schemas that
+      reach a nested object by different ways do not share their keys.
 
     Enforced keywords: ``type`` (str or list), ``required``, ``properties``,
     ``additionalProperties``, ``items``, ``enum``, ``const``, ``pattern``,
@@ -503,10 +513,10 @@ def _check(
     schema = input_schema if isinstance(input_schema, dict) else None
     if schema is None:
         return set(), False  # nested position with no subschema — nothing more to check
-    if hops or walk.trying:
-        walk.left -= 1
-        if walk.left < 0:
-            raise SchemaUnusable(_path, "takes too many steps to check")
+    metered = bool(hops or walk.trying)
+    if metered:
+        size = len(arguments) if isinstance(arguments, (dict, list)) else 0
+        walk.spend(1 + size // _MCP_ARGS_STEP_SIZE, _path)
     composed = schema
     schema = {
         k: v
@@ -546,6 +556,8 @@ def _check(
         pattern = schema.get("pattern")
         if isinstance(pattern, str):
             if (pattern, arguments) not in walk.matched:
+                if metered:
+                    walk.spend(_MCP_ARGS_PATTERN_STEPS, _path)
                 walk.matched[pattern, arguments] = _bounded_pattern_search(pattern, arguments)
             verdict = walk.matched[pattern, arguments]
             if verdict is None:
@@ -617,6 +629,8 @@ def _check(
                     key = json.dumps(_json_key(item), sort_keys=True, separators=(",", ":"))
                 except (TypeError, ValueError):
                     key = repr(item)
+                if metered:
+                    walk.spend(len(key) // _MCP_ARGS_STEP_SIZE, _path)
                 if key in seen_keys:
                     raise ValidationError(_path, "items not unique")
                 seen_keys.add(key)
