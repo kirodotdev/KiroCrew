@@ -1730,7 +1730,12 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
-        cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "", error)
+        if runtime_fabric_on() and opened.refused and opened.refused.body.get("transport_error"):
+            from kiro_crew.dashboard_tools_fabric import lost_create_note  # noqa: PLC0415
+
+            cleanup = [lost_create_note(item_id)]
+        else:
+            cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "", error)
         tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
 

@@ -81,7 +81,8 @@ every request and event stream to a third-party server (``http_front._handle_pos
 ``_handle_get``) and for every session it opens (``http_front._VirtualSession.open``: a
 rejoin after a gatewayd restart and an open ahead of any request included), and the
 per-chat copy for every start (``http_per_chat.PerChatCopy._ensure``), so nothing starts
-before the verdict. A grant's answer says the daemon holds this
+before the verdict. :func:`still_served` asks again right before a request, or the ask for
+a backend, is written, since each may wait after the gate. A grant's answer says the daemon holds this
 gate (``rule_gate``), and the gateway serves third-party servers over the front only from
 a daemon that says so; the daemon's pong names it too (:data:`FRONT_RULE_VERSION`).
 """
@@ -479,8 +480,36 @@ async def held_back(grant: Any, server: str) -> Optional[str]:
     return _refusal(server, grant.rule)
 
 
+class Withdrawn(ConnectionError):
+    """The rule refuses what waited to be sent; it was not sent."""
+
+
+def still_served(grant: Any, server: str) -> None:
+    """Raise :class:`Withdrawn` unless *grant*'s verdict serves *server* now.
+
+    What :func:`held_back` let through may then wait (a rebuild, a start, the write lock)
+    while :func:`apply_rule` takes another verdict: asked again with no wait before the send.
+    """
+    own = server in getattr(grant, "own", CREW_NAMES)
+    if grant.rule == STOPPED or (not own and grant.rule != NOT_IN_FORCE):
+        _audit_refused(grant, server)
+        raise Withdrawn(_refusal(server, grant.rule))
+
+
 def _refusal(server: str, rule: str) -> str:
     return f"the MCP server {server!r} is not started: {_REFUSALS[rule]}"
+
+
+def _audit_refused(grant: Any, server: str) -> None:
+    from kiro_crew.mcp_gateway import gatewayd as facade
+
+    facade._audit_front(
+        "mcp-gateway.http-request",
+        "denied",
+        grant.caller.session_key,
+        "organization sandbox rule",
+        f"server={server}",
+    )
 
 
 def refused(request: Any, grant: Any, msg: Optional[Mapping[str, Any]], why: str) -> Any:
@@ -493,16 +522,7 @@ def refused(request: Any, grant: Any, msg: Optional[Mapping[str, Any]], why: str
     """
     from aiohttp import web
 
-    from kiro_crew.mcp_gateway import gatewayd as facade
-
-    server = str(getattr(request, "match_info", {}).get("server", ""))[:64]
-    facade._audit_front(
-        "mcp-gateway.http-request",
-        "denied",
-        grant.caller.session_key,
-        "organization sandbox rule",
-        f"server={server}",
-    )
+    _audit_refused(grant, str(getattr(request, "match_info", {}).get("server", ""))[:64])
     if msg is None:
         return web.Response(status=405)
     if "id" not in msg:

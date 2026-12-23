@@ -759,7 +759,8 @@ class _VirtualSession:
         first = await self._read_control(reader)
         if first.get("type") != "registered":
             raise ConnectionError(f"the daemon refused the register: {first.get('reason')}")
-        await self._write({"type": "ensure_backend", "wait_budget_secs": _ENSURE_BUDGET_SECS})
+        ensure = {"type": "ensure_backend", "wait_budget_secs": _ENSURE_BUDGET_SECS}
+        await self._write(ensure, self.grant)
         while True:
             frame = await self._read_control(reader)
             if frame.get("type") == "ready":
@@ -775,13 +776,15 @@ class _VirtualSession:
         frame = json.loads(line)
         return frame if isinstance(frame, dict) else {}
 
-    async def _write(self, frame: dict[str, Any]) -> None:
+    async def _write(self, frame: dict[str, Any], asker: Optional[_Grant] = None) -> None:
         writer = self.writer
         if writer is None or self.closed:
             raise ConnectionError("the MCP session is closed")
         async with self.write_lock:
             if self.closed:  # a close while this waited half-closed the writer
                 raise ConnectionError("the MCP session is closed")
+            if asker is not None:
+                http_rule.still_served(asker, self.server)
             writer.write(json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n")
             await writer.drain()
 
@@ -811,13 +814,9 @@ class _VirtualSession:
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
                     elif self.per_chat is None:
-                        # Every request goes out through :meth:`request`, so an answer
-                        # no call waits for is a late one: its call was cancelled
-                        # (:meth:`send`) or its caller hung up. MCP has the canceller
-                        # ignore it, and a GET stream carries no response, so this
-                        # session's stream does not get it. A per-chat copy's relay
-                        # reads each such answer and drops a late one itself
-                        # (``http_per_chat.PerChatCopy._answered``).
+                        # Late: its call was cancelled (:meth:`send`) or its caller
+                        # hung up, and a GET stream carries no response. A per-chat
+                        # copy's relay drops its own (``PerChatCopy._answered``).
                         logger.debug(
                             "http_front: %r answered %r, which no call awaits; dropped",
                             self.server,
@@ -885,18 +884,20 @@ class _VirtualSession:
         if (refusal := self._refusal(frame, why)) is not None and self.writer is not None:
             _write_line(self.writer, refusal)
 
-    async def request(self, msg: dict[str, Any]) -> dict[str, Any]:
+    async def request(self, msg: dict[str, Any], asker: Optional[_Grant] = None) -> dict[str, Any]:
         key = _id_key(msg.get("id"))
         if key in self.waiters:  # an id still in flight here: each call keeps its own answer
             return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.waiters[key] = future
         try:
-            await self._write(msg)
-            # No time bound of its own, as on the stdio path: a call ends when its
-            # server answers, its session closes or its caller hangs up. Each tool
-            # bounds its own hold (a spawn_sub_agents wave waits up to two hours).
+            await self._write(msg, asker or (self.grant if self.per_chat is None else None))
+            # No time bound of its own, as on the stdio path: each tool bounds its own
+            # hold (a spawn_sub_agents wave waits up to two hours).
             return await future
+        except http_rule.Withdrawn as why:
+            error = {"code": -32603, "message": str(why)}
+            return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}
         finally:
             if future.done() and not future.cancelled():
                 future.exception()
@@ -1012,7 +1013,7 @@ def _per_chat_session(grant: _Grant, server: str, session_id: Optional[str] = No
         # Another grant's live session on this copy: never taken over.
         return None
     session = http_per_chat.PerChatSession(copy, closed, open_virtual, session_id)
-    session.caller = grant.caller
+    session.grant, session.caller = grant, grant.caller
     session.stub_session_token = grant.stub_session_token
     session.admit = functools.partial(http_rule.held_back, grant, server)
     # One row per MCP session on a copy, as a stub's Register writes for its own.
@@ -1196,10 +1197,9 @@ async def _handle_post(request: Any) -> Any:
     except ValueError:
         return _refuse(request, 400)
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "type" in msg:
-        # A JSON-RPC batch (KAS sends none, and the stub path takes none either),
-        # anything that is not a JSON-RPC 2.0 message, or a body naming a ``type``:
-        # the daemon's frame loop dispatches control frames on that key
-        # (``daemon/connection.py``), and no MCP message carries it.
+        # A JSON-RPC batch (KAS sends none, the stub path takes none), no JSON-RPC 2.0
+        # message, or a body naming a ``type``: no MCP message does, and the daemon's
+        # frame loop dispatches control frames on it (``daemon/connection.py``).
         return _refuse(request, 400)
     session_id = request.headers.get("Mcp-Session-Id", "")
     if draining and not _drains(grant, server, session_id, msg):

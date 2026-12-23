@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from types import SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -122,3 +123,65 @@ async def test_an_open_ahead_opens_once_no_rule_is_in_force(monkeypatch, daemon)
     assert session is not None and len(_mine(daemon)) == 1
     session.close()
     await finished(session.serve_task, "its serve")
+
+
+def _calls(daemon: Any) -> list[str]:
+    return [m["method"] for c in daemon.conns for m in c["msgs"] if m["method"] == "tools/call"]
+
+
+@needs_listener_handoff
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", _HELD)
+async def test_a_call_waiting_to_be_written_is_not_sent_once_the_rule_refuses_it(daemon, rule):
+    port = await _front(daemon, _frame())
+    try:
+        assert (await _post(port, _headers()))[0] == 200
+        ((session,),) = [g.sessions.values() for g in http_front._GRANTS.values() if g.rejoined]
+        async with session.write_lock:
+            call = asyncio.ensure_future(_post(port, _headers(), msg_id=8))
+            await async_wait_until(lambda: session.write_lock._waiters or call.done())
+            _name(rule)
+        status, body, _sid = await finished(call, "the waiting call")
+        assert status == 200 and "is not started" in body["error"]["message"]
+        assert len(_calls(daemon)) == 1  # the first one alone
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", ["asker", "opener"])
+async def test_a_call_on_a_shared_copy_waits_under_its_own_sessions_rule(refused):
+    """The copy's connection is of the grant that opened it, each call of its session's."""
+    grants = {
+        name: SimpleNamespace(
+            rule=http_rule.HAND_BACK if name == refused else http_rule.NOT_IN_FORCE,
+            own=frozenset(),
+            caller=SimpleNamespace(session_key="dashboard:chat-a"),
+            sessions={},
+            opening=set(),
+        )
+        for name in ("asker", "opener")
+    }
+    written: list[bytes] = []
+
+    async def drain() -> None:
+        session.waiters['"c"'].set_result({"id": "c", "result": {}})
+
+    session = http_front._VirtualSession(grants["opener"], "browser", object())
+    session.writer = SimpleNamespace(write=written.append, drain=drain)  # type: ignore[assignment]
+    call = {"jsonrpc": "2.0", "id": "c", "method": "tools/call"}
+    reply = await session.request(call, grants["asker"])
+    assert ("error" in reply, len(written)) == ((True, 0) if refused == "asker" else (False, 1))
+
+
+@pytest.mark.asyncio
+async def test_a_backend_is_not_asked_for_once_the_rule_refuses_it(monkeypatch, daemon):
+    """The verdict changes while the open waits for room, after the gate let it through."""
+    real = http_front.pair_when_room
+
+    async def room(*args: Any) -> Any:
+        _name(http_rule.HAND_BACK)
+        return await real(*args)
+
+    monkeypatch.setattr(http_front, "pair_when_room", room)
+    assert await _ahead(monkeypatch, daemon, http_rule.NOT_IN_FORCE) is None
