@@ -35,6 +35,7 @@ def bare_session_handle(
     """
     handle = AcpSessionHandle.__new__(AcpSessionHandle)
     handle._session_id = session_id
+    handle._session_key = ""
     handle._runtime = AcpRuntime(sandbox_mode="off") if runtime is _REAL_RUNTIME else runtime
     handle.settle_kas_model_select = AsyncMock()  # type: ignore[method-assign]
     for name, value in fields.items():
