@@ -22,6 +22,7 @@ points at provision); provision / ``--provision`` does the full chain.
 from __future__ import annotations
 
 import collections
+import errno
 import itertools
 import json
 import os
@@ -325,12 +326,20 @@ def venv_bin_dir(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if platform_compat.IS_WINDOWS else "bin")
 
 
+#: How long the interpreter of the venv's script may take to start with nothing to do.
+_INTERPRETER_START_SECS = 10
+
+
 def venv_script_problem(bin_path: Path) -> str | None:
     """Why the OS cannot start the venv's ``kirocrew`` script, or None when it can.
 
     Asked before the boot writes anything: ``os.execve`` itself fails only after the pod's
-    sign-in is written. A file with a NUL byte is a program, not a script, and is not judged.
+    sign-in is written. The OS is asked by starting the script's interpreter once with an
+    empty command, so whatever stops it (gone, a folder, no execute bit, another CPU type)
+    is its own answer. A file with a NUL byte is a program, not a script, and is not judged.
     """
+    if platform_compat.IS_WINDOWS:
+        return None
     try:
         with bin_path.open("rb") as script:
             head = script.read(4096)
@@ -345,10 +354,22 @@ def venv_script_problem(bin_path: Path) -> str | None:
     if not words:
         return "it names no interpreter"
     interpreter = os.fsdecode(words[0])
-    if not os.path.isfile(interpreter):  # False, not an error, below an unreadable folder
-        return f"its interpreter {interpreter!r} cannot be found"
-    if not os.access(interpreter, os.X_OK):
-        return f"its interpreter {interpreter} is not executable"
+    if os.sep not in interpreter:
+        interpreter = os.path.join(os.curdir, interpreter)  # the exec searches no PATH
+    try:
+        subprocess.run(
+            [interpreter, "-c", ""],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_INTERPRETER_START_SECS,
+        )
+    except subprocess.TimeoutExpired:
+        return None  # it started
+    except OSError as exc:
+        # Any other errno (ENOMEM, EAGAIN) is a host state that a restart may clear.
+        if exc.errno in (errno.ENOENT, errno.ENOEXEC, errno.EACCES):
+            return f"{exc.strerror} (errno {exc.errno}) starting its interpreter {interpreter!r}"
     return None
 
 

@@ -82,6 +82,7 @@ def _boot_refused(c: PodConfig, bin_path: Path) -> None:
         "interpreter-not-executable",
         "interpreter-is-a-folder",
         "windows-line-ending",
+        "interpreter-for-another-cpu",
     ],
 )
 def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
@@ -93,12 +94,31 @@ def test_an_unstartable_venv_is_refused_before_the_sign_in_is_written(
         interpreter.chmod(0o644)
     if case == "interpreter-is-a-folder":
         interpreter.mkdir()
+    if case == "interpreter-for-another-cpu":
+        # A complete ELF header whose machine number no host has.
+        interpreter.write_bytes(
+            b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xfe\xfe\x01\x00\x00\x00" + bytes(40)
+        )
+        interpreter.chmod(0o755)
     scripts = {"no-shebang": b"print()\n", "windows-line-ending": b"#!/bin/sh\r\n"}
     script = scripts.get(case, b"#!%s -s\n" % os.fsencode(interpreter))
     c, bin_path = _pod(tmp_path, monkeypatch, script)
     monkeypatch.setattr(os, "execve", lambda *a: pytest.fail("the boot reached the exec"))
     _boot_refused(c, bin_path)
     assert not (c.home_dir("x") / pod_sign_in.RECORD_NAME).exists()
+
+
+@requires_posix_pod_lifecycle
+def test_a_passing_host_problem_in_the_check_is_left_to_the_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, bin_path = _pod(tmp_path, monkeypatch, b"#!/bin/sh\n")
+
+    def no_memory(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
+
+    monkeypatch.setattr(prov.subprocess, "run", no_memory)
+    assert prov.venv_script_problem(bin_path) is None
 
 
 @requires_posix_pod_lifecycle
