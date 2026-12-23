@@ -1209,7 +1209,7 @@ dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
 `kas_step_transcript_changed` frame and on every socket open; a frame or socket
 open during a first read of either, which React Query joins instead of
-replacing, reads once more after it answers (`readKasAgain`); nothing in the
+replacing, reads once more after it (`readKasAgain`, below); nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
 `kas_workflow_triggers.py` entry). Each answer replaces the cached state by React
 Query's default structural sharing, never by the revision, which each gateway
@@ -1219,6 +1219,15 @@ new process's runs and approvals. A recipe list is read again when the state's
 at 0 in each gateway process, by the same first-read rule. The steps of a recipe open beside the list are kept
 under the list's key and read again with it, since both come from the same files;
 a recipe delete reads the list alone, so the deleted file's steps are not asked for.
+
+A change can arrive while a read that React Query does not replace is out: a first
+read, or one whose view has closed. That read gets one follow-up, however many
+changes arrive during it, after the query's own read answers or fails and without
+waiting for another query's. While no view reads the query, the follow-up only marks
+the answer out of date, and the next view reads it again. There is none when a newer
+read replaced that read, or when the query left the cache. When only the follow-up
+fails, the answer stays in use with no error and stays marked out of date, so the next
+change reads again; an error still shows when no read has worked.
 
 A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
 first line with text as plain text, and the status it shows is the step's own

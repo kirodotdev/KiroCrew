@@ -84,6 +84,29 @@ describe('the recipe hooks', () => {
     expect(kasRecipes).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the recipes and gives no error when only the read that follows a change fails', async () => {
+    // Given: the panel's first recipe read out when the recipes on disk change
+    let answerFirst!: () => void
+    kasRecipes.mockReturnValueOnce(new Promise(resolve => {
+      answerFirst = () => resolve({ recipes: [RECIPE] } as unknown as Awaited<ReturnType<typeof api.kasRecipes>>)
+    }))
+    kasRecipes.mockRejectedValue(new Error('Kiro Agent is not running'))
+    const { result } = renderHook(() => ({ list: useKasRecipesList('/p', true), state: useKasState(true) }), { wrapper })
+    await waitFor(() => expect(result.current.state.data?.recipesRevision).toBe(1))
+    kasState.mockResolvedValue(stateAt(2))
+    await act(async () => { await qc.invalidateQueries({ queryKey: KAS_STATE_KEY }) })
+    await waitFor(() => expect(result.current.state.data?.recipesRevision).toBe(2))
+
+    // When: that read answers, and the one that follows fails
+    await act(async () => { answerFirst() })
+    await waitFor(() => expect(kasRecipes).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+
+    // Then: the panel lists the recipes with no error
+    await waitFor(() => expect(result.current.list.recipes).toEqual([RECIPE]))
+    expect(result.current.list.error).toBeNull()
+  })
+
   it('reads the list again on Refresh, and reads nothing without a project', async () => {
     // Given: the panel shows a project's recipes, and a second panel has no project
     const { result } = renderHook(() => useKasRecipesList('/p', true), { wrapper })
