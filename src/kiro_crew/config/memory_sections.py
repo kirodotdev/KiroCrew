@@ -1268,7 +1268,8 @@ class KnowledgeConfig:
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
             "default: the Global library should only hold what you asked it to hold. "
-            "A bot's own library, which other bots' searches leave out, does not need this. "
+            "This does not cover a bot's own library, which other bots' searches leave "
+            "out: a bot can add documents there even when this is off. "
             "Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )

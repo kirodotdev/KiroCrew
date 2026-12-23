@@ -14321,7 +14321,7 @@
         "pool_size_label": "Extraction pool size",
         "pool_size_desc": "Concurrent extraction workers. More workers = faster indexing, higher peak resource usage.",
         "auto_add_label": "Auto-add documents",
-        "auto_add_desc": "এজেন্টরা স্বাভাবিক কাজের সময় পড়া নথি গ্লোবাল লাইব্রেরিতে যোগ করতে পারে। Bot-এর নিজের লাইব্রেরির জন্য এটি দরকার নেই।",
+        "auto_add_desc": "এজেন্টরা স্বাভাবিক কাজের সময় পড়া নথি গ্লোবাল লাইব্রেরিতে যোগ করতে পারে। Bot-এর নিজের লাইব্রেরি এর আওতায় পড়ে না: এটি বন্ধ থাকলেও Bot সেখানে নথি যোগ করতে পারে।",
         "auto_artifacts_label": "Auto-add saved artifacts",
         "auto_artifacts_desc": "Mirror documents you save as artifacts into the Knowledge Library.",
         "load_failed": "Failed to load settings.",

@@ -13968,7 +13968,7 @@
         "pool_size_label": "Extraction pool size",
         "pool_size_desc": "Concurrent extraction workers. More workers = faster indexing, higher peak resource usage.",
         "auto_add_label": "Auto-add documents",
-        "auto_add_desc": "允许代理把日常工作中读到的文档添加到全局知识库。Bot 自己的知识库不需要开启此项。",
+        "auto_add_desc": "允许代理把日常工作中读到的文档添加到全局知识库。此项不适用于 Bot 自己的知识库：关闭时，Bot 仍可向自己的知识库添加文档。",
         "auto_artifacts_label": "Auto-add saved artifacts",
         "auto_artifacts_desc": "Mirror documents you save as artifacts into the Knowledge Library.",
         "load_failed": "Failed to load settings.",

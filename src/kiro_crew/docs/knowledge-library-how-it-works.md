@@ -10,11 +10,11 @@ Uploaded documents and synced folders are indexed when you add them. Two more
 sources are opt-in, both off by default: saved artifacts, with
 `knowledge.auto_ingest_artifacts` (kinds from `knowledge.auto_ingest_artifact_kinds`,
 default markdown, text, html and json), and documents the agent reads during its
-work, which go to the Global library with `knowledge.auto_add_documents`; a bot's
-own library does not need it. Text is split
-into overlapping chunks so a match can be quoted in context, and entities and
-relations found in each chunk are linked into a graph that connects passages
-across different files.
+work, which go to the Global library with `knowledge.auto_add_documents`. That
+switch does not cover a bot's own library: a bot can add documents there even
+when it is off. Text is split into overlapping chunks so a match can be quoted
+in context, and entities and relations found in each chunk are linked into a
+graph that connects passages across different files.
 
 A single web page can be added too: Add Source, then Web Page, then paste an
 `https://` link. Kiro Crew fetches it once itself, with no agent involved, and stores
@@ -77,8 +77,9 @@ results were used.
 
 `knowledge.auto_ingest_artifacts` (default `false`) indexes saved artifacts and
 keeps them in sync; `knowledge.auto_add_documents` (default `false`) lets the
-agent add documents it reads to the Global library (a bot's own library does not
-need it). `knowledge.extraction_pool_size` sets how many model workers extract entities at
+agent add documents it reads to the Global library. That switch does not cover a
+bot's own library: a bot can add documents there even when it is off.
+`knowledge.extraction_pool_size` sets how many model workers extract entities at
 once (default 3, 1–10; the workers are released after five idle minutes, and a
 new size applies the next time the pool starts from idle). The embedding model can be
 pointed elsewhere with `KIROCREW_EMBED_MODEL_URL` or `KIROCREW_EMBED_MODEL_PATH`.

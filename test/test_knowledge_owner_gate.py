@@ -190,17 +190,33 @@ def _member_scope(session, verified, member=None, mode="persistent"):
     return SimpleNamespace(session=session, verified=verified, store="", execution=execution)
 
 
+def _delegate_scope():
+    """A session a bot handed work to on another template: it keeps the bot's member id."""
+    from types import SimpleNamespace
+
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+    from kiro_crew.mate_worker import is_told_of_own_library
+
+    bot = ExecutionContext(
+        "member-a", MemoryStoreRef("store-a", "member-a"), "member", "bot-a", selection_name="bot-a"
+    )
+    delegate = bot.with_template("critic", "critic")
+    assert not is_told_of_own_library(delegate)  # no prompt tells it to add; the route lets it
+    return SimpleNamespace(session="chat-1", verified=True, store="store-a", execution=delegate)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("scope", "status", "code"),
     [
         (_member_scope("chat-1", True, "member-a"), 200, None),
+        (_delegate_scope(), 200, None),
         (_member_scope(None, True), 403, "auto_add_documents_disabled"),
         (_member_scope("chat-1", False), 409, "member_identity_unavailable"),
         (_member_scope("chat-1", True, "member-a", "incognito"), 403, "restricted_session"),
         (_member_scope("chat-1", True, "member-a", "temporary"), 403, "restricted_session"),
     ],
-    ids=["bot", "no-session", "unproven-session", "incognito-bot", "temporary-bot"],
+    ids=["bot", "delegate", "no-session", "unproven-session", "incognito-bot", "temporary-bot"],
 )
 async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, scope, status, code):
     """``knowledge.auto_add_documents`` keeps the Global library to what the owner

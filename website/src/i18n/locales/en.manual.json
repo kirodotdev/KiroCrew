@@ -7891,7 +7891,7 @@
         "pool_size_label": "Extraction pool size",
         "pool_size_desc": "Concurrent extraction workers. More workers = faster indexing, higher peak resource usage.",
         "auto_add_label": "Auto-add documents",
-        "auto_add_desc": "Let agents add documents they read during normal work to the Global library. A Bot's own library does not need this.",
+        "auto_add_desc": "Let agents add documents they read during normal work to the Global library. This does not cover a bot's own library: a bot can add documents there even when this is off.",
         "auto_artifacts_label": "Auto-add saved artifacts",
         "auto_artifacts_desc": "Mirror documents you save as artifacts into the Knowledge Library.",
         "load_failed": "Failed to load settings.",
